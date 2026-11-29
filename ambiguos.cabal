@@ -58,6 +58,7 @@ library
 
 executable ambiguos
     import:           warnings
+    ghc-options:      -rtsopts
     main-is:          Main.hs
     hs-source-dirs:   app
     build-depends:    ambiguos
@@ -72,6 +73,7 @@ executable ambiguos
 
 test-suite ambiguos-test
     import:           warnings
+    ghc-options:      -rtsopts
     type:             exitcode-stdio-1.0
     main-is:          Main.hs
     hs-source-dirs:   test

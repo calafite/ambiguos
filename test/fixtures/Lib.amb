@@ -1,0 +1,5 @@
+libOne :: Int
+libOne = 1
+
+libTwo :: Int
+libTwo = 2
