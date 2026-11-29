@@ -94,7 +94,9 @@ test-suite ambiguos-test
     type:             exitcode-stdio-1.0
     main-is:          Main.hs
     other-modules:    EvaluationTests
+                    , Generator
                     , InferenceTests
+                    , PropertyTests
                     , Regressions
                     , Support
                     , SyntaxTests

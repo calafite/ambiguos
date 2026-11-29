@@ -2,6 +2,7 @@ module Main (main) where
 
 import EvaluationTests (testEvaluation)
 import InferenceTests (testInference)
+import PropertyTests (testProperties)
 import Regressions (testRegressions)
 import SyntaxTests (testParser, testSyntax)
 
@@ -12,4 +13,5 @@ main = do
     testEvaluation
     testParser
     testRegressions preludeContext
+    testProperties preludeContext
     putStrLn "ok"
