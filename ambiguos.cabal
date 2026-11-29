@@ -69,6 +69,13 @@ executable ambiguos
     import:           warnings
     ghc-options:      -rtsopts
     main-is:          Main.hs
+    other-modules:    Repl.Commands
+                    , Repl.Completion
+                    , Repl.Display
+                    , Repl.Input
+                    , Repl.Load
+                    , Repl.State
+                    , Repl.Statement
     hs-source-dirs:   app
     build-depends:    ambiguos
                     , base ^>=4.20.2.0
