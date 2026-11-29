@@ -140,7 +140,7 @@ classParametersText :: PrettyConfig -> [(Visibility, Identifier, Maybe Expressio
 classParametersText config = Text.concat . map ((" " <>) . prettyClassParameter config)
 
 prettyClassParameter :: PrettyConfig -> (Visibility, Identifier, Maybe Expression) -> Text
-prettyClassParameter config (visibility, name, Nothing) = case visibility of
+prettyClassParameter _ (visibility, name, Nothing) = case visibility of
     Explicit -> prettyIdentifier name
     Implicit -> "{" <> prettyIdentifier name <> "}"
     Instance -> "{{" <> prettyIdentifier name <> "}}"
