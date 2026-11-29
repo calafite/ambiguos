@@ -14,6 +14,8 @@ import Data.Set (Set)
 import qualified Data.Set as Set
 import Data.Text (Text)
 import qualified Data.Text as Text
+import Data.Char (ord, isControl)
+import Numeric (showHex)
 
 epsilonClosure :: Map (State, Maybe Symbol) (Set State) -> Set State -> Set State
 epsilonClosure transitions initialStates = expand initialStates (Set.toList initialStates)
@@ -118,8 +120,15 @@ exportDFAToJSON dfa =
   where
     formatState (State sId) =
         let transitions =
-                [ "\"" <> Text.singleton sym <> "\" : \"q" <> Text.pack (show (unState target)) <> "\""
+                [ "\"" <> escapeJson sym <> "\" : \"q" <> Text.pack (show (unState target)) <> "\""
                 | sym <- Set.toList (dfaAlphabet dfa)
                 , Just target <- [Map.lookup (State sId, sym) (dfaTransitions dfa)]
                 ]
          in "  \"q" <> Text.pack (show sId) <> "\" : { " <> Text.intercalate ", " transitions <> " }"
+    escapeJson char = case char of
+        '"' -> "\\\""
+        '\\' -> "\\\\"
+        c | isControl c ->
+            let hex = showHex (ord c) ""
+             in "\\u" <> Text.pack (replicate (4 - length hex) '0' ++ hex)
+        c -> Text.singleton c

@@ -15,8 +15,12 @@ parseUnion input = do
     (left, rest) <- parseConcat input
     case rest of
         ('|' : remaining) -> do
-            (right, afterRight) <- parseUnion remaining
-            pure (Union left right, afterRight)
+            case remaining of
+                [] -> Left "Alternation requires non-empty branches"
+                '|' : _ -> Left "Alternation requires non-empty branches"
+                _ -> do
+                    (right, afterRight) <- parseUnion remaining
+                    pure (Union left right, afterRight)
         _ -> pure (left, rest)
 
 parseConcat :: String -> Either String (Regex, String)
@@ -33,9 +37,8 @@ parseConcat input = do
 parseStar :: String -> Either String (Regex, String)
 parseStar input = do
     (base, rest) <- parseAtom input
-    case rest of
-        ('*' : remaining) -> pure (Star base, remaining)
-        _ -> pure (base, rest)
+    let (stars, remaining) = span (== '*') rest
+    pure (iterate Star base !! length stars, remaining)
 
 parseAtom :: String -> Either String (Regex, String)
 parseAtom input = case input of
