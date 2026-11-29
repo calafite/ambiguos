@@ -10,7 +10,7 @@ import AST (Identifier (..), Literal (..), PrimOp (..), PrimType (..), Visibilit
 import Data.Char (chr)
 import Data.Text (Text)
 import qualified Data.Text as Text
-import Evaluation.Value (Value (..))
+import Evaluation.Value (Value (..), unwrapGlued)
 
 primitiveArity :: PrimOp -> Int
 primitiveArity operation = case operation of
@@ -70,7 +70,7 @@ primitiveArity operation = case operation of
     IOBind -> 4
 
 applyPrimOp :: (Value -> Value -> Value) -> PrimOp -> [Value] -> Value
-applyPrimOp applyValue operation args = case (operation, args) of
+applyPrimOp applyValue operation args = case (operation, map unwrapGlued args) of
     (NatToInt, [natVal]) ->
         case natToInteger natVal of
             Just n -> VLit (LitInt n)
@@ -78,11 +78,14 @@ applyPrimOp applyValue operation args = case (operation, args) of
     (_, [VLit (LitInt a), VLit (LitInt b)])
         | Just result <- intBinary operation a b -> result
     (IntNeg, [VLit (LitInt a)]) -> VLit (LitInt (-a))
-    (IntFold, [_ty, VLit (LitInt n), z, step]) ->
-        let go i acc
-                | i >= n = acc
-                | otherwise = go (i + 1) (applyValue (applyValue step (VLit (LitInt i))) acc)
-         in if n <= 0 then z else go 0 z
+    (IntFold, [_ty, VLit (LitInt n), _z, _step]) ->
+        case args of
+            [_, _, z, step] ->
+                let go i acc
+                        | i >= n = acc
+                        | otherwise = go (i + 1) (applyValue (applyValue step (VLit (LitInt i))) acc)
+                 in if n <= 0 then z else go 0 z
+            _ -> VPrimOp operation args
     (BoolEq, [VCon (Identifier "True") [], VCon (Identifier "True") []]) -> boolValue True
     (BoolEq, [VCon (Identifier "False") [], VCon (Identifier "False") []]) -> boolValue True
     (BoolEq, [VCon (Identifier "True") [], VCon (Identifier "False") []]) -> boolValue False
@@ -151,19 +154,23 @@ applyPrimOp applyValue operation args = case (operation, args) of
         FloatExp -> Just (VLit (LitFloat (exp a)))
         FloatLog -> Just (VLit (LitFloat (log a)))
         _ -> Nothing
-    natToInteger (VCon (Identifier "Zero") []) = Just 0
-    natToInteger (VCon (Identifier "Succ") natArgs) =
-        case [v | (Explicit, v) <- natArgs] of
-            [n] -> (+ 1) <$> natToInteger n
-            _ -> Nothing
-    natToInteger _ = Nothing
+    natToInteger val = case unwrapGlued val of
+        VCon (Identifier "Zero") [] -> Just 0
+        VCon (Identifier "Succ") natArgs ->
+            case [v | (Explicit, v) <- natArgs] of
+                [n] -> (+ 1) <$> natToInteger n
+                _ -> Nothing
+        _ -> Nothing
     textToList = Text.foldr (\c rest -> VCon (Identifier ":") [(Explicit, VLit (LitChar c)), (Explicit, rest)]) (VCon (Identifier "[]") [])
 
 valueToText :: Value -> Maybe Text
-valueToText (VLit (LitString s)) = Just s
-valueToText (VCon (Identifier "[]") _) = Just Text.empty
-valueToText (VCon (Identifier ":") constructorArgs) =
-    case [v | (Explicit, v) <- constructorArgs] of
-        [VLit (LitChar c), rest] -> Text.cons c <$> valueToText rest
-        _ -> Nothing
-valueToText _ = Nothing
+valueToText val = case unwrapGlued val of
+    VLit (LitString s) -> Just s
+    VCon (Identifier "[]") _ -> Just Text.empty
+    VCon (Identifier ":") constructorArgs ->
+        case [v | (Explicit, v) <- constructorArgs] of
+            [charVal, rest] -> case unwrapGlued charVal of
+                VLit (LitChar c) -> Text.cons c <$> valueToText rest
+                _ -> Nothing
+            _ -> Nothing
+    _ -> Nothing

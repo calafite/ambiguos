@@ -94,14 +94,15 @@ processEvaluation contextRef ctx cfg input expression =
             outputError (renderTypeDiagnostic Nothing (Just input) typeError)
         Right (elaboratedExpr, inferredType, goals) -> do
             let values = contextRuntimeEnv ctx
-            case evaluateWeakHeadNormalForm (contextEnv ctx) inferredType of
+                typeEnv = contextEnv ctx
+            case evaluateWeakHeadNormalForm typeEnv inferredType of
                 Application Explicit (PrimType PTIO) innerType -> do
                     normRes <-
                         liftIO $
                             Exception.try $
                                 Exception.evaluate
-                                    ( normalize values inferredType
-                                    , normalize values innerType
+                                    ( normalize typeEnv inferredType
+                                    , normalize typeEnv innerType
                                     )
                     case normRes of
                         Left (ex :: Exception.SomeException) ->
@@ -123,7 +124,7 @@ processEvaluation contextRef ctx cfg input expression =
                         liftIO $
                             Exception.try $
                                 Exception.evaluate
-                                    ( normalize values inferredType
+                                    ( normalize typeEnv inferredType
                                     , normalize values elaboratedExpr
                                     )
                     case evalResult of
@@ -164,7 +165,7 @@ declarationSummary cfg updatedContext statement goals =
                 Left _ -> ""
                 Right inferredType ->
                     " :: "
-                        <> prettyExpressionWith cfg (normalize (contextRuntimeEnv updatedContext) inferredType)
+                        <> prettyExpressionWith cfg (normalize (contextEnv updatedContext) inferredType)
             else ""
 
 statementIdentifier :: Statement -> Identifier

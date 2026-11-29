@@ -232,8 +232,7 @@ cmdType contextRef exprText = do
                 Left diag ->
                     outputError (renderTypeDiagnostic Nothing (Just exprText) diag)
                 Right (_, inferredType, goals) ->
-                    let values = contextRuntimeEnv ctx
-                        normType = normalize values inferredType
+                    let normType = normalize (contextEnv ctx) inferredType
                      in do
                          outputInferredType cfg normType
                          outputGoals warningGoalsHeading goals

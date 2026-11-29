@@ -110,5 +110,23 @@ testEvaluation = do
     let guardedFree = Case (Variable (Identifier "target")) Nothing
             [CaseBranch PatWild [GuardedRhs [PatGuard (PatVar (Identifier "x")) (Variable (Identifier "external"))] (Variable (Identifier "x"))] []]
     assert (freeVariables guardedFree == Set.fromList [Identifier "target", Identifier "external"]) "pattern guards bind only subsequent guards and body"
+    additionBody <- parseOrDie "\\x y -> case x of { Zero -> y; Succ n -> Succ (addition n y) }"
+    let gluedEnv = Map.fromList
+            [ (Identifier "Zero", VCon (Identifier "Zero") [])
+            , (Identifier "Succ", VCon (Identifier "Succ") [])
+            , (Identifier "addition", VGlued (NVar (Identifier "addition")) (evaluate gluedEnv additionBody))
+            ]
+        gluedSucc expr = Application Explicit (Variable (Identifier "Succ")) expr
+        gluedAdd left right = Application Explicit (Application Explicit (Variable (Identifier "addition")) left) right
+        varX = Variable (Identifier "x")
+        varY = Variable (Identifier "y")
+        zeroExpr = Variable (Identifier "Zero")
+    assert (areDefinitionallyEqual gluedEnv (gluedAdd zeroExpr varY) varY) "glued addition Zero y equals y"
+    assert (areDefinitionallyEqual gluedEnv (gluedAdd (gluedSucc varX) varY) (gluedSucc (gluedAdd varX varY))) "glued addition (Succ x) y equals Succ (addition x y)"
+    assert (areDefinitionallyEqual gluedEnv (gluedAdd varX varY) (gluedAdd varX varY)) "glued addition x y equals itself"
+    assert (normalize gluedEnv (gluedAdd varX varY) == gluedAdd varX varY) "glued quotation keeps blocked addition folded"
+    assert (normalize gluedEnv (gluedAdd (gluedSucc varX) varY) == gluedSucc (gluedAdd varX varY)) "glued quotation keeps recursive blocked addition folded under Succ"
+    let errorGluedEnv = Map.singleton (Identifier "boom") (VGlued (NVar (Identifier "boom")) (error "should not unfold identical glued neutral"))
+    assert (areDefinitionallyEqual errorGluedEnv (Variable (Identifier "boom")) (Variable (Identifier "boom"))) "identical glued neutral short-circuits without forcing unfolded thunk"
   where
     floatString value = (Explicit, Literal (LitString value))

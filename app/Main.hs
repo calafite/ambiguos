@@ -187,7 +187,7 @@ runProgramFile filePath = do
                             Application Explicit (PrimType PTIO) _ ->
                                 void (executeIO (evaluate (contextRuntimeEnv ctx) elabMain))
                             _ -> do
-                                let normMainType = normalize (contextRuntimeEnv ctx) mainType
+                                let normMainType = normalize (contextEnv ctx) mainType
                                 TextIO.putStrLn (errPrefix <> Text.pack filePath <> ": expected 'main' to have type 'IO a', but found: " <> prettyExpression normMainType)
                                 exitFailure
   where

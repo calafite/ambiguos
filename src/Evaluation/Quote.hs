@@ -15,7 +15,8 @@ import Data.Set (Set)
 import qualified Data.Set as Set
 import qualified Data.Text as Text
 import Evaluation.Eval (evaluate, instantiateClosure)
-import Evaluation.Value (Closure (..), Environment, Neutral (..), Value (..))
+import Evaluation.Primitive (primitiveArity)
+import Evaluation.Value (Closure (..), Environment, Neutral (..), Value (..), unwrapGlued)
 import Substitution (freeVariables, freshIdentifier, patternBindings, statementBindings, substitute)
 
 data QuoteResult = QuoteResult
@@ -87,6 +88,10 @@ quoteAt depth val = case val of
     VPrimType pt -> pureQR (PrimType pt)
     VVoidType -> pureQR VoidType
     VNeutral neu -> quoteNeutralRes depth neu
+    VGlued neu unfolded ->
+        if isBlockedOnEliminator unfolded
+            then quoteNeutralRes depth neu
+            else quoteAt depth unfolded
     VMetaVar _ -> pureQR (Hole Nothing)
     VHole _ -> pureQR (Hole Nothing)
 
@@ -315,15 +320,31 @@ replaceExprVars renames expr = case expr of
     Tuple elems -> Tuple (map (replaceExprVars renames) elems)
     other -> other
 
+isBlockedOnEliminator :: Value -> Bool
+isBlockedOnEliminator val = case unwrapGlued val of
+    VNeutral neu -> isEliminatorNeutral neu
+    VPrimOp operation args -> length args == primitiveArity operation
+    _ -> False
+
+isEliminatorNeutral :: Neutral -> Bool
+isEliminatorNeutral neu = case neu of
+    NCase {} -> True
+    NJ {} -> True
+    NAbort {} -> True
+    NPrimOp {} -> True
+    NApp fn _ _ -> isEliminatorNeutral fn
+    NStuck inner -> isBlockedOnEliminator inner
+    _ -> False
+
 isSelfBinding :: Identifier -> Value -> Bool
 isSelfBinding name value = case value of
     VNeutral (NVar other) -> other == name
     _ -> False
 
 isRecursiveDefinition :: Identifier -> Value -> Bool
-isRecursiveDefinition name value = case value of
+isRecursiveDefinition name value = case unwrapGlued value of
     VLambda _ param _ (Closure closureParameter body closureEnvironment) ->
-        case Map.lookup name closureEnvironment of
+        case fmap unwrapGlued (Map.lookup name closureEnvironment) of
             Just (VLambda _ param' _ (Closure closureParameter' body' _)) ->
                 param == param' && closureParameter == closureParameter' && body == body'
             _ -> False
