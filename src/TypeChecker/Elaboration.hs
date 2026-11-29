@@ -7,7 +7,6 @@ module TypeChecker.Elaboration
     , abortType
     , tupleValue
     , checkIsType
-    , numericBinary
     , synthesizeElab
     , checkElab
     ) where
@@ -25,8 +24,8 @@ import AST
     )
 import Control.Monad.State.Strict (gets, modify)
 import qualified Data.Map.Strict as Map
-import Evaluation (evaluateWeakHeadNormalForm)
 import Substitution (substitute)
+import TypeChecker.Operators (numericBinary)
 import TypeChecker.Meta
     ( freshMeta
     , freshMetaId
@@ -37,10 +36,7 @@ import TypeChecker.Meta
     )
 import TypeChecker.PatternCheck (checkCaseBranches)
 import TypeChecker.Primitives
-    ( coerceNumeric
-    , numericKind
-    , numericOperator
-    , numericPrimitive
+    ( numericOperator
     , primitiveOpType
     )
 import TypeChecker.Types
@@ -56,9 +52,10 @@ import TypeChecker.Types
     , lookupContext
     , throwError
     , typeConstructorContext
+    , weakHeadNormalType
     )
 
-import TypeChecker.Unify (instantiateLeadingImplicits, resolveInstance, unify)
+import TypeChecker.Unify (instantiateLeadingImplicits, unify)
 import TypeChecker.Universe
     ( addUnivConstraint
     , extractUniverseLevel
@@ -156,129 +153,6 @@ checkIsType context expression =
   where
     maxUniverse (Universe (UFixed a)) (Universe (UFixed b)) = Universe (UFixed (max a b))
     maxUniverse _ _ = Universe (UFixed (-1))
-
-numericBinary :: Context -> Identifier -> Expression -> Expression -> Elab (Expression, Expression)
-numericBinary context op left right = do
-    (elabLeft, leftType0) <- synthesizeElab context left
-    (elabRight, rightType0) <- synthesizeElab context right
-    leftType <- zonk leftType0
-    rightType <- zonk rightType0
-    case op of
-        Identifier "++" -> do
-            case fst (unfoldApp leftType) of
-                Variable (Identifier "List") -> do
-                    unify context leftType rightType
-                    resultType <- zonk leftType
-                    (appendFunction, _) <- synthesizeElab context (Variable (Identifier "append"))
-                    pure (Application Explicit (Application Explicit appendFunction elabLeft) elabRight, resultType)
-                _ -> arithmetic elabLeft elabRight leftType rightType
-        Identifier "==" -> equality False elabLeft elabRight leftType rightType
-        Identifier "/=" -> equality True elabLeft elabRight leftType rightType
-        _ -> arithmetic elabLeft elabRight leftType rightType
-  where
-    boolType = Variable (Identifier "Bool")
-    charListType = Application Explicit (Variable (Identifier "List")) (PrimType PTChar)
-
-    equality negated elabLeft elabRight leftType rightType = do
-        case () of
-            _ | leftType == boolType || rightType == boolType -> do
-                  unify context leftType boolType
-                  unify context rightType boolType
-                  eqPrim negated BoolEq elabLeft elabRight
-              | isCharList leftType || isCharList rightType -> do
-                  unify context leftType charListType
-                  unify context rightType charListType
-                  eqPrim negated StringEq elabLeft elabRight
-              | Just PTFloat <- knownPrimitive leftType rightType -> do
-                  unify context leftType (PrimType PTFloat)
-                  unify context rightType (PrimType PTFloat)
-                  eqPrim negated FloatEq elabLeft elabRight
-              | Just PTChar <- knownPrimitive leftType rightType -> do
-                  unify context leftType (PrimType PTChar)
-                  unify context rightType (PrimType PTChar)
-                  eqPrim negated CharEq elabLeft elabRight
-              | Just PTInt <- knownPrimitive leftType rightType -> do
-                  unify context leftType (PrimType PTInt)
-                  unify context rightType (PrimType PTInt)
-                  eqPrim negated IntEq elabLeft elabRight
-              | otherwise -> do
-                  -- Non-primitive types: resolve an Eq instance dictionary and
-                  -- apply its (==) method to the operands.
-                  unify context leftType rightType
-                  commonType <- zonk leftType
-                  dictExpr <- resolveInstance context
-                      (Application Explicit (Variable (Identifier "Eq")) commonType)
-                  let eqAtType = Application Implicit (Variable (Identifier "==")) commonType
-                      eqWithDict = Application Instance eqAtType dictExpr
-                      core = Application Explicit (Application Explicit eqWithDict elabLeft) elabRight
-                      result = if negated
-                              then Application Explicit (Variable (Identifier "not")) core
-                              else core
-                  pure (result, boolType)
-
-    eqPrim negated prim elabLeft elabRight = do
-        let core = Application Explicit (Application Explicit (PrimOp prim) elabLeft) elabRight
-            result = if negated then Application Explicit (Variable (Identifier "not")) core else core
-        pure (result, boolType)
-
-    arithmetic elabLeft elabRight leftType rightType = do
-        case knownPrimitive leftType rightType of
-            Just targetKind | targetKind `elem` [PTInt, PTFloat] -> primitiveArithmetic targetKind
-            _ | hasMetaHead leftType || hasMetaHead rightType -> primitiveArithmetic PTInt
-            _ -> do
-                unify context leftType rightType
-                commonType <- zonk leftType
-                className <- case op of
-                    Identifier "+" -> pure "Add"
-                    Identifier "-" -> pure "Sub"
-                    Identifier "*" -> pure "Mul"
-                    Identifier "/" -> pure "Div"
-                    Identifier ">" -> pure "Ord"
-                    Identifier "<" -> pure "Ord"
-                    Identifier ">=" -> pure "Ord"
-                    Identifier "<=" -> pure "Ord"
-                    _ -> throwError (TypeMismatch leftType rightType)
-                let classType = Application Explicit (Variable (Identifier className)) commonType
-                dict <- resolveInstance context classType
-                let method = Application Implicit (Variable op) commonType
-                    core = Application Explicit (Application Instance method dict) elabLeft
-                    result = Application Explicit core elabRight
-                    comparison = className == "Ord"
-                pure (result, if comparison then boolType else commonType)
-      where
-        primitiveArithmetic targetKind = do
-            let target = PrimType targetKind
-                comparison = op `elem` map Identifier ["<", "<=", ">", ">="]
-            left' <- prepareOperand targetKind leftType elabLeft
-            right' <- prepareOperand targetKind rightType elabRight
-            case numericPrimitive op targetKind of
-                Nothing -> throwError (TypeMismatch target leftType)
-                Just primitive -> do
-                    let core = Application Explicit (Application Explicit (PrimOp primitive) left') right'
-                    pure (core, if comparison then boolType else target)
-
-        hasMetaHead ty = case fst (unfoldApp ty) of
-            MetaVar _ -> True
-            _ -> False
-
-    prepareOperand targetKind operandType operand
-        | targetKind == PTFloat && numericKind operandType == Just PTInt =
-            pure (coerceNumeric targetKind operand operandType)
-        | otherwise = do
-            unify context operandType (PrimType targetKind)
-            pure operand
-
-    knownPrimitive leftType rightType = case (numericKind leftType, numericKind rightType) of
-        (Just PTFloat, _) -> Just PTFloat
-        (_, Just PTFloat) -> Just PTFloat
-        (Just PTInt, _) -> Just PTInt
-        (_, Just PTInt) -> Just PTInt
-        (Just PTChar, Just PTChar) -> Just PTChar
-        _ -> Nothing
-
-    isCharList ty = case unfoldApp ty of
-        (Variable (Identifier "List"), [(_, element)]) -> element == PrimType PTChar
-        _ -> False
 
 synthesizeElab :: Context -> Expression -> Elab (Expression, Expression)
 synthesizeElab context expression = case expression of
@@ -395,7 +269,7 @@ synthesizeElab context expression = case expression of
             applied = foldl (Application Explicit) constructor ordered
         synthesizeElab context applied
     Application Explicit (Application Explicit (Variable op) left) right
-        | numericOperator op -> numericBinary context op left right
+        | numericOperator op -> numericBinary synthesizeElab context op left right
     Pi vis parameter domain codomain -> do
         (elabDomain, domainUniverse) <- checkIsType context domain
         levelI <- extractUniverseLevel context domainUniverse
@@ -408,8 +282,7 @@ synthesizeElab context expression = case expression of
         (fnExpr, functionType) <- synthesizeElab context function
         (instantiatedFn, fnType) <- instantiateLeadingImplicits context fnExpr functionType
         zonkedType <- zonk fnType
-        let env = contextEnv (typeConstructorContext context)
-        case evaluateWeakHeadNormalForm env zonkedType of
+        case weakHeadNormalType context zonkedType of
             Pi Explicit parameter domain codomain -> do
                 elabArg <- checkElab context argument domain
                 zonkedArg <- zonk elabArg
@@ -427,8 +300,7 @@ synthesizeElab context expression = case expression of
     Application Implicit function argument -> do
         (fnExpr, functionType) <- synthesizeElab context function
         zonkedType <- zonk functionType
-        let env = contextEnv (typeConstructorContext context)
-        case evaluateWeakHeadNormalForm env zonkedType of
+        case weakHeadNormalType context zonkedType of
             Pi Implicit parameter domain codomain -> do
                 elabArg <- checkElab context argument domain
                 zonkedArg <- zonk elabArg
@@ -438,8 +310,7 @@ synthesizeElab context expression = case expression of
     Application Instance function argument -> do
         (fnExpr, functionType) <- synthesizeElab context function
         zonkedType <- zonk functionType
-        let env = contextEnv (typeConstructorContext context)
-        case evaluateWeakHeadNormalForm env zonkedType of
+        case weakHeadNormalType context zonkedType of
             Pi Instance parameter domain codomain -> do
                 elabArg <- checkElab context argument domain
                 zonkedArg <- zonk elabArg
@@ -477,8 +348,7 @@ checkElab context expression expType = case expression of
         pure result
     _ -> do
         zonkedExpected <- zonk expType
-        let env = contextEnv (typeConstructorContext context)
-            whnfExpected = evaluateWeakHeadNormalForm env zonkedExpected
+        let whnfExpected = weakHeadNormalType context zonkedExpected
         case (expression, whnfExpected) of
             (Tuple [], _) -> checkElab context (Variable (Identifier "unit")) whnfExpected
             (Tuple elements, Universe _) -> fst <$> checkIsType context (Tuple elements)
@@ -495,7 +365,7 @@ checkElab context expression expType = case expression of
             (Case target mMotive branches, _) -> do
                 (elabTarget, rawTargetType) <- synthesizeElab context target
                 zonkedTargetType <- zonk rawTargetType
-                let whnfTargetType = evaluateWeakHeadNormalForm env zonkedTargetType
+                let whnfTargetType = weakHeadNormalType context zonkedTargetType
                 elabBranches <- checkCaseBranches synthesizeElab checkElab context elabTarget whnfTargetType whnfExpected mMotive branches
                 pure (Case elabTarget mMotive elabBranches)
             (Let param maybeDeclaredType defExpr body, _) -> do
@@ -589,8 +459,8 @@ checkElab context expression expType = case expression of
                 throwError (ExpectedFunctionType notPiType)
             (otherExpression, _) -> do
                 (elabExpr, synthesizedType) <- synthesizeElab context otherExpression
-                let actual = evaluateWeakHeadNormalForm env synthesizedType
-                    expected = evaluateWeakHeadNormalForm env zonkedExpected
+                let actual = weakHeadNormalType context synthesizedType
+                    expected = weakHeadNormalType context zonkedExpected
                     coerced = case (actual, expected) of
                         (PrimType PTInt, PrimType PTFloat) -> Just (Application Explicit (PrimOp IntToFloat) elabExpr)
                         _ -> Nothing

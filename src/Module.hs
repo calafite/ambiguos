@@ -4,8 +4,6 @@ module Module
     ( ModuleError (..)
     , loadModule
     , loadModuleWithContext
-    , loadModuleWithPaths
-    , loadModuleWithContextAndPaths
     ) where
 
 import AST (Identifier (..), ImportSpec (..), Statement (..))
@@ -30,9 +28,6 @@ loadModule = loadModuleWithContext emptyContext
 
 loadModuleWithContext :: Context -> FilePath -> IO (Either ModuleError Context)
 loadModuleWithContext initialCtx entry = loadModuleWithContextAndPaths initialCtx ["."] entry
-
-loadModuleWithPaths :: [FilePath] -> FilePath -> IO (Either ModuleError Context)
-loadModuleWithPaths = loadModuleWithContextAndPaths emptyContext
 
 loadModuleWithContextAndPaths :: Context -> [FilePath] -> FilePath -> IO (Either ModuleError Context)
 loadModuleWithContextAndPaths initialCtx extraPaths entry = do

@@ -16,7 +16,7 @@ import Control.Monad.State.Strict (gets, modify)
 import Control.Monad (foldM)
 import qualified Data.Map.Strict as Map
 import qualified Data.Set as Set
-import Evaluation (areDefinitionallyEqual, evaluateWeakHeadNormalForm)
+import Evaluation (areDefinitionallyEqual)
 import Substitution (freeVariables, freshIdentifier, substitute)
 import TypeChecker.Meta
     ( checkPatternSpine
@@ -36,6 +36,7 @@ import TypeChecker.Types
     , UnivConstraint (..)
     , extendContextType
     , throwError
+    , weakHeadNormalType
     , typeConstructorContext
     , tryElab
     , catchElab
@@ -107,8 +108,8 @@ unify ctx e1 e2 = do
     unfoldAndRetry :: Expression -> Expression -> Elab ()
     unfoldAndRetry t1 t2 = do
         let env = contextEnv (typeConstructorContext ctx)
-            w1 = evaluateWeakHeadNormalForm env t1
-            w2 = evaluateWeakHeadNormalForm env t2
+            w1 = weakHeadNormalType ctx t1
+            w2 = weakHeadNormalType ctx t2
             (wh1, wsp1) = unfoldApp w1
             (wh2, wsp2) = unfoldApp w2
             fallbackDefEq =
@@ -135,8 +136,7 @@ unify ctx e1 e2 = do
 instantiateLeadingImplicits :: Context -> Expression -> Expression -> Elab (Expression, Expression)
 instantiateLeadingImplicits context expr exprType = do
     zonkedType <- zonk exprType
-    let env = contextEnv (typeConstructorContext context)
-        whnfType = evaluateWeakHeadNormalForm env zonkedType
+    let whnfType = weakHeadNormalType context zonkedType
     case whnfType of
         Pi Implicit param domain codomain -> do
             meta <- freshMeta context domain
@@ -167,8 +167,7 @@ instanceReady context constraint = do
     case [arg | (Explicit, arg) <- args] of
         [] -> pure False
         argument : _ -> do
-            let env = contextEnv (typeConstructorContext context)
-                whnf = evaluateWeakHeadNormalForm env argument
+            let whnf = weakHeadNormalType context argument
                 (headExpr, _) = unfoldApp whnf
             pure $ case headExpr of
                 MetaVar _ -> False
@@ -252,7 +251,7 @@ tryCandidate context depth name dom = do
   where
     instantiateCandidate expr ty = do
         normalized <- zonk ty
-        let whnf = evaluateWeakHeadNormalForm (contextEnv (typeConstructorContext context)) normalized
+        let whnf = weakHeadNormalType context normalized
         case whnf of
             Pi Implicit param domain codomain -> do
                 meta <- freshMeta context domain
@@ -261,7 +260,7 @@ tryCandidate context depth name dom = do
 
     peelInstances expr ty constraints = do
         normalized <- zonk ty
-        let whnf = evaluateWeakHeadNormalForm (contextEnv (typeConstructorContext context)) normalized
+        let whnf = weakHeadNormalType context normalized
         case whnf of
             Pi Instance param constraint codomain ->
                 peelInstances expr codomain (constraints ++ [(param, constraint)])

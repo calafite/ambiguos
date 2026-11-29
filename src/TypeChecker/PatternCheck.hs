@@ -28,7 +28,6 @@ import Control.Monad (filterM, foldM)
 import qualified Data.Map.Strict as Map
 import qualified Data.Set as Set
 import qualified Data.Text as Text
-import Evaluation (evaluateWeakHeadNormalForm)
 import Substitution (freshIdentifier, substitute)
 import TypeChecker.Meta (freshMeta, unfoldApp, zonk)
 import TypeChecker.Types
@@ -40,7 +39,7 @@ import TypeChecker.Types
     , extendContextDefinition
     , extendContextType
     , throwError
-    , typeConstructorContext
+    , weakHeadNormalType
     )
 import TypeChecker.Unify (unify)
 
@@ -57,7 +56,7 @@ checkCaseBranches ::
 checkCaseBranches synthesizeElab' checkElab' context elabTarget whnfTargetType expType mMotive branches = do
     zonkedTargetType <- zonk whnfTargetType
     inferredTargetType <- inferMetaTargetType context zonkedTargetType branches
-    let targetType = evaluateWeakHeadNormalForm (contextEnv (typeConstructorContext context)) inferredTargetType
+    let targetType = weakHeadNormalType context inferredTargetType
     case targetType of
         PrimType pt -> checkPrimitiveCaseBranches synthesizeElab' checkElab' context pt expType branches
         _ -> checkDataCaseBranches synthesizeElab' checkElab' context elabTarget targetType expType mMotive branches
@@ -223,8 +222,7 @@ isConNonAbsurd context dataInfo paramArgs indexArgs dataTypeName cName = do
 extractConIndexArgs ::
     Context -> Expression -> [Expression] -> Identifier -> Elab (Maybe [Expression])
 extractConIndexArgs context expr paramArgs dataTypeName = do
-    let env = contextEnv (typeConstructorContext context)
-        w = evaluateWeakHeadNormalForm env expr
+    let w = weakHeadNormalType context expr
     case w of
         Pi _ _ _ codom -> extractConIndexArgs context codom paramArgs dataTypeName
         VoidType | dataTypeName == Identifier "Void" -> pure (Just [])
@@ -396,8 +394,7 @@ bindNestedPattern context pattern ty = case pattern of
 peelConstructorArgs :: Context -> [Identifier] -> Expression -> Elab ([Expression], Expression)
 peelConstructorArgs _ [] ty = pure ([], ty)
 peelConstructorArgs ctx (v : vs) ty = do
-    let env = contextEnv (typeConstructorContext ctx)
-        wTy = evaluateWeakHeadNormalForm env ty
+    let wTy = weakHeadNormalType ctx ty
     case wTy of
         Pi Explicit param dom codom -> do
             (rest, finalCodom) <- peelConstructorArgs ctx vs (substitute param (Variable v) codom)

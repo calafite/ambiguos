@@ -20,7 +20,6 @@ import qualified Data.Map.Strict as Map
 import qualified Data.Set as Set
 import Data.Text (Text)
 import qualified Data.Text as Text
-import Evaluation (evaluateWeakHeadNormalForm)
 import TypeChecker.Meta (solvePattern, zonk)
 import TypeChecker.Types
     ( Context (..)
@@ -29,7 +28,7 @@ import TypeChecker.Types
     , TypeError (..)
     , UnivConstraint (..)
     , throwError
-    , typeConstructorContext
+    , weakHeadNormalType
     )
 
 freshUnivVar :: Elab Int
@@ -44,8 +43,7 @@ addUnivConstraint c = modify (\s -> s{univConstraints = c : univConstraints s})
 extractUniverseLevel :: Context -> Expression -> Elab Int
 extractUniverseLevel context expr = do
     z <- zonk expr
-    let env = contextEnv (typeConstructorContext context)
-        w = evaluateWeakHeadNormalForm env z
+    let w = weakHeadNormalType context z
     case w of
         Universe lvl -> pure (levelToInt lvl)
         MetaVar i -> do
@@ -68,8 +66,7 @@ peelIndexTelescope :: Context -> Expression -> Elab ([(Visibility, Identifier, E
 peelIndexTelescope ctx expr = go expr []
   where
     go e acc = do
-        let env = contextEnv (typeConstructorContext ctx)
-            w = evaluateWeakHeadNormalForm env e
+        let w = weakHeadNormalType ctx e
         case w of
             Pi vis p ty codom -> go codom ((vis, p, ty) : acc)
             Universe lvl -> pure (reverse acc, lvl)
