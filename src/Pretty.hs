@@ -27,23 +27,6 @@ import Data.Text (Text)
 import qualified Data.Text as Text
 import Parser (FixityEnv, defaultFixityEnv, fixityOf)
 
-data Precedence
-    = TopLevelPrecedence
-    | AnnotationPrecedence
-    | LambdaPrecedence
-    | ArrowPrecedence
-    | ApplicationPrecedence
-    | AtomicPrecedence
-    deriving (Eq, Ord, Show)
-
-precLevel :: Precedence -> Int
-precLevel TopLevelPrecedence = 0
-precLevel AnnotationPrecedence = 1
-precLevel LambdaPrecedence = 2
-precLevel ArrowPrecedence = 3
-precLevel ApplicationPrecedence = 7
-precLevel AtomicPrecedence = 10
-
 data PrettyConfig = PrettyConfig
     { prettyShowImplicits :: !Bool
     , prettyFixities      :: !FixityEnv
