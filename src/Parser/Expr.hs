@@ -9,7 +9,7 @@ module Parser.Expr
 
 import AST (Expression (..), Identifier (..), Visibility (..))
 import Control.Applicative (Alternative (..))
-import Lexer (Token (..), PosToken (..), SourcePos (..))
+import Lexer (PosToken (..), SourcePos (..), Token (..))
 import Parser.Monad
 
 parseIdentifier :: Parser Identifier
@@ -52,10 +52,22 @@ parseLineExpression :: (FixityEnv -> Parser Expression) -> FixityEnv -> Parser E
 parseLineExpression expressionParser env = Parser $ \tokens -> case tokens of
     [] -> runParser (expressionParser env) []
     PosToken start _ : _ ->
-        let (lineTokens, _) = span (sameLine start) tokens
+        let lineTokens = takeLogicalLine start tokens
          in case runParser (expressionParser env) lineTokens of
                 Left err -> Left err
                 Right (expr, restLine) ->
                     Right (expr, drop (length lineTokens - length restLine) tokens)
   where
-    sameLine start (PosToken pos _) = posLine pos == posLine start
+    takeLogicalLine start tokens =
+        let (firstLine, rest) = span (sameLine (posLine start)) tokens
+         in firstLine ++ continuations rest
+
+    continuations [] = []
+    continuations tokens@(PosToken pos token : rest)
+        | posColumn pos > 1 =
+            let (line, remaining) = span (sameLine (posLine pos)) tokens
+             in line ++ continuations remaining
+        | token == TokenRightBrace = PosToken pos token : continuations rest
+        | otherwise = []
+
+    sameLine line (PosToken pos _) = posLine pos == line

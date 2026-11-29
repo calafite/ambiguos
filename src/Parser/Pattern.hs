@@ -28,60 +28,64 @@ parseCasePattern = do
         Just TokenColon -> do
             _ <- consumeToken
             right <- parseCasePattern
-            pure (case mAs of
-                Just asName -> PatAs asName (PatCon (Identifier ":") [left, right])
-                Nothing -> PatCon (Identifier ":") [left, right])
-        _ -> pure (case mAs of
-            Just asName -> PatAs asName left
-            Nothing -> left)
+            pure (asPattern mAs (PatCon (Identifier ":") [left, right]))
+        _ -> pure (asPattern mAs left)
+  where
+    asPattern Nothing pat = pat
+    asPattern (Just name) pat = PatAs name pat
 
 parsePatternAtom :: Parser Pattern
-parsePatternAtom = parseListPattern <|> do
+parsePatternAtom =
+    parseListPattern
+        <|> parseNegativePattern
+        <|> do
+            mPt <- peekPosToken
+            case mPt of
+                Just (PosToken _ (TokenNatural n)) -> consumeToken *> pure (PatLit (LitInt (fromInteger n)))
+                Just (PosToken _ (TokenFloat n)) -> consumeToken *> pure (PatLit (LitFloat n))
+                Just (PosToken _ (TokenChar c)) -> consumeToken *> pure (PatLit (LitChar c))
+                Just (PosToken _ (TokenString s)) -> consumeToken *> pure (PatLit (LitString s))
+                Just (PosToken _ (TokenHole Nothing)) -> consumeToken *> pure PatWild
+                Just (PosToken _ (TokenIdentifier name)) -> do
+                    _ <- consumeToken
+                    if constructorName name
+                        then PatCon name <$> many parsePatternArgument
+                        else pure (PatVar name)
+                Just (PosToken _ TokenLeftParen) -> parseTupleOrParenPattern
+                _ -> empty
+
+parseNegativePattern :: Parser Pattern
+parseNegativePattern = do
+    expectToken (TokenOperator (Identifier "-")) "'-'"
     mPt <- peekPosToken
     case mPt of
-        Just (PosToken _ (TokenNatural n)) -> consumeToken *> pure (PatLit (LitInt (fromInteger n)))
-        Just (PosToken _ (TokenFloat n)) -> consumeToken *> pure (PatLit (LitFloat n))
-        Just (PosToken _ (TokenChar c)) -> consumeToken *> pure (PatLit (LitChar c))
-        Just (PosToken _ (TokenString s)) -> consumeToken *> pure (PatLit (LitString s))
-        Just (PosToken _ (TokenHole Nothing)) -> consumeToken *> pure PatWild
-        Just (PosToken _ (TokenIdentifier con)) -> do
-            _ <- consumeToken
-            args <- many parsePatternArgument
-            pure (if constructorName con then PatCon con args else PatVar con)
-        Just (PosToken _ TokenLeftParen) -> parseTupleOrParenPattern
+        Just (PosToken _ (TokenNatural n)) ->
+            consumeToken *> pure (PatLit (LitInt (negate (fromInteger n))))
+        Just (PosToken _ (TokenFloat n)) ->
+            consumeToken *> pure (PatLit (LitFloat (negate n)))
         _ -> empty
-  where
-    constructorName (Identifier name) = case Text.uncons name of
-        Just (c, _) -> isUpper c
-        Nothing -> False
 
 parseTupleOrParenPattern :: Parser Pattern
 parseTupleOrParenPattern = do
     expectToken TokenLeftParen "'('"
-    first <- parseCasePattern
-    mComma <- optional (expectToken TokenComma "','")
-    case mComma of
-        Just () -> do
-            second <- parseCasePattern
-            rest <- many (expectToken TokenComma "," *> parseCasePattern)
-            expectToken TokenRightParen "')'"
-            pure (PatTuple (first : second : rest))
-        Nothing -> do
-            expectToken TokenRightParen "')'"
-            pure first
+    next <- peekToken
+    case next of
+        Just TokenRightParen -> consumeToken *> pure (PatTuple [])
+        _ -> do
+            first <- parseCasePattern
+            mComma <- optional (expectToken TokenComma "','")
+            case mComma of
+                Just () -> do
+                    second <- parseCasePattern
+                    rest <- many (expectToken TokenComma "," *> parseCasePattern)
+                    expectToken TokenRightParen "')'"
+                    pure (PatTuple (first : second : rest))
+                Nothing -> do
+                    expectToken TokenRightParen "')'"
+                    pure first
 
 parsePatternArgument :: Parser Pattern
-parsePatternArgument = do
-    mPt <- peekPosToken
-    case mPt of
-        Just (PosToken _ (TokenIdentifier name)) -> consumeToken *> pure (PatVar name)
-        Just (PosToken _ (TokenNatural n)) -> consumeToken *> pure (PatLit (LitInt (fromInteger n)))
-        Just (PosToken _ (TokenFloat n)) -> consumeToken *> pure (PatLit (LitFloat n))
-        Just (PosToken _ (TokenChar c)) -> consumeToken *> pure (PatLit (LitChar c))
-        Just (PosToken _ (TokenString s)) -> consumeToken *> pure (PatLit (LitString s))
-        Just (PosToken _ (TokenHole Nothing)) -> consumeToken *> pure PatWild
-        Just (PosToken _ TokenLeftParen) -> parseCasePattern
-        _ -> empty
+parsePatternArgument = parsePatternAtom
 
 parseListPattern :: Parser Pattern
 parseListPattern = do
@@ -94,3 +98,8 @@ parseListPattern = do
             rest <- many (expectToken TokenComma "','" *> parseCasePattern)
             expectToken TokenRightBracket "']'"
             pure (PatList (first : rest))
+
+constructorName :: Identifier -> Bool
+constructorName (Identifier name) = case Text.uncons name of
+    Just (c, _) -> isUpper c
+    Nothing -> False
