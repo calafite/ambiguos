@@ -2,12 +2,6 @@
 
 module Evaluation.Equality
     ( areDefinitionallyEqual
-    , equalVal
-    , maybeEqual
-    , equalClosure
-    , equalNeutral
-    , equalPackedCons
-    , equalValList
     ) where
 
 import AST (Expression, Identifier (..), Literal (..), Visibility (..))

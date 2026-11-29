@@ -3,7 +3,6 @@
 module Parser.Expr
     ( parseIdentifier
     , parseParenOp
-    , desugarList
     , parseLineExpression
     , expressionParser
     , parseAtomicExpression

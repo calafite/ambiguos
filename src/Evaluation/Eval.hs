@@ -4,11 +4,6 @@
 module Evaluation.Eval
     ( instantiateClosure
     , evaluate
-    , evalCase
-    , vApp
-    , fuseListConstructor
-    , evalJ
-    , evalAbort
     ) where
 
 import AST (CaseBranch (..), Clause (..), Expression (..), Guard (..), GuardedRhs (..), Identifier (..), Literal (..), Pattern (..), Statement (..), Visibility (..))

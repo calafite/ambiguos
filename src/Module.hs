@@ -27,11 +27,8 @@ loadModule :: FilePath -> IO (Either ModuleError Context)
 loadModule = loadModuleWithContext emptyContext
 
 loadModuleWithContext :: Context -> FilePath -> IO (Either ModuleError Context)
-loadModuleWithContext initialCtx entry = loadModuleWithContextAndPaths initialCtx ["."] entry
-
-loadModuleWithContextAndPaths :: Context -> [FilePath] -> FilePath -> IO (Either ModuleError Context)
-loadModuleWithContextAndPaths initialCtx extraPaths entry = do
-    let searchPaths = unique (takeDirectory entry : extraPaths ++ ["."])
+loadModuleWithContext initialCtx entry = do
+    let searchPaths = unique (takeDirectory entry : ["."])
     result <- load searchPaths [] Map.empty entry
     pure (fst result)
   where

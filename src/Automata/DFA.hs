@@ -2,7 +2,6 @@
 
 module Automata.DFA (
     compileNFAToDFA,
-    simulateDFA,
     matchPrefixDFA,
     exportDFAToJSON,
 ) where
@@ -86,16 +85,6 @@ compileNFAToDFA nfa =
                 newTransitions
                 updatedMapping
                 updatedIndex
-
-simulateDFA :: DFA -> String -> Bool
-simulateDFA dfa inputString =
-    let finalState = foldl step (Just (dfaStartState dfa)) inputString
-     in case finalState of
-            Just st -> Set.member st (dfaAcceptStates dfa)
-            Nothing -> False
-  where
-    step Nothing _ = Nothing
-    step (Just current) symbol = Map.lookup (current, symbol) (dfaTransitions dfa)
 
 matchPrefixDFA :: DFA -> String -> Maybe (String, String)
 matchPrefixDFA dfa input = go (dfaStartState dfa) input [] Nothing

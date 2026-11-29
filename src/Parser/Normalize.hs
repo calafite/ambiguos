@@ -2,9 +2,6 @@
 
 module Parser.Normalize
     ( normalizePatterns
-    , normalizeBranch
-    , normalizeRhs
-    , normalizeGuard
     , normalizePattern
     , normalizeStatement
     , normalizeTypeSugar

@@ -6,7 +6,6 @@ module TypeChecker.Meta
     , recordMeta
     , collectUnsolvedGoals
     , zonk
-    , occursIn
     , unfoldApp
     , stripLocated
     , checkPatternSpine

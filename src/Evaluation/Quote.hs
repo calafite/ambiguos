@@ -3,13 +3,7 @@
 module Evaluation.Quote
     ( quote
     , quoteNeutral
-    , isSelfBinding
-    , isRecursiveDefinition
-    , branchBinders
     , environmentFreeVariables
-    , valueFreeVariables
-    , closureFreeVariables
-    , neutralFreeVariables
     , evaluateWeakHeadNormalForm
     , normalize
     ) where
