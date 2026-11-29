@@ -7,7 +7,7 @@ module EvaluationTests (
 import AST (CaseBranch (..), Expression (..), Guard (..), GuardedRhs (..), Identifier (..), Literal (..), Pattern (..), PrimOp (..), PrimType (..), Visibility (..))
 import qualified Data.Map.Strict as Map
 import qualified Data.Set as Set
-import Evaluation (Neutral (..), Value (..), areDefinitionallyEqual, emptyEnvironment, evaluate, normalize)
+import Evaluation (Neutral (..), Value (..), areDefinitionallyEqual, emptyEnvironment, evaluate, evaluateWeakHeadNormalForm, normalize)
 import Substitution (alphaEquivalent, freeVariables, substitute)
 import Support (assert, parseOrDie)
 
@@ -128,5 +128,20 @@ testEvaluation = do
     assert (normalize gluedEnv (gluedAdd (gluedSucc varX) varY) == gluedSucc (gluedAdd varX varY)) "glued quotation keeps recursive blocked addition folded under Succ"
     let errorGluedEnv = Map.singleton (Identifier "boom") (VGlued (NVar (Identifier "boom")) (error "should not unfold identical glued neutral"))
     assert (areDefinitionallyEqual errorGluedEnv (Variable (Identifier "boom")) (Variable (Identifier "boom"))) "identical glued neutral short-circuits without forcing unfolded thunk"
+    redexId <- parseOrDie "(\\x -> x) 42"
+    assert (evaluateWeakHeadNormalForm emptyEnvironment redexId == Literal (LitInt 42)) "WHNF reduces head beta-redex"
+    piRedex <- parseOrDie "(\\a -> a -> a) Int"
+    assert (alphaEquivalent (evaluateWeakHeadNormalForm emptyEnvironment piRedex) (Pi Explicit (Identifier "_") (PrimType PTInt) (PrimType PTInt))) "WHNF reduces outer application to Pi"
+    nestedRedex <- parseOrDie "\\x -> (\\y -> y) x"
+    assert (alphaEquivalent (evaluateWeakHeadNormalForm emptyEnvironment nestedRedex) nestedRedex) "WHNF leaves beta-redex under Lambda unreduced"
+    assert (normalize emptyEnvironment nestedRedex == Lambda Explicit (Identifier "x") Nothing (Variable (Identifier "x"))) "normalize reduces beta-redex under Lambda"
+    let pairWithExpensive = Application Explicit (Application Explicit (Variable (Identifier "Pair")) (Variable (Identifier "boom"))) (Literal (LitInt 1))
+        whnfPairEnv = Map.insert (Identifier "Pair") (VCon (Identifier "Pair") []) errorGluedEnv
+    assert (evaluateWeakHeadNormalForm whnfPairEnv pairWithExpensive == pairWithExpensive) "WHNF on Pair does not force glued argument thunk"
+    piWithExpensive <- parseOrDie "(\\a -> (x :: a) -> boom) Int"
+    let whnfPiResult = evaluateWeakHeadNormalForm errorGluedEnv piWithExpensive
+    assert (alphaEquivalent whnfPiResult (Pi Explicit (Identifier "x") (PrimType PTInt) (Variable (Identifier "boom")))) "WHNF on Pi substitutes domain without forcing glued codomain"
+    lamWithCapturedGlued <- parseOrDie "(\\f -> \\x -> f) boom"
+    assert (alphaEquivalent (evaluateWeakHeadNormalForm errorGluedEnv lamWithCapturedGlued) (Lambda Explicit (Identifier "x") Nothing (Variable (Identifier "boom")))) "WHNF on Lambda substitutes captured glued value without forcing its thunk"
   where
     floatString value = (Explicit, Literal (LitString value))
