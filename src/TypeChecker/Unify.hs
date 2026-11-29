@@ -24,6 +24,7 @@ import Substitution (freeVariables, freshIdentifier, substitute)
 import TypeChecker.Meta
     ( checkPatternSpine
     , freshMeta
+    , freshNamedMeta
     , isLinear
     , solvePattern
     , stripLocated
@@ -142,7 +143,7 @@ instantiateLeadingImplicits context expr exprType = do
     let whnfType = weakHeadNormalType context zonkedType
     case whnfType of
         Pi Implicit param domain codomain -> do
-            meta <- freshMeta context domain
+            meta <- freshNamedMeta (Just param) context domain
             let newExpr = Application Implicit expr meta
                 newType = substitute param meta codomain
             instantiateLeadingImplicits context newExpr newType
@@ -358,7 +359,7 @@ tryCandidate context depth name dom = do
         let whnf = weakHeadNormalType context normalized
         case whnf of
             Pi Implicit param domain codomain -> do
-                meta <- freshMeta context domain
+                meta <- freshNamedMeta (Just param) context domain
                 instantiateCandidate (Application Implicit expr meta) (substitute param meta codomain)
             _ -> pure (expr, whnf)
 

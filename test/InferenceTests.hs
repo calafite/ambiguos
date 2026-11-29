@@ -5,10 +5,11 @@ module InferenceTests (
   ) where
 
 import AST (Expression (..), Identifier (..), Literal (..), PrimType (..), Visibility (..))
+import qualified Data.Text as Text
 import Evaluation (Neutral (..), Value (..))
 import Parser (parseProgram)
 import Support (assert, assertType, defineOrDie, evalOrDie, loadOrDie, orFail, parseOrDie)
-import TypeChecker (Context (..), checkStatement, lookupContext, synthesize)
+import TypeChecker (Context (..), checkStatement, lookupContext, renderTypeDiagnostic, synthesize)
 
 testInference :: IO Context
 testInference = do
@@ -101,4 +102,24 @@ testInference = do
     assert (guarded == VLit (LitInt 2)) "case guard evaluates"
     asPat <- evalOrDie preludeContext "case True of { b@_ -> b ; _ -> False }"
     assert (asPat == VCon (Identifier "True") []) "as-pattern binds the whole scrutinee"
+    namedMetaExpr <- parseOrDie "(Nothing :: Int)"
+    case synthesize preludeContext namedMetaExpr of
+        Left diag ->
+            let rendered = renderTypeDiagnostic Nothing Nothing diag
+             in do
+                 assert ("?a" `Text.isInfixOf` rendered) ("diagnostic names implicit meta after binder: " ++ Text.unpack rendered)
+                 assert ("Expected: Int  |  Actual: Maybe ?a" `Text.isInfixOf` rendered) ("compact type mismatch prints side by side: " ++ Text.unpack rendered)
+        Right _ -> assert False "Nothing :: Int should fail typechecking"
+    longMismatch <- parseOrDie "(True :: (Int -> Int) -> (Int -> Int) -> (Int -> Int) -> Int)"
+    case synthesize preludeContext longMismatch of
+        Left diag ->
+            let rendered = renderTypeDiagnostic Nothing Nothing diag
+             in assert ("\n  Actual:   Bool" `Text.isInfixOf` rendered) ("long type mismatch aligns Expected and Actual on separate lines: " ++ Text.unpack rendered)
+        Right _ -> assert False "long mismatch should fail typechecking"
+    primExhaustive <- parseOrDie "case (1 :: Int) of { 1 -> 0 }"
+    case synthesize preludeContext primExhaustive of
+        Left diag ->
+            let rendered = renderTypeDiagnostic Nothing Nothing diag
+             in assert ("primitive type 'Int'" `Text.isInfixOf` rendered) ("primitive non-exhaustive match prints 'Int': " ++ Text.unpack rendered)
+        Right _ -> assert False "non-exhaustive primitive case should fail"
     pure preludeContext

@@ -20,8 +20,9 @@ import Control.Monad (filterM, foldM)
 import qualified Data.Map.Strict as Map
 import qualified Data.Set as Set
 import qualified Data.Text as Text
+import Pretty (prettyPrimType)
 import Substitution (freshIdentifier, substitute)
-import TypeChecker.Meta (freshMeta, unfoldApp, zonk)
+import TypeChecker.Meta (freshMeta, freshNamedMeta, unfoldApp, zonk)
 import TypeChecker.Types
     ( Context (..)
     , DataInfo (..)
@@ -60,7 +61,7 @@ inferMetaTargetType context targetType branches = case targetType of
             Just constructor ->
                 case findConstructorType constructor (Map.toList (contextData context)) of
                     Just (dataName, info) -> do
-                        parameters <- mapM (\(_, _, parameterType) -> freshMeta context parameterType) (dataParams info)
+                        parameters <- mapM (\(_, paramName, parameterType) -> freshNamedMeta (Just paramName) context parameterType) (dataParams info)
                         let inferred = foldl (Application Explicit) (Variable dataName) parameters
                         unify context (MetaVar i) inferred
                         zonk inferred
@@ -118,7 +119,7 @@ checkPrimitiveCaseBranches ::
 checkPrimitiveCaseBranches synthesizeElab' checkElab' context pt expType branches = do
     let defaultSeen = hasDefaultPattern branches
     if not defaultSeen
-        then throwError (NonExhaustivePatternMatch (Identifier (Text.pack (show pt))) [Identifier "_"])
+        then throwError (NonExhaustivePatternMatch (Identifier (prettyPrimType pt)) [Identifier "_"])
         else traverse (checkPrimitiveBranch synthesizeElab' checkElab' context pt expType) branches
 
 checkPrimitiveBranch ::
@@ -451,10 +452,10 @@ peelConstructorArgs ctx (v : vs) ty = do
             (rest, finalCodom) <- peelConstructorArgs ctx vs (substitute param (Variable v) codom)
             pure (dom : rest, finalCodom)
         Pi Implicit param _ codom -> do
-            m <- freshMeta ctx (Universe (UFixed (-1)))
+            m <- freshNamedMeta (Just param) ctx (Universe (UFixed (-1)))
             peelConstructorArgs ctx (v : vs) (substitute param m codom)
         Pi Instance param _ codom -> do
-            m <- freshMeta ctx (Universe (UFixed (-1)))
+            m <- freshNamedMeta (Just param) ctx (Universe (UFixed (-1)))
             peelConstructorArgs ctx (v : vs) (substitute param m codom)
         other ->
             throwError (ExpectedFunctionType other)

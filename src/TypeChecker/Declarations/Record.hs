@@ -16,7 +16,7 @@ import qualified Data.Set as Set
 import qualified Data.Text as Text
 import Evaluation (Value (..))
 import PatternMatch (compileClauses)
-import Pretty (prettyIdentifier)
+import Pretty (prettyExpression, prettyIdentifier)
 import Substitution (substitute)
 import TypeChecker.Declarations.Definition (elaborateDeclaredType, finishElaborationStrict)
 import TypeChecker.Elaboration (checkElab, checkIsType, synthesizeElab)
@@ -25,12 +25,13 @@ import TypeChecker.Termination (checkPositive, checkTerminationElab)
 import TypeChecker.Types
     ( Context (..)
     , DataInfo (..)
-    , TypeDiagnostic (..)
+    , TypeDiagnostic
     , TypeError (..)
     , catchElab
     , extendContextDefinition
     , extendContextType
     , localTrace
+    , plainDiagnostic
     , runElab
     , throwError
     , weakHeadNormalType
@@ -199,7 +200,7 @@ checkInstanceDeclaration :: Context -> Identifier -> Expression -> [(Identifier,
 checkInstanceDeclaration context className headType methods = do
     info <- case Map.lookup className (contextRecords context) of
         Just x -> Right x
-        Nothing -> Left (TypeDiagnostic Nothing [] (UnboundVariable className))
+        Nothing -> Left (plainDiagnostic (UnboundVariable className))
     let superNames = Set.fromList (Map.findWithDefault [] className (contextClassSuperclasses context))
         methodFields = filter (\f -> Set.notMember (recordFieldName f) superNames) (recordFields info)
         methodFieldNames = Set.fromList (map recordFieldName methodFields)
@@ -207,12 +208,12 @@ checkInstanceDeclaration context className headType methods = do
         supplied = Map.fromList suppliedList
         defaults = Map.fromList (Map.findWithDefault [] className (contextClassDefaults context))
     case filter (`Set.notMember` methodFieldNames) (map fst suppliedList) of
-        unknown : _ -> Left (TypeDiagnostic Nothing [] (UnknownField unknown className))
+        unknown : _ -> Left (plainDiagnostic (UnknownField unknown className))
         [] -> pure ()
     orderedMethods <- traverse (\f -> case Map.lookup (recordFieldName f) supplied of
             Just value -> Right (recordFieldName f, value)
-            Nothing -> maybe (Left (TypeDiagnostic Nothing [] (UnknownField (recordFieldName f) className))) (Right . (,) (recordFieldName f)) (Map.lookup (recordFieldName f) defaults)) methodFields
-    let instanceName = Identifier ("instance_" <> unIdentifier className <> "_" <> Text.pack (show headType))
+            Nothing -> maybe (Left (plainDiagnostic (UnknownField (recordFieldName f) className))) (Right . (,) (recordFieldName f)) (Map.lookup (recordFieldName f) defaults)) methodFields
+    let instanceName = Identifier ("instance_" <> unIdentifier className <> "_" <> prettyExpression headType)
         instanceType =
             case headType of
                 Pi Instance _ _ _ -> headType

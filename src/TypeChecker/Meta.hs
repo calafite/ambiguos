@@ -3,6 +3,7 @@
 module TypeChecker.Meta
     ( freshMetaId
     , freshMeta
+    , freshNamedMeta
     , recordMeta
     , collectUnsolvedGoals
     , zonk
@@ -40,6 +41,7 @@ import TypeChecker.Types
     , TypeError (..)
     , throwError
     , weakHeadNormalType
+    , zonkExpr
     )
 
 freshMetaId :: Elab Int
@@ -49,10 +51,18 @@ freshMetaId = do
     pure idx
 
 freshMeta :: Context -> Expression -> Elab Expression
-freshMeta ctx expType = do
+freshMeta = freshNamedMeta Nothing
+
+freshNamedMeta :: Maybe Identifier -> Context -> Expression -> Elab Expression
+freshNamedMeta mName ctx expType = do
     mId <- freshMetaId
-    recordMeta False mId Nothing ctx expType
+    recordMeta False mId (mName >>= sanitizeMetaName) ctx expType
     pure (MetaVar mId)
+  where
+    sanitizeMetaName ident@(Identifier name)
+        | ident == Identifier "_" = Nothing
+        | Text.isPrefixOf "_instance" name = Nothing
+        | otherwise = Just ident
 
 generalizeInference :: Context -> Expression -> Expression -> Elab (Expression, Expression)
 generalizeInference context body0 expressionType0 = do
@@ -251,26 +261,7 @@ collectUnsolvedGoals = do
 zonk :: Expression -> Elab Expression
 zonk expr = do
     substMap <- gets metaSubst
-    case expr of
-        MetaVar i ->
-            case Map.lookup i substMap of
-                Just resolved -> zonk resolved
-                Nothing -> pure (MetaVar i)
-        Application vis f a -> Application vis <$> zonk f <*> zonk a
-        Lambda vis p ty body -> Lambda vis p <$> traverse zonk ty <*> zonk body
-        Pi vis p d c -> Pi vis p <$> zonk d <*> zonk c
-        Let p ty d b -> Let p <$> traverse zonk ty <*> zonk d <*> zonk b
-        Case target mMotive branches ->
-            Case <$> zonk target <*> traverse zonkMotive mMotive <*> traverse zonkBranch branches
-          where
-            zonkMotive (mv, mt) = (,) mv <$> zonk mt
-            zonkBranch (CaseBranch pat rhss wheres) =
-                CaseBranch pat <$> traverse zonkRhs rhss <*> pure wheres
-              where
-                zonkRhs (GuardedRhs guards body) = GuardedRhs guards <$> zonk body
-        Annotation t ty -> Annotation <$> zonk t <*> zonk ty
-        Located sp e -> Located sp <$> zonk e
-        other -> pure other
+    pure (zonkExpr substMap expr)
 
 occursIn :: Int -> Expression -> Bool
 occursIn i expr = case expr of
