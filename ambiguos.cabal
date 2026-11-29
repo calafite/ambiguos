@@ -30,9 +30,6 @@ library
                     , Substitution.FreeVariables
                     , Substitution.Substitute
                     , Substitution.AlphaEquivalence
-                    , Grammar.Analysis
-                    , Grammar.Specification
-                    , Grammar.Types
                     , Layout
                     , Lexer
                     , Parser
