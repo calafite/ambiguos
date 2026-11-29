@@ -22,6 +22,14 @@ library
                     , Automata.Types
                     , Diagnostics
                     , Evaluation
+                    , Evaluation.Value
+                    , Evaluation.Primitive
+                    , Evaluation.Eval
+                    , Evaluation.Quote
+                    , Evaluation.Equality
+                    , Substitution.FreeVariables
+                    , Substitution.Substitute
+                    , Substitution.AlphaEquivalence
                     , Grammar.Analysis
                     , Grammar.Specification
                     , Grammar.Types
