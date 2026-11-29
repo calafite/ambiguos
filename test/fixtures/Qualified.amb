@@ -1,0 +1,4 @@
+import qualified Lib as L
+
+useQualified :: Int
+useQualified = L.libOne

@@ -1,0 +1,4 @@
+import Lib hiding (libTwo)
+
+useHidden :: Int
+useHidden = libTwo

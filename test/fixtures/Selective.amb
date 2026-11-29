@@ -1,0 +1,4 @@
+import Lib (libOne)
+
+useSelective :: Int
+useSelective = libOne
