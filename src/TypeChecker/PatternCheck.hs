@@ -197,6 +197,10 @@ checkDataCaseBranches synthesizeElab' checkElab' context elabTarget whnfTargetTy
         hasDefault = hasDefaultPattern branches
         missingConstructors =
             filter (`notElem` branchConstructors) expectedNonAbsurd
+        effectiveBranches =
+            if hasDefault && null missingConstructors && not (null branchConstructors) && dataTypeName /= Identifier "Void"
+                then filter (not . isWildBranch) branches
+                else branches
     if not hasDefault && not (null missingConstructors) && dataTypeName /= Identifier "Void"
         then throwError (NonExhaustivePatternMatch dataTypeName missingConstructors)
         else traverse
@@ -213,7 +217,10 @@ checkDataCaseBranches synthesizeElab' checkElab' context elabTarget whnfTargetTy
                 mMotive
                 expType
             )
-            branches
+            effectiveBranches
+  where
+    isWildBranch (CaseBranch PatWild _ _) = True
+    isWildBranch _ = False
 
 isConNonAbsurd ::
     Context ->

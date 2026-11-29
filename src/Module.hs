@@ -4,6 +4,7 @@ module Module
     ( ModuleError (..)
     , loadModule
     , loadModuleWithContext
+    , loadModuleWithGoals
     ) where
 
 import AST (Identifier (..), ImportSpec (..), Statement (..))
@@ -15,7 +16,7 @@ import qualified Data.Text as Text
 import Parser (ParseError, parseProgramWith, defaultFixityEnv)
 import System.Directory (doesFileExist)
 import System.FilePath ((</>), (<.>), takeDirectory, takeExtension)
-import TypeChecker (Context (..), TypeDiagnostic, checkStatement, emptyContext)
+import TypeChecker (Context (..), Goal, TypeDiagnostic, checkStatement, emptyContext)
 
 data ModuleError
     = ModuleNotFound [FilePath]
@@ -28,7 +29,11 @@ loadModule :: FilePath -> IO (Either ModuleError Context)
 loadModule = loadModuleWithContext emptyContext
 
 loadModuleWithContext :: Context -> FilePath -> IO (Either ModuleError Context)
-loadModuleWithContext initialCtx entry = do
+loadModuleWithContext initialCtx entry =
+    fmap fst <$> loadModuleWithGoals initialCtx entry
+
+loadModuleWithGoals :: Context -> FilePath -> IO (Either ModuleError (Context, [Goal]))
+loadModuleWithGoals initialCtx entry = do
     let searchPaths = unique (takeDirectory entry : ["."])
     result <- load searchPaths [] Map.empty entry
     pure (fst result)
@@ -42,31 +47,32 @@ loadModuleWithContext initialCtx entry = do
             Nothing -> pure (Left (ModuleNotFound [requested]), cache)
             Just path
                 | path `elem` stack -> pure (Left (CircularImport (reverse (path : stack))), cache)
-                | Just ctx <- Map.lookup path cache -> pure (Right ctx, cache)
+                | Just ctx <- Map.lookup path cache -> pure (Right (ctx, []), cache)
                 | otherwise -> do
                     content <- TextIO.readFile path
                     case parseProgramWith defaultFixityEnv content of
                         Left err -> pure (Left (ModuleParseError path err), cache)
                         Right statements -> do
                             let startCtx = if null stack then initialCtx else emptyContext
-                            imported <- foldM (loadImport searchPaths path (path : stack)) (Right startCtx, cache) statements
+                            imported <- foldM (loadImport searchPaths path (path : stack)) (Right (startCtx, []), cache) statements
                             case imported of
                                 (Left err, c) -> pure (Left err, c)
-                                (Right base, c) ->
+                                (Right (base, importGoals), c) ->
                                     case verify base statements of
                                         Left err -> pure (Left (ModuleTypeError path err), c)
-                                        Right ctx -> pure (Right ctx, Map.insert path ctx c)
+                                        Right (ctx, localGoals) ->
+                                            pure (Right (ctx, importGoals ++ localGoals), Map.insert path ctx c)
 
-    loadImport searchPaths _ stack (Right base, c) (ImportStmt isQualified path mSpec mAlias) = do
+    loadImport searchPaths _ stack (Right (base, accGoals), c) (ImportStmt isQualified path mSpec mAlias) = do
         (result, c') <- load searchPaths stack c (modulePath path)
         case result of
             Left err -> pure (Left err, c')
-            Right importedCtx ->
+            Right (importedCtx, importGoals) ->
                 let filteredCtx = filterImport mSpec importedCtx
                     modPrefix = pathModuleIdentifier path mAlias
                     qualifiedCtx = qualifyImport isQualified modPrefix filteredCtx
                     merged = mergeContexts base qualifiedCtx
-                 in pure (Right merged, c')
+                 in pure (Right (merged, accGoals ++ importGoals), c')
     loadImport _ _ _ (Left err, c) _ = pure (Left err, c)
     loadImport _ _ _ state _ = pure state
 
@@ -123,9 +129,11 @@ loadModuleWithContext initialCtx entry = do
                 , contextRecords = addPrefix (contextRecords ctx)
                 }
 
-    verify base statements = foldM step base statements
+    verify base statements = foldM step (base, []) statements
       where
-        step ctx stmt = fmap (\(updated, _, _) -> updated) (checkStatement ctx stmt)
+        step (ctx, accGoals) stmt = do
+            (updated, _, stmtGoals) <- checkStatement ctx stmt
+            pure (updated, accGoals ++ stmtGoals)
 
     mergeContexts a b = Context
         { contextTypes = Map.union (contextTypes a) (contextTypes b)
