@@ -1,0 +1,43 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  build-and-test:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Haskell
+        uses: haskell-actions/setup@v2
+        id: setup-haskell
+        with:
+          ghc-version: '9.10.3'
+          cabal-version: 'latest'
+
+      - name: Cache Cabal store and build artifacts
+        uses: actions/cache@v4
+        with:
+          path: |
+            ${{ steps.setup-haskell.outputs.cabal-store }}
+            dist-newstyle
+          key: ${{ runner.os }}-ghc-${{ steps.setup-haskell.outputs.ghc-version }}-${{ hashFiles('ambiguos.cabal') }}
+          restore-keys: |
+            ${{ runner.os }}-ghc-${{ steps.setup-haskell.outputs.ghc-version }}-
+
+      - name: Update Cabal package index
+        run: cabal update
+
+      - name: Build all targets with -Werror
+        run: |
+          cabal build all -j1 --ghc-options="-j1 -Werror"
+          cabal build ambiguos-test -j1 --ghc-options="-j1 -Werror"
+
+      - name: Run test suite with memory and time caps
+        run: |
+          T=$(cabal list-bin ambiguos-test)
+          bash -c "ulimit -v 2500000; timeout 120 $T +RTS -M1g -RTS"
