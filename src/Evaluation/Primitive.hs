@@ -1,0 +1,158 @@
+{-# LANGUAGE OverloadedStrings #-}
+
+module Evaluation.Primitive
+    ( primitiveArity
+    , applyPrimOp
+    ) where
+
+import AST (Identifier (..), Literal (..), PrimOp (..), PrimType (..), Visibility (..))
+import Data.Char (chr)
+import qualified Data.Text as Text
+import Evaluation.Value (Value (..))
+
+primitiveArity :: PrimOp -> Int
+primitiveArity operation = case operation of
+    NatToInt -> 1
+    IntNeg -> 1
+    FloatNeg -> 1
+    CharToInt -> 1
+    IntToChar -> 1
+    StringLength -> 1
+    IntToFloat -> 1
+    FloatToInt -> 1
+    FloatTruncate -> 1
+    IntToString -> 1
+    FloatToString -> 1
+    CharToString -> 1
+    StringToList -> 1
+    ListToString -> 1
+    FloatSqrt -> 1
+    FloatSin -> 1
+    FloatCos -> 1
+    FloatExp -> 1
+    FloatLog -> 1
+    IntAdd -> 2
+    IntSub -> 2
+    IntMul -> 2
+    IntDiv -> 2
+    IntMod -> 2
+    IntPow -> 2
+    IntEq -> 2
+    IntNeq -> 2
+    IntLt -> 2
+    IntLe -> 2
+    IntGt -> 2
+    IntGe -> 2
+    BoolEq -> 2
+    FloatAdd -> 2
+    FloatSub -> 2
+    FloatMul -> 2
+    FloatDiv -> 2
+    FloatEq -> 2
+    FloatLt -> 2
+    FloatLe -> 2
+    FloatGt -> 2
+    FloatGe -> 2
+    StringAppend -> 2
+    StringEq -> 2
+    CharEq -> 2
+    IntFold -> 4
+    StringIndex -> 2
+    StringSlice -> 2
+
+applyPrimOp :: (Value -> Value -> Value) -> PrimOp -> [Value] -> Value
+applyPrimOp applyValue operation args = case (operation, args) of
+    (NatToInt, [natVal]) ->
+        case natToInteger natVal of
+            Just n -> VLit (LitInt n)
+            Nothing -> VPrimOp NatToInt args
+    (_, [VLit (LitInt a), VLit (LitInt b)])
+        | Just result <- intBinary operation a b -> result
+    (IntNeg, [VLit (LitInt a)]) -> VLit (LitInt (-a))
+    (IntFold, [_ty, VLit (LitInt n), z, step]) ->
+        let go i acc
+                | i >= n = acc
+                | otherwise = go (i + 1) (applyValue (applyValue step (VLit (LitInt i))) acc)
+         in if n <= 0 then z else go 0 z
+    (BoolEq, [VCon (Identifier "True") [], VCon (Identifier "True") []]) -> boolValue True
+    (BoolEq, [VCon (Identifier "False") [], VCon (Identifier "False") []]) -> boolValue True
+    (BoolEq, [VCon (Identifier "True") [], VCon (Identifier "False") []]) -> boolValue False
+    (BoolEq, [VCon (Identifier "False") [], VCon (Identifier "True") []]) -> boolValue False
+    (_, [VLit (LitFloat a), VLit (LitFloat b)])
+        | Just result <- floatBinary operation a b -> result
+    (_, [VLit (LitFloat a)])
+        | Just result <- floatUnary operation a -> result
+    (StringAppend, [VLit (LitString a), VLit (LitString b)]) -> VLit (LitString (a <> b))
+    (StringEq, [VLit (LitString a), VLit (LitString b)]) -> boolValue (a == b)
+    (StringIndex, [str, VLit (LitInt idx)])
+        | Just s <- valueToText str ->
+            if idx >= 0 && idx < fromIntegral (Text.length s)
+                then VCon (Identifier "Just") [(Implicit, VPrimType PTChar), (Explicit, VLit (LitChar (Text.index s (fromInteger idx))))]
+                else VCon (Identifier "Nothing") [(Implicit, VPrimType PTChar)]
+    (StringSlice, [str, VLit (LitInt start)])
+        | Just s <- valueToText str ->
+            VLit (LitString (Text.drop (fromInteger (max 0 start)) s))
+    (CharEq, [VLit (LitChar a), VLit (LitChar b)]) -> boolValue (a == b)
+    (IntToFloat, [VLit (LitInt a)]) -> VLit (LitFloat (fromInteger a))
+    (FloatToInt, [VLit (LitFloat a)]) | not (isNaN a || isInfinite a) -> VLit (LitInt (round a))
+    (FloatTruncate, [VLit (LitFloat a)]) | not (isNaN a || isInfinite a) -> VLit (LitInt (truncate a))
+    (IntToString, [VLit (LitInt n)]) -> VLit (LitString (Text.pack (show n)))
+    (FloatToString, [VLit (LitFloat n)]) -> VLit (LitString (Text.pack (show n)))
+    (CharToString, [VLit (LitChar c)]) -> VLit (LitString (Text.singleton c))
+    (StringLength, [VLit (LitString s)]) -> VLit (LitInt (fromIntegral (Text.length s)))
+    (CharToInt, [VLit (LitChar c)]) -> VLit (LitInt (fromIntegral (fromEnum c)))
+    (IntToChar, [VLit (LitInt n)]) | n >= 0 && n <= 0x10FFFF -> VLit (LitChar (chr (fromInteger n)))
+    (StringToList, [VLit (LitString s)]) -> textToList s
+    (ListToString, [str])
+        | Just s <- valueToText str -> VLit (LitString s)
+    _ -> VPrimOp operation args
+  where
+    boolValue True = VCon (Identifier "True") []
+    boolValue False = VCon (Identifier "False") []
+    intBinary op a b = case op of
+        IntAdd -> Just (VLit (LitInt (a + b)))
+        IntSub -> Just (VLit (LitInt (a - b)))
+        IntMul -> Just (VLit (LitInt (a * b)))
+        IntDiv | b /= 0 -> Just (VLit (LitInt (a `div` b)))
+        IntMod | b /= 0 -> Just (VLit (LitInt (a `mod` b)))
+        IntPow | b >= 0 -> Just (VLit (LitInt (a ^ b)))
+        IntEq -> Just (boolValue (a == b))
+        IntNeq -> Just (boolValue (a /= b))
+        IntLt -> Just (boolValue (a < b))
+        IntLe -> Just (boolValue (a <= b))
+        IntGt -> Just (boolValue (a > b))
+        IntGe -> Just (boolValue (a >= b))
+        _ -> Nothing
+    floatBinary op a b = case op of
+        FloatAdd -> Just (VLit (LitFloat (a + b)))
+        FloatSub -> Just (VLit (LitFloat (a - b)))
+        FloatMul -> Just (VLit (LitFloat (a * b)))
+        FloatDiv -> Just (VLit (LitFloat (a / b)))
+        FloatEq -> Just (boolValue (a == b))
+        FloatLt -> Just (boolValue (a < b))
+        FloatLe -> Just (boolValue (a <= b))
+        FloatGt -> Just (boolValue (a > b))
+        FloatGe -> Just (boolValue (a >= b))
+        _ -> Nothing
+    floatUnary op a = case op of
+        FloatNeg -> Just (VLit (LitFloat (-a)))
+        FloatSqrt -> Just (VLit (LitFloat (sqrt a)))
+        FloatSin -> Just (VLit (LitFloat (sin a)))
+        FloatCos -> Just (VLit (LitFloat (cos a)))
+        FloatExp -> Just (VLit (LitFloat (exp a)))
+        FloatLog -> Just (VLit (LitFloat (log a)))
+        _ -> Nothing
+    natToInteger (VCon (Identifier "Zero") []) = Just 0
+    natToInteger (VCon (Identifier "Succ") natArgs) =
+        case [v | (Explicit, v) <- natArgs] of
+            [n] -> (+ 1) <$> natToInteger n
+            _ -> Nothing
+    natToInteger _ = Nothing
+    textToList = Text.foldr (\c rest -> VCon (Identifier ":") [(Explicit, VLit (LitChar c)), (Explicit, rest)]) (VCon (Identifier "[]") []) 
+    valueToText (VLit (LitString s)) = Just s
+    valueToText (VCon (Identifier "[]") _) = Just Text.empty
+    valueToText (VCon (Identifier ":") constructorArgs) =
+        case [v | (Explicit, v) <- constructorArgs] of
+            [VLit (LitChar c), rest] -> Text.cons c <$> valueToText rest
+            _ -> Nothing
+    valueToText _ = Nothing

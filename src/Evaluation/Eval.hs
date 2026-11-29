@@ -1,0 +1,250 @@
+{-# LANGUAGE DeriveFunctor #-}
+{-# LANGUAGE OverloadedStrings #-}
+
+module Evaluation.Eval
+    ( instantiateClosure
+    , evaluate
+    , evalCase
+    , vApp
+    , fuseListConstructor
+    , evalJ
+    , evalAbort
+    ) where
+
+import AST (CaseBranch (..), Clause (..), Expression (..), Guard (..), GuardedRhs (..), Identifier (..), Literal (..), Pattern (..), Statement (..), Visibility (..))
+import qualified Data.Map.Strict as Map
+import qualified Data.Text as Text
+import Evaluation.Primitive (applyPrimOp, primitiveArity)
+import Evaluation.Value (Closure (..), Environment, Neutral (..), Value (..), lookupVar)
+import PatternMatch (compileClauses)
+
+instantiateClosure :: Closure -> Value -> Value
+instantiateClosure (Closure param body env) arg =
+    evaluate (Map.insert param arg env) body
+
+-- | Evaluation into the semantic value domain.
+evaluate :: Environment -> Expression -> Value
+evaluate env expression = case expression of
+    Variable ident ->
+        lookupVar ident env
+    Universe n ->
+        VUniverse n
+    Annotation term _ ->
+        evaluate env term
+    Let param _ defExpr body ->
+        let defVal = evaluate env defExpr
+         in evaluate (Map.insert param defVal env) body
+    Lambda vis param mType body ->
+        VLambda vis param (fmap (evaluate env) mType) (Closure param body env)
+    Pi vis param dom codom ->
+        VPi vis param (evaluate env dom) (Closure param codom env)
+    Application vis fn arg ->
+        vApp vis (evaluate env fn) (evaluate env arg)
+    Projection term field ->
+        vApp Explicit (lookupVar field env) (evaluate env term)
+    RecordLiteral name fields ->
+        let constructor = lookupVar (Identifier ("mk" <> unIdentifier name)) env
+         in foldl (vApp Explicit) constructor (map (evaluate env . snd) fields)
+    Literal literal -> VLit literal
+    PrimType primitiveType -> VPrimType primitiveType
+    PrimOp operation -> VPrimOp operation []
+    Tuple [] -> VCon (Identifier "Unit") []
+    Tuple [e] -> evaluate env e
+    Tuple (e : es) ->
+        VCon (Identifier "Pair") [(Explicit, evaluate env e), (Explicit, evaluate env (Tuple es))]
+    Case target _ branches ->
+        evalCase env (evaluate env target) branches
+    Identity ->
+        VPrimIdentity []
+    Reflexivity ->
+        VPrimReflexivity []
+    J ->
+        VPrimJ []
+    VoidType ->
+        VVoidType
+    Abort ->
+        VPrimAbort []
+    Hole h ->
+        VNeutral (NHole h)
+    MetaVar i ->
+        VNeutral (NMetaVar i)
+    Located _ e ->
+        evaluate env e
+
+data MatchResult a
+    = Matched a
+    | MatchFailed
+    | MatchStuck
+    deriving (Functor)
+
+evalCase :: Environment -> Value -> [CaseBranch] -> Value
+evalCase env targetVal branches =
+    case matchBranches env targetVal branches of
+        Matched res -> res
+        _ -> VNeutral (NCase (case targetVal of VNeutral neu -> neu; other -> NStuck other) branches env)
+
+matchBranches :: Environment -> Value -> [CaseBranch] -> MatchResult Value
+matchBranches _ _ [] = MatchFailed
+matchBranches env value (CaseBranch pat rhss wheres : branches) =
+    case tryMatch pat value of
+        Matched bindings ->
+            let envWithBindings = insertBindings env bindings
+                envWithWheres = insertWheres envWithBindings wheres
+             in case evalGuards envWithWheres rhss of
+                    Matched result -> Matched result
+                    MatchFailed -> matchBranches env value branches
+                    MatchStuck -> MatchStuck
+        MatchFailed -> matchBranches env value branches
+        MatchStuck -> MatchStuck
+
+insertWheres :: Environment -> [Statement] -> Environment
+insertWheres env [] = env
+insertWheres env (Definition _ name _ defExpr : statements) =
+    insertWheres (Map.insert name (evaluate env defExpr) env) statements
+insertWheres env (FunctionDefinition _ name mType clauses : statements) =
+    insertWheres (Map.insert name (evaluate env (compileClauses mType clauses)) env) statements
+insertWheres env (FunctionClause clause : statements) =
+    let name = clauseName clause
+     in insertWheres (Map.insert name (evaluate env (compileClauses Nothing [clause])) env) statements
+insertWheres env (_ : statements) = insertWheres env statements
+
+evalGuards :: Environment -> [GuardedRhs] -> MatchResult Value
+evalGuards _ [] = MatchFailed
+evalGuards env (GuardedRhs guards body : rest) =
+    case allGuardsTrue env guards of
+        Matched updatedEnv -> Matched (evaluate updatedEnv body)
+        MatchFailed -> evalGuards env rest
+        MatchStuck -> MatchStuck
+
+allGuardsTrue :: Environment -> [Guard] -> MatchResult Environment
+allGuardsTrue env [] = Matched env
+allGuardsTrue env (BoolGuard cond : guards) =
+    case evaluate env cond of
+        VCon (Identifier "True") [] -> allGuardsTrue env guards
+        VCon (Identifier "False") [] -> MatchFailed
+        _ -> MatchStuck
+allGuardsTrue env (PatGuard pat expr : guards) =
+    case tryMatch pat (evaluate env expr) of
+        Matched bindings -> allGuardsTrue (insertBindings env bindings) guards
+        MatchFailed -> MatchFailed
+        MatchStuck -> MatchStuck
+
+insertBindings :: Environment -> [(Identifier, Value)] -> Environment
+insertBindings env bindings = foldr (uncurry Map.insert) env bindings
+
+tryMatch :: Pattern -> Value -> MatchResult [(Identifier, Value)]
+tryMatch PatWild _ = Matched []
+tryMatch (PatVar name) value = Matched [(name, value)]
+tryMatch (PatAs name pat) value =
+    case tryMatch pat value of
+        Matched bindings -> Matched ((name, value) : bindings)
+        MatchFailed -> MatchFailed
+        MatchStuck -> MatchStuck
+tryMatch (PatLit literal) (VLit valueLiteral)
+    | literal == valueLiteral = Matched []
+    | otherwise = MatchFailed
+tryMatch (PatLit _) (VNeutral _) = MatchStuck
+tryMatch (PatLit _) _ = MatchFailed
+tryMatch (PatCon (Identifier "[]") []) (VLit (LitString stringValue))
+    | Text.null stringValue = Matched []
+    | otherwise = MatchFailed
+tryMatch (PatCon (Identifier ":") [headPattern, tailPattern]) (VLit (LitString stringValue)) =
+    case Text.uncons stringValue of
+        Just (character, rest) ->
+            zipWithMatched tryMatch [headPattern, tailPattern] [VLit (LitChar character), VLit (LitString rest)]
+        Nothing -> MatchFailed
+tryMatch (PatCon constructor patterns) value =
+    case value of
+        VCon actualConstructor args
+            | actualConstructor == constructor ->
+                let explicitArgs = [argument | (Explicit, argument) <- args]
+                 in if length explicitArgs == length patterns
+                        then zipWithMatched tryMatch patterns explicitArgs
+                        else MatchFailed
+            | otherwise -> MatchFailed
+        VNeutral _ -> MatchStuck
+        _ -> MatchFailed
+tryMatch (PatTuple []) (VCon (Identifier "Unit") []) = Matched []
+tryMatch (PatTuple []) (VNeutral _) = MatchStuck
+tryMatch (PatTuple []) _ = MatchFailed
+tryMatch (PatTuple [pat]) value = tryMatch pat value
+tryMatch (PatTuple (pat : patterns)) value =
+    let restPattern = case patterns of
+            [nextPattern] -> nextPattern
+            _ -> PatTuple patterns
+     in case value of
+            VCon (Identifier "Pair") args ->
+                let explicitArgs = [argument | (Explicit, argument) <- args]
+                 in if length explicitArgs == 2
+                        then zipWithMatched tryMatch [pat, restPattern] explicitArgs
+                        else MatchFailed
+            VNeutral _ -> MatchStuck
+            _ -> MatchFailed
+tryMatch (PatList []) value = tryMatch (PatCon (Identifier "[]") []) value
+tryMatch (PatList (pat : patterns)) value =
+    tryMatch (PatCon (Identifier ":") [pat, PatList patterns]) value
+
+zipWithMatched :: (a -> b -> MatchResult [c]) -> [a] -> [b] -> MatchResult [c]
+zipWithMatched _ [] [] = Matched []
+zipWithMatched function (first : remainingFirst) (second : remainingSecond) =
+    case function first second of
+        Matched result ->
+            case zipWithMatched function remainingFirst remainingSecond of
+                Matched remainingResults -> Matched (result ++ remainingResults)
+                MatchFailed -> MatchFailed
+                MatchStuck -> MatchStuck
+        MatchFailed -> MatchFailed
+        MatchStuck -> MatchStuck
+zipWithMatched _ _ _ = MatchFailed
+
+-- | Semantic function application.
+vApp :: Visibility -> Value -> Value -> Value
+vApp visibility function argument = case function of
+    VLambda _ _ _ closure ->
+        instantiateClosure closure argument
+    VCon constructor args ->
+        let allArgs = args ++ [(visibility, argument)]
+         in case fuseListConstructor constructor allArgs of
+                Just packed -> packed
+                Nothing -> VCon constructor allArgs
+    VPrimOp operation args ->
+        appendAndApply (primitiveArity operation) (VPrimOp operation) (applyPrimOp (vApp Explicit) operation) args argument
+    VPrimJ args ->
+        appendAndApply 6 VPrimJ applyJ args argument
+    VPrimIdentity args ->
+        appendAndApply 3 VPrimIdentity applyIdentity args argument
+    VPrimReflexivity args ->
+        appendAndApply 2 VPrimReflexivity applyReflexivity args argument
+    VPrimAbort args ->
+        appendAndApply 2 VPrimAbort applyAbort args argument
+    VNeutral neutral -> VNeutral (NApp neutral visibility argument)
+    other -> VNeutral (NApp (NStuck other) visibility argument)
+  where
+    appendAndApply arity rebuild fire args nextArgument =
+        let updatedArgs = args ++ [nextArgument]
+         in if length updatedArgs == arity then fire updatedArgs else rebuild updatedArgs
+    applyJ [typeA, x, motive, baseCase, y, proof] = evalJ typeA x motive baseCase y proof
+    applyJ args = VPrimJ args
+    applyIdentity [typeA, x, y] = VId typeA x y
+    applyIdentity args = VPrimIdentity args
+    applyReflexivity [typeA, x] = VRefl typeA x
+    applyReflexivity args = VPrimReflexivity args
+    applyAbort [ty, value] = evalAbort ty value
+    applyAbort args = VPrimAbort args
+
+fuseListConstructor :: Identifier -> [(Visibility, Value)] -> Maybe Value
+fuseListConstructor (Identifier ":") args =
+    case [v | (Explicit, v) <- args] of
+        [VLit (LitChar c), VLit (LitString s)] -> Just (VLit (LitString (Text.cons c s)))
+        [VLit (LitChar c), VCon (Identifier "[]") tailArgs]
+            | null [v | (Explicit, v) <- tailArgs] -> Just (VLit (LitString (Text.singleton c)))
+        _ -> Nothing
+fuseListConstructor _ _ = Nothing
+
+evalJ :: Value -> Value -> Value -> Value -> Value -> Value -> Value
+evalJ _ _ _ baseCaseD _ (VRefl _ _) = baseCaseD
+evalJ typeA x motiveP baseCaseD y proof =
+    VNeutral (NJ typeA x motiveP baseCaseD y (NStuck proof))
+
+evalAbort :: Value -> Value -> Value
+evalAbort ty v = VNeutral (NAbort ty (NStuck v))
