@@ -271,6 +271,12 @@ testRegressions prelude = do
             , Rejects "short :: Int -> Int -> Int\nshort x = x\nshort x y = y"
             , Rejects "tooMany :: Maybe Int -> Int\ntooMany (Just a b) = a\ntooMany Nothing = 0"
             , Rejects "tooManyCase :: Maybe Int -> Int\ntooManyCase m = case m of { Just a b -> a ; Nothing -> 0 }"
+            , Rejects "guardedOnlyCase :: Bool -> Int\nguardedOnlyCase b = case b of { _ | False -> 0 }"
+            , Rejects "guardedConCase :: List Int -> Int\nguardedConCase xs = case xs of { (x : _) | False -> x ; [] -> 0 }"
+            , Rejects "nestedRefutableCase :: List Int -> Int\nnestedRefutableCase xs = case xs of { [x] -> x ; [] -> 0 }"
+            , Rejects "guardedPrimCase :: Int -> Int\nguardedPrimCase n = case n of { x | n > 0 -> x }"
+            , Accepts "guardedWithFallbackCase :: Bool -> Int\nguardedWithFallbackCase b = case b of { True | False -> 0 ; _ | otherwise -> 1 }"
+            , Accepts "nestedWithFallbackCase :: List Int -> Int\nnestedWithFallbackCase xs = case xs of { [x] -> x ; _ -> 0 }"
             ]
         ]
     filterModule <- Module.loadModule "filter.amb"
