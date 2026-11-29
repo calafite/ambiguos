@@ -11,8 +11,8 @@ import qualified Data.Set as Set
 import Data.Text (Text)
 import qualified Data.Text as Text
 import Evaluation.Eval (evaluate, instantiateClosure)
-import Evaluation.Quote (environmentFreeVariables, quoteNeutral)
-import Evaluation.Value (Closure (..), Environment, Neutral (..), Value (..))
+import Evaluation.Quote (quoteNeutral)
+import Evaluation.Value (Closure, Environment, Neutral (..), Value (..), binderMarker)
 import Substitution (alphaEquivalent, freeVariables, freshIdentifier)
 
 areDefinitionallyEqual :: Environment -> Expression -> Expression -> Bool
@@ -47,14 +47,14 @@ equalVal usedVars v1 v2 = case (v1, v2) of
         equalVal usedVars a1 a2 && equalVal usedVars x1 x2 && equalVal usedVars y1 y2
     (VRefl a1 x1, VRefl a2 x2) ->
         equalVal usedVars a1 a2 && equalVal usedVars x1 x2
-    (VLambda vis1 param1 ty1 clos1, VLambda vis2 param2 ty2 clos2) ->
+    (VLambda vis1 _ ty1 clos1, VLambda vis2 _ ty2 clos2) ->
         vis1 == vis2
             && maybeEqual (equalVal usedVars) ty1 ty2
-            && equalClosure usedVars param1 clos1 param2 clos2
-    (VPi vis1 param1 dom1 clos1, VPi vis2 param2 dom2 clos2) ->
+            && equalClosure usedVars clos1 clos2
+    (VPi vis1 _ dom1 clos1, VPi vis2 _ dom2 clos2) ->
         vis1 == vis2
             && equalVal usedVars dom1 dom2
-            && equalClosure usedVars param1 clos1 param2 clos2
+            && equalClosure usedVars clos1 clos2
     (VPrimIdentity args1, VPrimIdentity args2) ->
         equalValList usedVars args1 args2
     (VPrimReflexivity args1, VPrimReflexivity args2) ->
@@ -71,23 +71,11 @@ maybeEqual _ Nothing Nothing = True
 maybeEqual eq (Just x) (Just y) = eq x y
 maybeEqual _ _ _ = False
 
-equalClosure :: Set Identifier -> Identifier -> Closure -> Identifier -> Closure -> Bool
-equalClosure usedVars param1 clos1@(Closure _ body1 env1) param2 clos2@(Closure _ body2 env2) =
-    let usedVars' =
-            Set.unions
-                [ usedVars
-                , Set.singleton param1
-                , Set.singleton param2
-                , Map.keysSet env1
-                , Map.keysSet env2
-                , freeVariables body1
-                , freeVariables body2
-                , environmentFreeVariables env1
-                , environmentFreeVariables env2
-                ]
-        fresh = freshIdentifier (Identifier "x") usedVars'
+equalClosure :: Set Identifier -> Closure -> Closure -> Bool
+equalClosure usedVars clos1 clos2 =
+    let fresh = freshIdentifier binderMarker usedVars
         argument = VNeutral (NVar fresh)
-     in equalVal (Set.insert fresh usedVars') (instantiateClosure clos1 argument) (instantiateClosure clos2 argument)
+     in equalVal (Set.insert fresh usedVars) (instantiateClosure clos1 argument) (instantiateClosure clos2 argument)
 
 equalNeutral :: Set Identifier -> Neutral -> Neutral -> Bool
 equalNeutral _ (NVar x) (NVar y) = x == y

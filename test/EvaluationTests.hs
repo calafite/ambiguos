@@ -22,6 +22,15 @@ testEvaluation = do
     let env = Map.singleton (Identifier "free") (VNeutral (NVar (Identifier "y")))
         quoted = normalize env (Lambda Explicit (Identifier "y") Nothing (Variable (Identifier "free")))
     assert (quoted == Lambda Explicit (Identifier "y1") Nothing (Variable (Identifier "y"))) "quotation freshens a binder that would capture a closure variable"
+    let innerEnv = Map.singleton (Identifier "inner") (VNeutral (NVar (Identifier "y")))
+        nestedEnv = Map.singleton (Identifier "constant") (evaluate innerEnv (Lambda Explicit (Identifier "z") Nothing (Variable (Identifier "inner"))))
+        nestedQuoted = normalize nestedEnv (Lambda Explicit (Identifier "y") Nothing (Application Explicit (Variable (Identifier "constant")) (Variable (Identifier "y"))))
+    assert (nestedQuoted == Lambda Explicit (Identifier "y1") Nothing (Variable (Identifier "y"))) "quotation freshens a binder against variables hidden in nested closure environments"
+    let shadowed = normalize emptyEnvironment (Lambda Explicit (Identifier "x") Nothing (Lambda Explicit (Identifier "x") Nothing (Variable (Identifier "x"))))
+    assert (shadowed == Lambda Explicit (Identifier "x") Nothing (Lambda Explicit (Identifier "x") Nothing (Variable (Identifier "x")))) "quotation keeps binder names when no capture is possible"
+    let outerUse = normalize emptyEnvironment (Lambda Explicit (Identifier "x") Nothing (Lambda Explicit (Identifier "x") Nothing (Variable (Identifier "x"))))
+        constFirst = Lambda Explicit (Identifier "a") Nothing (Lambda Explicit (Identifier "a1") Nothing (Variable (Identifier "a")))
+    assert (alphaEquivalent (normalize emptyEnvironment constFirst) constFirst && not (alphaEquivalent (normalize emptyEnvironment constFirst) outerUse)) "quotation preserves which binder a variable refers to"
     let names = map Identifier ["A", "x", "P", "d", "y", "proof"]
         stuckJ = foldl (Application Explicit) J (map Variable names)
     assert (alphaEquivalent (normalize emptyEnvironment stuckJ) stuckJ) "stuck J quotes back to its applications"
