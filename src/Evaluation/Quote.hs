@@ -3,106 +3,317 @@
 module Evaluation.Quote
     ( quote
     , quoteNeutral
+    , quoteNeutralPair
     , evaluateWeakHeadNormalForm
     , normalize
     ) where
 
-import AST (CaseBranch (..), Expression (..), Guard (..), GuardedRhs (..), Identifier (..), Visibility (..))
+import AST (CaseBranch (..), Clause (..), Expression (..), Guard (..), GuardedRhs (..), Identifier (..), Statement (..), Visibility (..))
+import Data.Map.Strict (Map)
 import qualified Data.Map.Strict as Map
 import Data.Set (Set)
 import qualified Data.Set as Set
+import qualified Data.Text as Text
 import Evaluation.Eval (evaluate, instantiateClosure)
-import Evaluation.Value (Closure (..), Environment, Neutral (..), Value (..), binderMarker)
+import Evaluation.Value (Closure (..), Environment, Neutral (..), Value (..))
 import Substitution (freeVariables, freshIdentifier, patternBindings, statementBindings, substitute)
+
+data QuoteResult = QuoteResult
+    { qrFreeVars :: !(Set Identifier)
+    , qrBlocked :: !(Map Int (Set Identifier))
+    , qrBuild :: !(Map Int Identifier -> Expression)
+    }
+
+pureQR :: Expression -> QuoteResult
+pureQR expr = QuoteResult Set.empty Map.empty (const expr)
+
+mapQR :: (Expression -> Expression) -> QuoteResult -> QuoteResult
+mapQR f res = res{qrBuild = f . qrBuild res}
+
+combineQR :: (Expression -> Expression -> Expression) -> QuoteResult -> QuoteResult -> QuoteResult
+combineQR f r1 r2 =
+    QuoteResult
+        (Set.union (qrFreeVars r1) (qrFreeVars r2))
+        (Map.unionWith Set.union (qrBlocked r1) (qrBlocked r2))
+        (\lvlMap -> f (qrBuild r1 lvlMap) (qrBuild r2 lvlMap))
+
+foldAppExplicit :: Expression -> [QuoteResult] -> QuoteResult
+foldAppExplicit headExpr =
+    foldl (combineQR (Application Explicit)) (pureQR headExpr)
 
 -- | Quotation: convert a semantic value back to an expression.
 quote :: Set Identifier -> Value -> Expression
-quote usedVars val = case val of
-    VUniverse lvl -> Universe lvl
-    VPi vis param dom clos ->
-        let (param', body) = quoteBinder usedVars param clos
-         in Pi vis param' (quote usedVars dom) body
-    VLambda vis param mType clos ->
-        let (param', body) = quoteBinder usedVars param clos
-         in Lambda vis param' (fmap (quote usedVars) mType) body
-    VCon con args ->
-        foldl (\acc (vis, a) -> Application vis acc (quote usedVars a)) (Variable con) args
-    VId a x y ->
-        Application Explicit
-            (Application Explicit
-                (Application Explicit Identity (quote usedVars a))
-                (quote usedVars x))
-            (quote usedVars y)
-    VRefl a x ->
-        Application Explicit
-            (Application Explicit Reflexivity (quote usedVars a))
-            (quote usedVars x)
-    VPrimJ args ->
-        foldl (Application Explicit) J (map (quote usedVars) args)
-    VPrimAbort args ->
-        foldl (Application Explicit) Abort (map (quote usedVars) args)
-    VPrimIdentity args ->
-        foldl (Application Explicit) Identity (map (quote usedVars) args)
-    VPrimReflexivity args ->
-        foldl (Application Explicit) Reflexivity (map (quote usedVars) args)
-    VPrimOp operation args ->
-        foldl (Application Explicit) (PrimOp operation) (map (quote usedVars) args)
-    VLit lit -> Literal lit
-    VPrimType pt -> PrimType pt
-    VVoidType -> VoidType
-    VNeutral neu -> quoteNeutral usedVars neu
-    VMetaVar _ -> Hole Nothing
-    VHole _ -> Hole Nothing
+quote _ val = qrBuild (quoteAt 0 val) Map.empty
 
-quoteBinder :: Set Identifier -> Identifier -> Closure -> (Identifier, Expression)
-quoteBinder usedVars param clos =
-    let marker = freshIdentifier binderMarker usedVars
-        body = quote (Set.insert marker usedVars) (instantiateClosure clos (VNeutral (NVar marker)))
-        bodyVars = Set.delete marker (freeVariables body)
-        param' = if Set.member param bodyVars then freshIdentifier param bodyVars else param
-     in (param', substitute marker (Variable param') body)
+quoteAt :: Int -> Value -> QuoteResult
+quoteAt depth val = case val of
+    VUniverse lvl -> pureQR (Universe lvl)
+    VPi vis param dom clos ->
+        let domRes = quoteAt depth dom
+            (param', bodyFree, bodyBlocked, buildBody) = quoteBinder depth param clos
+         in QuoteResult
+                (Set.union (qrFreeVars domRes) bodyFree)
+                (Map.unionWith Set.union (qrBlocked domRes) bodyBlocked)
+                (\lvlMap -> Pi vis param' (qrBuild domRes lvlMap) (buildBody lvlMap))
+    VLambda vis param mType clos ->
+        let mTypeRes = fmap (quoteAt depth) mType
+            (param', bodyFree, bodyBlocked, buildBody) = quoteBinder depth param clos
+            typeFree = maybe Set.empty qrFreeVars mTypeRes
+            typeBlocked = maybe Map.empty qrBlocked mTypeRes
+         in QuoteResult
+                (Set.union typeFree bodyFree)
+                (Map.unionWith Set.union typeBlocked bodyBlocked)
+                (\lvlMap -> Lambda vis param' (fmap (\r -> qrBuild r lvlMap) mTypeRes) (buildBody lvlMap))
+    VCon con args ->
+        foldl
+            (\acc (vis, a) -> combineQR (Application vis) acc (quoteAt depth a))
+            (pureQR (Variable con))
+            args
+    VId a x y ->
+        foldAppExplicit Identity [quoteAt depth a, quoteAt depth x, quoteAt depth y]
+    VRefl a x ->
+        foldAppExplicit Reflexivity [quoteAt depth a, quoteAt depth x]
+    VPrimJ args ->
+        foldAppExplicit J (map (quoteAt depth) args)
+    VPrimAbort args ->
+        foldAppExplicit Abort (map (quoteAt depth) args)
+    VPrimIdentity args ->
+        foldAppExplicit Identity (map (quoteAt depth) args)
+    VPrimReflexivity args ->
+        foldAppExplicit Reflexivity (map (quoteAt depth) args)
+    VPrimOp operation args ->
+        foldAppExplicit (PrimOp operation) (map (quoteAt depth) args)
+    VLit lit -> pureQR (Literal lit)
+    VPrimType pt -> pureQR (PrimType pt)
+    VVoidType -> pureQR VoidType
+    VNeutral neu -> quoteNeutralRes depth neu
+    VMetaVar _ -> pureQR (Hole Nothing)
+    VHole _ -> pureQR (Hole Nothing)
+
+quoteBinder ::
+    Int ->
+    Identifier ->
+    Closure ->
+    (Identifier, Set Identifier, Map Int (Set Identifier), Map Int Identifier -> Expression)
+quoteBinder depth param clos =
+    let bodyRes = quoteAt (depth + 1) (instantiateClosure clos (VNeutral (NLevel depth)))
+        bodyFree = qrFreeVars bodyRes
+        blockedForDepth = Map.findWithDefault Set.empty depth (qrBlocked bodyRes)
+        avoid = Set.union bodyFree blockedForDepth
+        param' = if Set.member param avoid then freshIdentifier param avoid else param
+        remainingBlocked = Map.map (Set.insert param') (Map.delete depth (qrBlocked bodyRes))
+     in (param', bodyFree, remainingBlocked, \lvlMap -> qrBuild bodyRes (Map.insert depth param' lvlMap))
 
 quoteNeutral :: Set Identifier -> Neutral -> Expression
-quoteNeutral usedVars neutralTerm = case neutralTerm of
-    NVar x -> Variable x
-    NMetaVar i -> MetaVar i
-    NHole _ -> Hole Nothing
-    NApp neu vis arg ->
-        Application vis (quoteNeutral usedVars neu) (quote usedVars arg)
-    NCase target branches env ->
-        let shell = Case (Hole Nothing) Nothing branches
-            branchVars = freeVariables shell
-            binders = Set.fromList (concatMap branchBinders branches)
-            needed =
-                [ (name, quote usedVars value)
-                | (name, value) <- Map.toList env
-                , Set.member name branchVars
-                , not (isSelfBinding name value)
-                , not (isRecursiveDefinition name value)
+quoteNeutral _ neutralTerm = qrBuild (quoteNeutralRes 0 neutralTerm) Map.empty
+
+quoteNeutralPair :: Int -> Neutral -> Neutral -> (Expression, Expression)
+quoteNeutralPair depth n1 n2 =
+    let r1 = quoteNeutralRes depth n1
+        r2 = quoteNeutralRes depth n2
+        avoid =
+            Set.unions
+                [ qrFreeVars r1
+                , qrFreeVars r2
+                , Map.foldr Set.union Set.empty (qrBlocked r1)
+                , Map.foldr Set.union Set.empty (qrBlocked r2)
                 ]
-            avoid = Set.unions (usedVars : branchVars : binders : Map.keysSet env : map (freeVariables . snd) needed)
-            (_, placeholders) = foldl pickPlaceholder (avoid, []) needed
-            pickPlaceholder (used, acc) (name, replacement) =
-                let placeholder = freshIdentifier (Identifier "_env") used
-                 in (Set.insert placeholder used, (name, placeholder, replacement) : acc)
-            renamed = foldl (\acc (name, placeholder, _) -> substitute name (Variable placeholder) acc) shell placeholders
-            closed = foldl (\acc (_, placeholder, replacement) -> substitute placeholder replacement acc) renamed placeholders
-         in case closed of
-                Case _ ann branches' -> Case (quoteNeutral usedVars target) ann branches'
-                other -> other
+        lvlMap = pickLevelNames depth avoid
+     in (qrBuild r1 lvlMap, qrBuild r2 lvlMap)
+
+pickLevelNames :: Int -> Set Identifier -> Map Int Identifier
+pickLevelNames depth initialAvoid =
+    snd (foldl step (initialAvoid, Map.empty) [0 .. depth - 1])
+  where
+    step (used, acc) lvl =
+        let name = freshIdentifier (Identifier ("_l" <> Text.pack (show lvl))) used
+         in (Set.insert name used, Map.insert lvl name acc)
+
+quoteNeutralRes :: Int -> Neutral -> QuoteResult
+quoteNeutralRes depth neutralTerm = case neutralTerm of
+    NVar x -> QuoteResult (Set.singleton x) Map.empty (const (Variable x))
+    NLevel lvl ->
+        QuoteResult
+            Set.empty
+            (Map.singleton lvl Set.empty)
+            (\lvlMap -> Variable (Map.findWithDefault (Identifier ("_l" <> Text.pack (show lvl))) lvl lvlMap))
+    NMetaVar i -> pureQR (MetaVar i)
+    NHole _ -> pureQR (Hole Nothing)
+    NApp neu vis arg ->
+        combineQR (Application vis) (quoteNeutralRes depth neu) (quoteAt depth arg)
+    NCase target branches env ->
+        quoteNeutralCase depth target branches env
     NJ a x p d y prf ->
-        foldl (Application Explicit) J
-            [ quote usedVars a
-            , quote usedVars x
-            , quote usedVars p
-            , quote usedVars d
-            , quote usedVars y
-            , quoteNeutral usedVars prf
+        foldAppExplicit
+            J
+            [ quoteAt depth a
+            , quoteAt depth x
+            , quoteAt depth p
+            , quoteAt depth d
+            , quoteAt depth y
+            , quoteNeutralRes depth prf
             ]
     NAbort ty v ->
-        Application Explicit (Application Explicit Abort (quote usedVars ty)) (quoteNeutral usedVars v)
-    NStuck v -> quote usedVars v
-    NPrimOp operation args -> foldl (Application Explicit) (PrimOp operation) (map (quote usedVars) args)
+        combineQR
+            (Application Explicit)
+            (mapQR (Application Explicit Abort) (quoteAt depth ty))
+            (quoteNeutralRes depth v)
+    NStuck v -> quoteAt depth v
+    NPrimOp operation args ->
+        foldAppExplicit (PrimOp operation) (map (quoteAt depth) args)
+
+quoteNeutralCase :: Int -> Neutral -> [CaseBranch] -> Environment -> QuoteResult
+quoteNeutralCase depth target branches env =
+    let targetRes = quoteNeutralRes depth target
+        shell = Case (Hole Nothing) Nothing branches
+        branchVars = freeVariables shell
+        binders = Set.fromList (concatMap branchBinders branches)
+        needed =
+            [ (name, quoteAt depth value)
+            | (name, value) <- Map.toList env
+            , Set.member name branchVars
+            , not (isSelfBinding name value)
+            , not (isRecursiveDefinition name value)
+            ]
+        allNeededFree = Set.unions (map (qrFreeVars . snd) needed)
+        allNeededLevelKeys = Map.keysSet (Map.unions (map (qrBlocked . snd) needed))
+        baseAvoid = Set.unions [branchVars, binders, Map.keysSet env, allNeededFree]
+        (avoidWithLvlPh, lvlPhMap) =
+            Set.foldl'
+                (\(used, acc) lvl ->
+                    let ph = freshIdentifier (Identifier ("_lvl" <> Text.pack (show lvl))) used
+                     in (Set.insert ph used, Map.insert lvl ph acc)
+                )
+                (baseAvoid, Map.empty)
+                allNeededLevelKeys
+        neededExprs = [(name, qrBuild valRes lvlPhMap) | (name, valRes) <- needed]
+        (_, placeholders) = foldl pickPlaceholder (avoidWithLvlPh, []) neededExprs
+        pickPlaceholder (used, acc) (name, replacement) =
+            let placeholder = freshIdentifier (Identifier "_env") used
+             in (Set.insert placeholder used, (name, placeholder, replacement) : acc)
+        renamed = foldl (\acc (name, placeholder, _) -> substitute name (Variable placeholder) acc) shell placeholders
+        closed = foldl (\acc (_, placeholder, replacement) -> substitute placeholder replacement acc) renamed placeholders
+        closedBranches = case closed of
+            Case _ _ bs -> bs
+            _ -> branches
+        closedFree = freeVariables (Case (Hole Nothing) Nothing closedBranches)
+        lvlPhSet = Set.fromList (Map.elems lvlPhMap)
+        actualFree = Set.difference closedFree lvlPhSet
+        activeLevels = Set.fromList [lvl | (lvl, ph) <- Map.toList lvlPhMap, Set.member ph closedFree]
+        closedBinders = allBindersExpr closed
+        neededBlocked = Map.fromSet (const closedBinders) activeLevels
+        buildCase lvlMap =
+            let phToFinal = Map.fromList [(ph, Map.findWithDefault ph lvl lvlMap) | (lvl, ph) <- Map.toList lvlPhMap]
+                branchesFinal =
+                    if Map.null phToFinal
+                        then closedBranches
+                        else map (replaceBranchVars phToFinal) closedBranches
+             in Case (qrBuild targetRes lvlMap) Nothing branchesFinal
+     in QuoteResult
+            (Set.union (qrFreeVars targetRes) actualFree)
+            (Map.unionWith Set.union (qrBlocked targetRes) neededBlocked)
+            buildCase
+
+allBindersExpr :: Expression -> Set Identifier
+allBindersExpr expr = case expr of
+    Lambda _ param mType body ->
+        Set.insert param (maybe Set.empty allBindersExpr mType <> allBindersExpr body)
+    Pi _ param dom codom ->
+        Set.insert param (allBindersExpr dom <> allBindersExpr codom)
+    Let param mType defExpr body ->
+        Set.insert param (maybe Set.empty allBindersExpr mType <> allBindersExpr defExpr <> allBindersExpr body)
+    Application _ fn arg ->
+        allBindersExpr fn <> allBindersExpr arg
+    Annotation term ty ->
+        allBindersExpr term <> allBindersExpr ty
+    Case target mMotive branches ->
+        allBindersExpr target
+            <> maybe Set.empty (\(mv, mt) -> Set.insert mv (allBindersExpr mt)) mMotive
+            <> Set.unions (map allBindersBranch branches)
+    Located _ inner -> allBindersExpr inner
+    Projection term _ -> allBindersExpr term
+    RecordLiteral _ fields -> Set.unions (map (allBindersExpr . snd) fields)
+    Tuple elems -> Set.unions (map allBindersExpr elems)
+    _ -> Set.empty
+
+allBindersBranch :: CaseBranch -> Set Identifier
+allBindersBranch (CaseBranch pat rhss wheres) =
+    Set.fromList (patternBindings pat)
+        <> Set.unions (map allBindersRhs rhss)
+        <> Set.fromList (concatMap statementBindings wheres)
+        <> Set.unions (map allBindersStmt wheres)
+
+allBindersRhs :: GuardedRhs -> Set Identifier
+allBindersRhs (GuardedRhs guards body) =
+    Set.unions (map allBindersGuard guards) <> allBindersExpr body
+  where
+    allBindersGuard (BoolGuard cond) = allBindersExpr cond
+    allBindersGuard (PatGuard pat gExpr) = Set.fromList (patternBindings pat) <> allBindersExpr gExpr
+
+allBindersStmt :: Statement -> Set Identifier
+allBindersStmt stmt = case stmt of
+    Definition _ name mType expr ->
+        Set.insert name (maybe Set.empty allBindersExpr mType <> allBindersExpr expr)
+    FunctionDefinition _ name mType clauses ->
+        Set.insert name (maybe Set.empty allBindersExpr mType <> Set.unions (map allBindersClause clauses))
+    FunctionClause clause -> allBindersClause clause
+    _ -> Set.empty
+
+allBindersClause :: Clause -> Set Identifier
+allBindersClause (Clause _ pats rhss wheres) =
+    Set.fromList (concatMap patternBindings pats)
+        <> Set.unions (map allBindersRhs rhss)
+        <> Set.fromList (concatMap statementBindings wheres)
+        <> Set.unions (map allBindersStmt wheres)
+
+replaceBranchVars :: Map Identifier Identifier -> CaseBranch -> CaseBranch
+replaceBranchVars renames (CaseBranch pat rhss wheres) =
+    CaseBranch pat (map (replaceRhsVars renames) rhss) (map (replaceStmtVars renames) wheres)
+
+replaceRhsVars :: Map Identifier Identifier -> GuardedRhs -> GuardedRhs
+replaceRhsVars renames (GuardedRhs guards body) =
+    GuardedRhs (map replaceGuardVars guards) (replaceExprVars renames body)
+  where
+    replaceGuardVars (BoolGuard cond) = BoolGuard (replaceExprVars renames cond)
+    replaceGuardVars (PatGuard pat gExpr) = PatGuard pat (replaceExprVars renames gExpr)
+
+replaceStmtVars :: Map Identifier Identifier -> Statement -> Statement
+replaceStmtVars renames stmt = case stmt of
+    TypeSignature name ty -> TypeSignature name (replaceExprVars renames ty)
+    Definition partial name mType expr ->
+        Definition partial name (fmap (replaceExprVars renames) mType) (replaceExprVars renames expr)
+    FunctionDefinition partial name mType clauses ->
+        FunctionDefinition partial name (fmap (replaceExprVars renames) mType) (map replaceClauseVars clauses)
+    FunctionClause clause -> FunctionClause (replaceClauseVars clause)
+    Evaluation expr -> Evaluation (replaceExprVars renames expr)
+    other -> other
+  where
+    replaceClauseVars (Clause name pats rhss wheres) =
+        Clause name pats (map (replaceRhsVars renames) rhss) (map (replaceStmtVars renames) wheres)
+
+replaceExprVars :: Map Identifier Identifier -> Expression -> Expression
+replaceExprVars renames expr = case expr of
+    Variable name -> Variable (Map.findWithDefault name name renames)
+    Lambda vis param mType body ->
+        Lambda vis param (fmap (replaceExprVars renames) mType) (replaceExprVars renames body)
+    Pi vis param dom codom ->
+        Pi vis param (replaceExprVars renames dom) (replaceExprVars renames codom)
+    Let param mType defExpr body ->
+        Let param (fmap (replaceExprVars renames) mType) (replaceExprVars renames defExpr) (replaceExprVars renames body)
+    Application vis fn arg ->
+        Application vis (replaceExprVars renames fn) (replaceExprVars renames arg)
+    Annotation term ty ->
+        Annotation (replaceExprVars renames term) (replaceExprVars renames ty)
+    Case target mMotive branches ->
+        Case
+            (replaceExprVars renames target)
+            (fmap (\(mv, mt) -> (mv, replaceExprVars renames mt)) mMotive)
+            (map (replaceBranchVars renames) branches)
+    Located sp inner -> Located sp (replaceExprVars renames inner)
+    Projection term field -> Projection (replaceExprVars renames term) field
+    RecordLiteral name fields -> RecordLiteral name [(f, replaceExprVars renames e) | (f, e) <- fields]
+    Tuple elems -> Tuple (map (replaceExprVars renames) elems)
+    other -> other
 
 isSelfBinding :: Identifier -> Value -> Bool
 isSelfBinding name value = case value of
@@ -133,5 +344,3 @@ evaluateWeakHeadNormalForm env expr =
 normalize :: Environment -> Expression -> Expression
 normalize env expr =
     quote (Map.keysSet env `Set.union` freeVariables expr) (evaluate env expr)
-
--- | Definitional equality check with semantic eta-conversion.

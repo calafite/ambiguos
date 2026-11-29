@@ -5,28 +5,20 @@ module Evaluation.Equality
     ) where
 
 import AST (Expression, Identifier (..), Literal (..), Visibility (..))
-import qualified Data.Map.Strict as Map
-import Data.Set (Set)
-import qualified Data.Set as Set
 import Data.Text (Text)
 import qualified Data.Text as Text
 import Evaluation.Eval (evaluate, instantiateClosure)
-import Evaluation.Quote (quoteNeutral)
-import Evaluation.Value (Closure, Environment, Neutral (..), Value (..), binderMarker)
-import Substitution (alphaEquivalent, freeVariables, freshIdentifier)
+import Evaluation.Quote (quoteNeutralPair)
+import Evaluation.Value (Closure, Environment, Neutral (..), Value (..))
+import Substitution (alphaEquivalent)
 
+-- | Definitional equality check with semantic eta-conversion.
 areDefinitionallyEqual :: Environment -> Expression -> Expression -> Bool
 areDefinitionallyEqual env e1 e2 =
-    let v1 = evaluate env e1
-        v2 = evaluate env e2
-        usedVars =
-            Map.keysSet env
-                `Set.union` freeVariables e1
-                `Set.union` freeVariables e2
-     in equalVal usedVars v1 v2
+    equalVal 0 (evaluate env e1) (evaluate env e2)
 
-equalVal :: Set Identifier -> Value -> Value -> Bool
-equalVal usedVars v1 v2 = case (v1, v2) of
+equalVal :: Int -> Value -> Value -> Bool
+equalVal depth v1 v2 = case (v1, v2) of
     (VUniverse i, VUniverse j) -> i == j
     (VVoidType, VVoidType) -> True
     (VPrimType t1, VPrimType t2) -> t1 == t2
@@ -35,35 +27,35 @@ equalVal usedVars v1 v2 = case (v1, v2) of
         | null [v | (Explicit, v) <- args] -> Text.null s
     (VCon (Identifier "[]") args, VLit (LitString s))
         | null [v | (Explicit, v) <- args] -> Text.null s
-    (VLit (LitString s), VCon (Identifier ":") args) -> equalPackedCons usedVars s args
-    (VCon (Identifier ":") args, VLit (LitString s)) -> equalPackedCons usedVars s args
+    (VLit (LitString s), VCon (Identifier ":") args) -> equalPackedCons depth s args
+    (VCon (Identifier ":") args, VLit (LitString s)) -> equalPackedCons depth s args
     (VLit l1, VLit l2) -> l1 == l2
     (VCon c1 args1, VCon c2 args2) ->
         c1 == c2
             && length args1 == length args2
-            && and [vis1 == vis2 && equalVal usedVars a1 a2 | ((vis1, a1), (vis2, a2)) <- zip args1 args2]
-    (VPrimOp o1 a1, VPrimOp o2 a2) -> o1 == o2 && equalValList usedVars a1 a2
+            && and [vis1 == vis2 && equalVal depth a1 a2 | ((vis1, a1), (vis2, a2)) <- zip args1 args2]
+    (VPrimOp o1 a1, VPrimOp o2 a2) -> o1 == o2 && equalValList depth a1 a2
     (VId a1 x1 y1, VId a2 x2 y2) ->
-        equalVal usedVars a1 a2 && equalVal usedVars x1 x2 && equalVal usedVars y1 y2
+        equalVal depth a1 a2 && equalVal depth x1 x2 && equalVal depth y1 y2
     (VRefl a1 x1, VRefl a2 x2) ->
-        equalVal usedVars a1 a2 && equalVal usedVars x1 x2
+        equalVal depth a1 a2 && equalVal depth x1 x2
     (VLambda vis1 _ ty1 clos1, VLambda vis2 _ ty2 clos2) ->
         vis1 == vis2
-            && maybeEqual (equalVal usedVars) ty1 ty2
-            && equalClosure usedVars clos1 clos2
+            && maybeEqual (equalVal depth) ty1 ty2
+            && equalClosure depth clos1 clos2
     (VPi vis1 _ dom1 clos1, VPi vis2 _ dom2 clos2) ->
         vis1 == vis2
-            && equalVal usedVars dom1 dom2
-            && equalClosure usedVars clos1 clos2
+            && equalVal depth dom1 dom2
+            && equalClosure depth clos1 clos2
     (VPrimIdentity args1, VPrimIdentity args2) ->
-        equalValList usedVars args1 args2
+        equalValList depth args1 args2
     (VPrimReflexivity args1, VPrimReflexivity args2) ->
-        equalValList usedVars args1 args2
+        equalValList depth args1 args2
     (VPrimJ args1, VPrimJ args2) ->
-        equalValList usedVars args1 args2
+        equalValList depth args1 args2
     (VPrimAbort args1, VPrimAbort args2) ->
-        equalValList usedVars args1 args2
-    (VNeutral n1, VNeutral n2) -> equalNeutral usedVars n1 n2
+        equalValList depth args1 args2
+    (VNeutral n1, VNeutral n2) -> equalNeutral depth n1 n2
     _ -> False
 
 maybeEqual :: (a -> b -> Bool) -> Maybe a -> Maybe b -> Bool
@@ -71,45 +63,47 @@ maybeEqual _ Nothing Nothing = True
 maybeEqual eq (Just x) (Just y) = eq x y
 maybeEqual _ _ _ = False
 
-equalClosure :: Set Identifier -> Closure -> Closure -> Bool
-equalClosure usedVars clos1 clos2 =
-    let fresh = freshIdentifier binderMarker usedVars
-        argument = VNeutral (NVar fresh)
-     in equalVal (Set.insert fresh usedVars) (instantiateClosure clos1 argument) (instantiateClosure clos2 argument)
+equalClosure :: Int -> Closure -> Closure -> Bool
+equalClosure depth clos1 clos2 =
+    let argument = VNeutral (NLevel depth)
+     in equalVal (depth + 1) (instantiateClosure clos1 argument) (instantiateClosure clos2 argument)
 
-equalNeutral :: Set Identifier -> Neutral -> Neutral -> Bool
+equalNeutral :: Int -> Neutral -> Neutral -> Bool
 equalNeutral _ (NVar x) (NVar y) = x == y
+equalNeutral _ (NLevel l1) (NLevel l2) = l1 == l2
 equalNeutral _ (NMetaVar i) (NMetaVar j) = i == j
 equalNeutral _ (NHole x) (NHole y) = x == y
-equalNeutral usedVars (NApp f1 vis1 a1) (NApp f2 vis2 a2) =
-    vis1 == vis2 && equalNeutral usedVars f1 f2 && equalVal usedVars a1 a2
-equalNeutral usedVars (NJ a1 x1 p1 d1 y1 prf1) (NJ a2 x2 p2 d2 y2 prf2) =
-    and [ equalVal usedVars a1 a2
-        , equalVal usedVars x1 x2
-        , equalVal usedVars p1 p2
-        , equalVal usedVars d1 d2
-        , equalVal usedVars y1 y2
-        , equalNeutral usedVars prf1 prf2
+equalNeutral depth (NApp f1 vis1 a1) (NApp f2 vis2 a2) =
+    vis1 == vis2 && equalNeutral depth f1 f2 && equalVal depth a1 a2
+equalNeutral depth (NJ a1 x1 p1 d1 y1 prf1) (NJ a2 x2 p2 d2 y2 prf2) =
+    and [ equalVal depth a1 a2
+        , equalVal depth x1 x2
+        , equalVal depth p1 p2
+        , equalVal depth d1 d2
+        , equalVal depth y1 y2
+        , equalNeutral depth prf1 prf2
         ]
-equalNeutral usedVars (NAbort t1 v1) (NAbort t2 v2) =
-    equalVal usedVars t1 t2 && equalNeutral usedVars v1 v2
-equalNeutral usedVars (NStuck x) (NStuck y) = equalVal usedVars x y
-equalNeutral usedVars (NPrimOp o1 as1) (NPrimOp o2 as2) =
-    o1 == o2 && equalValList usedVars as1 as2
-equalNeutral usedVars c1@(NCase t1 _ _) c2@(NCase t2 _ _) =
-    equalNeutral usedVars t1 t2 && alphaEquivalent (quoteNeutral usedVars c1) (quoteNeutral usedVars c2)
+equalNeutral depth (NAbort t1 v1) (NAbort t2 v2) =
+    equalVal depth t1 t2 && equalNeutral depth v1 v2
+equalNeutral depth (NStuck x) (NStuck y) = equalVal depth x y
+equalNeutral depth (NPrimOp o1 as1) (NPrimOp o2 as2) =
+    o1 == o2 && equalValList depth as1 as2
+equalNeutral depth c1@(NCase t1 _ _) c2@(NCase t2 _ _) =
+    equalNeutral depth t1 t2
+        && let (e1, e2) = quoteNeutralPair depth c1 c2
+            in alphaEquivalent e1 e2
 equalNeutral _ _ _ = False
 
-equalPackedCons :: Set Identifier -> Text -> [(Visibility, Value)] -> Bool
-equalPackedCons usedVars s args =
+equalPackedCons :: Int -> Text -> [(Visibility, Value)] -> Bool
+equalPackedCons depth s args =
     case (Text.uncons s, [v | (Explicit, v) <- args]) of
         (Just (c, rest), [headVal, tailVal]) ->
-            equalVal usedVars (VLit (LitChar c)) headVal
-                && equalVal usedVars (VLit (LitString rest)) tailVal
+            equalVal depth (VLit (LitChar c)) headVal
+                && equalVal depth (VLit (LitString rest)) tailVal
         _ -> False
 
-equalValList :: Set Identifier -> [Value] -> [Value] -> Bool
+equalValList :: Int -> [Value] -> [Value] -> Bool
 equalValList _ [] [] = True
-equalValList usedVars (a : as) (b : bs) =
-    equalVal usedVars a b && equalValList usedVars as bs
+equalValList depth (a : as) (b : bs) =
+    equalVal depth a b && equalValList depth as bs
 equalValList _ _ _ = False
