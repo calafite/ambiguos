@@ -3,11 +3,11 @@
 
 module Main (main) where
 
-import AST (Clause (..), Identifier (..), RecordField (..), Statement (..), Visibility (..))
+import AST (Clause (..), Identifier (..), Statement (..), Visibility (..))
 import qualified Control.Exception as Exception
 import Control.Monad.IO.Class (liftIO)
 import Control.Monad (unless)
-import Data.Char (isSpace)
+import Data.Char (isAlpha, isAlphaNum, isSpace)
 import Data.IORef (IORef, newIORef, readIORef, writeIORef, modifyIORef')
 import qualified Data.List as List
 import qualified Data.Map.Strict as Map
@@ -15,11 +15,10 @@ import Data.Text (Text)
 import qualified Data.Text as Text
 import qualified Data.Text.IO as TextIO
 import Evaluation (normalize)
-import Parser (defaultFixityEnv, parseExpression, parseProgramWith, parseStatement, renderParseErrorWithSource)
+import Parser (defaultFixityEnv, parseExpressionWith, parseStatementWith, renderParseErrorWithSource)
 import qualified Module
 import Pretty (
     PrettyConfig (..),
-    prettyExpression,
     prettyExpressionWith,
     prettyIdentifier
   )
@@ -80,7 +79,7 @@ main = do
                 Just contextWithFile -> do
                     TextIO.putStrLn ("\n" <> bold (magenta "Ambiguos") <> dim " interactive REPL ready.")
                     TextIO.putStrLn (dim "Type expressions or 'quit' to exit.\n")
-                    runReplWithHaskeline (ReplState contextWithFile (Just filePath) [] (PrettyConfig False defaultFixityEnv))
+                    runReplWithHaskeline (ReplState contextWithFile (Just filePath) [] (PrettyConfig False (contextFixities contextWithFile)))
                 Nothing ->
                     TextIO.putStrLn (red "✗ " <> "Verification aborted.")
         _ ->
@@ -119,9 +118,8 @@ replCompletion contextRef = Haskeline.completeWord Nothing " \t(){}[];:" $ \word
             , "in"
             , "Type"
             , "Nat"
-            , "zero"
-            , "successor"
-            , "natRec"
+            , "Zero"
+            , "Succ"
             , "Id"
             , "refl"
             , "J"
@@ -170,13 +168,39 @@ isInputComplete :: Text -> Bool
 isInputComplete txt =
     let (delims, commentDepth, quote) = checkDelimiters (Text.unpack txt) [] (0 :: Int) Nothing False
         stripped = Text.stripEnd (cleanSource txt)
+        firstLine = Text.takeWhile (/= '\n') stripped
         dangling = any (`Text.isSuffixOf` stripped) ["=", "\\", "->", "|", "where", "let", "in", "of", ","]
-        signatureOnly = not (Text.any (== '\n') stripped) && Text.isInfixOf ":" stripped && not (Text.isInfixOf "=" stripped)
-        signatureBlock = Text.isInfixOf "\n" txt && Text.isInfixOf ":" (Text.takeWhile (/= '\n') stripped)
+        signatureOnly = not (Text.any (== '\n') stripped) && isBareSignature firstLine
+        signatureBlock = Text.isInfixOf "\n" txt && isBareSignature firstLine
         blankTerminated = Text.isSuffixOf "\n" txt
      in null delims && commentDepth == 0 && quote == Nothing && not dangling && not signatureOnly
             && (not signatureBlock || blankTerminated)
   where
+    isBareSignature line
+        | Text.takeWhile isSpace line /= "" = False
+        | otherwise =
+            let (rawName, suffix) = Text.breakOn "::" line
+                name = Text.unpack (Text.stripEnd rawName)
+             in not (Text.null suffix)
+                    && not (hasDefinitionEquals (Text.unpack suffix))
+                    && validName name
+
+    validName name = validIdentifier name || validOperator name
+    validIdentifier (first : rest) =
+        (isAlpha first || first == '_') && all (\c -> isAlphaNum c || c == '_' || c == '\'') rest
+    validIdentifier [] = False
+    validOperator ('(' : rest) = case reverse rest of
+        ')' : reversedOperator ->
+            let operator = reverse reversedOperator
+             in not (null operator) && all isOperatorChar operator
+        _ -> False
+    validOperator _ = False
+    isOperatorChar c = not (isAlphaNum c || isSpace c || c `elem` ("(){}[],'\"" :: String))
+    hasDefinitionEquals ('=' : '>' : rest) = hasDefinitionEquals rest
+    hasDefinitionEquals ('=' : _) = True
+    hasDefinitionEquals (_ : rest) = hasDefinitionEquals rest
+    hasDefinitionEquals [] = False
+
     checkDelimiters [] stack depth quote _ = (stack, depth, quote)
     checkDelimiters (c : rest) stack depth (Just q) escaped
         | escaped = checkDelimiters rest stack depth (Just q) False
@@ -241,11 +265,15 @@ replLoop contextRef = do
                     replLoop contextRef
                 _ | cmdWord `elem` [":load", ":l"] -> do
                     let filePath = Text.unpack (Text.strip cmdArg)
-                    unless (Text.null cmdArg) $ liftIO (cmdLoadFile contextRef filePath True)
+                    unless (Text.null cmdArg) $ do
+                        _ <- liftIO (cmdLoadFile contextRef filePath True)
+                        pure ()
                     replLoop contextRef
                 _ | cmdWord `elem` [":add", ":a"] -> do
                     let filePath = Text.unpack (Text.strip cmdArg)
-                    unless (Text.null cmdArg) $ liftIO (cmdLoadFile contextRef filePath False)
+                    unless (Text.null cmdArg) $ do
+                        _ <- liftIO (cmdLoadFile contextRef filePath False)
+                        pure ()
                     replLoop contextRef
                 _ | cmdWord `elem` [":reload", ":r"] -> do
                     cmdReload contextRef
@@ -280,14 +308,16 @@ replLoop contextRef = do
                         Nothing -> pure ()
 
 
-cmdLoadFile :: IORef ReplState -> FilePath -> Bool -> IO ()
+cmdLoadFile :: IORef ReplState -> FilePath -> Bool -> IO Bool
 cmdLoadFile contextRef filePath reset = do
     ReplState{replContext = ctx, replPrettyConfig = cfg} <- readIORef contextRef
     let startCtx = if reset then emptyContext else ctx
     mNew <- loadFileFrom startCtx filePath
     case mNew of
-        Just newCtx -> writeIORef contextRef (ReplState newCtx (Just filePath) [] cfg)
-        Nothing -> pure ()
+        Just newCtx -> do
+            writeIORef contextRef (ReplState newCtx (Just filePath) [] (cfg{prettyFixities = contextFixities newCtx}))
+            pure True
+        Nothing -> pure False
 
 cmdReload :: IORef ReplState -> InputT IO ()
 cmdReload contextRef = do
@@ -295,24 +325,25 @@ cmdReload contextRef = do
     case replLastFile mState of
         Nothing -> outputStrLn "No file to reload."
         Just fp -> do
-            liftIO (cmdLoadFile contextRef fp True)
-            liftIO (modifyIORef' contextRef (\s -> s{replLastGoals = []}))
-            outputStrLn "Reloaded."
+            reloaded <- liftIO (cmdLoadFile contextRef fp True)
+            if reloaded then outputStrLn "Reloaded." else pure ()
 
 cmdGoals :: IORef ReplState -> InputT IO ()
 cmdGoals contextRef = do
     ReplState{replLastGoals = goals} <- liftIO (readIORef contextRef)
-    unless (null goals) $ do
-        outputStrLn (Text.unpack (yellow "⚠" <> " Unsolved goal(s):"))
-        outputStr (Text.unpack (renderGoals goals))
+    if null goals
+        then outputStrLn "No unsolved goals."
+        else do
+            outputStrLn (Text.unpack (yellow "⚠" <> " Unsolved goal(s):"))
+            outputStr (Text.unpack (renderGoals goals))
 
 cmdSet :: IORef ReplState -> Text -> InputT IO ()
 cmdSet contextRef rest = case rest of
     "+implicits" -> do
-        liftIO (modifyIORef' contextRef (\s -> s{replPrettyConfig = PrettyConfig True defaultFixityEnv}))
+        liftIO (modifyIORef' contextRef (\s -> s{replPrettyConfig = PrettyConfig True (contextFixities (replContext s))}))
         outputStrLn "implicits: on"
     "-implicits" -> do
-        liftIO (modifyIORef' contextRef (\s -> s{replPrettyConfig = PrettyConfig False defaultFixityEnv}))
+        liftIO (modifyIORef' contextRef (\s -> s{replPrettyConfig = PrettyConfig False (contextFixities (replContext s))}))
         outputStrLn "implicits: off"
     _ -> outputStrLn "Unknown :set option. Use ':set +implicits' or ':set -implicits'."
 
@@ -320,7 +351,7 @@ cmdHelp :: InputT IO ()
 cmdHelp = do
     outputStrLn (Text.unpack (bold "Ambiguos REPL commands:"))
     outputStrLn (Text.unpack "  <name> = <term>              typecheck and bind a global definition")
-    outputStrLn (Text.unpack "  <name> : <type> = <term>     typecheck and bind with an explicit type")
+    outputStrLn (Text.unpack "  <name> :: <type> = <term>    typecheck and bind with an explicit type")
     outputStrLn (Text.unpack "  <expr>                         infer type and evaluate to normal form")
     outputStrLn (Text.unpack "  :load <file>                   load and verify a file, resetting context (alias: :l)")
     outputStrLn (Text.unpack "  :add <file>                    load and verify a file, layering onto context (alias: :a)")
@@ -338,7 +369,7 @@ cmdHelp = do
 cmdType :: IORef ReplState -> Text -> InputT IO ()
 cmdType contextRef exprText = do
     ReplState{replContext = ctx, replPrettyConfig = cfg} <- liftIO (readIORef contextRef)
-    case parseExpression exprText of
+    case parseExpressionWith (contextFixities ctx) exprText of
         Left pe ->
             outputStrLn (Text.unpack (red "✗ " <> renderParseErrorWithSource Nothing (Just exprText) pe))
         Right expr ->
@@ -356,22 +387,22 @@ cmdType contextRef exprText = do
 
 cmdInfo :: IORef ReplState -> Text -> InputT IO ()
 cmdInfo contextRef identText = do
-    ReplState{replContext = ctx} <- liftIO (readIORef contextRef)
+    ReplState{replContext = ctx, replPrettyConfig = cfg} <- liftIO (readIORef contextRef)
     let ident = Identifier (Text.strip identText)
     case Map.lookup ident (contextData ctx) of
-        Just info -> cmdPrintData ident info
+        Just info -> cmdPrintData cfg ident info
         Nothing ->
             case lookupContext ident ctx of
                 Left _ ->
                     outputStrLn (Text.unpack (red "✗ " <> "Unknown identifier: '" <> identText <> "'"))
                 Right ty -> do
-                    outputStrLn (Text.unpack (bold (prettyIdentifier ident) <> " : " <> prettyExpression ty))
+                    outputStrLn (Text.unpack (bold (prettyIdentifier ident) <> " :: " <> prettyExpressionWith cfg ty))
                     case Map.lookup ident (contextValues ctx) of
-                        Just val -> outputStrLn (Text.unpack ("  = " <> prettyExpression val))
+                        Just val -> outputStrLn (Text.unpack ("  = " <> prettyExpressionWith cfg val))
                         Nothing -> pure ()
 
-cmdPrintData :: Identifier -> DataInfo -> InputT IO ()
-cmdPrintData ident info = do
+cmdPrintData :: PrettyConfig -> Identifier -> DataInfo -> InputT IO ()
+cmdPrintData cfg ident info = do
     let paramsText =
             Text.intercalate
                 " "
@@ -380,32 +411,32 @@ cmdPrintData ident info = do
                       else "{"
                   )
                     <> prettyIdentifier p
-                    <> " : "
-                    <> prettyExpression ty
+                    <> " :: "
+                    <> prettyExpressionWith cfg ty
                     <> ( if vis == Explicit
                           then ")"
                           else "}"
                   )
                 | (vis, p, ty) <- dataParams info
                 ]
-        universeText = prettyExpression (dataUniverse info)
-    outputStrLn (Text.unpack ("data " <> prettyIdentifier ident <> " " <> paramsText <> " : " <> universeText <> " where"))
+        universeText = prettyExpressionWith cfg (dataUniverse info)
+    outputStrLn (Text.unpack ("data " <> prettyIdentifier ident <> " " <> paramsText <> " :: " <> universeText <> " where"))
     mapM_
-        (\(cName, cType) -> outputStrLn (Text.unpack ("  " <> prettyIdentifier cName <> " : " <> prettyExpression cType)))
+        (\(cName, cType) -> outputStrLn (Text.unpack ("  " <> prettyIdentifier cName <> " :: " <> prettyExpressionWith cfg cType)))
         (dataConstructors info)
 
 cmdBrowse :: IORef ReplState -> InputT IO ()
 cmdBrowse contextRef = do
-    ReplState{replContext = ctx} <- liftIO (readIORef contextRef)
+    ReplState{replContext = ctx, replPrettyConfig = cfg} <- liftIO (readIORef contextRef)
     outputStrLn (Text.unpack (bold "Data types:"))
     mapM_
         (\(ident, info) ->
-            outputStrLn (Text.unpack ("  " <> prettyIdentifier ident <> " : " <> prettyExpression (dataUniverse info))))
+            outputStrLn (Text.unpack ("  " <> prettyIdentifier ident <> " :: " <> prettyExpressionWith cfg (dataUniverse info))))
         (Map.toList (contextData ctx))
     outputStrLn (Text.unpack (bold "Symbols:"))
     mapM_
         (\(ident, ty) ->
-            outputStrLn (Text.unpack ("  " <> prettyIdentifier ident <> " : " <> prettyExpression ty)))
+            outputStrLn (Text.unpack ("  " <> prettyIdentifier ident <> " :: " <> prettyExpressionWith cfg ty)))
         (Map.toList (contextTypes ctx))
 
 processStatement :: IORef ReplState -> Text -> InputT IO ()
@@ -413,7 +444,7 @@ processStatement contextRef input
     | Text.null (Text.strip input) = pure ()
     | otherwise = do
         ReplState{replContext = ctx, replPrettyConfig = cfg} <- liftIO (readIORef contextRef)
-        case parseStatement input of
+        case parseStatementWith (contextFixities ctx) input of
             Left parseError ->
                 outputStrLn (Text.unpack (red "✗ " <> renderParseErrorWithSource Nothing (Just input) parseError))
             Right (Evaluation expression) -> do
@@ -465,7 +496,11 @@ processStatement contextRef input
                         unless (null goals) $ do
                             outputStrLn (Text.unpack (yellow "Unsolved goal(s):"))
                             outputStr (Text.unpack (renderGoals goals))
-                        liftIO (modifyIORef' contextRef (\s -> s{replContext = updatedContext, replLastGoals = goals}))
+                        liftIO (modifyIORef' contextRef (\s -> s
+                            { replContext = updatedContext
+                            , replPrettyConfig = cfg{prettyFixities = contextFixities updatedContext}
+                            , replLastGoals = goals
+                            }))
 
 runShellCommand :: String -> IO ()
 runShellCommand cmd = do
@@ -476,38 +511,22 @@ runShellCommand cmd = do
 
 loadFileFrom :: Context -> FilePath -> IO (Maybe Context)
 loadFileFrom initialContext filePath = do
-    moduleResult <- Module.loadModule filePath
+    moduleResult <- Module.loadModuleWithContext initialContext filePath
     case moduleResult of
         Right loadedContext -> do
             TextIO.putStrLn (green "✓" <> " Verified " <> bold (Text.pack filePath) <> " (module loader)")
             pure (Just loadedContext)
-        Left _ -> loadFileFromLegacy initialContext filePath
-
-loadFileFromLegacy :: Context -> FilePath -> IO (Maybe Context)
-loadFileFromLegacy initialContext filePath = do
-    fileContentResult <- Exception.try (TextIO.readFile filePath)
-    case fileContentResult of
-        Left ioException -> do
-            let err = ioException :: Exception.IOException
-            TextIO.putStrLn (red "✗ " <> "Could not read file '" <> Text.pack filePath <> "': " <> Text.pack (show err))
+        Left err -> do
+            TextIO.putStrLn (red "✗ " <> renderModuleError filePath err)
             pure Nothing
-        Right content ->
-            case parseProgramWith defaultFixityEnv content of
-                Left parseError -> do
-                    TextIO.putStrLn (red "✗ " <> renderParseErrorWithSource (Just filePath) (Just content) parseError)
-                    pure Nothing
-                Right statements -> do
-                    runResult <- runStatements initialContext [] filePath content statements
-                    case runResult of
-                        Nothing -> pure Nothing
-                        Just (updatedContext, loadedNames) -> do
-                            if null loadedNames
-                                then pure ()
-                                else do
-                                    let countText = Text.pack (show (length loadedNames))
-                                    TextIO.putStrLn (green "✓" <> " Verified " <> bold (Text.pack filePath) <> " " <> dim ("(" <> countText <> " definitions)"))
-                                    TextIO.putStr (formatWrappedList 72 loadedNames)
-                            pure (Just updatedContext)
+
+renderModuleError :: FilePath -> Module.ModuleError -> Text
+renderModuleError _fallbackPath moduleError = case moduleError of
+    Module.ModuleParseError filePath parseError ->
+        renderParseErrorWithSource (Just filePath) Nothing parseError
+    Module.ModuleTypeError filePath diagnostic ->
+        renderTypeDiagnostic (Just filePath) Nothing diagnostic
+    other -> Text.pack (show other)
 
 statementIdentifier :: Statement -> Identifier
 statementIdentifier (Definition _ name _ _) = name
@@ -523,50 +542,3 @@ statementIdentifier (ModuleHeader _) = Identifier "<module>"
 statementIdentifier (ImportStmt _ _ _ _) = Identifier "<import>"
 statementIdentifier (ClassDeclaration name _ _ _ _) = name
 statementIdentifier (InstanceDeclaration name _ _ _) = name
-
-statementIdentifiers :: Statement -> [Identifier]
-statementIdentifiers (Definition _ name _ _) = [name]
-statementIdentifiers (FunctionDefinition _ name _ _) = [name]
-statementIdentifiers (TypeSignature name _) = [name]
-statementIdentifiers (FunctionClause (Clause name _ _ _)) = [name]
-statementIdentifiers (TypeAlias name _ _) = [name]
-statementIdentifiers (DataDeclaration name _ _ constrs) = name : map fst constrs
-statementIdentifiers (RecordDeclaration name _ _ fields _) = name : map recordFieldName fields
-statementIdentifiers (FixityDeclaration _ _ _) = []
-statementIdentifiers (Evaluation _) = []
-statementIdentifiers (ModuleHeader _) = []
-statementIdentifiers (ImportStmt _ _ _ _) = []
-statementIdentifiers (ClassDeclaration name _ _ _ _) = [name]
-statementIdentifiers (InstanceDeclaration name _ _ _) = [name]
-
-runStatements :: Context -> [Identifier] -> FilePath -> Text -> [Statement] -> IO (Maybe (Context, [Identifier]))
-runStatements currentContext accNames _ _ [] = pure (Just (currentContext, reverse accNames))
-runStatements currentContext accNames filePath content (statement : remaining) = do
-    let name = statementIdentifier statement
-    execResult <- Exception.try $ Exception.evaluate $ case checkStatement currentContext statement of
-            Left typeError -> Left (red "✗ " <> "Type error in '" <> bold (prettyIdentifier name) <> "':\n  " <> renderTypeDiagnostic (Just filePath) (Just content) typeError)
-            Right (updatedContext, _, goals) ->
-                if null goals
-                    then Right updatedContext
-                    else Left (red "✗ Statement contains unsolved goal(s):\n" <> renderGoals goals)
-    case execResult of
-        Left (ex :: Exception.SomeException) -> do
-            TextIO.putStrLn (red "✗ " <> "Internal runtime exception in '" <> bold (prettyIdentifier name) <> "': " <> Text.pack (show ex))
-            pure Nothing
-        Right (Left errMsg) -> do
-            TextIO.putStrLn errMsg
-            pure Nothing
-        Right (Right updatedContext) ->
-            let newNames = statementIdentifiers statement
-             in runStatements updatedContext (reverse newNames ++ accNames) filePath content remaining
-
-formatWrappedList :: Int -> [Identifier] -> Text
-formatWrappedList maxColumns idents =
-    Text.unlines (map (\line -> "  " <> dim (Text.intercalate ", " line)) (groupWords 0 [] (map prettyIdentifier idents)))
-  where
-    groupWords _ currentLine [] = [reverse currentLine | not (null currentLine)]
-    groupWords currentLen currentLine (w : ws)
-        | currentLen + Text.length w + 2 > maxColumns && not (null currentLine) =
-            reverse currentLine : groupWords 0 [] (w : ws)
-        | otherwise =
-            groupWords (currentLen + Text.length w + 2) (w : currentLine) ws
