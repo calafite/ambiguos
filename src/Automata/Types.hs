@@ -10,6 +10,7 @@ module Automata.Types (
 
 import Data.Map.Strict (Map)
 import Data.Set (Set)
+import qualified Data.Set as Set
 
 newtype State = State
     { unState :: Int
@@ -22,6 +23,7 @@ data Regex
     = Empty
     | Epsilon
     | Literal Symbol
+    | AnyOf (Set Symbol)
     | Concat Regex Regex
     | Union Regex Regex
     | Star Regex
@@ -30,7 +32,7 @@ data Regex
 matchAny :: [Symbol] -> Regex
 matchAny [] = Empty
 matchAny [c] = Literal c
-matchAny (c : cs) = Union (Literal c) (matchAny cs)
+matchAny symbols = AnyOf (Set.fromList symbols)
 
 literalString :: String -> Regex
 literalString [] = Epsilon

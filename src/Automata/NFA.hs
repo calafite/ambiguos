@@ -50,6 +50,15 @@ buildFragment regex = case regex of
         f <- freshState
         let trans = insertTransition s (Just symbol) f Map.empty
         pure (Fragment s f trans (Set.singleton symbol))
+    AnyOf symbols -> do
+        s <- freshState
+        f <- freshState
+        let transitions =
+                foldr
+                    (\symbol accumulated -> insertTransition s (Just symbol) f accumulated)
+                    Map.empty
+                    (Set.toList symbols)
+        pure (Fragment s f transitions symbols)
     Concat r1 r2 -> do
         f1 <- buildFragment r1
         f2 <- buildFragment r2
