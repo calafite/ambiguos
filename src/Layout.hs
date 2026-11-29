@@ -31,11 +31,17 @@ insertLayout tokens = go [] 1 tokens
                  in [tok, PosToken pos TokenLeftBrace]
                     ++ go ((ncol, True) : stack') nline ts
 
+            needsSemicolon = isNewLine && case stack' of
+                ((c, _) : _) -> col == c
+                _ -> False
+
+            semiPrefix = [PosToken pos TokenSemicolon | needsSemicolon]
+
             result = case tokenValue t of
                 -- Layout trigger: if not followed by explicit '{', open layout block
-                TokenKeywordLet | not (nextIsBrace ts) -> openLayout t
+                TokenKeywordLet | not (nextIsBrace ts) -> semiPrefix ++ openLayout t
                 TokenKeywordWhere | not (nextIsBrace ts) -> openLayout t
-                TokenKeywordDo | not (nextIsBrace ts) -> openLayout t
+                TokenKeywordDo | not (nextIsBrace ts) -> semiPrefix ++ openLayout t
                 TokenKeywordOf | not (nextIsBrace ts) -> openLayout t
                 -- `in` closes the nearest virtual `let` block before the
                 -- parser sees the keyword. Explicit braces remain explicit.
@@ -48,7 +54,7 @@ insertLayout tokens = go [] 1 tokens
                     let (vCloses, stackAfterVirtual) = closeVirtualForExplicit pos stack'
                      in vCloses ++ [t] ++ go (drop 1 stackAfterVirtual) line ts
                 -- New line at same column as top of stack: insert ';'
-                _ | isNewLine && case stack' of ((c, _) : _) -> col == c; _ -> False ->
+                _ | needsSemicolon ->
                     PosToken pos TokenSemicolon : t : go stack' line ts
                 _ -> t : go stack' line ts
 
