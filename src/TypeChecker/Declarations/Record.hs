@@ -8,6 +8,7 @@ module TypeChecker.Declarations.Record
     ) where
 
 import AST
+import Control.Monad.State.Strict (lift)
 import qualified Data.Map.Strict as Map
 import Data.Maybe (fromMaybe)
 import qualified Data.Text as Text
@@ -18,7 +19,7 @@ import TypeChecker.Declarations.Definition (checkDefinition)
 import TypeChecker.Elaboration (synthesizeElab)
 import TypeChecker.Termination (checkPositive)
 import TypeChecker.Types (Context (..), DataInfo (..), TypeDiagnostic (..), TypeError (..), extendContextDefinition, extendContextType, localTrace, runElab)
-import TypeChecker.Universe (peelIndexTelescope, solveUnivConstraints)
+import TypeChecker.Universe (checkConstructorUniverse, extractUniverseLevel, peelIndexTelescope, solveUnivConstraints, universeLevelToInt)
 
 checkRecordDeclaration ::
     Context ->
@@ -52,47 +53,52 @@ checkRecordDeclaration context dictVisibility recName params univ fields mConNam
                                 conApp
                                 fields
                     _ <- checkPositive context recName conRawType
-                    (elabConType, _) <- synthesizeElab paramContext conRawType
-                    let fullConType =
-                            foldr (\(_, p, ty) codom -> Pi Implicit p ty codom) elabConType allArgs
-                        conVars = map recordFieldName fields
-                        projectionFor field =
-                            let recVar = Identifier "record"
-                                branch = CaseBranch (PatCon conName (map PatVar conVars)) [GuardedRhs [] (Variable (recordFieldName field))] []
-                                body = Lambda dictVisibility recVar Nothing (Case (Variable recVar) Nothing [branch])
-                                value = foldr (\(_, p, _) b -> Lambda Implicit p Nothing b) body allArgs
-                                ty = foldr (\(_, p, t) b -> Pi Implicit p t b)
-                                         (Pi dictVisibility recVar (foldl (Application Explicit) (Variable recName) conAppArgs) (recordFieldType field))
-                                         allArgs
-                             in (recordFieldName field, ty, value)
-                        projectionBindings = map projectionFor fields
-                        ctxWithCon =
-                            paramContext
-                                { contextTypes = Map.insert conName fullConType (contextTypes paramContext)
-                                , contextValues = Map.insert conName (Variable conName) (contextValues paramContext)
-                                , contextEnv = Map.insert conName (VCon conName []) (contextEnv paramContext)
-                                , contextRuntimeEnv = Map.insert conName (VCon conName []) (contextRuntimeEnv paramContext)
-                                }
-                        ctxWithProjections =
-                            foldr (\(fieldName, fieldType, fieldValue) ctx ->
-                                    extendContextDefinition fieldName fieldType fieldValue ctx)
-                                  ctxWithCon projectionBindings
-                    let recInfo =
-                            RecordInfo
-                                { recordName = recName
-                                , recordParams = params
-                                , recordUniverse = elabUniv
-                                , recordFields = fields
-                                , recordConName = conName
-                                }
-                        finalContext =
-                            (stripRecordParameters (map (\(_, p, _) -> p) allArgs) context ctxWithProjections)
-                                { contextRecords = Map.insert recName recInfo (contextRecords ctxWithCon)
-                                , contextData =
-                                    Map.insert recName (DataInfo params indices elabUniv [(conName, elabConType)]) (contextData ctxWithCon)
-                                }
-                    solveUnivConstraints
-                    pure finalContext
+                    (elabConType, constructorUniverse) <- synthesizeElab paramContext conRawType
+                    constructorLevel <- extractUniverseLevel paramContext constructorUniverse
+                    if dictVisibility == Instance && constructorLevel > universeLevelToInt lvl
+                        then lift (checkRecordDeclaration context dictVisibility recName params (Universe (UFixed constructorLevel)) fields mConName)
+                        else do
+                            checkConstructorUniverse paramContext recName conName lvl constructorUniverse
+                            let fullConType =
+                                    foldr (\(_, p, ty) codom -> Pi Implicit p ty codom) elabConType allArgs
+                                conVars = map recordFieldName fields
+                                projectionFor field =
+                                    let recVar = Identifier "record"
+                                        branch = CaseBranch (PatCon conName (map PatVar conVars)) [GuardedRhs [] (Variable (recordFieldName field))] []
+                                        body = Lambda dictVisibility recVar Nothing (Case (Variable recVar) Nothing [branch])
+                                        value = foldr (\(_, p, _) b -> Lambda Implicit p Nothing b) body allArgs
+                                        ty = foldr (\(_, p, t) b -> Pi Implicit p t b)
+                                                 (Pi dictVisibility recVar (foldl (Application Explicit) (Variable recName) conAppArgs) (recordFieldType field))
+                                                 allArgs
+                                     in (recordFieldName field, ty, value)
+                                projectionBindings = map projectionFor fields
+                                ctxWithCon =
+                                    paramContext
+                                        { contextTypes = Map.insert conName fullConType (contextTypes paramContext)
+                                        , contextValues = Map.insert conName (Variable conName) (contextValues paramContext)
+                                        , contextEnv = Map.insert conName (VCon conName []) (contextEnv paramContext)
+                                        , contextRuntimeEnv = Map.insert conName (VCon conName []) (contextRuntimeEnv paramContext)
+                                        }
+                                ctxWithProjections =
+                                    foldr (\(fieldName, fieldType, fieldValue) ctx ->
+                                            extendContextDefinition fieldName fieldType fieldValue ctx)
+                                          ctxWithCon projectionBindings
+                            let recInfo =
+                                    RecordInfo
+                                        { recordName = recName
+                                        , recordParams = params
+                                        , recordUniverse = elabUniv
+                                        , recordFields = fields
+                                        , recordConName = conName
+                                        }
+                                finalContext =
+                                    (stripRecordParameters (map (\(_, p, _) -> p) allArgs) context ctxWithProjections)
+                                        { contextRecords = Map.insert recName recInfo (contextRecords ctxWithCon)
+                                        , contextData =
+                                            Map.insert recName (DataInfo params indices elabUniv [(conName, elabConType)]) (contextData ctxWithCon)
+                                        }
+                            solveUnivConstraints
+                            pure finalContext
             )
 
 stripRecordParameters :: [Identifier] -> Context -> Context -> Context

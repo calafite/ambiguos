@@ -5,40 +5,48 @@ module TypeChecker.Declarations.Definition
     , check
     , checkDefinition
     , checkFunctionDefinition
+    , checkTypeAlias
     , generalizeType
     , freeTypeVariables
     ) where
 
 import AST
-import Control.Monad (unless)
+import Control.Monad (forM_, unless, when)
+import Control.Monad.State.Strict (get, gets, put)
 import qualified Data.List as List
 import qualified Data.Map.Strict as Map
 import Data.Char (isLower)
 import qualified Data.Text as Text
 import PatternMatch (compileClauses)
-import Pretty (prettyIdentifier)
+import Pretty (prettyExpression, prettyIdentifier)
 import TypeChecker.Elaboration (checkElab, checkIsType, synthesizeElab)
 import TypeChecker.Meta (collectUnsolvedGoals, freshMeta, generalizeInference, zonk)
 import TypeChecker.Termination (checkTerminationElab)
 import TypeChecker.Types
     ( Context (..)
     , Goal
+    , Elab
+    , ElabState (..)
+    , MetaInfo (..)
     , TypeDiagnostic (..)
     , TypeError (..)
+    , catchElab
     , extendContextDefinition
     , extendContextPartialDefinition
     , extendContextType
     , localTrace
     , runElab
+    , throwError
+    , weakHeadNormalType
     )
-import TypeChecker.Universe (extractUniverseLevel, solveUnivConstraints)
+import TypeChecker.Universe (extractUniverseLevel, solveUnivConstraints, universeLevelToInt)
 import TypeChecker.Unify (solvePendingInstances, unify)
 
 synthesize :: Context -> Expression -> Either TypeDiagnostic (Expression, Expression, [Goal])
 synthesize context rawExpr =
     runElab ( do
             (elabExpr, rawType) <- synthesizeElab context rawExpr
-            solvePendingInstances
+            finishElaboration
             zonkedType <- zonk rawType
             zonkedExpr <- zonk elabExpr
             goals <- collectUnsolvedGoals
@@ -52,7 +60,7 @@ check context rawExpr expType =
             (elabExpected, _) <- synthesizeElab context expType
             zonkedExpected <- zonk elabExpected
             elabExpr <- checkElab context rawExpr zonkedExpected
-            solvePendingInstances
+            finishElaboration
             zonkedExpr <- zonk elabExpr
             goals <- collectUnsolvedGoals
             solveUnivConstraints
@@ -84,7 +92,7 @@ checkDefinition isPartial context name maybeDeclaredType bodyTerm =
                                 -- the elaboration.
                                 let recursiveContext = extendContextType name elabDeclType context
                                 elabBody <- checkElab recursiveContext bodyTerm zonkedDeclType
-                                solvePendingInstances
+                                finishElaboration
                                 zonkedBodyTerm <- zonk elabBody
                                 unless isPartial (checkTerminationElab name zonkedBodyTerm)
                                 zonkedFinalType <- zonk zonkedDeclType
@@ -94,7 +102,7 @@ checkDefinition isPartial context name maybeDeclaredType bodyTerm =
                                 let recursiveContext = extendContextType name inferredType context
                                 (elabBody, rawType) <- synthesizeElab recursiveContext bodyTerm
                                 unify recursiveContext inferredType rawType
-                                solvePendingInstances
+                                finishElaboration
                                 zonkedType <- zonk rawType
                                 zonkedBodyTerm <- zonk elabBody
                                 unless isPartial (checkTerminationElab name zonkedBodyTerm)
@@ -148,3 +156,74 @@ freeTypeVariables context expression =
         Tuple terms -> concatMap orderedFreeVars terms
         Located _ inner -> orderedFreeVars inner
         _ -> []
+
+-- | A type alias is an ordinary definition: its body is elaborated under its
+-- parameters and its kind is the type the body actually has.
+checkTypeAlias :: Context -> Identifier -> [(Visibility, Identifier, Expression)] -> Expression -> Either TypeDiagnostic Context
+checkTypeAlias context name params body =
+    runElab
+        ( localTrace ("while checking type alias '" <> prettyIdentifier name <> "'") $ do
+            (elabParams, paramContext) <- elaborateParameters context params
+            (elabBody, bodyKind) <- checkIsType paramContext body
+            finishElaboration
+            zonkedBody <- zonk elabBody
+            zonkedKind <- zonk bodyKind
+            solveUnivConstraints
+            let aliasValue = foldr (\(vis, parameter, parameterType) inner -> Lambda vis parameter (Just parameterType) inner) zonkedBody elabParams
+                aliasKind = foldr (\(_, parameter, parameterType) codomain -> Pi Explicit parameter parameterType codomain) zonkedKind elabParams
+            pure (extendContextDefinition name aliasKind aliasValue context)
+        )
+  where
+    elaborateParameters current [] = pure ([], current)
+    elaborateParameters current ((vis, parameter, parameterType) : rest) = do
+        (elabType, _) <- checkIsType current parameterType
+        (elabRest, finalContext) <- elaborateParameters (extendContextType parameter elabType current) rest
+        pure ((vis, parameter, elabType) : elabRest, finalContext)
+
+-- | Work that must happen once a term is fully elaborated: outstanding
+-- instance constraints are resolved and inferred types are checked to fit the
+-- universes they were inferred at.
+finishElaboration :: Elab ()
+finishElaboration = solvePendingInstances >> checkMetaUniverses
+
+-- | Unification solves a metavariable standing for a type without looking at
+-- the universe of its solution, so `f _ f` could instantiate a `Type`-bound
+-- variable with a type from a larger universe.  Every solved metavariable that
+-- was created at a universe is therefore re-checked here.
+checkMetaUniverses :: Elab ()
+checkMetaUniverses = do
+    solutions <- gets metaSubst
+    registry <- gets metaRegistry
+    forM_ (Map.toList solutions) $ \(metaId, solution) ->
+        forM_ (Map.lookup metaId registry) $ \info -> do
+            let context = metaInfoContext info
+            expected <- zonk (metaInfoExpected info)
+            case weakHeadNormalType context expected of
+                Universe expectedLevel -> do
+                    zonkedSolution <- zonk solution
+                    actual <- solutionUniverse context zonkedSolution
+                    forM_ actual $ \actualLevel ->
+                        when (universeLevelToInt actualLevel > universeLevelToInt expectedLevel) $
+                            throwError
+                                ( UniverseInconsistency
+                                    ( "inferred type '"
+                                        <> prettyExpression zonkedSolution
+                                        <> "' lives in a larger universe than the one it is used at"
+                                    )
+                                )
+                _ -> pure ()
+  where
+    solutionUniverse context solution = do
+        saved <- get
+        result <-
+            catchElab
+                ( do
+                    (_, solutionType) <- synthesizeElab context solution
+                    zonkedType <- zonk solutionType
+                    pure $ case weakHeadNormalType context zonkedType of
+                        Universe level -> Just level
+                        _ -> Nothing
+                )
+                (const (pure Nothing))
+        put saved
+        pure result

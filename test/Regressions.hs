@@ -216,6 +216,13 @@ testRegressions prelude = do
             ]
         , runGroup prelude "checks" ""
             [ Rejects "loop :: Nat -> Nat\nloop x = case x of { y -> loop y }"
+            , Rejects "selfApply :: ((a :: Type) -> a -> a) -> ((a :: Type) -> a -> a)\nselfApply f = f ((a :: Type) -> a -> a) f"
+            , Rejects "selfApplyInferred :: ((a :: Type) -> a -> a) -> ((a :: Type) -> a -> a)\nselfApplyInferred f = f _ f"
+            , Rejects "data Universe = MkUniverse Type"
+            , Rejects "type Kind = Type\ndata Code = MkCode Kind"
+            , Rejects "typeInType :: Type\ntypeInType = Type"
+            , Accepts "type Endo a = a -> a\ndoubleEndo :: Endo Int\ndoubleEndo x = x + x"
+            , Accepts "polyIdentity :: (a :: Type) -> a -> a\npolyIdentity a x = x\nusePolyIdentity :: Nat\nusePolyIdentity = polyIdentity Nat Zero"
             , Rejects "spin :: Nat -> Nat -> Nat\nspin Zero y = y\nspin (Succ x) y = spin (Succ (Succ x)) x"
             , Rejects "down :: Int -> Int\ndown 0 = 0\ndown n = down (n - 1)"
             , Rejects "inGuard :: Nat -> Bool\ninGuard n | inGuard n = True\ninGuard _ = False"

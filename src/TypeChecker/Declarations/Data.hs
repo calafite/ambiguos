@@ -9,7 +9,7 @@ import Pretty (prettyIdentifier)
 import TypeChecker.Elaboration (synthesizeElab)
 import TypeChecker.Termination (checkPositive)
 import TypeChecker.Types (Context (..), DataInfo (..), TypeDiagnostic, extendContextType, localTrace, runElab)
-import TypeChecker.Universe (peelIndexTelescope, solveUnivConstraints)
+import TypeChecker.Universe (checkConstructorUniverse, peelIndexTelescope, solveUnivConstraints)
 
 checkDataDeclaration ::
     Context ->
@@ -38,7 +38,7 @@ checkDataDeclaration context dataName params univ constructors =
                                 ( \(cName, cType) ->
                                     localTrace
                                         ("while checking constructor '" <> prettyIdentifier cName <> "'")
-                                        (checkCon paramContext (cName, cType))
+                                        (checkCon paramContext lvl (cName, cType))
                                 )
                                 constructors
                     let dataInfo = DataInfo params indices elabUniv localConstructors
@@ -55,8 +55,9 @@ checkDataDeclaration context dataName params univ constructors =
                     pure finalContext
             )
   where
-    checkCon pCtx (cName, cType) = do
-        (elabCType, _) <- synthesizeElab pCtx cType
+    checkCon pCtx lvl (cName, cType) = do
+        (elabCType, constructorUniverse) <- synthesizeElab pCtx cType
+        checkConstructorUniverse pCtx dataName cName lvl constructorUniverse
         _ <- checkPositive pCtx dataName elabCType
         let fullConType =
                 foldr (\(_, p, ty) codom -> Pi Implicit p ty codom) elabCType params
