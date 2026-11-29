@@ -43,8 +43,10 @@ insertLayout tokens = go [] 1 tokens
                     PosToken pos TokenRightBrace : t : go (drop 1 stack') line ts
                 -- Explicit '{': push its column
                 TokenLeftBrace -> t : go ((col, False) : stack') line ts
-                -- Explicit '}': pop one level
-                TokenRightBrace -> t : go (drop 1 stack') line ts
+                -- Explicit '}': close any inner virtual blocks, then pop one explicit block
+                TokenRightBrace ->
+                    let (vCloses, stackAfterVirtual) = closeVirtualForExplicit pos stack'
+                     in vCloses ++ [t] ++ go (drop 1 stackAfterVirtual) line ts
                 -- New line at same column as top of stack: insert ';'
                 _ | isNewLine && case stack' of ((c, _) : _) -> col == c; _ -> False ->
                     PosToken pos TokenSemicolon : t : go stack' line ts
@@ -64,6 +66,12 @@ insertLayout tokens = go [] 1 tokens
     closesVirtualBlock :: [(Int, Bool)] -> Bool
     closesVirtualBlock ((_, True) : _) = True
     closesVirtualBlock _ = False
+
+    closeVirtualForExplicit :: SourcePos -> [(Int, Bool)] -> ([PosToken], [(Int, Bool)])
+    closeVirtualForExplicit pos ((_, True) : rest) =
+        let (ts, rest') = closeVirtualForExplicit pos rest
+         in (PosToken pos TokenRightBrace : ts, rest')
+    closeVirtualForExplicit _ rest = ([], rest)
 
     -- Column of next token, or default if none
     nextTokenCol [] def = def

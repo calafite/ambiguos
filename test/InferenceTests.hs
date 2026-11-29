@@ -6,7 +6,7 @@ module InferenceTests (
 
 import AST (Expression (..), Identifier (..), Literal (..), PrimType (..), Visibility (..))
 import qualified Data.Text as Text
-import Evaluation (Neutral (..), Value (..))
+import Evaluation (Neutral (..), Value (..), evaluate, executeIO)
 import Parser (parseProgram)
 import Support (assert, assertType, defineOrDie, evalOrDie, loadOrDie, orFail, parseOrDie)
 import TypeChecker (Context (..), Goal (..), caseSplitGoal, checkStatement, checkStatements, lookupContext, renderGoals, renderTypeDiagnostic, synthesize)
@@ -175,3 +175,15 @@ testHoleContextAndCaseSplit preludeContext = do
         ls == ["case x of {}"]
     checkSplit "split Id" "idH :: Id a x y -> a\nidH prf = ?h" "prf" $ \_ joined ->
         "Refl -> ?" `Text.isInfixOf` joined
+
+    ioCtx <- defineOrDie preludeContext $ Text.unlines
+        [ "ioAction :: IO Int"
+        , "ioAction = do"
+        , "  let base = 40"
+        , "  n <- (pure 2 :: IO Int)"
+        , "  pure (base + n)"
+        ]
+    (elabIO, _, ioGoals) <- orFail "synthesize ioAction" (synthesize ioCtx (Variable (Identifier "ioAction")))
+    assert (null ioGoals) "ioAction leaves no goals"
+    ioResult <- executeIO (evaluate (contextRuntimeEnv ioCtx) elabIO)
+    assert (ioResult == VLit (LitInt 42)) "executeIO runs suspended IO do-block to Int 42"

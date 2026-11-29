@@ -10,7 +10,7 @@ module Parser.Expr
     ) where
 
 import AST (Associativity (..), CaseBranch (..), Expression (..), Fixity (..), Guard (..), GuardedRhs (..), Identifier (..), Literal (..), Pattern (..), PrimOp (..), PrimType (..), UniverseLevel (..), Visibility (..))
-import Control.Applicative (Alternative (..), optional)
+import Control.Applicative (Alternative (..), many, optional)
 import qualified Data.Set as Set
 import qualified Data.Text as Text
 import Lexer (PosToken (..), SourcePos (..), Token (..))
@@ -32,7 +32,7 @@ import Parser.Monad
     )
 import Parser.Normalize (normalizePattern)
 import Parser.Pattern (parseCasePattern)
-import Substitution (freeVariables, freshIdentifier)
+import Substitution (freeVariables, freshIdentifier, patternBindings)
 
 parseListElements :: FixityEnv -> Parser [Expression]
 parseListElements env = separatedBy (expressionParser env) TokenComma "','"
@@ -468,9 +468,89 @@ expressionParser env = withSpan $ do
     case nextTok of
         Just TokenBackslash -> parseLambda env
         Just TokenKeywordLet -> parseLet env
+        Just TokenKeywordDo -> parseDo env
         Just TokenKeywordCase -> parseCase env
         Just TokenKeywordIf -> parseIf env
         _ -> parseAnnotation env
+
+parseDo :: FixityEnv -> Parser Expression
+parseDo env = do
+    expectToken TokenKeywordDo "'do'"
+    expectToken TokenLeftBrace "'{'"
+    body <- parseDoBlock env
+    expectToken TokenRightBrace "'}'"
+    pure body
+
+parseDoBlock :: FixityEnv -> Parser Expression
+parseDoBlock env = do
+    nextTok <- peekToken
+    case nextTok of
+        Just TokenKeywordLet -> parseDoLet
+        _ -> parseDoBindOrExpr
+  where
+    parseDoLet = do
+        expectToken TokenKeywordLet "'let'"
+        mOpen <- optional (expectToken TokenLeftBrace "'{'")
+        firstBind <- parseDoLetBinding
+        moreBinds <- many (expectToken TokenSemicolon "';'" *> parseDoLetBinding)
+        mClose <- case mOpen of
+            Just () -> optional (optionalSemicolon *> expectToken TokenRightBrace "'}'")
+            Nothing -> pure Nothing
+        expectToken TokenSemicolon "';'"
+        rest <- parseDoBlock env
+        case (mOpen, mClose) of
+            (Just (), Nothing) -> expectToken TokenRightBrace "'}'"
+            _ -> pure ()
+        pure (foldr buildLet rest (firstBind : moreBinds))
+
+    parseDoLetBinding = do
+        pat <- normalizePattern <$> parseCasePattern
+        mTy <- optional (expectToken TokenDoubleColon "'::'" *> expressionParser env)
+        expectToken TokenEquals "'='"
+        valExpr <- expressionParser env
+        pure (pat, mTy, valExpr)
+
+    buildLet (PatVar name, mTy, valExpr) body = Let name mTy valExpr body
+    buildLet (pat, _, valExpr) body =
+        Case valExpr Nothing [CaseBranch pat [GuardedRhs [] body] []]
+
+    parseDoBindOrExpr = parseDoBind <|> parseDoExpr
+
+    parseDoBind = do
+        pat <- normalizePattern <$> parseCasePattern
+        expectToken TokenLeftArrow "'<-'"
+        act <- expressionParser env
+        expectToken TokenSemicolon "';'"
+        rest <- parseDoBlock env
+        pure (desugarBind pat act rest)
+
+    desugarBind (PatVar name) act rest =
+        Application Explicit
+            (Application Explicit (Variable (Identifier ">>=")) act)
+            (Lambda Explicit name Nothing rest)
+    desugarBind pat act rest =
+        let binder =
+                freshIdentifier
+                    (Identifier "_doBind")
+                    (Set.union (freeVariables rest) (Set.fromList (patternBindings pat)))
+         in Application Explicit
+                (Application Explicit (Variable (Identifier ">>=")) act)
+                ( Lambda Explicit binder Nothing
+                    (Case (Variable binder) Nothing [CaseBranch pat [GuardedRhs [] rest] []])
+                )
+
+    parseDoExpr = do
+        expr <- expressionParser env
+        mSemi <- optional (expectToken TokenSemicolon "';'")
+        case mSemi of
+            Nothing -> pure expr
+            Just () -> do
+                afterSemi <- peekToken
+                case afterSemi of
+                    Just TokenRightBrace -> pure expr
+                    _ -> do
+                        rest <- parseDoBlock env
+                        pure (Application Explicit (Application Explicit (Variable (Identifier ">>")) expr) rest)
 
 desugarList :: [Expression] -> Expression
 desugarList [] = Variable (Identifier "[]")

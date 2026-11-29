@@ -153,11 +153,13 @@ checkPrimitiveCaseBranches ::
     Expression ->
     [CaseBranch] ->
     Elab [CaseBranch]
-checkPrimitiveCaseBranches synthesizeElab' checkElab' checkWheres' context pt expType branches = do
-    let defaultSeen = hasDefaultPattern context branches
-    if not defaultSeen
-        then throwError (NonExhaustivePatternMatch (Identifier (prettyPrimType pt)) [Identifier "_"])
-        else traverse (checkPrimitiveBranch synthesizeElab' checkElab' checkWheres' context pt expType) branches
+checkPrimitiveCaseBranches synthesizeElab' checkElab' checkWheres' context pt expType branches = case pt of
+    PTIO -> throwError (CannotMatchOnNonDataType (PrimType PTIO))
+    _ -> do
+        let defaultSeen = hasDefaultPattern context branches
+        if not defaultSeen
+            then throwError (NonExhaustivePatternMatch (Identifier (prettyPrimType pt)) [Identifier "_"])
+            else traverse (checkPrimitiveBranch synthesizeElab' checkElab' checkWheres' context pt expType) branches
 
 checkPrimitiveBranch ::
     (Context -> Expression -> Elab (Expression, Expression)) ->

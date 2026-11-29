@@ -3,13 +3,16 @@
 
 module Main (main) where
 
-import AST (Fixity (..), Statement (..))
+import AST (Expression (..), Fixity (..), Identifier (..), PrimType (..), Statement (..), Visibility (..))
 import qualified Control.Exception as Exception
+import Control.Monad (void)
+import qualified Data.List as List
 import qualified Data.Map.Strict as Map
 import Data.IORef (IORef, newIORef)
 import Data.Text (Text)
 import qualified Data.Text as Text
 import qualified Data.Text.IO as TextIO
+import Evaluation (evaluate, evaluateWeakHeadNormalForm, executeIO, normalize)
 import qualified Module
 import Parser (parseProgram, renderParseErrorWithSource)
 import Pretty
@@ -38,9 +41,12 @@ import System.Environment (getArgs)
 import System.Exit (exitFailure)
 import System.IO (hIsTerminalDevice, stdout)
 import TypeChecker
-    ( Goal (..)
+    ( Context (..)
+    , Goal (..)
     , emptyContext
     , renderGoals
+    , renderTypeDiagnostic
+    , synthesize
     )
 
 main :: IO ()
@@ -57,6 +63,7 @@ main = do
                 results <- mapM (checkFile terminal) filePaths
                 if and results then pure () else exitFailure
         ["format", filePath] -> formatFile filePath
+        ["run", filePath] -> runProgramFile filePath
         [filePath] -> do
             TextIO.putStrLn (dim "●" <> " Verifying " <> bold (Text.pack filePath) <> dim "...")
             result <- loadFileFrom emptyContext filePath
@@ -77,6 +84,7 @@ usage =
         , "  ambiguos [file.amb]              start the REPL (optionally loading a file)"
         , "  ambiguos check <file.amb>...     typecheck files without starting the REPL"
         , "  ambiguos format <file.amb>       print formatted source to stdout"
+        , "  ambiguos run <file.amb>          typecheck and execute main :: IO a"
         , "  ambiguos --help                  show this help"
         , ""
         , "Formatting drops comments because comments are not preserved in the syntax tree."
@@ -153,6 +161,66 @@ formatFile filePath = do
             exitFailure
         Right statements ->
             TextIO.putStrLn (prettyProgramWith (formatConfig statements) statements)
+
+runProgramFile :: FilePath -> IO ()
+runProgramFile filePath = do
+    terminal <- hIsTerminalDevice stdout
+    let errPrefix = if terminal then red "✗ " else "✗ "
+    initialCtx <- loadDefaultPrelude errPrefix filePath
+    moduleResult <- Module.loadModuleWithGoals initialCtx filePath
+    case moduleResult of
+        Left err -> do
+            rendered <- renderModuleErrorWithSource filePath err
+            TextIO.putStrLn (errPrefix <> rendered)
+            exitFailure
+        Right (ctx, goals)
+            | not (null goals) -> do
+                printUnsolvedGoals terminal filePath goals
+                exitFailure
+            | otherwise ->
+                case synthesize ctx (Variable (Identifier "main")) of
+                    Left diag -> do
+                        TextIO.putStrLn (errPrefix <> renderTypeDiagnostic (Just filePath) Nothing diag)
+                        exitFailure
+                    Right (elabMain, mainType, _) ->
+                        case evaluateWeakHeadNormalForm (contextEnv ctx) mainType of
+                            Application Explicit (PrimType PTIO) _ ->
+                                void (executeIO (evaluate (contextRuntimeEnv ctx) elabMain))
+                            _ -> do
+                                let normMainType = normalize (contextRuntimeEnv ctx) mainType
+                                TextIO.putStrLn (errPrefix <> Text.pack filePath <> ": expected 'main' to have type 'IO a', but found: " <> prettyExpression normMainType)
+                                exitFailure
+  where
+    loadDefaultPrelude errPrefix path = do
+        isSelfPrelude <- pure (path == "prelude.amb" || List.isSuffixOf "/prelude.amb" path)
+        if isSelfPrelude
+            then pure emptyContext
+            else do
+                importsPrelude <- fileImportsPrelude path
+                preludeExists <- Directory.doesFileExist "prelude.amb"
+                if not importsPrelude && preludeExists
+                    then do
+                        preludeRes <- Module.loadModuleWithGoals emptyContext "prelude.amb"
+                        case preludeRes of
+                            Left err -> do
+                                rendered <- renderModuleErrorWithSource "prelude.amb" err
+                                TextIO.putStrLn (errPrefix <> rendered)
+                                exitFailure
+                            Right (pCtx, _) -> pure pCtx
+                    else pure emptyContext
+
+    fileImportsPrelude path = do
+        exists <- Directory.doesFileExist path
+        if not exists
+            then pure False
+            else do
+                src <- TextIO.readFile path
+                pure $ case parseProgram src of
+                    Right stmts -> any isPreludeImport stmts
+                    Left _ -> False
+
+    isPreludeImport (ImportStmt _ [Identifier "prelude"] _ _) = True
+    isPreludeImport _ = False
 
 formatConfig :: [Statement] -> PrettyConfig
 formatConfig statements =

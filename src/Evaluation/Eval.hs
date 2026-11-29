@@ -4,15 +4,18 @@
 module Evaluation.Eval
     ( instantiateClosure
     , evaluate
+    , executeIO
     ) where
 
-import AST (CaseBranch (..), Clause (..), Expression (..), Guard (..), GuardedRhs (..), Identifier (..), Literal (..), Pattern (..), Statement (..), Visibility (..))
+import AST (CaseBranch (..), Clause (..), Expression (..), Guard (..), GuardedRhs (..), Identifier (..), Literal (..), Pattern (..), PrimOp (..), Statement (..), Visibility (..))
 import qualified Data.Map.Lazy as LazyMap
 import qualified Data.Map.Strict as Map
 import qualified Data.Text as Text
-import Evaluation.Primitive (applyPrimOp, primitiveArity)
+import qualified Data.Text.IO as TextIO
+import Evaluation.Primitive (applyPrimOp, primitiveArity, valueToText)
 import Evaluation.Value (Closure (..), Environment, Neutral (..), Value (..), lookupVar)
 import PatternMatch (compileClauses)
+import System.IO (hFlush, stdout)
 
 instantiateClosure :: Closure -> Value -> Value
 instantiateClosure (Closure param body env) arg =
@@ -251,6 +254,41 @@ evalJ :: Value -> Value -> Value -> Value -> Value -> Value -> Value
 evalJ _ _ _ baseCaseD _ (VRefl _ _) = baseCaseD
 evalJ typeA x motiveP baseCaseD y proof =
     VNeutral (NJ typeA x motiveP baseCaseD y (NStuck proof))
+
+-- | Interpret a suspended semantic IO action in the host IO monad.
+executeIO :: Value -> IO Value
+executeIO val = case val of
+    VPrimOp IOPure [_, x] -> pure x
+    VPrimOp IOBind [_, _, ma, k] -> do
+        a <- executeIO ma
+        executeIO (vApp Explicit k a)
+    VPrimOp IOPutStr [s] ->
+        case valueToText s of
+            Just t -> do
+                TextIO.putStr t
+                hFlush stdout
+                pure (VCon (Identifier "Unit") [])
+            Nothing -> fail "primIOPutStr: expected String"
+    VPrimOp IOPutStrLn [s] ->
+        case valueToText s of
+            Just t -> do
+                TextIO.putStrLn t
+                pure (VCon (Identifier "Unit") [])
+            Nothing -> fail "primIOPutStrLn: expected String"
+    VPrimOp IOGetLine [] ->
+        VLit . LitString <$> TextIO.getLine
+    VPrimOp IOReadFile [pathVal] ->
+        case valueToText pathVal of
+            Just path -> VLit . LitString <$> TextIO.readFile (Text.unpack path)
+            Nothing -> fail "primIOReadFile: expected String path"
+    VPrimOp IOWriteFile [pathVal, contentsVal] ->
+        case (valueToText pathVal, valueToText contentsVal) of
+            (Just path, Just contents) -> do
+                TextIO.writeFile (Text.unpack path) contents
+                pure (VCon (Identifier "Unit") [])
+            _ -> fail "primIOWriteFile: expected String path and contents"
+    other ->
+        fail ("Expected an IO action, but encountered: " <> show other)
 
 evalAbort :: Value -> Value -> Value
 evalAbort ty v = VNeutral (NAbort ty (NStuck v))

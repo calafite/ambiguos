@@ -83,6 +83,8 @@ languageKeywords =
     , "if"
     , "then"
     , "else"
+    , "do"
+    , "IO"
     , "Type"
     , "Nat"
     , "Zero"

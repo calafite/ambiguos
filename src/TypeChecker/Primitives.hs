@@ -36,13 +36,24 @@ primitiveBindings =
     , (Identifier "primCharEq", CharEq), (Identifier "primCharToInt", CharToInt), (Identifier "primIntToChar", IntToChar)
     , (Identifier "primIntToFloat", IntToFloat), (Identifier "primFloatToInt", FloatToInt)
     , (Identifier "primIntToString", IntToString), (Identifier "primFloatToString", FloatToString), (Identifier "primCharToString", CharToString)
+    , (Identifier "primIOPure", IOPure), (Identifier "primIOBind", IOBind)
+    , (Identifier "primIOPutStr", IOPutStr), (Identifier "primIOPutStrLn", IOPutStrLn)
+    , (Identifier "primIOGetLine", IOGetLine), (Identifier "primIOReadFile", IOReadFile), (Identifier "primIOWriteFile", IOWriteFile)
     ]
 
 primitiveTypes :: Map Identifier Expression
-primitiveTypes = Map.fromList [(name, primitiveOpType operation) | (name, operation) <- primitiveBindings]
+primitiveTypes =
+    Map.insert
+        (Identifier "IO")
+        (Pi Explicit (Identifier "_") (Universe (UFixed (-1))) (Universe (UFixed (-1))))
+        (Map.fromList [(name, primitiveOpType operation) | (name, operation) <- primitiveBindings])
 
 primitiveValues :: Map Identifier Expression
-primitiveValues = Map.fromList [(name, PrimOp operation) | (name, operation) <- primitiveBindings]
+primitiveValues =
+    Map.insert
+        (Identifier "IO")
+        (PrimType PTIO)
+        (Map.fromList [(name, PrimOp operation) | (name, operation) <- primitiveBindings])
 
 primitiveOpType :: PrimOp -> Expression
 primitiveOpType operation = case operation of
@@ -93,10 +104,26 @@ primitiveOpType operation = case operation of
     StringIndex -> binary charList (PrimType PTInt) (Application Explicit (Variable (Identifier "Maybe")) (PrimType PTChar))
     StringSlice -> binary charList (PrimType PTInt) charList
     IntFold -> Pi Implicit (Identifier "A") (Universe (UFixed (-1))) (Pi Explicit (Identifier "n") (PrimType PTInt) (Pi Explicit (Identifier "z") (Variable (Identifier "A")) (Pi Explicit (Identifier "step") (Pi Explicit (Identifier "_") (PrimType PTInt) (Pi Explicit (Identifier "_") (Variable (Identifier "A")) (Variable (Identifier "A")))) (Variable (Identifier "A")))))
+    IOPure ->
+        Pi Implicit (Identifier "a") (Universe (UFixed (-1)))
+            (Pi Explicit (Identifier "_") (Variable (Identifier "a")) (ioOf (Variable (Identifier "a"))))
+    IOBind ->
+        Pi Implicit (Identifier "a") (Universe (UFixed (-1)))
+            (Pi Implicit (Identifier "b") (Universe (UFixed (-1)))
+                (Pi Explicit (Identifier "_") (ioOf (Variable (Identifier "a")))
+                    (Pi Explicit (Identifier "_") (Pi Explicit (Identifier "_") (Variable (Identifier "a")) (ioOf (Variable (Identifier "b"))))
+                        (ioOf (Variable (Identifier "b"))))))
+    IOPutStr -> unary charList (ioOf unitType)
+    IOPutStrLn -> unary charList (ioOf unitType)
+    IOGetLine -> ioOf charList
+    IOReadFile -> unary charList (ioOf charList)
+    IOWriteFile -> binary charList charList (ioOf unitType)
   where
     unary domain codomain = Pi Explicit (Identifier "_") domain codomain
     binary left right codomain = Pi Explicit (Identifier "_") left (Pi Explicit (Identifier "_") right codomain)
     charList = Application Explicit (Variable (Identifier "List")) (PrimType PTChar)
+    unitType = Variable (Identifier "Unit")
+    ioOf = Application Explicit (PrimType PTIO)
 
 numericOperator :: Identifier -> Bool
 numericOperator name = name `elem`
