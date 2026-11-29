@@ -11,10 +11,15 @@ module Parser.Monad
     , peekPosToken
     , consumeToken
     , expectToken
+    , parseIdentifier
+    , parseParenOp
+    , braces
+    , separatedBy
+    , optionalSemicolon
     ) where
 
 import AST (Expression (..), Fixity (..), Identifier (..), Associativity (..))
-import Control.Applicative (Alternative (..))
+import Control.Applicative (Alternative (..), many, optional)
 import qualified Data.Map.Strict as Map
 import Data.Text (Text)
 import Diagnostics (SourceSpan (..))
@@ -120,3 +125,40 @@ expectToken expected description = do
                 pure ()
             | otherwise -> Parser $ \_ -> Left (ExpectedToken description t pos)
         Nothing -> Parser $ \_ -> Left (UnexpectedEndOfInput Nothing)
+
+parseIdentifier :: Parser Identifier
+parseIdentifier = parseNamed <|> parseParenOp
+  where
+    parseNamed = do
+        mPt <- peekPosToken
+        case mPt of
+            Just (PosToken _ (TokenIdentifier ident)) -> consumeToken *> pure ident
+            Just (PosToken _ (TokenOperator ident)) -> consumeToken *> pure ident
+            Just (PosToken _ (TokenHole Nothing)) -> consumeToken *> pure (Identifier "_")
+            Just (PosToken _ (TokenHole (Just (Identifier name)))) ->
+                consumeToken *> pure (Identifier ("_" <> name))
+            _ -> empty
+
+parseParenOp :: Parser Identifier
+parseParenOp = do
+    mPt <- peekPosToken
+    case mPt of
+        Just (PosToken _ TokenLeftParen) -> do
+            _ <- consumeToken
+            pt <- consumeToken
+            case tokenValue pt of
+                TokenOperator ident -> expectToken TokenRightParen "')'" *> pure ident
+                TokenColon -> expectToken TokenRightParen "')'" *> pure (Identifier ":")
+                other -> Parser $ \_ -> Left (ExpectedToken "operator" other (tokenPos pt))
+        _ -> empty
+
+braces :: Parser a -> Parser a
+braces parser =
+    expectToken TokenLeftBrace "'{'" *> parser <* expectToken TokenRightBrace "'}'"
+
+separatedBy :: Parser a -> Token -> Text -> Parser [a]
+separatedBy parser separator description =
+    ((:) <$> parser <*> many (expectToken separator description *> parser)) <|> pure []
+
+optionalSemicolon :: Parser ()
+optionalSemicolon = () <$ optional (expectToken TokenSemicolon "';'")

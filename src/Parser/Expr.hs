@@ -5,38 +5,467 @@ module Parser.Expr
     , parseParenOp
     , desugarList
     , parseLineExpression
+    , expressionParser
+    , parseAtomicExpression
+    , parseApplication
     ) where
 
-import AST (Expression (..), Identifier (..), Visibility (..))
-import Control.Applicative (Alternative (..))
+import AST (Associativity (..), CaseBranch (..), Expression (..), Fixity (..), Guard (..), GuardedRhs (..), Identifier (..), Literal (..), Pattern (..), PrimOp (..), PrimType (..), UniverseLevel (..), Visibility (..))
+import Control.Applicative (Alternative (..), optional)
+import qualified Data.Set as Set
+import qualified Data.Text as Text
 import Lexer (PosToken (..), SourcePos (..), Token (..))
 import Parser.Monad
+    ( FixityEnv
+    , ParseError (..)
+    , Parser (..)
+    , braces
+    , consumeToken
+    , expectToken
+    , fixityOf
+    , optionalSemicolon
+    , parseIdentifier
+    , parseParenOp
+    , peekPosToken
+    , peekToken
+    , separatedBy
+    , withSpan
+    )
+import Parser.Normalize (normalizePattern)
+import Parser.Pattern (parseCasePattern)
+import Substitution (freeVariables, freshIdentifier)
 
-parseIdentifier :: Parser Identifier
-parseIdentifier = parseNamed <|> parseParenOp
-  where
-    parseNamed = do
-        mPt <- peekPosToken
-        case mPt of
-            Just (PosToken _ (TokenIdentifier ident)) -> consumeToken *> pure ident
-            Just (PosToken _ (TokenOperator ident)) -> consumeToken *> pure ident
-            Just (PosToken _ (TokenHole Nothing)) -> consumeToken *> pure (Identifier "_")
-            Just (PosToken _ (TokenHole (Just (Identifier name)))) ->
-                consumeToken *> pure (Identifier ("_" <> name))
-            _ -> empty
+parseListElements :: FixityEnv -> Parser [Expression]
+parseListElements env = separatedBy (expressionParser env) TokenComma "','"
 
-parseParenOp :: Parser Identifier
-parseParenOp = do
+parseListLiteral :: FixityEnv -> Parser Expression
+parseListLiteral env = do
+    _ <- consumeToken
+    nextToken <- peekToken
+    case nextToken of
+        Just TokenRightBracket -> do
+            _ <- consumeToken
+            pure (desugarList [])
+        _ -> do
+            elems <- parseListElements env
+            expectToken TokenRightBracket "']'"
+            pure (desugarList elems)
+
+parseAtomicExpression :: FixityEnv -> Parser Expression
+parseAtomicExpression env = do
     mPt <- peekPosToken
     case mPt of
+        Just (PosToken _ TokenKeywordType) -> do
+            _ <- consumeToken
+            nextTok <- peekToken
+            case nextTok of
+                Just (TokenNatural n) -> do
+                    _ <- consumeToken
+                    pure (Universe (UFixed (fromInteger n)))
+                _ -> pure (Universe (UFixed (-1)))
+        Just (PosToken _ TokenKeywordId) -> Identity <$ consumeToken
+        Just (PosToken _ TokenKeywordRefl) -> Reflexivity <$ consumeToken
+        Just (PosToken _ TokenKeywordJ) -> J <$ consumeToken
+        Just (PosToken _ TokenKeywordVoid) -> VoidType <$ consumeToken
+        Just (PosToken _ TokenKeywordAbort) -> Abort <$ consumeToken
+        Just (PosToken _ TokenKeywordInt) -> PrimType PTInt <$ consumeToken
+        Just (PosToken _ TokenKeywordFloat) -> PrimType PTFloat <$ consumeToken
+        Just (PosToken _ TokenKeywordChar) -> PrimType PTChar <$ consumeToken
+        Just (PosToken _ TokenKeywordString) -> Variable (Identifier "String") <$ consumeToken
+        Just (PosToken _ TokenKeywordOtherwise) -> Variable (Identifier "otherwise") <$ consumeToken
+        Just (PosToken _ (TokenNatural n)) -> Literal (LitInt n) <$ consumeToken
+        Just (PosToken _ (TokenFloat n)) -> Literal (LitFloat n) <$ consumeToken
+        Just (PosToken _ (TokenChar c)) -> Literal (LitChar c) <$ consumeToken
+        Just (PosToken _ (TokenString s)) -> Literal (LitString s) <$ consumeToken
+        Just (PosToken _ (TokenHole mIdent)) -> Hole mIdent <$ consumeToken
+        Just (PosToken _ (TokenIdentifier ident)) ->
+            parseRecordLiteralAtomic env <|> (Variable ident <$ consumeToken)
+        Just (PosToken _ TokenLeftBracket) -> parseListLiteral env
         Just (PosToken _ TokenLeftParen) -> do
             _ <- consumeToken
-            pt <- consumeToken
-            case tokenValue pt of
-                TokenOperator ident -> expectToken TokenRightParen "')'" *> pure ident
-                TokenColon -> expectToken TokenRightParen "')'" *> pure (Identifier ":")
-                other -> Parser $ \_ -> Left (ExpectedToken "operator" other (tokenPos pt))
-        _ -> empty
+            nextTok <- peekToken
+            case nextTok of
+                Just (TokenOperator op) -> do
+                    _ <- consumeToken
+                    afterOp <- peekToken
+                    case afterOp of
+                        Just TokenRightParen -> do
+                            _ <- consumeToken
+                            pure (Variable op)
+                        _ | op == Identifier "-" -> do
+                            operand <- parsePrefix env
+                            expectToken TokenRightParen "')'"
+                            let operation = case operand of
+                                    Literal (LitFloat _) -> FloatNeg
+                                    _ -> IntNeg
+                            pure (Application Explicit (PrimOp operation) operand)
+                        _ -> Parser $ \_ -> Left (UnexpectedToken (maybe TokenRightParen id afterOp) (SourcePos 0 0))
+                _ -> case nextTok of
+                    Just TokenRightParen -> consumeToken *> pure (Tuple [])
+                    _ -> do
+                        expr <- expressionParser env
+                        next <- peekToken
+                        case next of
+                            Just TokenComma -> do
+                                _ <- consumeToken
+                                remaining <- separatedBy (expressionParser env) TokenComma "','"
+                                expectToken TokenRightParen "')'"
+                                pure (Tuple (expr : remaining))
+                            _ -> expectToken TokenRightParen "')'" *> pure expr
+        Just (PosToken pos other) -> Parser $ \_ -> Left (UnexpectedToken other pos)
+        Nothing -> Parser $ \_ -> Left (UnexpectedEndOfInput Nothing)
+
+parseAppArgument :: FixityEnv -> Parser (Visibility, Expression)
+parseAppArgument env = parseInstanceOverride <|> parseImplicitOverride <|> parseExplicitArg env
+  where
+    parseInstanceOverride = do
+        expectToken TokenLeftBrace "'{{'"
+        expectToken TokenLeftBrace "'{{'"
+        expr <- expressionParser env
+        expectToken TokenRightBrace "'}}'"
+        expectToken TokenRightBrace "'}}'"
+        pure (Instance, expr)
+    parseImplicitOverride = do
+        expectToken TokenLeftBrace "'{'"
+        expr <- expressionParser env
+        expectToken TokenRightBrace "'}'"
+        pure (Implicit, expr)
+    parseExplicitArg e = do
+        expr <- parseAtomicExpression e
+        pure (Explicit, expr)
+
+parsePrefix :: FixityEnv -> Parser Expression
+parsePrefix env = do
+    mToken <- peekToken
+    case mToken of
+        Just (TokenOperator (Identifier "-")) -> do
+            _ <- consumeToken
+            operand <- parsePrefix env
+            let operation = case operand of
+                    Literal (LitFloat _) -> FloatNeg
+                    _ -> IntNeg
+            pure (Application Explicit (PrimOp operation) operand)
+        _ -> parseAtomicExpression env
+
+parseRecordLiteralFields :: FixityEnv -> Parser [(Identifier, Expression)]
+parseRecordLiteralFields env = separatedBy parseOne TokenComma "','"
+  where
+    parseOne = do
+        name <- parseIdentifier
+        expectToken TokenEquals "'='"
+        value <- expressionParser env
+        pure (name, value)
+
+parseRecordLiteralAtomic :: FixityEnv -> Parser Expression
+parseRecordLiteralAtomic env = do
+    name <- parseIdentifier
+    fields <- braces (parseRecordLiteralFields env)
+    pure (RecordLiteral name fields)
+
+parseApplication :: FixityEnv -> Parser Expression
+parseApplication env = do
+    headExpr <- parsePrefix env
+    argExprs <- many (parseAppArgument env)
+    pure (foldl (\acc (vis, arg) -> Application vis acc arg) headExpr argExprs)
+
+parseDependentArrow :: FixityEnv -> Parser Expression
+parseDependentArrow env = parseExplicit <|> parseInstanceTyped <|> parseInstanceUnnamed <|> parseImplicit
+  where
+    parseExplicit = do
+        expectToken TokenLeftParen "'('"
+        parameterNames <- some parseIdentifier
+        expectToken TokenDoubleColon "'::'"
+        domainType <- expressionParser env
+        expectToken TokenRightParen "')'"
+        expectToken TokenArrow "'->'"
+        codomainType <- expressionParser env
+        pure (foldr (\name acc -> Pi Explicit name domainType acc) codomainType parameterNames)
+
+    parseImplicit = do
+        expectToken TokenLeftBrace "'{'"
+        parameterNames <- some parseIdentifier
+        expectToken TokenDoubleColon "'::'"
+        domainType <- expressionParser env
+        expectToken TokenRightBrace "'}'"
+        expectToken TokenArrow "'->'"
+        codomainType <- expressionParser env
+        pure (foldr (\name acc -> Pi Implicit name domainType acc) codomainType parameterNames)
+
+    parseInstanceTyped = do
+        expectToken TokenLeftBrace "'{{'"
+        expectToken TokenLeftBrace "'{{'"
+        parameterNames <- some parseIdentifier
+        expectToken TokenDoubleColon "'::'"
+        domainType <- expressionParser env
+        expectToken TokenRightBrace "'}}'"
+        expectToken TokenRightBrace "'}}'"
+        expectToken TokenArrow "'->'"
+        codomainType <- expressionParser env
+        pure (foldr (\name acc -> Pi Instance name domainType acc) codomainType parameterNames)
+
+    parseInstanceUnnamed = do
+        expectToken TokenLeftBrace "'{{'"
+        expectToken TokenLeftBrace "'{{'"
+        constraintType <- expressionParser env
+        expectToken TokenRightBrace "'}}'"
+        expectToken TokenRightBrace "'}}'"
+        expectToken TokenArrow "'->'"
+        codomainType <- expressionParser env
+        pure (Pi Instance (Identifier "_") constraintType codomainType)
+
+parseNonDependentArrow :: FixityEnv -> Parser Expression
+parseNonDependentArrow env = do
+    domain <- parseInfix env 0
+    isArrow <- (True <$ expectToken TokenArrow "'->'") <|> pure False
+    if isArrow
+        then do
+            codomain <- expressionParser env
+            pure (Pi Explicit (Identifier "_") domain codomain)
+        else pure domain
+
+parseArrowOrApplication :: FixityEnv -> Parser Expression
+parseArrowOrApplication env = parseDependentArrow env <|> parseNonDependentArrow env
+
+-- | Postfix projection parser: parses `expr.field` chains at atomic precedence.
+parsePostfix :: FixityEnv -> Parser Expression
+parsePostfix env = do
+    left <- parseApplication env
+    postfixLoop left
+  where
+    postfixLoop left = do
+        mDot <- peekToken
+        case mDot of
+            Just TokenDot -> do
+                _ <- consumeToken
+                field <- parseIdentifier
+                postfixLoop (Projection left field)
+            _ -> pure left
+
+-- | Precedence-climbing parser for infix operators.
+-- `minPrec` is the minimum precedence an operator must have to be consumed.
+parseInfix :: FixityEnv -> Int -> Parser Expression
+parseInfix env minPrec = do
+    left <- parsePostfix env
+    precLoop left minPrec
+  where
+    precLoop left curMin = do
+        mOp <- peekOperatorFixity env
+        case mOp of
+            Just (op, p, assoc) | p >= curMin -> do
+                _ <- consumeToken
+                let nextMin = case assoc of
+                        AssocLeft -> p + 1
+                        AssocRight -> p
+                        AssocNone -> p + 1
+                right <- parseInfix env nextMin
+                -- For non-associative operators, reject chaining at the same level.
+                let contMin = case assoc of
+                        AssocNone -> p + 1
+                        _ -> curMin
+                precLoop (Application Explicit (Application Explicit (Variable op) left) right) contMin
+            _ -> pure left
+
+    peekOperatorFixity :: FixityEnv -> Parser (Maybe (Identifier, Int, Associativity))
+    peekOperatorFixity e = do
+        mPt <- peekPosToken
+        case mPt of
+            Just (PosToken _ (TokenOperator op)) ->
+                let f = fixityOf e op
+                 in pure (Just (op, fixityPrec f, fixityAssoc f))
+            Just (PosToken _ TokenColon) ->
+                let op = Identifier ":"
+                    f = fixityOf e op
+                 in pure (Just (op, fixityPrec f, fixityAssoc f))
+            _ -> pure Nothing
+
+parseAnnotation :: FixityEnv -> Parser Expression
+parseAnnotation env = do
+    termExpr <- parseArrowOrApplication env
+    nextPos <- peekPosToken
+    hasConstraint <- optional (expectToken TokenFatArrow "'=>'")
+    case hasConstraint of
+        Just () -> do
+            rest <- expressionParser env
+            let binder = case nextPos of
+                    Just (PosToken position _) ->
+                        Identifier ("_instance_" <> Text.pack (show (posLine position)) <> "_" <> Text.pack (show (posColumn position)))
+                    _ -> Identifier "_instance"
+            pure (Pi Instance binder termExpr rest)
+        Nothing -> parseAnnotationTail env termExpr
+
+parseAnnotationTail :: FixityEnv -> Expression -> Parser Expression
+parseAnnotationTail env termExpr = do
+    isAnnotated <- (True <$ expectToken TokenDoubleColon "'::'") <|> pure False
+    if isAnnotated
+        then do
+            annType <- expressionParser env
+            pure (Annotation termExpr annType)
+        else pure termExpr
+
+data ParameterGroup
+    = SimpleParameters [Identifier]
+    | TypedParameters Visibility [Identifier] Expression
+    | TupleParameters [Identifier]
+
+parseParameterGroup :: FixityEnv -> Parser ParameterGroup
+parseParameterGroup env = parseTypedInstance <|> parseInstanceNames <|> parseTupleParameters <|> parseTypedParen <|> parseTypedBrace <|> parseSimple
+  where
+    parseTypedInstance = do
+        expectToken TokenLeftBrace "'{{'"
+        expectToken TokenLeftBrace "'{{'"
+        names <- some parseIdentifier
+        expectToken TokenDoubleColon "'::'"
+        paramType <- expressionParser env
+        expectToken TokenRightBrace "'}}'"
+        expectToken TokenRightBrace "'}}'"
+        pure (TypedParameters Instance names paramType)
+
+    parseInstanceNames = do
+        expectToken TokenLeftBrace "'{{'"
+        expectToken TokenLeftBrace "'{{'"
+        names <- some parseIdentifier
+        expectToken TokenRightBrace "'}}'"
+        expectToken TokenRightBrace "'}}'"
+        pure (TypedParameters Instance names (Variable (Identifier "_")))
+
+    parseTypedParen = do
+        expectToken TokenLeftParen "'('"
+        names <- some parseIdentifier
+        expectToken TokenDoubleColon "'::'"
+        paramType <- expressionParser env
+        expectToken TokenRightParen "')'"
+        pure (TypedParameters Explicit names paramType)
+
+    parseTupleParameters = do
+        expectToken TokenLeftParen "'('"
+        first <- parseIdentifier
+        _ <- expectToken TokenComma "','"
+        rest <- some (parseIdentifier <* optional (expectToken TokenComma "','"))
+        expectToken TokenRightParen "')'"
+        pure (TupleParameters (first : rest))
+
+    parseTypedBrace = do
+        expectToken TokenLeftBrace "'{'"
+        names <- some parseIdentifier
+        expectToken TokenDoubleColon "'::'"
+        paramType <- expressionParser env
+        expectToken TokenRightBrace "'}'"
+        pure (TypedParameters Implicit names paramType)
+
+    parseSimple = do
+        names <- some parseIdentifier
+        pure (SimpleParameters names)
+
+parseLambda :: FixityEnv -> Parser Expression
+parseLambda env = do
+    expectToken TokenBackslash "'\\'"
+    paramGroups <- some (parseParameterGroup env)
+    expectToken TokenArrow "'->'"
+    body <- expressionParser env
+    pure (foldr expandGroup body paramGroups)
+  where
+    expandGroup (SimpleParameters names) acc =
+        foldr (\name inner -> Lambda Explicit name Nothing inner) acc names
+    expandGroup (TypedParameters vis names pType) acc =
+        foldr (\name inner -> Lambda vis name (Just pType) inner) acc names
+    expandGroup (TupleParameters names) acc =
+        let binder = freshIdentifier (Identifier "tupleParam") (Set.union (freeVariables acc) (Set.fromList names))
+            pattern = PatTuple (map PatVar names)
+         in Lambda Explicit binder Nothing (Case (Variable binder) Nothing [CaseBranch pattern [GuardedRhs [] acc] []])
+
+parseLet :: FixityEnv -> Parser Expression
+parseLet env = do
+    expectToken TokenKeywordLet "'let'"
+    _ <- optional (expectToken TokenLeftBrace "'{'") -- layout-inserted block brace
+    pat <- normalizePattern <$> parseCasePattern
+    maybeType <- optional (expectToken TokenDoubleColon "'::'" *> expressionParser env)
+    expectToken TokenEquals "'='"
+    valExpr <- expressionParser env
+    _ <- optional (expectToken TokenRightBrace "'}") -- close layout block before 'in'
+    expectToken TokenKeywordIn "'in'"
+    bodyExpr <- expressionParser env
+    case pat of
+        PatVar name -> pure (Let name maybeType valExpr bodyExpr)
+        _ -> pure (Case valExpr Nothing [CaseBranch pat [GuardedRhs [] bodyExpr] []])
+
+parseIf :: FixityEnv -> Parser Expression
+parseIf env = do
+    expectToken TokenKeywordIf "'if'"
+    cond <- expressionParser env
+    expectToken TokenKeywordThen "'then'"
+    yes <- expressionParser env
+    expectToken TokenKeywordElse "'else'"
+    no <- expressionParser env
+    pure (Case cond Nothing
+        [ CaseBranch (PatCon (Identifier "True") []) [GuardedRhs [] yes] []
+        , CaseBranch (PatCon (Identifier "False") []) [GuardedRhs [] no] []
+        ])
+
+-- Patterns used by the ordinary `case` form.  A leading identifier is kept as
+-- a constructor candidate; the type checker can reinterpret a nullary name as
+-- a variable when the scrutinee has a primitive type.
+parseCase :: FixityEnv -> Parser Expression
+parseCase env = do
+    expectToken TokenKeywordCase "'case'"
+    target <- expressionParser env
+    mMotive <- parseMotive
+    expectToken TokenKeywordOf "'of'"
+    nextTok <- peekToken
+    branches <- case nextTok of
+        Just TokenLeftBrace -> parseBraced
+        _ -> parsePiped
+    pure (Case target mMotive [CaseBranch pat rhss [] | (pat, rhss) <- branches])
+  where
+    parseMotive :: Parser (Maybe (Identifier, Expression))
+    parseMotive = do
+        nextTok <- peekToken
+        case nextTok of
+            Just TokenKeywordAs -> do
+                _ <- consumeToken
+                mv <- parseIdentifier
+                expectToken TokenKeywordReturn "'return'"
+                mt <- expressionParser env
+                pure (Just (mv, mt))
+            _ -> pure Nothing
+    parseBraced = do
+        braces (many (parseBracedBranch <* optionalSemicolon))
+      where
+        parseBracedBranch = do
+            pat <- parseCasePattern
+            first <- parseCaseGuardedRhs <|> (GuardedRhs [] <$> (expectToken TokenArrow "'->'" *> expressionParser env))
+            rest <- many parseCaseGuardedRhs
+            pure (pat, first : rest)
+        parseCaseGuardedRhs = do
+            expectToken TokenPipe "'|'"
+            guard <- parsePatternGuard <|> (BoolGuard <$> parseInfix env 0)
+            expectToken TokenArrow "'->'"
+            body <- expressionParser env
+            pure (GuardedRhs [guard] body)
+        parsePatternGuard = do
+            pat <- parseCasePattern
+            expectToken TokenLeftArrow "'<-'"
+            PatGuard pat <$> parseInfix env 0
+    parsePiped = do
+        _ <- optional (expectToken TokenPipe "'|'")
+        b1 <- parsePipedBranch
+        bs <- many (expectToken TokenPipe "'|'" *> parsePipedBranch)
+        pure (b1 : bs)
+      where
+        parsePipedBranch = do
+            pat <- parseCasePattern
+            expectToken TokenArrow "'->'"
+            body <- expressionParser env
+            pure (pat, [GuardedRhs [] body])
+
+expressionParser :: FixityEnv -> Parser Expression
+expressionParser env = withSpan $ do
+    nextTok <- peekToken
+    case nextTok of
+        Just TokenBackslash -> parseLambda env
+        Just TokenKeywordLet -> parseLet env
+        Just TokenKeywordCase -> parseCase env
+        Just TokenKeywordIf -> parseIf env
+        _ -> parseAnnotation env
 
 desugarList :: [Expression] -> Expression
 desugarList [] = Variable (Identifier "[]")
@@ -49,11 +478,11 @@ desugarList (x : xs) =
 -- The expression parser is supplied by the grammar coordinator because the
 -- full expression grammar is mutually recursive with declarations.
 parseLineExpression :: (FixityEnv -> Parser Expression) -> FixityEnv -> Parser Expression
-parseLineExpression expressionParser env = Parser $ \tokens -> case tokens of
-    [] -> runParser (expressionParser env) []
+parseLineExpression expressionParserFunction env = Parser $ \tokens -> case tokens of
+    [] -> runParser (expressionParserFunction env) []
     PosToken start _ : _ ->
         let lineTokens = takeLogicalLine start tokens
-         in case runParser (expressionParser env) lineTokens of
+         in case runParser (expressionParserFunction env) lineTokens of
                 Left err -> Left err
                 Right (expr, restLine) ->
                     Right (expr, drop (length lineTokens - length restLine) tokens)
