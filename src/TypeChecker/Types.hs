@@ -127,6 +127,7 @@ data Context = Context
     , contextRecords :: Map Identifier RecordInfo
     , contextInstances :: Map Identifier [Identifier]
     , contextClassDefaults :: Map Identifier [(Identifier, Expression)]
+    , contextClassSuperclasses :: Map Identifier [Identifier]
     }
     deriving (Eq, Show)
 
@@ -157,6 +158,7 @@ emptyContext =
         , contextRecords = Map.empty
         , contextInstances = Map.empty
         , contextClassDefaults = Map.empty
+        , contextClassSuperclasses = Map.empty
         }
 
 typeConstructorContext :: Context -> Context

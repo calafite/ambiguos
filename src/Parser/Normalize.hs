@@ -79,8 +79,8 @@ normalizeStatement stmt = case stmt of
     RecordDeclaration name params univ fields mConName ->
         RecordDeclaration name params (normalizePatterns univ)
             (map normalizeRecordField fields) mConName
-    ClassDeclaration name params univ fields methods ->
-        ClassDeclaration name params (normalizePatterns univ)
+    ClassDeclaration name superclasses params univ fields methods ->
+        ClassDeclaration name (map normalizePatterns superclasses) (map normalizeClassParam params) (normalizePatterns univ)
             (map normalizeRecordField fields) (map normalizeClassMethod methods)
     InstanceDeclaration className params headType methods ->
         InstanceDeclaration className params (normalizePatterns headType)
@@ -95,6 +95,9 @@ normalizeDataConstructor (cName, cType) = (cName, normalizePatterns cType)
 
 normalizeRecordField :: RecordField -> RecordField
 normalizeRecordField (RecordField n ty) = RecordField n (normalizePatterns ty)
+
+normalizeClassParam :: (Visibility, Identifier, Maybe Expression) -> (Visibility, Identifier, Maybe Expression)
+normalizeClassParam (vis, n, mTy) = (vis, n, normalizePatterns <$> mTy)
 
 normalizeClassMethod :: (Identifier, [Clause]) -> (Identifier, [Clause])
 normalizeClassMethod (n, clauses) = (n, map normalizeClause clauses)

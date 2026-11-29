@@ -26,9 +26,9 @@ checkStatement context statement = case statement of
         withDefinitionName name (checkDefinition partial context name maybeType body)
     FunctionDefinition partial name maybeType clauses ->
         withDefinitionName name (checkFunctionDefinition partial context name maybeType clauses)
-    ClassDeclaration name params _ fields methods ->
+    ClassDeclaration name superclasses params _ fields methods ->
         withNames [name] $ do
-            updated <- checkClassDeclaration context name params fields
+            updated <- checkClassDeclaration context name superclasses params fields
             let defaults =
                     [ (method, compileClauses Nothing clauses)
                     | (method, clauses) <- methods

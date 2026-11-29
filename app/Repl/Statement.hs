@@ -117,5 +117,5 @@ statementIdentifier (FixityDeclaration _ _ _) = Identifier "<fixity>"
 statementIdentifier (Evaluation _) = Identifier "<expr>"
 statementIdentifier (ModuleHeader _) = Identifier "<module>"
 statementIdentifier (ImportStmt _ _ _ _) = Identifier "<import>"
-statementIdentifier (ClassDeclaration name _ _ _ _) = name
+statementIdentifier (ClassDeclaration name _ _ _ _ _) = name
 statementIdentifier (InstanceDeclaration name _ _ _) = name

@@ -25,6 +25,7 @@ import Parser.Monad
     , parseParenOp
     , peekPosToken
     , peekToken
+    , separatedBy
     )
 import Parser.Normalize (normalizeTypeSugar)
 import Parser.Pattern (parseCasePattern)
@@ -124,14 +125,26 @@ parseRecordDeclaration env = do
 parseClassDeclaration :: FixityEnv -> Parser Statement
 parseClassDeclaration env = do
     expectToken TokenKeywordClass "'class'"
+    superclasses <- parseSuperclasses
     name <- parseIdentifier
-    params <- many (parseDataParameter env <|> parseClassSimpleParameter)
+    params <- many (parseClassTypedParameter <|> parseClassSimpleParameter)
     expectToken TokenKeywordWhere "'where'"
-    methods <- braces parseMethods
-    pure (ClassDeclaration name (concat params) (Universe (UFixed (-1)))
-        [RecordField method methodType | (method, methodType, _) <- methods]
+    methods <- braces $ do
+        parsedMethods <- parseMethods
+        optionalSemicolon
+        pure parsedMethods
+    pure (ClassDeclaration name (map normalizeTypeSugar superclasses) (concat params) (Universe (UFixed (-1)))
+        [RecordField method (normalizeTypeSugar methodType) | (method, methodType, _) <- methods]
         [(method, [Clause method [] [GuardedRhs [] body] [] | Just body <- [defaultBody]]) | (method, _, defaultBody) <- methods])
   where
+    parseSuperclasses =
+        (trySuperclasses <* expectToken TokenFatArrow "'=>'") <|> pure []
+    trySuperclasses = parseParenSuperclasses <|> separatedBy (parseApplication env) TokenComma "','"
+    parseParenSuperclasses = do
+        expectToken TokenLeftParen "'('"
+        constraints <- separatedBy (parseApplication env) TokenComma "','"
+        expectToken TokenRightParen "')'"
+        pure constraints
     parseMethods = do
         method <- do
             mName <- parseIdentifier
@@ -141,17 +154,19 @@ parseClassDeclaration env = do
             pure (mName, mType, defaultBody)
         rest <- many (optionalSemicolon *> parseMethods)
         pure (method : concat rest)
+    parseClassTypedParameter =
+        map (\(vis, p, ty) -> (vis, p, Just ty)) <$> parseDataParameter env
     parseClassSimpleParameter = do
         p <- parseIdentifier
-        pure [(Explicit, p, Universe (UFixed (-1)))]
+        pure [(Explicit, p, Nothing)]
 
 parseInstanceDeclaration :: FixityEnv -> Parser Statement
 parseInstanceDeclaration env = do
     expectToken TokenKeywordInstance "'instance'"
     paramGroups <- many (parseDataParameter env)
     firstType <- parseApplication env
-    (constraints, instanceClassType) <- parseConstraints [] firstType
-    (className, targetType) <- case splitTypeApplication instanceClassType of
+    (rawConstraints, instanceClassType) <- parseConstraints [] firstType
+    (className, rawTargetType) <- case splitTypeApplication instanceClassType of
         (Variable name, (_, target) : _) -> pure (name, target)
         _ -> empty
     expectToken TokenKeywordWhere "'where'"
@@ -159,7 +174,9 @@ parseInstanceDeclaration env = do
         parsedMethods <- parseMethods
         optionalSemicolon
         pure parsedMethods
-    let declaredParams = concat paramGroups
+    let constraints = map normalizeTypeSugar (concatMap unpackConstraints rawConstraints)
+        targetType = normalizeTypeSugar rawTargetType
+        declaredParams = concat paramGroups
         boundNames = Set.fromList [name | (_, name, _) <- declaredParams]
         inferredParams =
             [ (Implicit, name, Universe (UFixed (-1)))
@@ -168,12 +185,19 @@ parseInstanceDeclaration env = do
             , Set.notMember name boundNames
             ]
         classType = Application Explicit (Variable className) targetType
-        constrainedType = foldr (\constraint rest -> Pi Instance (Identifier "_") constraint rest) classType constraints
+        constrainedType =
+            foldr
+                (\(idx, constraint) rest -> Pi Instance (Identifier ("_inst_" <> Text.pack (show idx))) constraint rest)
+                classType
+                (zip [0 :: Int ..] constraints)
         storedHeadType
             | null constraints = targetType
             | otherwise = constrainedType
     pure (InstanceDeclaration className (declaredParams ++ inferredParams) storedHeadType (groupMethods methods))
   where
+    unpackConstraints (Located _ inner) = unpackConstraints inner
+    unpackConstraints (Tuple cs) = cs
+    unpackConstraints other = [other]
     parseConstraints constraints current = do
         next <- peekToken
         case next of

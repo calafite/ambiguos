@@ -8,6 +8,9 @@ module TypeChecker.Declarations.Definition
     , checkTypeAlias
     , generalizeType
     , freeTypeVariables
+    , elaborateDeclaredType
+    , finishElaboration
+    , finishElaborationStrict
     ) where
 
 import AST
@@ -20,7 +23,7 @@ import qualified Data.Text as Text
 import PatternMatch (compileClauses)
 import Pretty (prettyExpression, prettyIdentifier)
 import TypeChecker.Elaboration (checkElab, checkIsType, synthesizeElab)
-import TypeChecker.Meta (collectUnsolvedGoals, freshMeta, generalizeInference, zonk)
+import TypeChecker.Meta (collectUnsolvedGoals, freshMeta, generalizeInference, solvePattern, zonk)
 import TypeChecker.Termination (checkTerminationElab)
 import TypeChecker.Types
     ( Context (..)
@@ -40,7 +43,7 @@ import TypeChecker.Types
     , weakHeadNormalType
     )
 import TypeChecker.Universe (extractUniverseLevel, solveUnivConstraints, universeLevelToInt)
-import TypeChecker.Unify (solvePendingInstances, unify)
+import TypeChecker.Unify (requireNoPendingInstances, solvePendingInstances, unify)
 
 synthesize :: Context -> Expression -> Either TypeDiagnostic (Expression, Expression, [Goal])
 synthesize context rawExpr =
@@ -49,9 +52,10 @@ synthesize context rawExpr =
             finishElaboration
             zonkedType <- zonk rawType
             zonkedExpr <- zonk elabExpr
+            (finalExpr, finalType) <- generalizeInference context zonkedExpr zonkedType
             goals <- collectUnsolvedGoals
             solveUnivConstraints
-            pure (zonkedExpr, zonkedType, goals)
+            pure (finalExpr, finalType, goals)
         )
 
 check :: Context -> Expression -> Expression -> Either TypeDiagnostic (Expression, [Goal])
@@ -60,7 +64,7 @@ check context rawExpr expType =
             (elabExpected, _) <- synthesizeElab context expType
             zonkedExpected <- zonk elabExpected
             elabExpr <- checkElab context rawExpr zonkedExpected
-            finishElaboration
+            finishElaborationStrict
             zonkedExpr <- zonk elabExpr
             goals <- collectUnsolvedGoals
             solveUnivConstraints
@@ -75,27 +79,41 @@ checkDefinition ::
     Expression ->
     Either TypeDiagnostic (Context, Expression, [Goal])
 checkDefinition isPartial context name maybeDeclaredType bodyTerm =
+    checkDefinitionWith True isPartial context name maybeDeclaredType bodyTerm
+
+checkDefinitionWith ::
+    Bool ->
+    Bool ->
+    Context ->
+    Identifier ->
+    Maybe Expression ->
+    Expression ->
+    Either TypeDiagnostic (Context, Expression, [Goal])
+checkDefinitionWith generalizeDecl isPartial context name maybeDeclaredType bodyTerm =
     let traceMsg = "while checking definition '" <> prettyIdentifier name <> "'"
      in runElab ( localTrace traceMsg $
                 do
                     (zonkedBody, finalType) <-
                         case maybeDeclaredType of
                             Just declaredType -> do
-                                let generalizedType = generalizeType context declaredType
-                                (elabDeclType, typeUniverse) <- checkIsType context generalizedType
-                                _ <- extractUniverseLevel context typeUniverse
-                                zonkedDeclType <- zonk elabDeclType
+                                elabDeclType <-
+                                    if generalizeDecl
+                                        then elaborateDeclaredType context declaredType
+                                        else do
+                                            (elabTy, typeUniverse) <- checkIsType context declaredType
+                                            _ <- extractUniverseLevel context typeUniverse
+                                            zonk elabTy
                                 -- The name is in scope for its own body (so it can
                                 -- refer to itself recursively), but only in
                                 -- contextTypes, not contextValues, so it stays
                                 -- neutral during typechecking and cannot diverge
                                 -- the elaboration.
                                 let recursiveContext = extendContextType name elabDeclType context
-                                elabBody <- checkElab recursiveContext bodyTerm zonkedDeclType
-                                finishElaboration
+                                elabBody <- checkElab recursiveContext bodyTerm elabDeclType
+                                finishElaborationStrict
                                 zonkedBodyTerm <- zonk elabBody
                                 unless isPartial (checkTerminationElab name zonkedBodyTerm)
-                                zonkedFinalType <- zonk zonkedDeclType
+                                zonkedFinalType <- zonk elabDeclType
                                 pure (zonkedBodyTerm, zonkedFinalType)
                             Nothing -> do
                                 inferredType <- freshMeta context (Universe (UFixed (-1)))
@@ -128,9 +146,28 @@ checkFunctionDefinition isPartial context name maybeDeclaredType clauses =
         firstClause : _
             | Just clause <- List.find ((/= length (clausePats firstClause)) . length . clausePats) clauses ->
                 Left (TypeDiagnostic Nothing [] (ArityMismatch name (length (clausePats firstClause)) (length (clausePats clause))))
-            | otherwise ->
-                let generalizedType = fmap (generalizeType context) maybeDeclaredType
-                 in checkDefinition isPartial context name generalizedType (compileClauses generalizedType clauses)
+            | otherwise -> do
+                elabDeclared <- traverse (runElab . elaborateDeclaredType context) maybeDeclaredType
+                checkDefinitionWith False isPartial context name elabDeclared (compileClauses elabDeclared clauses)
+
+elaborateDeclaredType :: Context -> Expression -> Elab Expression
+elaborateDeclaredType context declaredType = do
+    let freeVars = freeTypeVariables context declaredType
+    kindMetas <- mapM (\_ -> freshMeta context (Universe (UFixed 0))) freeVars
+    let wrapped =
+            foldr
+                (\(ident, kMeta) body -> Pi Implicit ident kMeta body)
+                declaredType
+                (zip freeVars kindMetas)
+    (elabType, typeUniverse) <- checkIsType context wrapped
+    _ <- extractUniverseLevel context typeUniverse
+    forM_ kindMetas $ \kMeta -> case kMeta of
+        MetaVar mId -> do
+            subst <- gets metaSubst
+            when (Map.notMember mId subst) $
+                solvePattern context mId [] (Universe (UFixed (-1)))
+        _ -> pure ()
+    zonk elabType
 
 generalizeType :: Context -> Expression -> Expression
 generalizeType context signature =
@@ -165,7 +202,7 @@ checkTypeAlias context name params body =
         ( localTrace ("while checking type alias '" <> prettyIdentifier name <> "'") $ do
             (elabParams, paramContext) <- elaborateParameters context params
             (elabBody, bodyKind) <- checkIsType paramContext body
-            finishElaboration
+            finishElaborationStrict
             zonkedBody <- zonk elabBody
             zonkedKind <- zonk bodyKind
             solveUnivConstraints
@@ -185,6 +222,9 @@ checkTypeAlias context name params body =
 -- universes they were inferred at.
 finishElaboration :: Elab ()
 finishElaboration = solvePendingInstances >> checkMetaUniverses
+
+finishElaborationStrict :: Elab ()
+finishElaborationStrict = solvePendingInstances >> requireNoPendingInstances >> checkMetaUniverses
 
 -- | Unification solves a metavariable standing for a type without looking at
 -- the universe of its solution, so `f _ f` could instantiate a `Type`-bound

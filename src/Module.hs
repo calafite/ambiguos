@@ -8,6 +8,7 @@ module Module
 
 import AST (Identifier (..), ImportSpec (..), Statement (..))
 import Control.Monad (foldM)
+import qualified Data.List as List
 import qualified Data.Map.Strict as Map
 import qualified Data.Text.IO as TextIO
 import qualified Data.Text as Text
@@ -135,8 +136,9 @@ loadModuleWithContext initialCtx entry = do
         , contextData = Map.union (contextData a) (contextData b)
         , contextFixities = Map.union (contextFixities a) (contextFixities b)
         , contextRecords = Map.union (contextRecords a) (contextRecords b)
-        , contextInstances = Map.unionWith (++) (contextInstances a) (contextInstances b)
+        , contextInstances = Map.unionWith (\xs ys -> List.nub (xs ++ ys)) (contextInstances a) (contextInstances b)
         , contextClassDefaults = Map.union (contextClassDefaults a) (contextClassDefaults b)
+        , contextClassSuperclasses = Map.union (contextClassSuperclasses a) (contextClassSuperclasses b)
         }
 
     resolve searchPaths requested = do
