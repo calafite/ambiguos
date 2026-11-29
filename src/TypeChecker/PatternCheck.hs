@@ -1,15 +1,7 @@
 {-# LANGUAGE OverloadedStrings #-}
 
 module TypeChecker.PatternCheck
-    ( peelConstructorArgs
-    , isConNonAbsurd
-    , extractConIndexArgs
-    , unifyIndexArgs
-    , checkCaseBranches
-    , checkPrimitiveCaseBranches
-    , checkDataCaseBranches
-    , checkBranch
-    , checkConstructorBranch
+    ( checkCaseBranches
     ) where
 
 import AST
@@ -64,7 +56,7 @@ checkCaseBranches synthesizeElab' checkElab' context elabTarget whnfTargetType e
 inferMetaTargetType :: Context -> Expression -> [CaseBranch] -> Elab Expression
 inferMetaTargetType context targetType branches = case targetType of
     MetaVar i -> do
-        case firstConstructor branches of
+        case firstBranchConstructor branches of
             Just constructor ->
                 case findConstructorType constructor (Map.toList (contextData context)) of
                     Just (dataName, info) -> do
@@ -73,31 +65,47 @@ inferMetaTargetType context targetType branches = case targetType of
                         unify context (MetaVar i) inferred
                         zonk inferred
                     Nothing -> pure targetType
-            Nothing -> case firstLiteral branches of
+            Nothing -> case firstBranchLiteral branches of
                 Just literal -> do
-                    let inferred = literalType literal
+                    let inferred = literalExpressionType literal
                     unify context (MetaVar i) inferred
                     pure inferred
                 Nothing -> pure targetType
     _ -> pure targetType
+firstBranchConstructor :: [CaseBranch] -> Maybe Identifier
+firstBranchConstructor [] = Nothing
+firstBranchConstructor (CaseBranch (PatCon constructor _) _ _ : _) = Just constructor
+firstBranchConstructor (_ : rest) = firstBranchConstructor rest
+
+firstBranchLiteral :: [CaseBranch] -> Maybe Literal
+firstBranchLiteral [] = Nothing
+firstBranchLiteral (CaseBranch (PatLit literal) _ _ : _) = Just literal
+firstBranchLiteral (_ : rest) = firstBranchLiteral rest
+
+findConstructorType :: Identifier -> [(Identifier, DataInfo)] -> Maybe (Identifier, DataInfo)
+findConstructorType _ [] = Nothing
+findConstructorType constructor ((dataName, info) : rest)
+    | any ((== constructor) . fst) (dataConstructors info) = Just (dataName, info)
+    | otherwise = findConstructorType constructor rest
+
+literalExpressionType :: Literal -> Expression
+literalExpressionType (LitInt _) = PrimType PTInt
+literalExpressionType (LitFloat _) = PrimType PTFloat
+literalExpressionType (LitChar _) = PrimType PTChar
+literalExpressionType (LitString _) = Application Explicit (Variable (Identifier "List")) (PrimType PTChar)
+
+literalPrimitiveType :: Literal -> Maybe PrimType
+literalPrimitiveType (LitInt _) = Just PTInt
+literalPrimitiveType (LitFloat _) = Just PTFloat
+literalPrimitiveType (LitChar _) = Just PTChar
+literalPrimitiveType (LitString _) = Nothing
+
+hasDefaultPattern :: [CaseBranch] -> Bool
+hasDefaultPattern = any isDefault
   where
-    firstConstructor [] = Nothing
-    firstConstructor (CaseBranch (PatCon constructor _) _ _ : _) = Just constructor
-    firstConstructor (_ : rest) = firstConstructor rest
-
-    firstLiteral [] = Nothing
-    firstLiteral (CaseBranch (PatLit literal) _ _ : _) = Just literal
-    firstLiteral (_ : rest) = firstLiteral rest
-
-    findConstructorType _ [] = Nothing
-    findConstructorType constructor ((dataName, info) : rest)
-        | any ((== constructor) . fst) (dataConstructors info) = Just (dataName, info)
-        | otherwise = findConstructorType constructor rest
-
-    literalType (LitInt _) = PrimType PTInt
-    literalType (LitFloat _) = PrimType PTFloat
-    literalType (LitChar _) = PrimType PTChar
-    literalType (LitString _) = Application Explicit (Variable (Identifier "List")) (PrimType PTChar)
+    isDefault (CaseBranch PatWild _ _) = True
+    isDefault (CaseBranch (PatVar _) _ _) = True
+    isDefault _ = False
 
 checkPrimitiveCaseBranches ::
     (Context -> Expression -> Elab (Expression, Expression)) ->
@@ -108,34 +116,46 @@ checkPrimitiveCaseBranches ::
     [CaseBranch] ->
     Elab [CaseBranch]
 checkPrimitiveCaseBranches synthesizeElab' checkElab' context pt expType branches = do
-    let defaultSeen = any (\(CaseBranch pat _ _) -> case pat of { PatWild -> True; PatVar _ -> True; _ -> False }) branches
+    let defaultSeen = hasDefaultPattern branches
     if not defaultSeen
         then throwError (NonExhaustivePatternMatch (Identifier (Text.pack (show pt))) [Identifier "_"])
-        else traverse checkOne branches
-  where
-    checkOne (CaseBranch pat rhss _) = do
-        let (effectivePat, branchContext) = case pat of
-                PatVar n -> (PatVar n, extendContextType n (PrimType pt) context)
-                PatAs n _ -> (PatVar n, extendContextType n (PrimType pt) context)
-                PatWild -> (PatWild, context)
-                PatLit (LitInt n) | pt == PTInt -> (PatLit (LitInt n), context)
-                PatLit (LitInt n) | pt == PTFloat -> (PatLit (LitFloat (fromIntegral n)), context)
-                PatLit lit -> (PatLit lit, context)
-                _ -> (pat, context)
-        case effectivePat of
-            PatLit lit | literalPrimType lit /= Just pt -> throwError (TypeMismatch (PrimType pt) (literalType lit))
-            PatCon _ _ -> throwError (CannotMatchOnNonDataType (PrimType pt))
-            _ -> pure ()
-        elabRhss <- checkGuardedRhss synthesizeElab' checkElab' branchContext expType rhss
-        pure (CaseBranch effectivePat elabRhss [])
-    literalType (LitInt _) = PrimType PTInt
-    literalType (LitFloat _) = PrimType PTFloat
-    literalType (LitChar _) = PrimType PTChar
-    literalType (LitString _) = Application Explicit (Variable (Identifier "List")) (PrimType PTChar)
-    literalPrimType (LitInt _) = Just PTInt
-    literalPrimType (LitFloat _) = Just PTFloat
-    literalPrimType (LitChar _) = Just PTChar
-    literalPrimType (LitString _) = Nothing
+        else traverse (checkPrimitiveBranch synthesizeElab' checkElab' context pt expType) branches
+
+checkPrimitiveBranch ::
+    (Context -> Expression -> Elab (Expression, Expression)) ->
+    (Context -> Expression -> Expression -> Elab Expression) ->
+    Context ->
+    PrimType ->
+    Expression ->
+    CaseBranch ->
+    Elab CaseBranch
+checkPrimitiveBranch synthesizeElab' checkElab' context primitiveType expected (CaseBranch pattern rhss _) = do
+    let (effectivePattern, branchContext) = case pattern of
+            PatVar name -> (PatVar name, extendContextType name (PrimType primitiveType) context)
+            PatAs name _ -> (PatVar name, extendContextType name (PrimType primitiveType) context)
+            PatWild -> (PatWild, context)
+            PatLit (LitInt number) | primitiveType == PTInt -> (PatLit (LitInt number), context)
+            PatLit (LitInt number) | primitiveType == PTFloat -> (PatLit (LitFloat (fromIntegral number)), context)
+            PatLit literal -> (PatLit literal, context)
+            _ -> (pattern, context)
+    case effectivePattern of
+        PatLit literal | literalPrimitiveType literal /= Just primitiveType ->
+            throwError (TypeMismatch (PrimType primitiveType) (literalExpressionType literal))
+        PatCon _ _ -> throwError (CannotMatchOnNonDataType (PrimType primitiveType))
+        _ -> pure ()
+    checkAndRebuildBranch synthesizeElab' checkElab' branchContext expected effectivePattern rhss
+
+checkAndRebuildBranch ::
+    (Context -> Expression -> Elab (Expression, Expression)) ->
+    (Context -> Expression -> Expression -> Elab Expression) ->
+    Context ->
+    Expression ->
+    Pattern ->
+    [GuardedRhs] ->
+    Elab CaseBranch
+checkAndRebuildBranch synthesizeElab' checkElab' context expected pattern rhss = do
+    elaboratedRhss <- checkGuardedRhss synthesizeElab' checkElab' context expected rhss
+    pure (CaseBranch pattern elaboratedRhss [])
 
 checkDataCaseBranches ::
     (Context -> Expression -> Elab (Expression, Expression)) ->
@@ -174,7 +194,7 @@ checkDataCaseBranches synthesizeElab' checkElab' context elabTarget whnfTargetTy
             )
             expectedConstructors
     let branchConstructors = [c | CaseBranch (PatCon c _) _ _ <- branches]
-        hasDefault = any (\(CaseBranch p _ _) -> case p of { PatWild -> True; PatVar _ -> True; _ -> False }) branches
+        hasDefault = hasDefaultPattern branches
         missingConstructors =
             filter (`notElem` branchConstructors) expectedNonAbsurd
     if not hasDefault && not (null missingConstructors) && dataTypeName /= Identifier "Void"
@@ -258,11 +278,7 @@ checkBranch ::
     CaseBranch ->
     Elab CaseBranch
 checkBranch synthesizeElab' checkElab' context elabTarget dataInfo paramArgs indexArgs dataTypeName whnfTargetType mMotive expType (CaseBranch pat rhss _) = do
-    let (con, argPatterns, vars) = case pat of
-            PatCon c ps -> (c, ps, [case p of { PatVar v -> v; _ -> Identifier ("_pat" <> Text.pack (show i)) } | (i, p) <- zip [(0 :: Int) ..] ps])
-            PatVar c -> (c, [], [])
-            PatAs _ _ -> (Identifier "_", [], [])
-            _ -> (Identifier "_", [], [])
+    let (con, argPatterns, vars) = branchPatternInfo pat
     if con == Identifier "_"
         then case pat of
             PatAs name inner -> do
@@ -273,11 +289,24 @@ checkBranch synthesizeElab' checkElab' context elabTarget dataInfo paramArgs ind
                 let extContext = case pat of
                         PatVar v -> extendContextType v whnfTargetType context
                         _ -> context
-                elabRhss <- checkGuardedRhss synthesizeElab' checkElab' extContext expType rhss
-                pure (CaseBranch pat elabRhss [])
+                checkAndRebuildBranch synthesizeElab' checkElab' extContext expType pat rhss
         else do
             checked <- checkConstructorBranch synthesizeElab' checkElab' context elabTarget dataInfo paramArgs indexArgs dataTypeName whnfTargetType mMotive expType con argPatterns vars rhss
             pure checked { branchPattern = pat }
+
+branchPatternInfo :: Pattern -> (Identifier, [Pattern], [Identifier])
+branchPatternInfo pattern = case pattern of
+    PatCon constructor patterns ->
+        ( constructor
+        , patterns
+        , [case child of
+            PatVar name -> name
+            _ -> Identifier ("_pat" <> Text.pack (show index))
+         | (index, child) <- zip [(0 :: Int) ..] patterns]
+        )
+    PatVar name -> (name, [], [])
+    PatAs _ _ -> (Identifier "_", [], [])
+    _ -> (Identifier "_", [], [])
 
 checkConstructorBranch ::
     (Context -> Expression -> Elab (Expression, Expression)) ->
@@ -332,8 +361,7 @@ checkConstructorBranch synthesizeElab' checkElab' context elabTarget dataInfo pa
                 (_, Just (mv, mtype)) ->
                     (nestedContext, substitute mv conApp mtype)
                 _ -> (nestedContext, expType)
-    elabRhss <- checkGuardedRhss synthesizeElab' checkElab' refContext branchExpected rhss
-    pure (CaseBranch (PatCon con (map PatVar vars)) elabRhss [])
+    checkAndRebuildBranch synthesizeElab' checkElab' refContext branchExpected (PatCon con (map PatVar vars)) rhss
 
 checkGuardedRhss ::
     (Context -> Expression -> Elab (Expression, Expression)) ->
@@ -343,20 +371,35 @@ checkGuardedRhss ::
     [GuardedRhs] ->
     Elab [GuardedRhs]
 checkGuardedRhss _ _ _ _ [] = pure [GuardedRhs [] (Hole Nothing)]
-checkGuardedRhss synthesizeElab' checkElab' context expected rhss = mapM checkOne rhss
-  where
-    checkOne (GuardedRhs guards body) = do
-        (elabGuards, bodyContext) <- foldM checkGuard ([], context) guards
-        elabBody <- checkElab' bodyContext body expected
-        pure (GuardedRhs elabGuards elabBody)
+checkGuardedRhss synthesizeElab' checkElab' context expected rhss =
+    mapM (checkOneGuardedRhs synthesizeElab' checkElab' context expected) rhss
 
-    checkGuard (guards, guardContext) (BoolGuard expression) = do
-        elabGuard <- checkElab' guardContext expression (Variable (Identifier "Bool"))
-        pure (guards ++ [BoolGuard elabGuard], guardContext)
-    checkGuard (guards, guardContext) (PatGuard pattern expression) = do
-        (elabExpression, expressionType) <- synthesizeElab' guardContext expression
-        patternContext <- bindNestedPattern guardContext pattern expressionType
-        pure (guards ++ [PatGuard pattern elabExpression], patternContext)
+checkOneGuardedRhs ::
+    (Context -> Expression -> Elab (Expression, Expression)) ->
+    (Context -> Expression -> Expression -> Elab Expression) ->
+    Context ->
+    Expression ->
+    GuardedRhs ->
+    Elab GuardedRhs
+checkOneGuardedRhs synthesizeElab' checkElab' context expected (GuardedRhs guards body) = do
+    (elaboratedGuards, bodyContext) <-
+        foldM (checkGuard synthesizeElab' checkElab') ([], context) guards
+    elaboratedBody <- checkElab' bodyContext body expected
+    pure (GuardedRhs elaboratedGuards elaboratedBody)
+
+checkGuard ::
+    (Context -> Expression -> Elab (Expression, Expression)) ->
+    (Context -> Expression -> Expression -> Elab Expression) ->
+    ([Guard], Context) ->
+    Guard ->
+    Elab ([Guard], Context)
+checkGuard _ checkElab' (guards, guardContext) (BoolGuard expression) = do
+    elaboratedGuard <- checkElab' guardContext expression (Variable (Identifier "Bool"))
+    pure (guards ++ [BoolGuard elaboratedGuard], guardContext)
+checkGuard synthesizeElab' _ (guards, guardContext) (PatGuard pattern expression) = do
+    (elaboratedExpression, expressionType) <- synthesizeElab' guardContext expression
+    patternContext <- bindNestedPattern guardContext pattern expressionType
+    pure (guards ++ [PatGuard pattern elaboratedExpression], patternContext)
 
 bindNestedPattern :: Context -> Pattern -> Expression -> Elab Context
 bindNestedPattern context pattern ty = case pattern of
@@ -383,13 +426,14 @@ bindNestedPattern context pattern ty = case pattern of
                 (zip3 children names childTypes)
     PatWild -> pure context
     _ -> pure context
+
+allocateNestedNames :: Context -> Int -> [Identifier]
+allocateNestedNames context count = go (Set.fromList (contextLocals context)) 0
   where
-    allocateNestedNames ctx count = go (Set.fromList (contextLocals ctx)) 0
-      where
-        go _ i | i >= count = []
-        go used i =
-            let name = freshIdentifier (Identifier ("_nested" <> Text.pack (show i))) used
-             in name : go (Set.insert name used) (i + 1)
+    go _ index | index >= count = []
+    go used index =
+        let name = freshIdentifier (Identifier ("_nested" <> Text.pack (show index))) used
+         in name : go (Set.insert name used) (index + 1)
 
 peelConstructorArgs :: Context -> [Identifier] -> Expression -> Elab ([Expression], Expression)
 peelConstructorArgs _ [] ty = pure ([], ty)
