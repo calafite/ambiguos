@@ -51,6 +51,7 @@ library
                     , TypeChecker.Termination
                     , TypeChecker.Mutual
                     , TypeChecker.PatternCheck
+                    , TypeChecker.CaseSplit
                     , TypeChecker.Elaboration
                     , TypeChecker.Operators
                     , TypeChecker.Declarations

@@ -14,6 +14,7 @@ import Control.Monad (unless, void)
 import Control.Monad.IO.Class (liftIO)
 import Data.Char (isSpace)
 import Data.IORef (IORef, modifyIORef', readIORef)
+import qualified Data.List as List
 import qualified Data.Map.Strict as Map
 import Data.Maybe (listToMaybe, mapMaybe)
 import Data.Text (Text)
@@ -35,12 +36,16 @@ import Repl.Input (readPasteMode)
 import Repl.Load (cmdLoadFile, cmdReload)
 import Repl.State (ReplState (..), withShowImplicits)
 import Repl.Statement (processStatement)
-import System.Console.Haskeline (InputT, outputStrLn)
+import System.Console.Haskeline (InputT, outputStr, outputStrLn)
 import qualified System.Process as Process
 import TypeChecker (
     Context (..),
     DataInfo (..),
+    Goal (..),
+    caseSplitGoal,
     lookupContext,
+    renderGoalWith,
+    renderGoalsWith,
     renderTypeDiagnostic,
     synthesize
   )
@@ -86,6 +91,12 @@ replCommands =
     , ReplCommand [":goals"] FirstWordCommand ":goals"
         "re-print unsolved goals from the last statement"
         (\contextRef _ -> continuing (cmdGoals contextRef))
+    , ReplCommand [":hole"] FirstWordCommand ":hole [name]"
+        "inspect a specific hole ?name or all unsolved goals"
+        (\contextRef cmdArg -> continuing (cmdHole contextRef (Text.strip cmdArg)))
+    , ReplCommand [":split"] FirstWordCommand ":split <var> [?hole]"
+        "case-split a local variable in a goal"
+        (\contextRef cmdArg -> continuing (withArgument (cmdSplit contextRef) cmdArg))
     , ReplCommand [":set"] FirstWordCommand ":set +implicits | -implicits"
         "show or hide implicit arguments in output"
         (\contextRef cmdArg -> continuing (cmdSet contextRef (Text.strip cmdArg)))
@@ -147,6 +158,46 @@ cmdGoals contextRef = do
     if null goals
         then outputStrLn "No unsolved goals."
         else outputGoals warningGoalsHeading goals
+
+findGoalByName :: Text -> [Goal] -> Maybe Goal
+findGoalByName rawName =
+    let cleanName = maybe rawName id (Text.stripPrefix "?" rawName)
+     in List.find
+            (\g ->
+                goalName g == Just (Identifier cleanName)
+                    || Text.pack (show (goalId g)) == cleanName
+            )
+
+cmdHole :: IORef ReplState -> Text -> InputT IO ()
+cmdHole contextRef arg = do
+    ReplState{replLastGoals = goals, replPrettyConfig = cfg} <- liftIO (readIORef contextRef)
+    if null goals
+        then outputStrLn "No unsolved goals."
+        else
+            if Text.null arg
+                then outputStr (Text.unpack (renderGoalsWith cfg goals))
+                else case findGoalByName arg goals of
+                    Just goal -> outputStr (Text.unpack (renderGoalWith cfg goal))
+                    Nothing -> outputError ("Unknown goal: " <> arg)
+
+cmdSplit :: IORef ReplState -> Text -> InputT IO ()
+cmdSplit contextRef arg = do
+    ReplState{replContext = ctx, replLastGoals = goals} <- liftIO (readIORef contextRef)
+    case Text.words arg of
+        [] -> outputError "Usage: :split <var> [?hole]"
+        [varName] ->
+            case goals of
+                [] -> outputError "No unsolved goals."
+                goal : _ -> splitOne ctx goal (Identifier varName)
+        [varName, holeArg] ->
+            case findGoalByName holeArg goals of
+                Nothing -> outputError ("Unknown goal: " <> holeArg)
+                Just goal -> splitOne ctx goal (Identifier varName)
+        _ -> outputError "Usage: :split <var> [?hole]"
+  where
+    splitOne ctx goal var = case caseSplitGoal ctx goal var of
+        Left err -> outputError err
+        Right splitLines -> mapM_ outputText splitLines
 
 cmdSet :: IORef ReplState -> Text -> InputT IO ()
 cmdSet contextRef rest = case rest of

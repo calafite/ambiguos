@@ -6,6 +6,7 @@ module Pretty
     , prettyExpression
     , prettyExpressionWith
     , prettyIdentifier
+    , prettyPattern
     , prettyPrimType
     , prettyStatement
     , prettyProgram

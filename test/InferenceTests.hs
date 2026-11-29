@@ -9,7 +9,7 @@ import qualified Data.Text as Text
 import Evaluation (Neutral (..), Value (..))
 import Parser (parseProgram)
 import Support (assert, assertType, defineOrDie, evalOrDie, loadOrDie, orFail, parseOrDie)
-import TypeChecker (Context (..), checkStatement, lookupContext, renderTypeDiagnostic, synthesize)
+import TypeChecker (Context (..), Goal (..), caseSplitGoal, checkStatement, checkStatements, lookupContext, renderGoals, renderTypeDiagnostic, synthesize)
 
 testInference :: IO Context
 testInference = do
@@ -122,4 +122,56 @@ testInference = do
             let rendered = renderTypeDiagnostic Nothing Nothing diag
              in assert ("primitive type 'Int'" `Text.isInfixOf` rendered) ("primitive non-exhaustive match prints 'Int': " ++ Text.unpack rendered)
         Right _ -> assert False "non-exhaustive primitive case should fail"
+    testHoleContextAndCaseSplit preludeContext
     pure preludeContext
+
+testHoleContextAndCaseSplit :: Context -> IO ()
+testHoleContextAndCaseSplit preludeContext = do
+    eqHoleStmts <- orFail "eqHole parse" (parseProgram "eqHole :: Eq a => a -> a -> Bool\neqHole x y = ?h")
+    (_, _, eqGoals) <- orFail "eqHole check" (checkStatements preludeContext eqHoleStmts)
+    case eqGoals of
+        [g] -> do
+            let rendered = renderGoals [g]
+            assert (not (null (goalConstraints g))) "hole collects local class constraints"
+            assert ("{{Eq a}}" `Text.isInfixOf` rendered) ("hole renders {{Eq a}} constraint: " ++ Text.unpack rendered)
+            assert (not ("_instance" `Text.isInfixOf` rendered)) ("hole hides raw _instance binder names: " ++ Text.unpack rendered)
+        _ -> assert False "eqHole produces one goal"
+
+    refHoleStmts <- orFail "refHole parse" (parseProgram "refHole :: Id a x y -> a\nrefHole Refl = ?hr")
+    (_, _, refGoals) <- orFail "refHole check" (checkStatements preludeContext refHoleStmts)
+    case refGoals of
+        [g] -> do
+            let rendered = renderGoals [g]
+            assert (not (null (goalRefinements g))) "hole collects Refl index refinements"
+            assert ("(= " `Text.isInfixOf` rendered) ("hole renders index refinements: " ++ Text.unpack rendered)
+        _ -> assert False "refHole produces one goal"
+
+    splitCtx <- defineOrDie preludeContext $ Text.unlines
+        [ "data Vec (n :: Nat) (a :: Type) :: Type where"
+        , "  VNil :: Vec Zero a"
+        , "  VCons :: {k :: Nat} -> a -> Vec k a -> Vec (Succ k) a"
+        , "data Fin :: Nat -> Type where"
+        , "  FZ :: {n :: Nat} -> Fin (Succ n)"
+        , "  FS :: {n :: Nat} -> Fin n -> Fin (Succ n)"
+        ]
+
+    let checkSplit label code varName checkFn = do
+            stmts <- orFail (label ++ " parse") (parseProgram code)
+            (_, _, gs) <- orFail (label ++ " check") (checkStatements splitCtx stmts)
+            case gs of
+                [g] -> do
+                    linesOut <- orFail (label ++ " split") (caseSplitGoal splitCtx g (Identifier varName))
+                    let joined = Text.unlines linesOut
+                    assert (checkFn linesOut joined) (label ++ " unexpected split output: " ++ Text.unpack joined)
+                _ -> assert False (label ++ " expected 1 goal")
+
+    checkSplit "split Bool" "not2 :: Bool -> Bool\nnot2 b = ?h" "b" $ \ls joined ->
+        length ls == 3 && "False -> ?" `Text.isInfixOf` joined && "True -> ?" `Text.isInfixOf` joined
+    checkSplit "split List" "lenH :: List a -> Int\nlenH xs = ?h" "xs" $ \_ joined ->
+        "[] -> ?" `Text.isInfixOf` joined && " : " `Text.isInfixOf` joined
+    checkSplit "split Vec (Succ n)" "vh :: Vec (Succ n) a -> a\nvh xs = ?h" "xs" $ \_ joined ->
+        "VCons" `Text.isInfixOf` joined && not ("VNil" `Text.isInfixOf` joined)
+    checkSplit "split Fin Zero" "fz :: Fin Zero -> Int\nfz x = ?h" "x" $ \ls _ ->
+        ls == ["case x of {}"]
+    checkSplit "split Id" "idH :: Id a x y -> a\nidH prf = ?h" "prf" $ \_ joined ->
+        "Refl -> ?" `Text.isInfixOf` joined

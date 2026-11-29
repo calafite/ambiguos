@@ -2,6 +2,8 @@
 
 module TypeChecker.Diagnostics
     ( renderGoals
+    , renderGoalsWith
+    , renderGoalWith
     , renderTypeDiagnostic
     ) where
 
@@ -22,7 +24,6 @@ import Diagnostics (formatSourceSnippet)
 import Pretty
     ( PrettyConfig (..)
     , defaultPrettyConfig
-    , prettyExpression
     , prettyExpressionWith
     , prettyIdentifier
     )
@@ -33,24 +34,43 @@ import TypeChecker.Types
     )
 
 renderGoals :: [Goal] -> Text
-renderGoals goals = Text.concat (map formatGoal goals)
-  where
-    formatGoal g =
-        let nameTag = case goalName g of
-                Just ident -> "?" <> prettyIdentifier ident
-                Nothing -> "?" <> Text.pack (show (goalId g))
-            header = "  \ESC[1;36m[" <> nameTag <> "]\ESC[0m\n"
-            target = "    \ESC[1mExpected:\ESC[0m " <> prettyExpression (goalExpected g) <> "\n"
-            locals =
-                if null (goalLocals g)
-                    then ""
-                    else
-                        "    \ESC[1mContext:\ESC[0m\n"
-                            <> Text.concat
-                                [ "      " <> prettyIdentifier v <> " :: " <> prettyExpression t <> "\n"
-                                | (v, t) <- reverse (goalLocals g)
-                                ]
-         in header <> target <> locals
+renderGoals = renderGoalsWith defaultPrettyConfig
+
+renderGoalsWith :: PrettyConfig -> [Goal] -> Text
+renderGoalsWith cfg goals = Text.concat (map (renderGoalWith cfg) goals)
+
+renderGoalWith :: PrettyConfig -> Goal -> Text
+renderGoalWith cfg g =
+    let nameTag = case goalName g of
+            Just ident -> "?" <> prettyIdentifier ident
+            Nothing -> "?" <> Text.pack (show (goalId g))
+        header = "  \ESC[1;36m[" <> nameTag <> "]\ESC[0m\n"
+        target = "    \ESC[1mExpected:\ESC[0m " <> prettyExpressionWith cfg (goalExpected g) <> "\n"
+        refMap = goalRefinements g
+        locals =
+            if null (goalLocals g)
+                then ""
+                else
+                    "    \ESC[1mContext:\ESC[0m\n"
+                        <> Text.concat
+                            [ "      "
+                                <> prettyIdentifier v
+                                <> " :: "
+                                <> prettyExpressionWith cfg t
+                                <> maybe "" (\val -> "  (= " <> prettyExpressionWith cfg val <> ")") (lookup v refMap)
+                                <> "\n"
+                            | (v, t) <- reverse (goalLocals g)
+                            ]
+        constraints =
+            if null (goalConstraints g)
+                then ""
+                else
+                    "    \ESC[1mConstraints:\ESC[0m\n"
+                        <> Text.concat
+                            [ "      {{" <> prettyExpressionWith cfg c <> "}}\n"
+                            | c <- reverse (goalConstraints g)
+                            ]
+     in header <> target <> locals <> constraints
 
 resolveMetaNames :: Map Int Identifier -> TypeError -> Map Int Identifier
 resolveMetaNames rawNames typeError =

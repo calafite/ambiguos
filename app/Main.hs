@@ -123,10 +123,24 @@ renderPlainGoal filePath goal =
                     "\n  Context:\n"
                         <> Text.intercalate
                             "\n"
-                            [ "    " <> prettyIdentifier v <> " :: " <> prettyExpression t
+                            [ "    "
+                                <> prettyIdentifier v
+                                <> " :: "
+                                <> prettyExpression t
+                                <> maybe "" (\val -> "  (= " <> prettyExpression val <> ")") (lookup v (goalRefinements goal))
                             | (v, t) <- reverse (goalLocals goal)
                             ]
-     in header <> target <> locals
+        constraints =
+            if null (goalConstraints goal)
+                then ""
+                else
+                    "\n  Constraints:\n"
+                        <> Text.intercalate
+                            "\n"
+                            [ "    {{" <> prettyExpression c <> "}}"
+                            | c <- reverse (goalConstraints goal)
+                            ]
+     in header <> target <> locals <> constraints
 
 formatFile :: FilePath -> IO ()
 formatFile filePath = do
