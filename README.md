@@ -1,176 +1,360 @@
-# ambiguos
+# Ambiguos
 
-Minimalist proof assistant and dependently typed programming language based on the Calculus of Constructions with Martin-Löf identity types and floating universes (typical ambiguity).
+[![CI](https://github.com/calafite/ambiguos/actions/workflows/ci.yml/badge.svg)](https://github.com/calafite/ambiguos/actions/workflows/ci.yml)
+[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
+[![Language: Haskell](https://img.shields.io/badge/Haskell-GHC%209.10-5e5086.svg)](https://www.haskell.org/)
+
+**Ambiguos** is a dependently typed functional programming language and interactive proof assistant founded on the **Predicative Calculus of Inductive Constructions** with Martin-Löf identity types, constraint-solved floating universes (*typical ambiguity*), higher-kinded type classes, and a glued Normalization-by-Evaluation (NbE) kernel.
+
+![Ambiguos interactive REPL showcase](docs/repl-showcase.jpg)
 
 ---
 
-### Quickstart
+## Key Features
 
-Build and verify the standard prelude:
+- **Sound Dependent Kernel**: Stratified predicative universes (`Type 0`, `Type 1`, …) with constraint-solved floating `Type`, strict positivity checking across mutually inductive types, exhaustive and irrefutable pattern-coverage verification, and Lee–Jones–Ben-Amram **size-change termination** across single and mutually recursive definitions (with an explicit `partial` modifier for general recursion).
+- **Indexed Inductive Families & `Refl` Matching**: GADT-style indexed families (`Vec`, `Fin`), first-order dependent index unification, automatic elimination of absurd branches (`Fin Zero`, `Id Nat Zero (Succ Zero)`), and direct pattern matching on `Refl` alongside the primitive `J` eliminator.
+- **Type Classes, Superclasses & Higher-Kinded Types**: Dictionary-passing elaboration supporting superclass hierarchies (`class Eq a => Ord a`, `class Semigroup a => Monoid a`), higher-kinded parameters (`Functor`, `Monad`), automatic constraint generalisation on unannotated definitions, and global instance coherence verification.
+- **Interactive Proof Assistant**: Named typed holes (`?goal`) reporting expected types, local contexts, dependent index refinements, and active class constraints; `:hole` inspection; type-directed `:split` case-splitting that omits impossible constructors; binder-named metavariables; compact side-by-side type mismatch diagnostics; and context-aware tab completion.
+- **Glued NbE Kernel**: De Bruijn level (`NLevel`) single-pass capture-avoiding quotation, lazy glued definitions (`VGlued`) that preserve folded calls such as `addition x y` in types and diagnostics while short-circuiting syntactic conversion checks, and true weak-head normalisation (`evaluateWeakHeadNormalForm`).
+- **Ergonomic Surface Language & CLI**: Algebraic records with `.field` projections, Haskell-style offside layout, boolean and pattern guards (`| cond = ...`, `| Just x <- expr -> ...`), `where` clauses, qualified/selective module imports, pure `IO` effects with polymorphic `do`-notation, and CLI `check`, `format`, and `run` subcommands.
+
+---
+
+## Quickstart & CLI Usage
+
+### Prerequisites
+
+- **GHC** `>= 9.10`
+- **cabal-install** `>= 3.4`
+
+### Building, Installing & Running
 
 ```sh
-cabal build
+# Build library, CLI/REPL executable, and test suite
+cabal build all
+
+# Optional: install the `ambiguos` binary onto your PATH
+cabal install exe:ambiguos --overwrite-policy=always
+
+# Start the interactive REPL preloaded with the standard prelude
 cabal run ambiguos -- prelude.amb
-```
 
-Running without arguments starts an empty REPL session:
-
-```sh
+# Start an empty REPL session
 cabal run ambiguos
+
+# Typecheck one or more source files without entering the REPL
+cabal run ambiguos -- check prelude.amb bindings.amb filter.amb chuddy.amb
+
+# Pretty-print a formatted file to stdout
+cabal run ambiguos -- format filter.amb
+
+# Typecheck and execute `main :: IO a`
+cabal run ambiguos -- run program.amb
 ```
 
-```text
-● Verifying prelude.amb...
-✓ Verified prelude.amb (<n> definitions)
-  identity, id, const, flip, compose, (.), ($), not, and, (&&), or, (||),
-  ifThenElse, Pair, pair, unit, Either, Maybe, List, foldr, foldl, map,
-  filter, append, length, reverse, head, tail, take, drop, Nat, addition,
-  multiplication, (+), (*), (^), (==), min, max
-```
+> **Note on `emptyContext` and `import prelude`**: Standalone `.amb` files start from `emptyContext` and do not implicitly import `prelude.amb`. Any file using standard types (`Bool`, `Nat`, `Maybe`, `List`, `Ordering`), type classes (`Eq`, `Ord`, `Functor`, `Monad`), guards/conditionals, or `IO` helpers should begin with `import prelude`.
 
-Numeric literals default to `Int`; `Nat` remains available explicitly for
-inductive definitions and proofs.
+### CLI Subcommands
 
-Ambiguos interactive REPL ready.
-Type expressions or 'quit' to exit.
-```
+| Command | Description |
+| :--- | :--- |
+| `ambiguos [file.amb]` | Start the interactive REPL (optionally verifying and loading `file.amb`). |
+| `ambiguos check <file.amb>...` | Typecheck one or more `.amb` files (including transitive imports and goal checks) without starting the REPL. |
+| `ambiguos format <file.amb>` | Parse and print formatted source to `stdout` (respecting declared operator fixities; comments are not preserved in the AST). |
+| `ambiguos run <file.amb>` | Typecheck `file.amb` and execute `main :: IO a`. |
+| `ambiguos --help` | Print CLI usage summary. |
+
+### REPL Commands
+
+| Command | Alias | Description |
+| :--- | :--- | :--- |
+| `<name> = <term>` | — | Typecheck, infer/generalise type, and bind a global definition. |
+| `<name> :: <type> = <term>` | — | Typecheck against an explicit signature and bind a global definition. |
+| `<expr>` | — | Infer the normalised type of `<expr>` and evaluate it to normal form. |
+| `:load <file>` | `:l` | Reset context, then load and verify `<file>`. |
+| `:add <file>` | `:a` | Load and verify `<file>`, layering definitions onto the current context. |
+| `:reload` | `:r` | Reload the most recently loaded file from an empty context. |
+| `:type <expr>` | `:t` | Synthesize and display the normalised type of `<expr>`. |
+| `:info <ident>` | `:i` | Show signature, definition, or constructor summary for `<ident>`. |
+| `:browse` | `:env` | List all data types and symbols currently in scope with their types. |
+| `:goals` | — | Re-print unsolved goals from the most recent statement. |
+| `:hole [name]` | — | Inspect a specific hole (`?name` or numeric id) or all unsolved goals. |
+| `:split <var> [?hole]` | — | Type-directed case split on `<var>` in a goal, omitting impossible branches. |
+| `:set +implicits \| -implicits` | — | Show or hide implicit `{...}` and instance `{{...}}` arguments in output. |
+| `:paste` | — | Enter multi-line paste mode (finish with an empty line or `Ctrl-D`). |
+| `:!<command>` | — | Execute a system shell command. |
+| `:help` | `:?` | Show summary of REPL commands and statement forms. |
+| `quit` | — | Exit the interactive session. |
 
 ---
 
-## REPL Commands
+## Language Tour
 
-```text
-<name> = <term>              typecheck and bind a global definition
-<name> :: <type> = <term>    typecheck and bind with an explicit type
-<expr>                       infer type and evaluate term to normal form
-:load <file>                 typecheck and load definitions from file, resetting context (alias: :l)
-:add <file>                  typecheck and load definitions from file, layering onto context (alias: :a)
-:reload | :r                 reload the last loaded file from an empty context
-:type <expr> | :t <expr>     synthesize and print the normalized type of <expr>
-:info <ident> | :i <ident>   show information about an identifier
-:browse | :env               list all data types and symbols in scope with their types
-:goals                       re-print unsolved goals from the most recent statement
-:set +implicits | -implicits show or hide implicit arguments in output
-:help | :?                   show a summary of REPL commands and syntax
-:paste                       paste mode (empty line or Ctrl-D to finish)
-:!<command>                  execute a system shell command
-quit                         exit the interactive session
-```
+### 1. Inductive Data, Records, Guards & Mutual Recursion
 
----
-
-## Syntax
-
-### Types and Universes
-
-- `Type`: floating universe (typical ambiguity)
-- `Type 0`, `Type 1`, ...: explicit universe hierarchy
-- `Void`: empty type
-- `Nat`: built-in Peano natural numbers
-- `Id A x y`: identity type (propositional equality)
-
-### Functions and Pi Types
-
-- `(x :: A) -> B`: dependent function type (explicit)
-- `{x :: A} -> B`: dependent function type (implicit)
-- `A -> B`: non-dependent function type
-- `(x y :: A) -> B`: telescope grouping
-- `\x -> t`: inferred lambda abstraction
-- `\(x :: A) -> t`: explicit lambda abstraction
-- `\{x :: A} -> t`: implicit lambda abstraction
-- `f x`: explicit application
-- `f {x}`: implicit application override
-- `f {{dict}}`: explicit instance argument override
-
-### Equality and Primitives
-
-- `Refl A x`: reflexivity, with type `Id A x x`
-- `J A x P d y p`: identity eliminator
-- `abort A v`: ex falso quodlibet (eliminator for `Void`)
-
-### Literals and Sugar
-
-- `0`, `1`, `2`, ...: arbitrary-precision `Int` literals
-- `[x, y, z]`: list literal sugar
-- `(x, y)`, `(x, y, z)`: tuple sugar for right-nested `Pair` values
-- `(A, B)`: tuple type sugar for `Pair A B`
-- `_`: elaboration hole / placeholder
-- `term :: Type`: explicit type annotation
-- `x + y`: infix operator application
-- `let (x, y) = pairExpr in body`: tuple destructuring
-- `\(x, y) -> body`: tuple-pattern lambda
-
-Implicit arguments are hidden in normal output. Use `:set +implicits` in the
-REPL when inspecting elaborated terms. Primitive arithmetic is printed with
-its source operators (`a + b`, `(+) 10`) rather than internal primitive names.
-
----
-
-## Examples
-
-From `prelude.amb`:
-
-### Symmetry of Identity
+Ambiguos supports standard algebraic data types, record types with named constructors and `.field` projections, boolean and pattern guards, `where` clauses, mutually recursive functions checked by size-change termination, and explicit `partial` definitions for general recursion:
 
 ```amb
-symmetryExample :: Id Nat Zero Zero
-symmetryExample = symmetry (Refl Nat Zero)
+import prelude
+
+record Point :: Type where
+    constructor MkPoint
+    px :: Int
+    py :: Int
+
+manhattan :: Point -> Int
+manhattan p = absVal (p.px) + absVal (p.py)
+  where
+    absVal n
+      | n < 0 = 0 - n
+      | otherwise = n
+
+safeDouble :: Int -> Maybe Int -> Int
+safeDouble fallback m = case m of
+    Just x | Just doubled <- Just (x * 2) -> doubled
+    _ -> fallback
+
+isEvenNat :: Nat -> Bool
+isOddNat :: Nat -> Bool
+
+isEvenNat Zero = True
+isEvenNat (Succ n) = isOddNat n
+
+isOddNat Zero = False
+isOddNat (Succ n) = isEvenNat n
+
+partial collatzSteps :: Int -> Int
+collatzSteps n
+  | n <= 1 = 0
+  | primIntMod n 2 == 0 = 1 + collatzSteps (n / 2)
+  | otherwise = 1 + collatzSteps (3 * n + 1)
 ```
 
-### Congruence
+### 2. Indexed Families & Equational Proofs
+
+GADT-style indexed families refine type indices during pattern matching. Impossible constructors (like `VNil` for `Vec (Succ n) a`) and absurd equality proofs (`Id Nat Zero (Succ Zero)`) are automatically ruled out:
 
 ```amb
-congruenceExample :: Id Nat (Succ Zero) (Succ Zero)
-congruenceExample = cong Succ (Refl Nat Zero)
-```
+import prelude
 
-### Natural Induction
+data Vec (n :: Nat) (a :: Type) :: Type where
+    VNil :: Vec Zero a
+    VCons :: {k :: Nat} -> a -> Vec k a -> Vec (Succ k) a
 
-```amb
-additionExample :: Nat
-additionExample = addition (Succ (Succ Zero)) (Succ Zero)
-```
+vhead :: Vec (Succ n) a -> a
+vhead (VCons x _) = x
 
-### Tuples and destructuring
+vappend :: Vec n a -> Vec m a -> Vec (addition n m) a
+vappend VNil ys = ys
+vappend (VCons x xs) ys = VCons x (vappend xs ys)
 
-```amb
-addPair :: (Int, Int) -> Int
-addPair = \(x, y) -> x + y
+sym :: Id a x y -> Id a y x
+sym Refl = Refl
 
-total :: Int
-total = let (x, y, z) = (10, 20, 30) in x + y + z
-```
+trans :: Id a x y -> Id a y z -> Id a x z
+trans Refl Refl = Refl
 
-### binders.amb / bindings.amb
+congProof :: (f :: a -> b) -> Id a x y -> Id b (f x) (f y)
+congProof _ Refl = Refl
 
-`bindings.amb` builds on `prelude.amb` and can be loaded after it with `:add bindings.amb` or `:load` it from a prelude context:
-
-```amb
 additionZeroRight :: (x :: Nat) -> Id Nat (addition x Zero) x
 additionZeroRight Zero = Refl Nat Zero
 additionZeroRight (Succ k) = cong Succ (additionZeroRight k)
+
+absurdZeroEqSucc :: Id Nat Zero (Succ Zero) -> a
+absurdZeroEqSucc prf = case prf of {}
+```
+
+### 3. Hole-Driven Proof Development
+
+Named holes (`?goal`) record the expected type, local context, dependent index refinements, and active type class constraints. In the REPL, `:hole` inspects a goal and `:split` generates valid constructor patterns while pruning unreachable branches:
+
+```text
+λ › data Vec (n :: Nat) (a :: Type) :: Type where { VNil :: Vec Zero a; VCons :: {k :: Nat} -> a -> Vec k a -> Vec (Succ k) a }
+✓ Processed Vec
+λ › vhead :: Vec (Succ n) a -> a = \xs -> ?goal
+⚠ Defined vhead :: {n :: Nat} -> {a :: Type} -> Vec (Succ n) a -> a
+Unsolved goal(s):
+  [?goal]
+    Expected: a
+    Context:
+      ...
+      n :: Nat
+      a :: Type
+      xs :: Vec (Succ n) a
+λ › :hole goal
+  [?goal]
+    Expected: a
+    Context:
+      ...
+      xs :: Vec (Succ n) a
+λ › :split xs
+case xs of
+  VCons x xs1 -> ?
+```
+
+### 4. Type Classes, Higher-Kinded `Functor`/`Monad` & `IO`
+
+Unannotated definitions automatically generalise polymorphic type parameters and class constraints. `do`-notation desugars polymorphically via `Monad` (`>>=`, `pure`) and runs `IO` actions via `ambiguos run`:
+
+```amb
+import prelude
+
+-- Inferred type: {a :: Type} -> {{_dict :: Eq a}} -> (x :: a) -> (y :: a) -> (z :: a) -> Bool
+bothEq x y z = (x == y) && (y == z)
+
+sumMaybe :: Maybe Int -> Maybe Int -> Maybe Int
+sumMaybe mx my = do
+    x <- mx
+    y <- my
+    pure (x + y)
+
+pairs :: [Int] -> [Int] -> [(Int, Int)]
+pairs xs ys = do
+    x <- xs
+    y <- ys
+    pure (x, y)
+
+main :: IO Unit
+main = do
+    putStrLn "Hello from Ambiguos!"
+    printInt 42
+```
+
+### 5. Modules & Operator Fixities
+
+Files declare hierarchical module names and import modules unqualified, qualified with an alias, selectively, or with `hiding` lists. Custom operators declare associativity and precedence (`0`–`9`) with `infixl`, `infixr`, and `infix`:
+
+```amb
+module Geometry.Point
+
+import prelude
+import qualified Data.List as L
+import Helpers (helperA helperB)
+import Utils hiding (internalFn)
+
+infixl 6 <+>
+
+addInt :: Int -> Int -> Int
+addInt x y = x + y
+
+(<+>) :: Int -> Int -> Int
+(<+>) = addInt
 ```
 
 ---
 
-## Verification Pipeline
+## Syntax Reference
 
-Verification proceeds in five distinct stages:
+### Universes & Built-ins
 
-1. **Automata-driven Lexer**: Keywords, operators, and identifiers are tokenized using compiled DFAs (`Automata.DFA`).
-2. **Recursive Descent Parser**: Builds surface AST expressions while recognizing primitive literals, tuples, list brackets, and telescopes (`Parser`). Every parsed expression is wrapped in source-span location info (`Located`) for rich diagnostics.
-3. **Elaboration & Metavariables**: Bidirectional checking (`synthesize` / `check`) instantiates implicit arguments and solves unification constraints (`TypeChecker`). Type errors carry source spans and an elaboration trace.
-4. **Weak Head Normalization**: Evaluates definitions, beta-reductions, and $\iota$-reductions on `J` (`Evaluation`).
-5. **Definitional Equality**: Converts terms to normal form modulo alpha-equivalence to verify conversion rules and proof certificates (`Evaluation.equalNeutral` now correctly compares `case` branches, constructor tags, arities, bodies, and environments).
+| Construct | Meaning |
+| :--- | :--- |
+| `Type` | Floating universe (constraint-solved *typical ambiguity*) |
+| `Type 0`, `Type 1`, … | Stratified explicit predicative universe levels |
+| `Id A x y` | Martin-Löf propositional identity type (`x = y` at type `A`) |
+| `Refl A x` / `Refl` / `refl` | Reflexivity constructor (`Refl` / `refl` can also appear in patterns) |
+| `J A x P d y p` | Primitive path-induction eliminator for `Id` |
+| `Void` | Empty (uninhabited) type |
+| `abort A v` | Ex falso quodlibet eliminator from `Void` to `A` |
+| `Int`, `Float`, `Char`, `String` | Built-in arbitrary-precision integer, floating-point, character, and `[Char]` types |
+| `IO a` | Primitive suspended I/O computation returning `a` |
 
-Run the regression suite with:
+### Function Types, Lambdas & Application Visibilities
+
+| Construct | Meaning |
+| :--- | :--- |
+| `A -> B` | Non-dependent function type |
+| `(x :: A) -> B`, `(x y :: A) -> B` | Explicit dependent Pi type (with telescope grouping) |
+| `{x :: A} -> B`, `{x y :: A} -> B` | Implicit dependent Pi type |
+| `{{C}} -> B`, `C => B`, `(C1, C2) => B` | Instance / type class constraint Pi type |
+| `\x -> t`, `\(x :: A) -> t`, `\{x :: A} -> t` | Inferred, explicitly typed, and implicit lambda abstractions |
+| `\(x, y) -> t` | Pattern-destructuring lambda |
+| `f x` | Explicit function application |
+| `f {x}` | Explicit override for an implicit argument |
+| `f {{dict}}` | Explicit override for a type class dictionary argument |
+
+### Literals, Patterns & Sugar
+
+| Construct | Meaning |
+| :--- | :--- |
+| `42`, `3.14`, `'a'`, `"hello"` | `Int`, `Float`, `Char`, and `String` (`[Char]`) literals |
+| `[x, y, z]` | List literal sugar (`x : y : z : []`) |
+| `(x, y)`, `(x, y, z)` | Tuple value sugar (right-nested `Pair`) and type sugar (`Pair A B`) |
+| `Point { px = 1, py = 2 }`, `p.px` | Record literal construction and postfix field projection |
+| `?goal`, `_` | Named interactive proof hole / anonymous placeholder |
+| `let x = e1 in e2`, `let (x, y) = p in e` | Local definitions and tuple/pattern destructuring |
+| `case e of { P1 -> b1; P2 \| c -> b2 }` | Pattern matching with optional boolean/pattern guards and `{}` for absurd elimination |
+| `case e as x return T of ...` | Dependent `case` with explicit return motive |
+| `do { x <- ma; let y = f x; pure y }` | Polymorphic `Monad` `do`-notation (braced or layout-indented) |
+| `term :: Type` | Inline type annotation |
+
+---
+
+## Compiler & Kernel Architecture
+
+```mermaid
+flowchart LR
+    Src["Source (.amb / REPL)"] --> Lex["Lexer (Regex -> NFA -> DFA)"]
+    Lex --> Lay["Offside Layout"]
+    Lay --> Par["Recursive Descent Parser"]
+    Par --> PM["Pattern Compiler"]
+    PM --> TC["Bidirectional Elaboration & Unification"]
+    TC <--> NbE["Glued NbE Kernel (NLevel / VGlued / WHNF)"]
+    TC --> Eval["Normaliser / IO Runner"]
+    Par --> Pretty["Fixity-Aware Pretty Formatter"]
+```
+
+### Module Map
+
+| Path | Responsibility |
+| :--- | :--- |
+| `src/Automata/` | Regular expression parser (`Parser.hs`), AST (`Types.hs`), Thompson NFA (`NFA.hs`), and subset-construction DFA compiler (`DFA.hs`). |
+| `src/Lexer.hs`, `src/Layout.hs` | DFA-driven lexical scanner (`Token`, `SourcePos`) and Haskell-style offside layout pass (`insertLayout`). |
+| `src/Parser.hs`, `src/Parser/` | Entry points (`parseProgram`, `parseExpression`), parser monad & fixity table (`Monad.hs`), expressions (`Expr.hs`), patterns (`Pattern.hs`), declarations (`Decl.hs`), sugar normalisation (`Normalize.hs`), and source-annotated errors (`Error.hs`). |
+| `src/PatternMatch.hs` | Compiles multi-equation clauses, nested patterns, guards, and `where` blocks into core `Lambda`/`Case` trees. |
+| `src/TypeChecker.hs`, `src/TypeChecker/` | Bidirectional checking/synthesis (`Elaboration.hs`), metavariable store (`Meta.hs`), universe constraint solver (`Universe.hs`), higher-order/index unification & deferred instance resolution (`Unify.hs`), operator elaboration (`Operators.hs`), exhaustiveness & positivity checks (`PatternCheck.hs`), interactive `:split` (`CaseSplit.hs`), mutual groups (`Mutual.hs`), size-change termination (`Termination.hs`), diagnostics (`Diagnostics.hs`), and declaration checkers (`Declarations/`). |
+| `src/Evaluation.hs`, `src/Evaluation/` | Glued NbE semantic domain (`Value.hs`), primitive evaluators & `IO` runner (`Primitive.hs`), evaluator (`Eval.hs`), single-pass de Bruijn level quotation (`Quote.hs`), and definitional equality (`Equality.hs`). |
+| `src/Substitution.hs`, `src/Substitution/` | Free variable analysis (`FreeVariables.hs`), capture-avoiding substitution (`Substitute.hs`), and alpha-equivalence (`AlphaEquivalence.hs`). |
+| `src/AST.hs`, `src/Diagnostics.hs`, `src/Pretty.hs`, `src/Module.hs` | Core AST, source spans, fixity-aware pretty-printer/formatter, and transitive module loader (`qualified`, `as`, selective, `hiding`). |
+| `app/Main.hs`, `app/Repl/` | CLI entrypoint (`check`, `format`, `run`, REPL) and interactive Haskeline shell (`Commands.hs`, `Completion.hs`, `Display.hs`, `Input.hs`, `Load.hs`, `State.hs`, `Statement.hs`). |
+
+---
+
+## Included Examples & Test Suite
+
+### Example `.amb` Programs
+
+- [`prelude.amb`](prelude.amb) — Standard data types (`Unit`, `Bool`, `Ordering`, `Nat`, `Pair`, `Either`, `Maybe`, `List`, `Dec`), type classes (`Eq`, `Ord`, `Add`, `Sub`, `Mul`, `Div`, `Neg`, `Semigroup`, `Monoid`, `Concat`, `Functor`, `Monad`), equality combinators (`symmetry`, `transitivity`, `cong`, `transport`), list utilities, and `IO` primitives.
+- [`bindings.amb`](bindings.amb) — Dependent induction proof of right identity for Peano addition (`additionZeroRight :: (x :: Nat) -> Id Nat (addition x Zero) x`).
+- [`filter.amb`](filter.amb) — Higher-order list filtering, `partition`, `takeWhileP`, `dropWhileP`, and `count`.
+- [`chuddy.amb`](chuddy.amb) — Polymorphic `lastElement` via list pattern matching and `partial fibonacci` using guarded equations.
+
+### Building with `-Werror` and Running Tests
 
 ```sh
+# Build all targets strictly warning-free
+cabal build all -j1 --ghc-options="-j1 -Werror"
+
+# Run the full test suite (recommended memory & timeout caps)
+T=$(cabal list-bin ambiguos-test)
+bash -c "ulimit -v 2500000; timeout 120 $T +RTS -M1g -RTS"
+
+# Or via cabal directly
 cabal test --enable-tests
 ```
+
+The test suite (`test/Main.hs`) exercises:
+
+- **Syntax & Parser Tests** (`test/SyntaxTests.hs`) — DFA/NFA lexing edge cases, layout rules, declarations, round-trip formatting of `prelude.amb`, `filter.amb`, `chuddy.amb`, and `bindings.amb`, and tab completion.
+- **Evaluation Tests** (`test/EvaluationTests.hs`) — NbE normalisation, glued conversion, primitive operations, `J` reduction, and `case` evaluation.
+- **Inference & Proof Assistant Tests** (`test/InferenceTests.hs`) — Constraint generalisation, typed holes, `:split` refinement/pruning, glued mismatch diagnostics, and `IO` execution.
+- **Regression Suite** (`test/Regressions.hs`) — Table-driven `Evaluates`, `Total`, `Accepts`, `Rejects`, and `RejectsExpression` probes across type classes, superclasses, records, mutual recursion, indexed families, modules (`test/fixtures/`), and termination.
+- **Property-Based Suite** (`test/PropertyTests.hs`) — 21 deterministic properties (6,000 generated test cases) checking idempotence of normalisation, capture-avoiding substitution, $\alpha$-equivalence, $\beta$-soundness, definitional equality, parse/pretty round-tripping, and algebraic laws.
 
 ---
 
 ## License
 
-MIT
+MIT — see [`LICENSE`](LICENSE).

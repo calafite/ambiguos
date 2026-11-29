@@ -8,6 +8,8 @@ maintainer:         calafite@tutamail.com
 category:           Development
 build-type:         Simple
 extra-doc-files:    CHANGELOG.md
+                    README.md
+                    docs/repl-showcase.jpg
 
 common warnings
     ghc-options: -Wall
