@@ -13,7 +13,9 @@ insertLayout tokens = go [] 1 tokens
   where
     -- stack: columns and whether the block was inserted by layout (top = head)
     -- prevLine: line number of the previous token
-    go _ _ [] = []
+    go stack prevLine [] =
+        let eofPos = SourcePos prevLine 1
+         in [PosToken eofPos TokenRightBrace | (_, True) <- stack]
     go stack prevLine (t : ts) =
         let pos = tokenPos t
             col = posColumn pos
@@ -23,24 +25,18 @@ insertLayout tokens = go [] 1 tokens
             -- Close layout blocks whose column is strictly greater than col
             (closeTokens, stack') = closeBlocks pos stack col
 
+            openLayout tok =
+                let ncol = nextTokenCol ts (col + 1)
+                    nline = nextTokenLine ts line
+                 in [tok, PosToken pos TokenLeftBrace]
+                    ++ go ((ncol, True) : stack') nline ts
+
             result = case tokenValue t of
                 -- Layout trigger: if not followed by explicit '{', open layout block
-                TokenKeywordLet | not (nextIsBrace ts) ->
-                    let ncol = nextTokenCol ts (col + 1)
-                     in [t, PosToken pos TokenLeftBrace]
-                        ++ go ((ncol, True) : stack') line ts
-                TokenKeywordWhere | not (nextIsBrace ts) ->
-                    let ncol = nextTokenCol ts (col + 1)
-                     in [t, PosToken pos TokenLeftBrace]
-                        ++ go ((ncol, True) : stack') line ts
-                TokenKeywordDo | not (nextIsBrace ts) ->
-                    let ncol = nextTokenCol ts (col + 1)
-                     in [t, PosToken pos TokenLeftBrace]
-                        ++ go ((ncol, True) : stack') line ts
-                TokenKeywordOf | not (nextIsBrace ts) ->
-                    let ncol = nextTokenCol ts (col + 1)
-                     in [t, PosToken pos TokenLeftBrace]
-                        ++ go ((ncol, True) : stack') line ts
+                TokenKeywordLet | not (nextIsBrace ts) -> openLayout t
+                TokenKeywordWhere | not (nextIsBrace ts) -> openLayout t
+                TokenKeywordDo | not (nextIsBrace ts) -> openLayout t
+                TokenKeywordOf | not (nextIsBrace ts) -> openLayout t
                 -- `in` closes the nearest virtual `let` block before the
                 -- parser sees the keyword. Explicit braces remain explicit.
                 TokenKeywordIn | closesVirtualBlock stack' ->
@@ -72,6 +68,9 @@ insertLayout tokens = go [] 1 tokens
     -- Column of next token, or default if none
     nextTokenCol [] def = def
     nextTokenCol (PosToken p _ : _) _ = posColumn p
+
+    nextTokenLine (PosToken p _ : _) _ = posLine p
+    nextTokenLine [] def = def
 
     -- Check if next token is explicit '{'
     nextIsBrace [] = False
