@@ -10,8 +10,7 @@ import Control.Applicative (Alternative (..), many, optional)
 import Data.Char (isUpper)
 import qualified Data.Text as Text
 import Lexer (PosToken (..), Token (..))
-import Parser.Expr (parseIdentifier)
-import Parser.Monad
+import Parser.Monad (Parser (..), consumeToken, expectToken, parseIdentifier, peekPosToken, peekToken, separatedBy)
 
 parsePattern :: Parser Pattern
 parsePattern = parseCasePattern
@@ -76,10 +75,9 @@ parseTupleOrParenPattern = do
             mComma <- optional (expectToken TokenComma "','")
             case mComma of
                 Just () -> do
-                    second <- parseCasePattern
-                    rest <- many (expectToken TokenComma "," *> parseCasePattern)
+                    remaining <- separatedBy parseCasePattern TokenComma "','"
                     expectToken TokenRightParen "')'"
-                    pure (PatTuple (first : second : rest))
+                    pure (PatTuple (first : remaining))
                 Nothing -> do
                     expectToken TokenRightParen "')'"
                     pure first
@@ -94,10 +92,9 @@ parseListPattern = do
     case nextTok of
         Just TokenRightBracket -> consumeToken *> pure (PatList [])
         _ -> do
-            first <- parseCasePattern
-            rest <- many (expectToken TokenComma "','" *> parseCasePattern)
+            patterns <- separatedBy parseCasePattern TokenComma "','"
             expectToken TokenRightBracket "']'"
-            pure (PatList (first : rest))
+            pure (PatList patterns)
 
 constructorName :: Identifier -> Bool
 constructorName (Identifier name) = case Text.uncons name of

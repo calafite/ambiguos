@@ -28,7 +28,8 @@ library
                     , Layout
                     , Lexer
                     , Parser
-                    , Parser.Grammar
+                    , Parser.Error
+                    , Parser.Normalize
                     , Parser.Monad
                     , Parser.Pattern
                     , Parser.Decl
