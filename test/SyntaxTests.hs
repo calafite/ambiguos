@@ -101,6 +101,56 @@ testParser = do
         afterOf = dropWhile (/= TokenKeywordOf) layoutValues
     assert (case afterOf of TokenKeywordOf : TokenLeftBrace : TokenSemicolon : _ -> False; TokenKeywordOf : TokenLeftBrace : _ -> True; _ -> False) "layout blocks do not start with a semicolon"
     assert (last layoutValues == TokenRightBrace) "virtual layout blocks close at EOF"
+    let doLetLayoutInput = "main = do\n    let x = 1\n    let y = 2\n    do\n        z\n    w"
+    rawDoLetLayout <- either (const exitFailure) pure (tokenize doLetLayoutInput)
+    let doLetLayoutValues = map tokenValue (insertLayout rawDoLetLayout)
+    assert
+        ( doLetLayoutValues
+            == [ TokenIdentifier (Identifier "main")
+               , TokenEquals
+               , TokenKeywordDo
+               , TokenLeftBrace
+               , TokenKeywordLet
+               , TokenLeftBrace
+               , TokenIdentifier (Identifier "x")
+               , TokenEquals
+               , TokenNatural 1
+               , TokenRightBrace
+               , TokenSemicolon
+               , TokenKeywordLet
+               , TokenLeftBrace
+               , TokenIdentifier (Identifier "y")
+               , TokenEquals
+               , TokenNatural 2
+               , TokenRightBrace
+               , TokenSemicolon
+               , TokenKeywordDo
+               , TokenLeftBrace
+               , TokenIdentifier (Identifier "z")
+               , TokenRightBrace
+               , TokenSemicolon
+               , TokenIdentifier (Identifier "w")
+               , TokenRightBrace
+               ]
+        )
+        "layout emits semicolons before aligned let and do statements in do blocks"
+    doProgram <- orFail "multi-declaration layout do program parse"
+        ( parseProgram
+            ( Text.unlines
+                [ "helper :: Int -> Int"
+                , "helper n = n + 1"
+                , "main :: IO Unit"
+                , "main = do"
+                , "    let x = 1"
+                , "    let y = 2"
+                , "    putStrLn (showInt (helper (x + y)))"
+                ]
+            )
+        )
+    assert (length doProgram == 2) "multi-declaration program with layout do and consecutive lets at EOF parses"
+    explicitDoProgram <- orFail "explicit braced do parse"
+        (parseProgram "explicitDo = do { let x = 1; let y = 2; pure (x + y) }")
+    assert (length explicitDoProgram == 1) "explicit braced do with consecutive lets parses"
     unitPattern <- parseOrDie "case () of { () -> 1 }"
     assert (evaluate emptyEnvironment unitPattern == VLit (LitInt 1)) "unit patterns match Unit"
     let expectedToken = TokenIdentifier (Identifier "_foo")
