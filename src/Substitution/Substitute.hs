@@ -69,13 +69,15 @@ substituteUnderBinder ::
     Expression
 substituteUnderBinder target replacement binder additionalFreeVariables body rebuild
     | binder == target = rebuild binder body
+    | Set.member binder replacementFreeVariables && Set.notMember target bodyFreeVariables =
+        rebuild binder body
     | Set.member binder replacementFreeVariables =
         let fresh =
                 freshIdentifier
                     binder
                     (Set.unions
                         [ replacementFreeVariables
-                        , freeVariables body
+                        , bodyFreeVariables
                         , additionalFreeVariables
                         , Set.singleton target
                         ])
@@ -84,6 +86,7 @@ substituteUnderBinder target replacement binder additionalFreeVariables body reb
     | otherwise = rebuild binder (substitute target replacement body)
   where
     replacementFreeVariables = freeVariables replacement
+    bodyFreeVariables = freeVariables body
 
 substituteBranch :: Identifier -> Expression -> CaseBranch -> CaseBranch
 substituteBranch target replacement (CaseBranch pat rhss wheres)

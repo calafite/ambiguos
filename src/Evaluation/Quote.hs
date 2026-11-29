@@ -3,7 +3,6 @@
 module Evaluation.Quote
     ( quote
     , quoteNeutral
-    , environmentFreeVariables
     , evaluateWeakHeadNormalForm
     , normalize
     ) where
@@ -13,25 +12,19 @@ import qualified Data.Map.Strict as Map
 import Data.Set (Set)
 import qualified Data.Set as Set
 import Evaluation.Eval (evaluate, instantiateClosure)
-import Evaluation.Value (Closure (..), Environment, Neutral (..), Value (..))
+import Evaluation.Value (Closure (..), Environment, Neutral (..), Value (..), binderMarker)
 import Substitution (freeVariables, freshIdentifier, patternBindings, statementBindings, substitute)
 
 -- | Quotation: convert a semantic value back to an expression.
 quote :: Set Identifier -> Value -> Expression
 quote usedVars val = case val of
     VUniverse lvl -> Universe lvl
-    VPi vis param dom clos@(Closure _ body cenv) ->
-        let captureVars = Set.union usedVars (environmentFreeVariables cenv)
-            used' = Set.union captureVars (freeVariables body)
-            param' = if Set.member param captureVars then freshIdentifier param used' else param
-            usedNext = Set.insert param' usedVars
-         in Pi vis param' (quote usedVars dom) (quote usedNext (instantiateClosure clos (VNeutral (NVar param'))))
-    VLambda vis param mType clos@(Closure _ body cenv) ->
-        let captureVars = Set.union usedVars (environmentFreeVariables cenv)
-            used' = Set.union captureVars (freeVariables body)
-            param' = if Set.member param captureVars then freshIdentifier param used' else param
-            usedNext = Set.insert param' usedVars
-         in Lambda vis param' (fmap (quote usedVars) mType) (quote usedNext (instantiateClosure clos (VNeutral (NVar param'))))
+    VPi vis param dom clos ->
+        let (param', body) = quoteBinder usedVars param clos
+         in Pi vis param' (quote usedVars dom) body
+    VLambda vis param mType clos ->
+        let (param', body) = quoteBinder usedVars param clos
+         in Lambda vis param' (fmap (quote usedVars) mType) body
     VCon con args ->
         foldl (\acc (vis, a) -> Application vis acc (quote usedVars a)) (Variable con) args
     VId a x y ->
@@ -60,6 +53,14 @@ quote usedVars val = case val of
     VNeutral neu -> quoteNeutral usedVars neu
     VMetaVar _ -> Hole Nothing
     VHole _ -> Hole Nothing
+
+quoteBinder :: Set Identifier -> Identifier -> Closure -> (Identifier, Expression)
+quoteBinder usedVars param clos =
+    let marker = freshIdentifier binderMarker usedVars
+        body = quote (Set.insert marker usedVars) (instantiateClosure clos (VNeutral (NVar marker)))
+        bodyVars = Set.delete marker (freeVariables body)
+        param' = if Set.member param bodyVars then freshIdentifier param bodyVars else param
+     in (param', substitute marker (Variable param') body)
 
 quoteNeutral :: Set Identifier -> Neutral -> Expression
 quoteNeutral usedVars neutralTerm = case neutralTerm of
@@ -122,53 +123,6 @@ branchBinders (CaseBranch pat rhss wheres) =
     patternBindings pat
         ++ concat [patternBindings guardPattern | GuardedRhs guards _ <- rhss, PatGuard guardPattern _ <- guards]
         ++ concatMap statementBindings wheres
-
-environmentFreeVariables :: Environment -> Set Identifier
-environmentFreeVariables env =
-    Set.union (Map.keysSet env) (Set.unions (map valueFreeVariables (Map.elems env)))
-
-valueFreeVariables :: Value -> Set Identifier
-valueFreeVariables value = case value of
-    VPi _ _ domain closure ->
-        Set.union (valueFreeVariables domain) (closureFreeVariables closure)
-    VLambda _ _ maybeType closure ->
-        Set.union (maybe Set.empty valueFreeVariables maybeType) (closureFreeVariables closure)
-    VCon _ args -> Set.unions (map (valueFreeVariables . snd) args)
-    VId ty x y -> Set.unions (map valueFreeVariables [ty, x, y])
-    VRefl ty x -> Set.union (valueFreeVariables ty) (valueFreeVariables x)
-    VPrimOp _ args -> Set.unions (map valueFreeVariables args)
-    VPrimIdentity args -> Set.unions (map valueFreeVariables args)
-    VPrimReflexivity args -> Set.unions (map valueFreeVariables args)
-    VPrimJ args -> Set.unions (map valueFreeVariables args)
-    VPrimAbort args -> Set.unions (map valueFreeVariables args)
-    VNeutral neutral -> neutralFreeVariables neutral
-    _ -> Set.empty
-
-closureFreeVariables :: Closure -> Set Identifier
-closureFreeVariables (Closure param body env) =
-    Set.union (Set.delete param (freeVariables body)) (Map.keysSet env)
-
-neutralFreeVariables :: Neutral -> Set Identifier
-neutralFreeVariables neutral = case neutral of
-    NVar name -> Set.singleton name
-    NMetaVar _ -> Set.empty
-    NHole _ -> Set.empty
-    NApp function _ argument ->
-        Set.union (neutralFreeVariables function) (valueFreeVariables argument)
-    NJ ty x motive base y proof ->
-        Set.unions (map valueFreeVariables [ty, x, motive, base, y])
-            `Set.union` neutralFreeVariables proof
-    NAbort ty value ->
-        Set.union (valueFreeVariables ty) (neutralFreeVariables value)
-    NStuck value -> valueFreeVariables value
-    NPrimOp _ args -> Set.unions (map valueFreeVariables args)
-    NCase target branches env ->
-        Set.unions
-            [ neutralFreeVariables target
-            , freeVariables (Case (Hole Nothing) Nothing branches)
-            , Map.keysSet env
-            , Set.unions (map valueFreeVariables (Map.elems env))
-            ]
 
 -- | Evaluates an expression to weak head normal form.
 evaluateWeakHeadNormalForm :: Environment -> Expression -> Expression

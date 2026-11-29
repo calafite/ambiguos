@@ -6,6 +6,7 @@ module Evaluation.Value
     , Value (..)
     , Neutral (..)
     , emptyEnvironment
+    , binderMarker
     , lookupVar
     ) where
 
@@ -69,3 +70,6 @@ lookupVar ident env =
             Just val -> val
             Nothing -> VNeutral (NVar ident)
 
+
+binderMarker :: Identifier
+binderMarker = Identifier "\0binder"
