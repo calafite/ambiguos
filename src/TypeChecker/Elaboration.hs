@@ -302,7 +302,7 @@ synthesizePi context vis parameter domain codomain = do
     let extendedContext = extendContextType parameter elabDomain context
     (elabCodomain, codomainUniverse) <- checkIsType extendedContext codomain
     levelJ <- extractUniverseLevel extendedContext codomainUniverse
-    let maxLevel = if levelI == -1 || levelJ == -1 then -1 else max levelI levelJ
+    let maxLevel = max levelI levelJ
     pure (Pi vis parameter elabDomain elabCodomain, Universe (UFixed maxLevel))
 synthesizeApplication :: Context -> Expression -> Expression -> Elab (Expression, Expression)
 synthesizeApplication context function argument = do

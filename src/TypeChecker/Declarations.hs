@@ -6,13 +6,13 @@ module TypeChecker.Declarations
     , synthesize
     ) where
 
-import AST (Clause (..), Fixity (..), Identifier (..), RecordField (..), Statement (..), UniverseLevel (..), Visibility (..), Expression (..))
+import AST (Clause (..), Fixity (..), Identifier (..), RecordField (..), Statement (..), Visibility (..))
 import qualified Data.Map.Strict as Map
 import PatternMatch (compileClauses)
 import TypeChecker.Declarations.Data (checkDataDeclaration)
-import TypeChecker.Declarations.Definition (checkDefinition, checkFunctionDefinition, synthesize)
+import TypeChecker.Declarations.Definition (checkDefinition, checkFunctionDefinition, checkTypeAlias, synthesize)
 import TypeChecker.Declarations.Record (checkClassDeclaration, checkInstanceDeclaration, checkRecordDeclaration)
-import TypeChecker.Types (Context (..), Goal, TypeDiagnostic, extendContextDefinition)
+import TypeChecker.Types (Context (..), Goal, TypeDiagnostic)
 
 checkStatement :: Context -> Statement -> Either TypeDiagnostic (Context, [Identifier], [Goal])
 checkStatement context statement = case statement of
@@ -21,9 +21,7 @@ checkStatement context statement = case statement of
     RecordDeclaration name params universe fields constructor ->
         withNames (name : map recordFieldName fields) (checkRecordDeclaration context Explicit name params universe fields constructor)
     TypeAlias name params body ->
-        let aliasValue = foldr (\(vis, parameter, parameterType) codomain -> Lambda vis parameter (Just parameterType) codomain) body params
-            aliasKind = foldr (\(_, parameter, parameterType) codomain -> Pi Explicit parameter parameterType codomain) (Universe (UFixed (-1))) params
-         in Right (extendContextDefinition name aliasKind aliasValue context, [name], [])
+        withNames [name] (checkTypeAlias context name params body)
     Definition partial name maybeType body ->
         withDefinitionName name (checkDefinition partial context name maybeType body)
     FunctionDefinition partial name maybeType clauses ->

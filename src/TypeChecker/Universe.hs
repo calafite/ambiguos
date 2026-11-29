@@ -4,6 +4,8 @@ module TypeChecker.Universe
     ( freshUnivVar
     , addUnivConstraint
     , extractUniverseLevel
+    , universeLevelToInt
+    , checkConstructorUniverse
     , peelIndexTelescope
     , solveUnivConstraints
     , checkConstraints
@@ -55,10 +57,40 @@ extractUniverseLevel context expr = do
         -- applications like `Pair a b` live at universe level -1 (i.e. Type).
         _ -> pure (-1)
   where
-    levelToInt (UFixed n) = n
-    levelToInt (UVar _) = -1
-    levelToInt (UMax l1 l2) = max (levelToInt l1) (levelToInt l2)
-    levelToInt (USucc l) = levelToInt l + 1
+    levelToInt = universeLevelToInt
+
+universeLevelToInt :: UniverseLevel -> Int
+universeLevelToInt level = case level of
+    UFixed n -> n
+    UVar _ -> -1
+    UMax l1 l2 -> max (universeLevelToInt l1) (universeLevelToInt l2)
+    USucc l -> universeLevelToInt l + 1
+
+-- | A constructor may only store fields that live in the universe of the type
+-- it constructs; otherwise a small type could contain a larger universe.
+checkConstructorUniverse :: Context -> Identifier -> Identifier -> UniverseLevel -> Expression -> Elab ()
+checkConstructorUniverse context typeName constructorName declaredLevel constructorUniverse = do
+    constructorLevel <- extractUniverseLevel context constructorUniverse
+    let declared = universeLevelToInt declaredLevel
+    if constructorLevel > declared
+        then
+            throwError
+                ( UniverseInconsistency
+                    ( "constructor '"
+                        <> unIdentifier constructorName
+                        <> "' has fields in "
+                        <> levelName constructorLevel
+                        <> ", which does not fit in '"
+                        <> unIdentifier typeName
+                        <> " :: "
+                        <> levelName declared
+                        <> "'"
+                    )
+                )
+        else pure ()
+  where
+    levelName (-1) = "Type"
+    levelName n = "Type " <> Text.pack (show n)
 
 -- | Peel Pi binders from a data's declared universe until reaching `Universe lvl`,
 -- returning the index binders and the universe level.
