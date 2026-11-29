@@ -10,3 +10,16 @@
 
 ## Tests
 - `test/Main.hs` is a plain exitcode test. `testRegressions` is a table-driven battery (`Evaluates`, `Total`, `Accepts`, `Rejects`, `RejectsExpression` probes); it reports every failing probe before exiting.
+
+## Layout
+- `src/Lexer.hs`, `src/Layout.hs`, `src/Automata/*` — tokens, offside rule, regex → NFA → DFA used by the lexer.
+- `src/Parser.hs` (entry points) over `src/Parser/{Monad,Expr,Pattern,Decl,Normalize,Error}.hs`.
+- `src/Evaluation.hs` (facade) over `src/Evaluation/{Value,Primitive,Eval,Quote,Equality}.hs` — NbE kernel. Binders are quoted/compared with `binderMarker` variables; do not reintroduce environment scans.
+- `src/Substitution.hs` (facade) over `src/Substitution/{FreeVariables,Substitute,AlphaEquivalence}.hs`.
+- `src/TypeChecker.hs` (facade) over `src/TypeChecker/*` — `Elaboration` (synthesize/check dispatch), `Operators`, `PatternCheck`, `Unify` (incl. deferred instance resolution), `Declarations{,/Data,/Record,/Definition}`.
+- `app/Main.hs` + `app/Repl/*` — REPL; commands live in one table in `Repl.Commands` (drives dispatch, `:help`, completion).
+- `test/Main.hs` + `Support`, `SyntaxTests`, `EvaluationTests`, `InferenceTests`, `Regressions`.
+
+## Conventions
+- Commits: `feat|refactor|fix|chore|style: short description`, one per area.
+- Explicit export and import lists, 4-space indentation, descriptive camelCase names.
