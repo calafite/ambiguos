@@ -17,6 +17,8 @@ import Lexer (LexError (..), PosToken (..), Token (..), tokenize)
 import Layout (insertLayout)
 import Parser (parseProgram)
 import Pretty (PrettyConfig (..), defaultPrettyConfig, prettyExpression, prettyExpressionWith)
+import Repl.Completion (completionCandidates, isFilenameCompletion)
+import Repl.State (emptyReplState)
 import System.Exit (exitFailure)
 import Substitution (alphaEquivalent)
 import Support (assert, orFail, parseOrDie, unwrap)
@@ -53,6 +55,21 @@ testSyntax = do
 
 testParser :: IO ()
 testParser = do
+    let commandCompletions = completionCandidates emptyReplState ":lo" ":lo"
+        indentedCommandCompletions = completionCandidates emptyReplState "  :lo" ":lo"
+        typeCompletions = completionCandidates emptyReplState ":t" ":t"
+        infoCompletions = completionCandidates emptyReplState ":i" ":i"
+        regularCompletions = completionCandidates emptyReplState "partial" "partial"
+        misplacedCommandCompletions = completionCandidates emptyReplState "term :lo" ":lo"
+    assert (":load" `elem` commandCompletions) "command names complete at the beginning of a line"
+    assert (":load" `elem` indentedCommandCompletions) "command names complete after leading spaces"
+    assert (":type" `elem` typeCompletions && ":t" `elem` typeCompletions) ":type and :t complete"
+    assert (":info" `elem` infoCompletions && ":i" `elem` infoCompletions) ":info and :i complete"
+    assert (isFilenameCompletion ":load ") "filename completion activates after :load"
+    assert (isFilenameCompletion ":a ") "filename completion activates after :a"
+    assert (not (isFilenameCompletion ":type ")) "filename completion stays off after :type"
+    assert ("partial" `elem` regularCompletions) "language keywords remain available in regular completion"
+    assert (":load" `notElem` misplacedCommandCompletions) "command names do not complete away from the beginning of a line"
     identifierTokens <- either (const exitFailure) pure (tokenize "foo_Bar9 -> 42x")
     assert
         (map tokenValue identifierTokens
