@@ -6,6 +6,9 @@ module SyntaxTests (
   ) where
 
 import AST (Associativity (..), CaseBranch (..), Clause (..), Expression (..), Fixity (..), GuardedRhs (..), Identifier (..), ImportSpec (..), Literal (..), Pattern (..), PrimOp (..), PrimType (..), Statement (..), Visibility (..))
+import Automata.DFA (compileNFAToDFA, matchPrefixDFA)
+import Automata.NFA (compileRegexToNFA)
+import Automata.Types (Regex (Star), matchAny)
 import Control.Monad (void)
 import qualified Data.Map.Strict as Map
 import qualified Data.Text as Text
@@ -50,6 +53,19 @@ testSyntax = do
 
 testParser :: IO ()
 testParser = do
+    identifierTokens <- either (const exitFailure) pure (tokenize "foo_Bar9 -> 42x")
+    assert
+        (map tokenValue identifierTokens
+            == [ TokenIdentifier (Identifier "foo_Bar9")
+               , TokenArrow
+               , TokenNatural 42
+               , TokenIdentifier (Identifier "x")
+               ]
+        )
+        "identifier, arrow, and natural DFAs preserve token boundaries"
+    let characterDfa = compileNFAToDFA (compileRegexToNFA (Star (matchAny "abc")))
+    assert (matchPrefixDFA characterDfa "abcz" == Just ("abc", "z")) "character-class star matches the longest accepted prefix"
+    assert (matchPrefixDFA characterDfa "xyz" == Just ("", "xyz")) "character-class star rejects characters outside its alphabet"
     tokens <- either (const exitFailure) pure (tokenize "refl Refl _ _foo ?foo 1.5e10 1.foo")
     assert (TokenKeywordRefl `elem` map tokenValue tokens) "refl and Refl lex as the reflexivity keyword"
     assert (TokenIdentifier (Identifier "_foo") `elem` map tokenValue tokens) "_foo lexes as an identifier"
