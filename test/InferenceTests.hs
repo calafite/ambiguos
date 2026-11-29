@@ -56,6 +56,35 @@ testInference = do
     assert (myIdInt == VLit (LitInt 42)) "generalized identity accepts Int"
     myApplyValue <- evalOrDie polymorphicContext "myApply not True"
     assert (myApplyValue == VCon (Identifier "False") []) "generalized application evaluates"
+    eqExpr <- parseOrDie "(==)"
+    (_, eqSynthType, eqGoals) <- orFail "synthesize (==)" (synthesize preludeContext eqExpr)
+    assert (null eqGoals) "synthesizing (==) leaves no goals"
+    assert
+        ( case eqSynthType of
+            Pi Implicit paramA (Universe _) (Pi Instance _ (Application Explicit (Variable (Identifier "Eq")) (Variable paramA')) (Pi Explicit _ (Variable paramA'') (Pi Explicit _ (Variable paramA''') (Variable (Identifier "Bool"))))) ->
+                paramA == paramA' && paramA == paramA'' && paramA == paramA'''
+            _ -> False
+        )
+        "synthesizing (==) generalizes Eq a => a -> a -> Bool"
+    eqPolyContext <- defineOrDie polymorphicContext "eqVal x y = x == y\nmyFmap g xs = fmap g xs"
+    assertType eqPolyContext "eqVal" "{a :: Type} -> {{_dict :: Eq a}} -> (x :: a) -> (y :: a) -> Bool"
+    eqInt <- evalOrDie eqPolyContext "eqVal 1 1"
+    eqBool <- evalOrDie eqPolyContext "eqVal True False"
+    assert (eqInt == VCon (Identifier "True") []) "generalized eqVal works on Int"
+    assert (eqBool == VCon (Identifier "False") []) "generalized eqVal works on Bool"
+    fmapMaybe <- evalOrDie eqPolyContext "myFmap (\\x -> x + 1) (Just 4)"
+    fmapList <- evalOrDie eqPolyContext "myFmap (\\x -> x + 1) [1, 2]"
+    assert (fmapMaybe == VCon (Identifier "Just") [(Implicit, VPrimType PTInt), (Explicit, VLit (LitInt 5))]) "generalized myFmap works on Maybe"
+    assert
+        ( fmapList
+            == VCon
+                (Identifier ":")
+                [ (Implicit, VPrimType PTInt)
+                , (Explicit, VLit (LitInt 2))
+                , (Explicit, VCon (Identifier ":") [(Implicit, VPrimType PTInt), (Explicit, VLit (LitInt 3)), (Explicit, VCon (Identifier "[]") [(Implicit, VPrimType PTInt)])])
+                ]
+        )
+        "generalized myFmap works on List"
     holeProgram <- orFail "hole parse"
         (parseProgram "foo :: Int -> Int\nfoo x = _")
     case holeProgram of

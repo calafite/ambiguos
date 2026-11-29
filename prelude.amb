@@ -76,7 +76,7 @@ instance Eq Bool where
     (==) = primBoolEq
     (/=) = \x y -> not (primBoolEq x y)
 
-class Ord a where
+class Eq a => Ord a where
     compare :: a -> a -> Ordering
     (<) :: a -> a -> Bool
     (<=) :: a -> a -> Bool
@@ -101,7 +101,7 @@ class Neg a where
 class Semigroup a where
     (<>) :: a -> a -> a
 
-class Monoid a where
+class Semigroup a => Monoid a where
     empty :: a
 
 class Concat a where
@@ -177,6 +177,110 @@ instance Eq Unit where
     (==) = \_ _ -> True
     (/=) = \_ _ -> False
 
+ordLt :: Ordering -> Bool
+ordLt LT = True
+ordLt _ = False
+
+ordLe :: Ordering -> Bool
+ordLe GT = False
+ordLe _ = True
+
+ordGt :: Ordering -> Bool
+ordGt GT = True
+ordGt _ = False
+
+ordGe :: Ordering -> Bool
+ordGe LT = False
+ordGe _ = True
+
+orderingEq :: Ordering -> Ordering -> Bool
+orderingEq LT LT = True
+orderingEq EQ EQ = True
+orderingEq GT GT = True
+orderingEq _ _ = False
+
+instance Eq Ordering where
+    (==) = orderingEq
+    (/=) = \x y -> not (orderingEq x y)
+
+orderingCompare :: Ordering -> Ordering -> Ordering
+orderingCompare LT LT = EQ
+orderingCompare LT _ = LT
+orderingCompare EQ LT = GT
+orderingCompare EQ EQ = EQ
+orderingCompare EQ GT = LT
+orderingCompare GT GT = EQ
+orderingCompare GT _ = GT
+
+instance Ord Ordering where
+    compare = orderingCompare
+    (<) = \x y -> ordLt (orderingCompare x y)
+    (<=) = \x y -> ordLe (orderingCompare x y)
+    (>) = \x y -> ordGt (orderingCompare x y)
+    (>=) = \x y -> ordGe (orderingCompare x y)
+
+instance Ord Unit where
+    compare = \_ _ -> EQ
+    (<) = \_ _ -> False
+    (<=) = \_ _ -> True
+    (>) = \_ _ -> False
+    (>=) = \_ _ -> True
+
+boolCompare :: Bool -> Bool -> Ordering
+boolCompare False False = EQ
+boolCompare False True = LT
+boolCompare True False = GT
+boolCompare True True = EQ
+
+instance Ord Bool where
+    compare = boolCompare
+    (<) = \x y -> ordLt (boolCompare x y)
+    (<=) = \x y -> ordLe (boolCompare x y)
+    (>) = \x y -> ordGt (boolCompare x y)
+    (>=) = \x y -> ordGe (boolCompare x y)
+
+natCompare :: Nat -> Nat -> Ordering
+natCompare Zero Zero = EQ
+natCompare Zero (Succ _) = LT
+natCompare (Succ _) Zero = GT
+natCompare (Succ x) (Succ y) = natCompare x y
+
+instance Ord Nat where
+    compare = natCompare
+    (<) = \x y -> ordLt (natCompare x y)
+    (<=) = \x y -> ordLe (natCompare x y)
+    (>) = \x y -> ordGt (natCompare x y)
+    (>=) = \x y -> ordGe (natCompare x y)
+
+maybeCompare :: Ord a => Maybe a -> Maybe a -> Ordering
+maybeCompare Nothing Nothing = EQ
+maybeCompare Nothing (Just _) = LT
+maybeCompare (Just _) Nothing = GT
+maybeCompare (Just x) (Just y) = compare x y
+
+instance Ord a => Ord (Maybe a) where
+    compare = maybeCompare
+    (<) = \x y -> ordLt (maybeCompare x y)
+    (<=) = \x y -> ordLe (maybeCompare x y)
+    (>) = \x y -> ordGt (maybeCompare x y)
+    (>=) = \x y -> ordGe (maybeCompare x y)
+
+listCompare :: Ord a => List a -> List a -> Ordering
+listCompare [] [] = EQ
+listCompare [] (_ : _) = LT
+listCompare (_ : _) [] = GT
+listCompare (x : xs) (y : ys) = case compare x y of
+    LT -> LT
+    EQ -> listCompare xs ys
+    GT -> GT
+
+instance Ord a => Ord (List a) where
+    compare = listCompare
+    (<) = \x y -> ordLt (listCompare x y)
+    (<=) = \x y -> ordLe (listCompare x y)
+    (>) = \x y -> ordGt (listCompare x y)
+    (>=) = \x y -> ordGe (listCompare x y)
+
 intAdd :: Int -> Int -> Int
 intAdd = primIntAdd
 
@@ -231,6 +335,48 @@ or _ _ = True
 (||) :: Bool -> Bool -> Bool
 (||) = or
 
+pairEq :: (Eq a, Eq b) => Pair a b -> Pair a b -> Bool
+pairEq (Pair a1 b1) (Pair a2 b2) = and (a1 == a2) (b1 == b2)
+
+instance (Eq a, Eq b) => Eq (Pair a b) where
+    (==) = pairEq
+    (/=) = \x y -> not (pairEq x y)
+
+pairCompare :: (Ord a, Ord b) => Pair a b -> Pair a b -> Ordering
+pairCompare (Pair a1 b1) (Pair a2 b2) = case compare a1 a2 of
+    LT -> LT
+    EQ -> compare b1 b2
+    GT -> GT
+
+instance (Ord a, Ord b) => Ord (Pair a b) where
+    compare = pairCompare
+    (<) = \x y -> ordLt (pairCompare x y)
+    (<=) = \x y -> ordLe (pairCompare x y)
+    (>) = \x y -> ordGt (pairCompare x y)
+    (>=) = \x y -> ordGe (pairCompare x y)
+
+eitherEq :: (Eq a, Eq b) => Either a b -> Either a b -> Bool
+eitherEq (Left x) (Left y) = x == y
+eitherEq (Right x) (Right y) = x == y
+eitherEq _ _ = False
+
+instance (Eq a, Eq b) => Eq (Either a b) where
+    (==) = eitherEq
+    (/=) = \x y -> not (eitherEq x y)
+
+eitherCompare :: (Ord a, Ord b) => Either a b -> Either a b -> Ordering
+eitherCompare (Left x) (Left y) = compare x y
+eitherCompare (Left _) (Right _) = LT
+eitherCompare (Right _) (Left _) = GT
+eitherCompare (Right x) (Right y) = compare x y
+
+instance (Ord a, Ord b) => Ord (Either a b) where
+    compare = eitherCompare
+    (<) = \x y -> ordLt (eitherCompare x y)
+    (<=) = \x y -> ordLe (eitherCompare x y)
+    (>) = \x y -> ordGt (eitherCompare x y)
+    (>=) = \x y -> ordGe (eitherCompare x y)
+
 symmetry :: {a :: Type} -> {x y :: a} -> Id a x y -> Id a y x
 symmetry p = J a x (\z _ -> Id a z x) (Refl a x) y p
 
@@ -257,6 +403,16 @@ foldl f z (x : xs) = foldl f (f z x) xs
 map :: (a -> b) -> [a] -> [b]
 map _ [] = []
 map f (x : xs) = f x : map f xs
+
+class Functor (f :: Type -> Type) where
+    fmap :: (a -> b) -> f a -> f b
+
+instance Functor Maybe where
+    fmap _ Nothing = Nothing
+    fmap f (Just x) = Just (f x)
+
+instance Functor List where
+    fmap = map
 
 filter :: (a -> Bool) -> [a] -> [a]
 filter _ [] = []

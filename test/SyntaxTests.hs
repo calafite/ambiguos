@@ -96,6 +96,9 @@ testParser = do
     constrained <- orFail "constrained instance parse"
         (parseProgram "instance Eq a, Ord a => Eq (List a) where { (==) = primBoolEq }")
     assert (any isInstance constrained) "constrained multi-constraint instances parse"
+    superParsed <- orFail "superclass parse"
+        (parseProgram "class (C1 a, C2 a) => D1 a where { d1 :: a -> Int }\nclass C1 a, C2 a => D2 a where { d2 :: a -> Int }")
+    assert (length superParsed == 2) "parenthesized and comma-separated class superclasses parse"
     multiLine <- orFail "indented continuation parse"
         (parseProgram "multi x =\n  let y = x\n  in y")
     assert (not (null multiLine)) "indented continuation lines parse in definitions"
