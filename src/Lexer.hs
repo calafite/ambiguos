@@ -250,7 +250,7 @@ tokenize sourceText = scanLoop initialPos (Text.unpack sourceText) ' '
         | Just (numStr, restAfter) <- matchPrefixDFA dfaNatural remaining =
             let n = read numStr :: Integer
                 pos' = advancePosString pos numStr
-             in (PosToken pos (TokenNatural n) :) <$> scanLoop pos' restAfter '-'
+             in (PosToken pos (TokenNatural n) :) <$> scanLoop pos' restAfter (last numStr)
         | headChar == '?' =
             let (identChars, restAfter) = span (\c -> isAlphaNum c || c == '_') rest
                 mIdent = if null identChars then Nothing else Just (Identifier (Text.pack identChars))
@@ -303,6 +303,7 @@ tokenize sourceText = scanLoop initialPos (Text.unpack sourceText) ' '
         "otherwise" -> TokenKeywordOtherwise
         "Id" -> TokenKeywordId
         "Refl" -> TokenKeywordRefl
+        "refl" -> TokenKeywordRefl
         "J" -> TokenKeywordJ
         "Void" -> TokenKeywordVoid
         "abort" -> TokenKeywordAbort
@@ -323,11 +324,7 @@ tokenize sourceText = scanLoop initialPos (Text.unpack sourceText) ' '
         "qualified" -> TokenKeywordQualified
         "hiding" -> TokenKeywordHiding
         "_" -> TokenHole Nothing
-        _
-            | Text.isPrefixOf "_" text ->
-                TokenHole (Just (Identifier (Text.drop 1 text)))
-            | otherwise ->
-                TokenIdentifier (Identifier text)
+        _ -> TokenIdentifier (Identifier text)
 
     skipBlockComment pos 0 text = Right (pos, text)
     skipBlockComment pos _ [] = Left (UnterminatedBlockComment pos)
@@ -340,25 +337,38 @@ tokenize sourceText = scanLoop initialPos (Text.unpack sourceText) ' '
 
     scanFloat input =
         let (whole, afterWhole) = span isDigit input
-            withFraction = case afterWhole of
-                '.' : afterDot ->
-                    let (fraction, afterFraction) = span isDigit afterDot
-                     in if null whole || null fraction then Nothing else Just (whole <> "." <> fraction, afterFraction)
-                _ -> Nothing
-            withExponent = case afterWhole of
-                e : afterE | e == 'e' || e == 'E' ->
-                    let (sign, afterSign) = case afterE of
-                            s : xs | s == '+' || s == '-' -> ([s], xs)
-                            _ -> ([], afterE)
-                        (digits, rest) = span isDigit afterSign
-                     in if null whole || null digits then Nothing else Just (whole <> [e] <> sign <> digits, rest)
-                _ -> Nothing
-            candidate = case withFraction of
-                Just (raw, rest) -> Just (raw, rest)
-                Nothing -> withExponent
-         in case candidate of
-                Just (raw, rest) -> Just (read raw, raw, rest)
-                Nothing -> Nothing
+         in if null whole
+                then Nothing
+                else case afterWhole of
+                    '.' : afterDot ->
+                        let (fraction, afterFraction) = span isDigit afterDot
+                         in if null fraction
+                                then Nothing
+                                else case afterFraction of
+                                    e : afterE | e == 'e' || e == 'E' ->
+                                        let (sign, afterSign) = case afterE of
+                                                s : xs | s == '+' || s == '-' -> ([s], xs)
+                                                _ -> ([], afterE)
+                                            (expDigits, rest) = span isDigit afterSign
+                                         in if null expDigits
+                                                then Nothing
+                                                else
+                                                    let raw = whole <> "." <> fraction <> [e] <> sign <> expDigits
+                                                     in Just (read raw, raw, rest)
+                                    _ ->
+                                        let raw = whole <> "." <> fraction
+                                         in Just (read raw, raw, afterFraction)
+                    e : afterE | e == 'e' || e == 'E' ->
+                        let (sign, afterSign) = case afterE of
+                                s : xs | s == '+' || s == '-' -> ([s], xs)
+                                _ -> ([], afterE)
+                            (expDigits, rest) = span isDigit afterSign
+                         in if null expDigits
+                                then Nothing
+                                else
+                                    let raw = whole <> [e] <> sign <> expDigits
+                                     in Just (read raw, raw, rest)
+                    _ -> Nothing
 
     scanQuoted start quote input = go (advancePosChar start quote) input []
       where
