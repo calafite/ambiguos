@@ -29,9 +29,14 @@ primitiveBindings =
     , (Identifier "primIntDiv", IntDiv), (Identifier "primIntMod", IntMod), (Identifier "primIntNeg", IntNeg)
     , (Identifier "primIntEq", IntEq), (Identifier "primIntNeq", IntNeq), (Identifier "primIntLt", IntLt), (Identifier "primIntLe", IntLe), (Identifier "primIntGt", IntGt), (Identifier "primIntGe", IntGe), (Identifier "primBoolEq", BoolEq)
     , (Identifier "primIntFold", IntFold)
-    , (Identifier "primFloatAdd", FloatAdd), (Identifier "primFloatSub", FloatSub), (Identifier "primFloatMul", FloatMul), (Identifier "primFloatDiv", FloatDiv), (Identifier "primFloatEq", FloatEq)
-    , (Identifier "primStringAppend", StringAppend), (Identifier "primStringEq", StringEq), (Identifier "primStringLength", StringLength)
+    , (Identifier "primFloatAdd", FloatAdd), (Identifier "primFloatSub", FloatSub), (Identifier "primFloatMul", FloatMul), (Identifier "primFloatDiv", FloatDiv), (Identifier "primFloatNeg", FloatNeg)
+    , (Identifier "primFloatEq", FloatEq), (Identifier "primFloatLt", FloatLt), (Identifier "primFloatLe", FloatLe), (Identifier "primFloatGt", FloatGt), (Identifier "primFloatGe", FloatGe)
+    , (Identifier "primFloatTruncate", FloatTruncate), (Identifier "primFloatSqrt", FloatSqrt), (Identifier "primFloatSin", FloatSin), (Identifier "primFloatCos", FloatCos), (Identifier "primFloatExp", FloatExp), (Identifier "primFloatLog", FloatLog)
+    , (Identifier "primStringAppend", StringAppend), (Identifier "primStringEq", StringEq), (Identifier "primStringLength", StringLength), (Identifier "primStringIndex", StringIndex), (Identifier "primStringSlice", StringSlice)
+    , (Identifier "primStringToList", StringToList), (Identifier "primListToString", ListToString)
     , (Identifier "primCharEq", CharEq), (Identifier "primCharToInt", CharToInt), (Identifier "primIntToChar", IntToChar)
+    , (Identifier "primIntToFloat", IntToFloat), (Identifier "primFloatToInt", FloatToInt)
+    , (Identifier "primIntToString", IntToString), (Identifier "primFloatToString", FloatToString), (Identifier "primCharToString", CharToString)
     ]
 
 primitiveTypes :: Map Identifier Expression
@@ -42,7 +47,7 @@ primitiveValues = Map.fromList [(name, PrimOp operation) | (name, operation) <- 
 
 primitiveOpType :: PrimOp -> Expression
 primitiveOpType operation = case operation of
-    NatToInt -> unary (PrimType PTInt) (PrimType PTInt)
+    NatToInt -> unary (Variable (Identifier "Nat")) (PrimType PTInt)
     IntNeg -> unary (PrimType PTInt) (PrimType PTInt)
     FloatNeg -> unary (PrimType PTFloat) (PrimType PTFloat)
     IntAdd -> binary (PrimType PTInt) (PrimType PTInt) (PrimType PTInt)
@@ -65,6 +70,8 @@ primitiveOpType operation = case operation of
     FloatEq -> binary (PrimType PTFloat) (PrimType PTFloat) (Variable (Identifier "Bool"))
     FloatLt -> binary (PrimType PTFloat) (PrimType PTFloat) (Variable (Identifier "Bool"))
     FloatLe -> binary (PrimType PTFloat) (PrimType PTFloat) (Variable (Identifier "Bool"))
+    FloatGt -> binary (PrimType PTFloat) (PrimType PTFloat) (Variable (Identifier "Bool"))
+    FloatGe -> binary (PrimType PTFloat) (PrimType PTFloat) (Variable (Identifier "Bool"))
     StringAppend -> binary charList charList charList
     StringEq -> binary charList charList (Variable (Identifier "Bool"))
     CharEq -> binary (PrimType PTChar) (PrimType PTChar) (Variable (Identifier "Bool"))
@@ -74,8 +81,8 @@ primitiveOpType operation = case operation of
     CharToInt -> unary (PrimType PTChar) (PrimType PTInt)
     IntToChar -> unary (PrimType PTInt) (PrimType PTChar)
     StringLength -> unary charList (PrimType PTInt)
-    StringToList -> unary charList (Variable (Identifier "List"))
-    ListToString -> unary (Variable (Identifier "List")) charList
+    StringToList -> unary charList charList
+    ListToString -> unary charList charList
     IntToString -> unary (PrimType PTInt) charList
     FloatToString -> unary (PrimType PTFloat) charList
     CharToString -> unary (PrimType PTChar) charList
@@ -84,7 +91,7 @@ primitiveOpType operation = case operation of
     FloatCos -> unary (PrimType PTFloat) (PrimType PTFloat)
     FloatExp -> unary (PrimType PTFloat) (PrimType PTFloat)
     FloatLog -> unary (PrimType PTFloat) (PrimType PTFloat)
-    StringIndex -> binary charList (PrimType PTInt) (Variable (Identifier "Maybe"))
+    StringIndex -> binary charList (PrimType PTInt) (Application Explicit (Variable (Identifier "Maybe")) (PrimType PTChar))
     StringSlice -> binary charList (PrimType PTInt) charList
     IntFold -> Pi Implicit (Identifier "A") (Universe (UFixed (-1))) (Pi Explicit (Identifier "n") (PrimType PTInt) (Pi Explicit (Identifier "z") (Variable (Identifier "A")) (Pi Explicit (Identifier "step") (Pi Explicit (Identifier "_") (PrimType PTInt) (Pi Explicit (Identifier "_") (Variable (Identifier "A")) (Variable (Identifier "A")))) (Variable (Identifier "A")))))
   where
@@ -123,6 +130,8 @@ numericPrimitive name kind = case (name, kind) of
     (Identifier "==", PTFloat) -> Just FloatEq
     (Identifier "<", PTFloat) -> Just FloatLt
     (Identifier "<=", PTFloat) -> Just FloatLe
+    (Identifier ">", PTFloat) -> Just FloatGt
+    (Identifier ">=", PTFloat) -> Just FloatGe
     (Identifier "/=", PTFloat) -> Just FloatEq
     _ -> Nothing
 coerceNumeric :: PrimType -> Expression -> Expression -> Expression

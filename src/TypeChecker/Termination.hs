@@ -16,11 +16,13 @@ import AST
     , PrimOp (..)
     , Visibility (..)
     )
+import Evaluation (evaluateWeakHeadNormalForm)
 import qualified Data.Set as Set
 import Substitution (freeVariables)
 import TypeChecker.Meta (stripLocated, unfoldApp)
 import TypeChecker.Types
-    ( Elab
+    ( Context (..)
+    , Elab
     , TypeError (..)
     , throwError
     )
@@ -31,15 +33,16 @@ import TypeChecker.Types
 -- type is allowed there: @Succ :: Nat -> Nat@ is the canonical example.  Pi
 -- types nested inside a field are actual function types, however, and their
 -- domains are negative: @Bad :: (Bad -> Int) -> Bad@ must be rejected.
-checkPositive :: Identifier -> Expression -> Elab ()
-checkPositive dataName expr = checkFields expr
+checkPositive :: Context -> Identifier -> Expression -> Elab ()
+checkPositive context dataName expr = checkFields expr
   where
+    env = contextEnv context
     checkFields (Pi _ _ field rest) = checkPositiveField field >> checkFields rest
     checkFields _ = pure ()
 
     checkPositiveField = goPositive
 
-    goPositive e = case e of
+    goPositive expression = case evaluateWeakHeadNormalForm env expression of
         Variable ident
             | ident == dataName -> pure ()
         Pi _ _ dom codom -> goNegative dom >> goPositive codom
@@ -48,13 +51,14 @@ checkPositive dataName expr = checkFields expr
         Lambda _ _ _ body -> goPositive body
         Let _ _ d b -> goPositive d >> goPositive b
         Case t _mMotive branches ->
-            goPositive t >> mapM_ (goPositive . branchBody) branches
+            goPositive t >> mapM_ checkBranch branches
           where
-            branchBody (CaseBranch _ rhss _) = guardedRhsBody (head rhss)
+            checkBranch (CaseBranch _ rhss _) =
+                mapM_ (goPositive . guardedRhsBody) rhss
         Annotation t _ -> goPositive t
         _ -> pure ()
 
-    goNegative e = case e of
+    goNegative expression = case evaluateWeakHeadNormalForm env expression of
         Variable ident
             | ident == dataName ->
                 throwError (NonStrictlyPositive dataName ident)
@@ -63,9 +67,10 @@ checkPositive dataName expr = checkFields expr
         Lambda _ _ _ body -> goNegative body
         Let _ _ d b -> goNegative d >> goNegative b
         Case t _mMotive branches ->
-            goNegative t >> mapM_ (goNegative . branchBody) branches
+            goNegative t >> mapM_ checkNegBranch branches
           where
-            branchBody (CaseBranch _ rhss _) = guardedRhsBody (head rhss)
+            checkNegBranch (CaseBranch _ rhss _) =
+                mapM_ (goNegative . guardedRhsBody) rhss
         Annotation t _ -> goNegative t
         _ -> pure ()
 
@@ -85,22 +90,41 @@ checkTermination name body =
         Lambda _ pname _ bdy ->
             checkCalls nm (Set.insert pname params) small guarded bdy
         Case target _mMotive branches ->
-            let targetVar = case target of Variable v -> Just v; _ -> Nothing
-                small' = case targetVar of
+            let small' = case targetVar of
                     Just v
-                        | Set.member v params || Set.member v small ->
-                            Set.union small (Set.fromList (concatMap (patternNames . branchPattern) branches))
+                        | isInParamsOrSmall v ->
+                            Set.union small (Set.fromList
+                                (concatMap (constructorPatternNames params (Set.union params small) . branchPattern) branches))
                     _ -> small
              in mapM_ (checkBranch' nm params small' guarded target branches) branches
           where
             checkBranch' n pp ss gg targetExpr allBranches (CaseBranch pat rhss _) =
                 let branchGuarded = integerGuard targetExpr allBranches pat gg
-                 in checkCalls n pp (Set.union ss (Set.fromList (patternNames pat))) branchGuarded (guardedRhsBody (head rhss))
+                    branchSmall = case targetVar of
+                        Just v | isInParamsOrSmall v -> Set.union ss (Set.fromList (constructorPatternNames pp (Set.union pp ss) pat))
+                        _ -> ss
+                 in mapM_
+                        (\rhs ->
+                             checkCalls
+                                 n
+                                 pp
+                                 branchSmall
+                                 branchGuarded
+                                 (guardedRhsBody rhs)
+                        )
+                        rhss
+            targetVar = case target of Variable v -> Just v; _ -> Nothing
+            isInParamsOrSmall v = Set.member v params || Set.member v small
+            constructorPatternNames _ _ (PatCon _ ps) = concatMap patternNames ps
+            constructorPatternNames pp ss (PatAs _ p) = constructorPatternNames pp ss p
+            constructorPatternNames _ _ _ = []
             patternNames (PatVar v) = [v]
             patternNames PatWild = []
             patternNames (PatLit _) = []
             patternNames (PatCon _ ps) = concatMap patternNames ps
             patternNames (PatTuple ps) = concatMap patternNames ps
+            patternNames (PatAs v p) = v : patternNames p
+            patternNames (PatList ps) = concatMap patternNames ps
         Application _ f arg ->
             let (h, spine) = unfoldApp expr
              in case h of
@@ -133,7 +157,7 @@ checkTermination name body =
     integerGuard target branches pattern guards =
         case (stripLocated target, pattern) of
             (Application Explicit (Application Explicit (PrimOp IntLe) (Variable v)) (Literal (LitInt _)), PatCon con [])
-                | con == Identifier "false" -> Set.insert v guards
+                | con == Identifier "False" -> Set.insert v guards
             (Variable v, PatWild)
                 | any (isPositiveBase . branchPattern) branches -> Set.insert v guards
             (Variable v, PatVar _)

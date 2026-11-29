@@ -25,7 +25,6 @@ import AST
     )
 import Control.Monad.State.Strict (gets, modify)
 import qualified Data.Map.Strict as Map
-import Data.Maybe (fromMaybe)
 import Evaluation (evaluateWeakHeadNormalForm)
 import Substitution (substitute)
 import TypeChecker.Meta
@@ -56,6 +55,7 @@ import TypeChecker.Types
     , localSpan
     , lookupContext
     , throwError
+    , typeConstructorContext
     )
 
 import TypeChecker.Unify (instantiateLeadingImplicits, resolveInstance, unify)
@@ -137,20 +137,22 @@ abortType =
 tupleValue :: [Expression] -> Expression
 tupleValue [] = Variable (Identifier "unit")
 tupleValue [x] = x
-tupleValue (x : xs) = Application Explicit (Application Explicit (Variable (Identifier "pair")) x) (tupleValue xs)
+tupleValue (x : xs) = Application Explicit (Application Explicit (Variable (Identifier "Pair")) x) (tupleValue xs)
 
 checkIsType :: Context -> Expression -> Elab (Expression, Expression)
-checkIsType context expression = case expression of
-    Tuple [] -> synthesizeElab context (Variable (Identifier "Unit"))
-    Tuple [x] -> checkIsType context x
-    Tuple (x : xs) -> do
-        (left, leftUniverse) <- checkIsType context x
-        (right, rightUniverse) <- checkIsType context (Tuple xs)
-        pure (Application Explicit (Application Explicit (Variable (Identifier "Pair")) left) right, maxUniverse leftUniverse rightUniverse)
-    _ -> do
-        (elab, universe) <- synthesizeElab context expression
-        _ <- extractUniverseLevel context universe
-        pure (elab, universe)
+checkIsType context expression =
+    let typeCtx = typeConstructorContext context
+     in case expression of
+            Tuple [] -> synthesizeElab typeCtx (Variable (Identifier "Unit"))
+            Tuple [x] -> checkIsType typeCtx x
+            Tuple (x : xs) -> do
+                (left, leftUniverse) <- checkIsType typeCtx x
+                (right, rightUniverse) <- checkIsType typeCtx (Tuple xs)
+                pure (Application Explicit (Application Explicit (Variable (Identifier "Pair")) left) right, maxUniverse leftUniverse rightUniverse)
+            _ -> do
+                (elab, universe) <- synthesizeElab typeCtx expression
+                _ <- extractUniverseLevel typeCtx universe
+                pure (elab, universe)
   where
     maxUniverse (Universe (UFixed a)) (Universe (UFixed b)) = Universe (UFixed (max a b))
     maxUniverse _ _ = Universe (UFixed (-1))
@@ -163,12 +165,13 @@ numericBinary context op left right = do
     rightType <- zonk rightType0
     case op of
         Identifier "++" -> do
-            elementType <- freshMeta context (Universe (UFixed (-1)))
-            let listType = Application Explicit (Variable (Identifier "List")) elementType
-            unify context leftType listType
-            unify context rightType listType
-            resultType <- zonk listType
-            pure (Application Explicit (Application Explicit (Variable (Identifier "append")) elabLeft) elabRight, resultType)
+            case fst (unfoldApp leftType) of
+                Variable (Identifier "List") -> do
+                    unify context leftType rightType
+                    resultType <- zonk leftType
+                    (appendFunction, _) <- synthesizeElab context (Variable (Identifier "append"))
+                    pure (Application Explicit (Application Explicit appendFunction elabLeft) elabRight, resultType)
+                _ -> arithmetic elabLeft elabRight leftType rightType
         Identifier "==" -> equality False elabLeft elabRight leftType rightType
         Identifier "/=" -> equality True elabLeft elabRight leftType rightType
         _ -> arithmetic elabLeft elabRight leftType rightType
@@ -206,7 +209,7 @@ numericBinary context op left right = do
                   dictExpr <- resolveInstance context
                       (Application Explicit (Variable (Identifier "Eq")) commonType)
                   let eqAtType = Application Implicit (Variable (Identifier "==")) commonType
-                      eqWithDict = Application Explicit eqAtType dictExpr
+                      eqWithDict = Application Instance eqAtType dictExpr
                       core = Application Explicit (Application Explicit eqWithDict elabLeft) elabRight
                       result = if negated
                               then Application Explicit (Variable (Identifier "not")) core
@@ -219,20 +222,44 @@ numericBinary context op left right = do
         pure (result, boolType)
 
     arithmetic elabLeft elabRight leftType rightType = do
-        let targetKind = case knownPrimitive leftType rightType of
-                Just PTFloat -> PTFloat
-                Just PTInt -> PTInt
-                _ -> PTInt
-            target = PrimType targetKind
-            comparison = op `elem` map Identifier ["<", "<=", ">", ">="]
-        left' <- prepareOperand targetKind leftType elabLeft
-        right' <- prepareOperand targetKind rightType elabRight
-        case numericPrimitive op targetKind of
-            Nothing -> throwError (TypeMismatch target leftType)
-            Just primitive -> do
-                let (firstArg, secondArg) = if op `elem` map Identifier [">", ">="] then (right', left') else (left', right')
-                    core = Application Explicit (Application Explicit (PrimOp primitive) firstArg) secondArg
-                pure (core, if comparison then boolType else target)
+        case knownPrimitive leftType rightType of
+            Just targetKind | targetKind `elem` [PTInt, PTFloat] -> primitiveArithmetic targetKind
+            _ | hasMetaHead leftType || hasMetaHead rightType -> primitiveArithmetic PTInt
+            _ -> do
+                unify context leftType rightType
+                commonType <- zonk leftType
+                className <- case op of
+                    Identifier "+" -> pure "Add"
+                    Identifier "-" -> pure "Sub"
+                    Identifier "*" -> pure "Mul"
+                    Identifier "/" -> pure "Div"
+                    Identifier ">" -> pure "Ord"
+                    Identifier "<" -> pure "Ord"
+                    Identifier ">=" -> pure "Ord"
+                    Identifier "<=" -> pure "Ord"
+                    _ -> throwError (TypeMismatch leftType rightType)
+                let classType = Application Explicit (Variable (Identifier className)) commonType
+                dict <- resolveInstance context classType
+                let method = Application Implicit (Variable op) commonType
+                    core = Application Explicit (Application Instance method dict) elabLeft
+                    result = Application Explicit core elabRight
+                    comparison = className == "Ord"
+                pure (result, if comparison then boolType else commonType)
+      where
+        primitiveArithmetic targetKind = do
+            let target = PrimType targetKind
+                comparison = op `elem` map Identifier ["<", "<=", ">", ">="]
+            left' <- prepareOperand targetKind leftType elabLeft
+            right' <- prepareOperand targetKind rightType elabRight
+            case numericPrimitive op targetKind of
+                Nothing -> throwError (TypeMismatch target leftType)
+                Just primitive -> do
+                    let core = Application Explicit (Application Explicit (PrimOp primitive) left') right'
+                    pure (core, if comparison then boolType else target)
+
+        hasMetaHead ty = case fst (unfoldApp ty) of
+            MetaVar _ -> True
+            _ -> False
 
     prepareOperand targetKind operandType operand
         | targetKind == PTFloat && numericKind operandType == Just PTInt =
@@ -258,7 +285,8 @@ synthesizeElab context expression = case expression of
     Located sp inner -> localSpan sp (synthesizeElab context inner)
     Variable identifier -> do
         rawType <- liftEither (lookupContext identifier context)
-        instantiateLeadingImplicits context (Variable identifier) rawType
+        result <- instantiateLeadingImplicits context (Variable identifier) rawType
+        pure result
     Universe lvl -> do
         case lvl of
             UFixed n -> pure (Universe (UFixed n), Universe (UFixed (n + 1)))
@@ -303,8 +331,8 @@ synthesizeElab context expression = case expression of
     Annotation term annotationType -> do
         (elabAnnType, annTypeUniverse) <- checkIsType context annotationType
         _ <- extractUniverseLevel context annTypeUniverse
-        _ <- checkElab context term elabAnnType
-        pure (term, elabAnnType)
+        elabTerm <- checkElab context term elabAnnType
+        pure (elabTerm, elabAnnType)
     Let param maybeDeclaredType defExpr body -> do
         (elabDef, defType) <- case maybeDeclaredType of
             Just declaredType -> do
@@ -332,22 +360,33 @@ synthesizeElab context expression = case expression of
         zonkedRet <- zonk retMeta
         pure (elabCase, zonkedRet)
     Projection expr field -> do
-        (elabExpr, exprType) <- synthesizeElab context expr
-        let (headExpr, _) = unfoldApp exprType
-        case headExpr of
-            Variable dataTypeName ->
-                case Map.lookup dataTypeName (contextRecords context) of
-                    Just _ | Map.member field (contextTypes context) -> do
-                        (proj, _) <- instantiateLeadingImplicits context (Variable field) (fromMaybe (Universe (UFixed (-1))) (Map.lookup field (contextTypes context)))
-                        pure (Application Explicit proj elabExpr, fromMaybe (Universe (UFixed (-1))) (Map.lookup field (contextTypes context)))
-                    Just _ -> throwError (UnknownField field dataTypeName)
-                    Nothing -> throwError (ExpectedDataType exprType)
-            _ -> throwError (ExpectedDataType exprType)
+        case expr of
+            Variable (Identifier moduleName)
+                | let qualifiedName = Identifier (moduleName <> "." <> unIdentifier field)
+                , Map.member qualifiedName (contextTypes context) ->
+                    synthesizeElab context (Variable qualifiedName)
+            _ -> do
+                (elabExpr, exprType) <- synthesizeElab context expr
+                let (headExpr, _) = unfoldApp exprType
+                case headExpr of
+                    Variable dataTypeName ->
+                        case Map.lookup dataTypeName (contextRecords context) of
+                            Just recordInfo
+                                | any ((== field) . recordFieldName) (recordFields recordInfo) ->
+                                    synthesizeElab context (Application Explicit (Variable field) elabExpr)
+                            Just _ -> throwError (UnknownField field dataTypeName)
+                            Nothing -> throwError (ExpectedDataType exprType)
+                    _ -> throwError (ExpectedDataType exprType)
     RecordLiteral recName fieldValues -> do
         recInfo <- case Map.lookup recName (contextRecords context) of
             Just info -> pure info
             Nothing -> throwError (UnboundVariable recName)
         let valueMap = Map.fromList fieldValues
+            declaredFields = map recordFieldName (recordFields recInfo)
+            unknownFields = filter (`notElem` declaredFields) (map fst fieldValues)
+        case unknownFields of
+            field : _ -> throwError (UnknownField field recName)
+            [] -> pure ()
         ordered <- traverse (\field ->
             case Map.lookup (recordFieldName field) valueMap of
                 Just value -> pure value
@@ -369,7 +408,7 @@ synthesizeElab context expression = case expression of
         (fnExpr, functionType) <- synthesizeElab context function
         (instantiatedFn, fnType) <- instantiateLeadingImplicits context fnExpr functionType
         zonkedType <- zonk fnType
-        let env = contextEnv context
+        let env = contextEnv (typeConstructorContext context)
         case evaluateWeakHeadNormalForm env zonkedType of
             Pi Explicit parameter domain codomain -> do
                 elabArg <- checkElab context argument domain
@@ -388,7 +427,7 @@ synthesizeElab context expression = case expression of
     Application Implicit function argument -> do
         (fnExpr, functionType) <- synthesizeElab context function
         zonkedType <- zonk functionType
-        let env = contextEnv context
+        let env = contextEnv (typeConstructorContext context)
         case evaluateWeakHeadNormalForm env zonkedType of
             Pi Implicit parameter domain codomain -> do
                 elabArg <- checkElab context argument domain
@@ -399,7 +438,7 @@ synthesizeElab context expression = case expression of
     Application Instance function argument -> do
         (fnExpr, functionType) <- synthesizeElab context function
         zonkedType <- zonk functionType
-        let env = contextEnv context
+        let env = contextEnv (typeConstructorContext context)
         case evaluateWeakHeadNormalForm env zonkedType of
             Pi Instance parameter domain codomain -> do
                 elabArg <- checkElab context argument domain
@@ -408,12 +447,10 @@ synthesizeElab context expression = case expression of
             nonFunctionType ->
                 throwError (ExpectedFunctionType nonFunctionType)
     Lambda vis parameter (Just parameterType) body -> do
-        (elabParamType, paramUniverse) <- synthesizeElab context parameterType
-        _ <- extractUniverseLevel context paramUniverse
+        (elabParamType, _) <- checkIsType context parameterType
         let extendedContext = extendContextType parameter elabParamType context
         (bodyExpr, bodyType) <- synthesizeElab extendedContext body
-        (bodyTypeExpr, bodyUniverse) <- synthesizeElab extendedContext bodyType
-        _ <- extractUniverseLevel extendedContext bodyUniverse
+        (bodyTypeExpr, _) <- checkIsType extendedContext bodyType
         pure (Lambda vis parameter (Just elabParamType) bodyExpr, Pi vis parameter elabParamType bodyTypeExpr)
     Lambda vis parameter Nothing body -> do
         parameterType <- freshMeta context (Universe (UFixed (-1)))
@@ -440,7 +477,7 @@ checkElab context expression expType = case expression of
         pure result
     _ -> do
         zonkedExpected <- zonk expType
-        let env = contextEnv context
+        let env = contextEnv (typeConstructorContext context)
             whnfExpected = evaluateWeakHeadNormalForm env zonkedExpected
         case (expression, whnfExpected) of
             (Tuple [], _) -> checkElab context (Variable (Identifier "unit")) whnfExpected
@@ -459,7 +496,7 @@ checkElab context expression expType = case expression of
                 (elabTarget, rawTargetType) <- synthesizeElab context target
                 zonkedTargetType <- zonk rawTargetType
                 let whnfTargetType = evaluateWeakHeadNormalForm env zonkedTargetType
-                elabBranches <- checkCaseBranches checkElab context elabTarget whnfTargetType whnfExpected mMotive branches
+                elabBranches <- checkCaseBranches synthesizeElab checkElab context elabTarget whnfTargetType whnfExpected mMotive branches
                 pure (Case elabTarget mMotive elabBranches)
             (Let param maybeDeclaredType defExpr body, _) -> do
                 (elabDef, defType) <- case maybeDeclaredType of
@@ -483,7 +520,7 @@ checkElab context expression expType = case expression of
             (Lambda Explicit parameter maybeDeclaredType body, Pi Explicit binder domain codomain) -> do
                 case maybeDeclaredType of
                     Just declaredType -> do
-                        (elabDeclType, declUniverse) <- synthesizeElab context declaredType
+                        (elabDeclType, declUniverse) <- checkIsType context declaredType
                         _ <- extractUniverseLevel context declUniverse
                         unify context elabDeclType domain
                     Nothing -> pure ()
@@ -495,7 +532,7 @@ checkElab context expression expType = case expression of
             (Lambda Implicit parameter maybeDeclaredType body, Pi Implicit binder domain codomain) -> do
                 case maybeDeclaredType of
                     Just declaredType -> do
-                        (elabDeclType, declUniverse) <- synthesizeElab context declaredType
+                        (elabDeclType, declUniverse) <- checkIsType context declaredType
                         _ <- extractUniverseLevel context declUniverse
                         unify context elabDeclType domain
                     Nothing -> pure ()
@@ -507,7 +544,7 @@ checkElab context expression expType = case expression of
             (Lambda Instance parameter maybeDeclaredType body, Pi Instance binder domain codomain) -> do
                 case maybeDeclaredType of
                     Just declaredType -> do
-                        (elabDeclType, declUniverse) <- synthesizeElab context declaredType
+                        (elabDeclType, declUniverse) <- checkIsType context declaredType
                         _ <- extractUniverseLevel context declUniverse
                         unify context elabDeclType domain
                     Nothing -> pure ()
@@ -522,7 +559,7 @@ checkElab context expression expType = case expression of
             (Lambda Explicit parameter maybeDeclaredType body, MetaVar i) -> do
                 dom <- case maybeDeclaredType of
                     Just declType -> do
-                        (elabDeclType, _) <- synthesizeElab context declType
+                        (elabDeclType, _) <- checkIsType context declType
                         zonk elabDeclType
                     Nothing -> freshMeta context (Universe (UFixed (-1)))
                 codom <- freshMeta (extendContextType parameter dom context) (Universe (UFixed (-1)))
@@ -531,7 +568,7 @@ checkElab context expression expType = case expression of
             (Lambda Implicit parameter maybeDeclaredType body, MetaVar i) -> do
                 dom <- case maybeDeclaredType of
                     Just declType -> do
-                        (elabDeclType, _) <- synthesizeElab context declType
+                        (elabDeclType, _) <- checkIsType context declType
                         zonk elabDeclType
                     Nothing -> freshMeta context (Universe (UFixed (-1)))
                 codom <- freshMeta (extendContextType parameter dom context) (Universe (UFixed (-1)))
