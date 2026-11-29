@@ -2,7 +2,6 @@
 
 module TypeChecker.Termination
     ( checkPositive
-    , checkTermination
     , checkTerminationElab
     ) where
 

@@ -1,8 +1,7 @@
 {-# LANGUAGE OverloadedStrings #-}
 
 module Parser.Pattern
-    ( parsePattern
-    , parseCasePattern
+    ( parseCasePattern
     ) where
 
 import AST (Identifier (..), Literal (..), Pattern (..))
@@ -11,9 +10,6 @@ import Data.Char (isUpper)
 import qualified Data.Text as Text
 import Lexer (PosToken (..), Token (..))
 import Parser.Monad (Parser (..), consumeToken, expectToken, parseIdentifier, peekPosToken, peekToken, separatedBy)
-
-parsePattern :: Parser Pattern
-parsePattern = parseCasePattern
 
 parseCasePattern :: Parser Pattern
 parseCasePattern = do

@@ -2,7 +2,6 @@
 
 module TypeChecker.Diagnostics
     ( renderGoals
-    , renderTypeError
     , renderTypeDiagnostic
     ) where
 

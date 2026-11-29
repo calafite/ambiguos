@@ -2,7 +2,6 @@
 
 module Parser.Decl
     ( groupStatements
-    , parseFixityDeclaration
     , statementParser
     ) where
 

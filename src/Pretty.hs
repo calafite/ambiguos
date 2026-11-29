@@ -6,7 +6,6 @@ module Pretty
     , prettyExpression
     , prettyExpressionWith
     , prettyIdentifier
-    , prettyWithPrecedence
     ) where
 
 import AST
@@ -59,9 +58,6 @@ prettyExpression = prettyExpressionWith defaultPrettyConfig
 
 prettyExpressionWith :: PrettyConfig -> Expression -> Text
 prettyExpressionWith c = prettyWithConfig c 0
-
-prettyWithPrecedence :: PrettyConfig -> Precedence -> Expression -> Text
-prettyWithPrecedence c = prettyWithConfig c . precLevel
 
 prettyWithConfig :: PrettyConfig -> Int -> Expression -> Text
 prettyWithConfig c p e

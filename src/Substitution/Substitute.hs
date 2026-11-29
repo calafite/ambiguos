@@ -2,11 +2,9 @@
 
 module Substitution.Substitute
     ( substitute
-    , substituteBranch
     , substituteRhs
     , substituteStmt
     , substituteClause
-    , renamePattern
     ) where
 
 import AST (CaseBranch (..), Clause (..), Expression (..), Guard (..), GuardedRhs (..), Identifier (..), Pattern (..), Statement (..))

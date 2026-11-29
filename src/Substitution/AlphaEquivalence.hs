@@ -2,7 +2,6 @@
 
 module Substitution.AlphaEquivalence
     ( alphaEquivalent
-    , alphaPattern
     ) where
 
 import AST (CaseBranch (..), Clause (..), Expression (..), Guard (..), GuardedRhs (..), Identifier, Literal (..), Pattern (..), Statement (..))

@@ -8,18 +8,15 @@ module TypeChecker.Types
     , UnivConstraint (..)
     , TypeDiagnostic (..)
     , Context (..)
-    , builtinData
     , emptyContext
     , typeConstructorContext
     , weakHeadNormalType
     , extendContextType
     , extendContextDefinition
     , extendContextPartialDefinition
-    , isFunctionExpression
     , lookupContext
     , ElabState (..)
     , Elab
-    , initialElabState
     , runElab
     , throwError
     , liftEither

@@ -2,7 +2,6 @@
 
 module Substitution.FreeVariables
     ( freeVariables
-    , branchFreeVars
     , freeVariablesStmt
     , freeVariablesRhs
     , statementBindings

@@ -1,8 +1,7 @@
 {-# LANGUAGE OverloadedStrings #-}
 
 module TypeChecker.Primitives
-    ( primitiveBindings
-    , primitiveTypes
+    ( primitiveTypes
     , primitiveValues
     , primitiveOpType
     , numericOperator
