@@ -6,7 +6,6 @@ module Evaluation.Value
     , Value (..)
     , Neutral (..)
     , emptyEnvironment
-    , binderMarker
     , lookupVar
     ) where
 
@@ -48,6 +47,7 @@ data Value
 -- | Neutral terms: computations blocked on an unknown variable or unsolved hole.
 data Neutral
     = NVar !Identifier
+    | NLevel !Int
     | NMetaVar !Int
     | NHole !(Maybe Identifier)
     | NApp !Neutral !Visibility !Value
@@ -69,7 +69,3 @@ lookupVar ident env =
         _ -> case Map.lookup ident env of
             Just val -> val
             Nothing -> VNeutral (NVar ident)
-
-
-binderMarker :: Identifier
-binderMarker = Identifier "\0binder"
