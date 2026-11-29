@@ -1,0 +1,105 @@
+{-# LANGUAGE OverloadedStrings #-}
+
+module EvaluationTests (
+    testEvaluation
+  ) where
+
+import AST (CaseBranch (..), Expression (..), Guard (..), GuardedRhs (..), Identifier (..), Literal (..), Pattern (..), PrimOp (..), PrimType (..), Visibility (..))
+import qualified Data.Map.Strict as Map
+import qualified Data.Set as Set
+import Evaluation (Neutral (..), Value (..), areDefinitionallyEqual, emptyEnvironment, evaluate, normalize)
+import Substitution (alphaEquivalent, freeVariables, substitute)
+import Support (assert, parseOrDie)
+
+testEvaluation :: IO ()
+testEvaluation = do
+    firstLambda <- parseOrDie "\\a b -> a"
+    secondLambda <- parseOrDie "\\a b -> b"
+    identityLambda <- parseOrDie "\\x -> x"
+    renamedIdentity <- parseOrDie "\\y -> y"
+    assert (not (areDefinitionallyEqual emptyEnvironment firstLambda secondLambda)) "closures with distinct bound-variable use are not definitionally equal"
+    assert (areDefinitionallyEqual emptyEnvironment identityLambda renamedIdentity) "alpha-equivalent identities are definitionally equal"
+    let env = Map.singleton (Identifier "free") (VNeutral (NVar (Identifier "y")))
+        quoted = normalize env (Lambda Explicit (Identifier "y") Nothing (Variable (Identifier "free")))
+    assert (quoted == Lambda Explicit (Identifier "y1") Nothing (Variable (Identifier "y"))) "quotation freshens a binder that would capture a closure variable"
+    let names = map Identifier ["A", "x", "P", "d", "y", "proof"]
+        stuckJ = foldl (Application Explicit) J (map Variable names)
+    assert (alphaEquivalent (normalize emptyEnvironment stuckJ) stuckJ) "stuck J quotes back to its applications"
+    let abortExpr = Application Explicit (Application Explicit Abort (Variable (Identifier "Nat"))) (Variable (Identifier "notVoid"))
+    assert (alphaEquivalent (normalize emptyEnvironment abortExpr) abortExpr) "stuck Abort quotes back with its type and argument"
+    let caseEnv = Map.singleton (Identifier "captured") (VLit (LitInt 42))
+        stuckCase = Case (Variable (Identifier "scrutinee")) Nothing
+            [CaseBranch (PatCon (Identifier "Just") [PatVar (Identifier "x")]) [GuardedRhs [] (Variable (Identifier "captured"))] []]
+        quotedCase = normalize caseEnv stuckCase
+    assert (quotedCase == Case (Variable (Identifier "scrutinee")) Nothing
+        [CaseBranch (PatCon (Identifier "Just") [PatVar (Identifier "x")]) [GuardedRhs [] (Literal (LitInt 42))] []]) "stuck cases quote closed-over values"
+    let justBranch binder body = CaseBranch (PatCon (Identifier "Just") [PatVar (Identifier binder)]) [GuardedRhs [] body] []
+        pairOf l r = Application Explicit (Variable (Identifier l)) (Variable (Identifier r))
+        swapEnv = Map.fromList [(Identifier "p", VNeutral (NVar (Identifier "q"))), (Identifier "q", VLit (LitInt 5))]
+        swapCase = Case (Variable (Identifier "scrutinee")) Nothing [justBranch "x" (Variable (Identifier "p"))]
+    assert (normalize swapEnv swapCase == Case (Variable (Identifier "scrutinee")) Nothing [justBranch "x" (Variable (Identifier "q"))]) "stuck case substitution is simultaneous"
+    let captureEnv = Map.singleton (Identifier "outer") (VNeutral (NVar (Identifier "x")))
+        binderCase = Case (Variable (Identifier "scrutinee")) Nothing [justBranch "x" (pairOf "outer" "x")]
+        expectedCapture = Case (Variable (Identifier "scrutinee")) Nothing [justBranch "x1" (pairOf "x" "x1")]
+    assert (alphaEquivalent (normalize captureEnv binderCase) expectedCapture) "stuck case substitution avoids capture by pattern binders"
+    emptyString <- parseOrDie "\"\""
+    emptyList <- parseOrDie "[]"
+    assert (areDefinitionallyEqual emptyEnvironment emptyString emptyList) "empty strings equal empty character lists"
+    let apply op args = foldl (\fn (vis, arg) -> Application vis fn arg) (PrimOp op) args
+        int n = (Explicit, Literal (LitInt n))
+        float n = (Explicit, Literal (LitFloat n))
+        stuck op args = case evaluate emptyEnvironment (apply op args) of
+            VPrimOp op' _ -> op == op'
+            _ -> False
+        foldStep = Lambda Explicit (Identifier "i") Nothing
+            (Lambda Explicit (Identifier "acc") Nothing
+                (apply IntAdd [intVariable "i", intVariable "acc"]))
+        intVariable name = (Explicit, Variable (Identifier name))
+        natEnvironment = Map.fromList
+            [ (Identifier "Succ", VCon (Identifier "Succ") [])
+            , (Identifier "Zero", VCon (Identifier "Zero") [])
+            ]
+        natExpr = Application Explicit (Variable (Identifier "Succ"))
+            (Application Explicit (Variable (Identifier "Succ")) (Variable (Identifier "Zero")))
+    assert (stuck IntDiv [int 4, int 0]) "division by zero remains stuck"
+    assert (stuck IntMod [int 4, int 0]) "modulo by zero remains stuck"
+    assert (stuck IntPow [int 2, int (-1)]) "negative integer powers remain stuck"
+    assert (stuck IntToChar [int 0x110000]) "out-of-range character conversion remains stuck"
+    assert (evaluate emptyEnvironment (apply FloatNeg [float 1.5]) == VLit (LitFloat (-1.5))) "FloatNeg reduces"
+    assert (evaluate emptyEnvironment (apply FloatTruncate [float (-1.5)]) == VLit (LitInt (-1))) "FloatTruncate reduces"
+    assert (evaluate emptyEnvironment (apply FloatSqrt [float 4]) == VLit (LitFloat 2)) "FloatSqrt reduces"
+    assert (evaluate emptyEnvironment (apply FloatSin [float 0]) == VLit (LitFloat 0)) "FloatSin reduces"
+    assert (evaluate emptyEnvironment (apply FloatCos [float 0]) == VLit (LitFloat 1)) "FloatCos reduces"
+    assert (evaluate emptyEnvironment (apply FloatExp [float 0]) == VLit (LitFloat 1)) "FloatExp reduces"
+    assert (evaluate emptyEnvironment (apply FloatLog [float 1]) == VLit (LitFloat 0)) "FloatLog reduces"
+    assert (evaluate natEnvironment (Application Explicit (PrimOp NatToInt) natExpr) == VLit (LitInt 2)) "NatToInt reduces"
+    assert (evaluate emptyEnvironment (apply IntFold [(Implicit, PrimType PTInt), int 3, int 0, (Explicit, foldStep)]) == VLit (LitInt 3)) "IntFold reduces with its four arguments"
+    assert (evaluate emptyEnvironment (apply StringIndex [floatString "abc", int 1]) ==
+        VCon (Identifier "Just") [(Implicit, VPrimType PTChar), (Explicit, VLit (LitChar 'b'))]) "StringIndex reduces"
+    assert (evaluate emptyEnvironment (apply StringSlice [floatString "abc", int 1]) == VLit (LitString "bc")) "StringSlice reduces"
+    assert (alphaEquivalent (Literal (LitFloat (0 / 0))) (Literal (LitFloat (0 / 0)))) "NaN literals are alpha-equivalent"
+    assert (alphaEquivalent (PrimType PTInt) (PrimType PTInt) && not (alphaEquivalent (PrimType PTInt) (PrimType PTFloat))) "primitive types compare in alpha-equivalence"
+    assert (alphaEquivalent (PrimOp IntAdd) (PrimOp IntAdd) && not (alphaEquivalent (PrimOp IntAdd) (PrimOp IntSub))) "primitive operations compare in alpha-equivalence"
+    assert (alphaEquivalent (Projection (Variable (Identifier "r")) (Identifier "x")) (Projection (Variable (Identifier "r")) (Identifier "x"))) "projections compare in alpha-equivalence"
+    assert (alphaEquivalent (RecordLiteral (Identifier "R") [(Identifier "x", Literal (LitInt 1))]) (RecordLiteral (Identifier "R") [(Identifier "x", Literal (LitInt 1))])) "record literals compare in alpha-equivalence"
+    let branchCase name = Case (Variable (Identifier "target")) Nothing
+            [CaseBranch (PatVar (Identifier name)) [GuardedRhs [] (Variable (Identifier name))] []]
+        guardCase name = Case (Variable (Identifier "target")) Nothing
+            [CaseBranch PatWild [GuardedRhs [PatGuard (PatVar (Identifier name)) (Variable (Identifier "source"))] (Variable (Identifier name))] []]
+    assert (alphaEquivalent (branchCase "x") (branchCase "y")) "case branch pattern binders alpha-rename"
+    assert (alphaEquivalent (guardCase "x") (guardCase "y")) "pattern guard binders alpha-rename"
+    let captureCase = Case (Variable (Identifier "source")) Nothing
+            [CaseBranch (PatAs (Identifier "y") (PatVar (Identifier "inside"))) [GuardedRhs [] (Variable (Identifier "source"))] []]
+        captureResult = substitute (Identifier "source") (Variable (Identifier "y")) captureCase
+    assert (captureResult == Case (Variable (Identifier "y")) Nothing
+        [CaseBranch (PatAs (Identifier "y1") (PatVar (Identifier "inside"))) [GuardedRhs [] (Variable (Identifier "y"))] []]) "substitution renames colliding PatAs binders"
+    let guardCapture = Case (Variable (Identifier "target")) Nothing
+            [CaseBranch PatWild [GuardedRhs [PatGuard (PatVar (Identifier "y")) (Variable (Identifier "source"))] (Variable (Identifier "source"))] []]
+    assert (substitute (Identifier "source") (Variable (Identifier "y")) guardCapture ==
+        Case (Variable (Identifier "target")) Nothing
+            [CaseBranch PatWild [GuardedRhs [PatGuard (PatVar (Identifier "y1")) (Variable (Identifier "y"))] (Variable (Identifier "y"))] []]) "substitution avoids capture by pattern guards"
+    let guardedFree = Case (Variable (Identifier "target")) Nothing
+            [CaseBranch PatWild [GuardedRhs [PatGuard (PatVar (Identifier "x")) (Variable (Identifier "external"))] (Variable (Identifier "x"))] []]
+    assert (freeVariables guardedFree == Set.fromList [Identifier "target", Identifier "external"]) "pattern guards bind only subsequent guards and body"
+  where
+    floatString value = (Explicit, Literal (LitString value))

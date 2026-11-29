@@ -1,0 +1,115 @@
+{-# LANGUAGE OverloadedStrings #-}
+
+module SyntaxTests (
+    testSyntax,
+    testParser
+  ) where
+
+import AST (Associativity (..), CaseBranch (..), Clause (..), Expression (..), Fixity (..), GuardedRhs (..), Identifier (..), ImportSpec (..), Literal (..), Pattern (..), PrimOp (..), PrimType (..), Statement (..), Visibility (..))
+import Control.Monad (void)
+import qualified Data.Map.Strict as Map
+import qualified Data.Text as Text
+import Evaluation (Value (..), areDefinitionallyEqual, emptyEnvironment, evaluate)
+import Lexer (PosToken (..), Token (..), tokenize)
+import Layout (insertLayout)
+import Parser (parseProgram)
+import Pretty (PrettyConfig (..), defaultPrettyConfig, prettyExpression, prettyExpressionWith)
+import System.Exit (exitFailure)
+import Substitution (alphaEquivalent)
+import Support (assert, orFail, parseOrDie, unwrap)
+
+testSyntax :: IO ()
+testSyntax = do
+    toks <- either (const exitFailure) pure (tokenize "x :: Int; xs@(x : rest)")
+    assert (TokenDoubleColon `elem` map tokenValue toks) ":: lexes as a distinct token"
+    assert (TokenColon `elem` map tokenValue toks) ": lexes as a distinct token"
+    annotated <- parseOrDie "x :: Int"
+    assert (prettyExpression annotated == "x :: Int") "annotations use ::"
+    consExpr <- parseOrDie "'h' : \"ello\""
+    assert (evaluate emptyEnvironment consExpr == VLit (LitString "hello")) "cons fuses into packed Text"
+    listExpr <- parseOrDie "['a', 'b', 'c']"
+    stringExpr <- parseOrDie "\"abc\""
+    assert (areDefinitionallyEqual emptyEnvironment listExpr stringExpr) "character lists equal packed strings"
+    aliases <- orFail "alias parse"
+        (parseProgram "type String = [Char]")
+    assert (length aliases == 1) "type synonym syntax parses"
+    conditional <- parseOrDie "if True then 1 else 2"
+    case unwrap conditional of
+        Case _ _ branches -> assert (length branches == 2) "if desugars to two branches"
+        _ -> assert False "if desugars to Case"
+    program <- orFail "program parse"
+        (parseProgram "data Bool = False | True\n\nidentity :: a -> a\nidentity x = x")
+    assert (length program == 2) "ordinary data and function declarations parse"
+    let pat = PatAs (Identifier "xs") (PatCon (Identifier ":") [PatVar (Identifier "x"), PatWild])
+    assert (pat == PatAs (Identifier "xs") (PatCon (Identifier ":") [PatVar (Identifier "x"), PatWild])) "pattern AST supports as/cons"
+    clean <- readFile "chuddy.amb"
+    void (orFail "clean chuddy syntax parses" (parseProgram (Text.pack clean)))
+    prelude <- readFile "prelude.amb"
+    void (orFail "identity parses" (parseProgram "identity :: a -> a\nidentity x = x"))
+    void (orFail "prelude parses" (parseProgram (Text.pack prelude)))
+
+testParser :: IO ()
+testParser = do
+    tokens <- either (const exitFailure) pure (tokenize "refl Refl _ _foo ?foo 1.5e10 1.foo")
+    assert (TokenKeywordRefl `elem` map tokenValue tokens) "refl and Refl lex as the reflexivity keyword"
+    assert (TokenIdentifier (Identifier "_foo") `elem` map tokenValue tokens) "_foo lexes as an identifier"
+    assert (TokenHole Nothing `elem` map tokenValue tokens && TokenHole (Just (Identifier "foo")) `elem` map tokenValue tokens) "_ and ?foo remain holes"
+    assert (TokenFloat 1.5e10 `elem` map tokenValue tokens) "fractional floats with exponents lex"
+    assert (case dropWhile ((/= TokenNatural 1) . tokenValue) tokens of
+        PosToken _ (TokenNatural 1) : PosToken _ TokenDot : _ -> True
+        _ -> False) "natural numbers preserve dot adjacency"
+    reflLower <- parseOrDie "refl"
+    assert (unwrap reflLower == Reflexivity) "refl parses as reflexivity"
+    reflUpper <- parseOrDie "Refl"
+    assert (unwrap reflUpper == Reflexivity) "Refl parses as reflexivity"
+    let layoutInput = "case True of\n  True -> 1\n  False -> 0"
+    rawLayout <- either (const exitFailure) pure (tokenize layoutInput)
+    let layoutValues = map tokenValue (insertLayout rawLayout)
+        afterOf = dropWhile (/= TokenKeywordOf) layoutValues
+    assert (case afterOf of TokenKeywordOf : TokenLeftBrace : TokenSemicolon : _ -> False; TokenKeywordOf : TokenLeftBrace : _ -> True; _ -> False) "layout blocks do not start with a semicolon"
+    assert (last layoutValues == TokenRightBrace) "virtual layout blocks close at EOF"
+    unitPattern <- parseOrDie "case () of { () -> 1 }"
+    assert (evaluate emptyEnvironment unitPattern == VLit (LitInt 1)) "unit patterns match Unit"
+    let expectedToken = TokenIdentifier (Identifier "_foo")
+    assert (expectedToken `elem` map tokenValue tokens) "underscore-prefixed binders remain identifiers"
+    program <- orFail "extended parse"
+        (parseProgram "f _unused = _unused\nnegative -1 = True\nnegative _ = False\nwhereTest x = x where\n  local = x\nimport X hiding (foo)")
+    assert (any isImportHiding program) "import hiding parses"
+    assert (any isWhereClause program) "where blocks on equations parse"
+    assert (any hasUnusedBinder program) "_unused parses as a function binder"
+    constrained <- orFail "constrained instance parse"
+        (parseProgram "instance Eq a, Ord a => Eq (List a) where { (==) = primBoolEq }")
+    assert (any isInstance constrained) "constrained multi-constraint instances parse"
+    multiLine <- orFail "indented continuation parse"
+        (parseProgram "multi x =\n  let y = x\n  in y")
+    assert (not (null multiLine)) "indented continuation lines parse in definitions"
+    tupleLet <- parseOrDie "let (x, (y, z)) = (1, (2, 3)) in x"
+    assert (case unwrap tupleLet of Case _ _ _ -> True; _ -> False) "general nested let patterns parse"
+    negativePat <- orFail "negative pattern parse"
+        (parseProgram "f -1 = True\nf _ = False")
+    assert (not (null negativePat)) "negative numeric equation patterns parse"
+    let typedLambda = Lambda Explicit (Identifier "x") (Just (PrimType PTInt)) (Variable (Identifier "x"))
+        typedText = prettyExpression typedLambda
+    assert (typedText == "\\(x :: Int) -> x") "typed lambda pretty printing uses ::"
+    typedAgain <- parseOrDie typedText
+    assert (alphaEquivalent typedLambda typedAgain) "typed lambda pretty output reparses"
+    assert (prettyExpression (PrimOp FloatAdd) == "primFloatAdd") "primitive operation names pretty print correctly"
+    assert (prettyExpression (Application Explicit (Variable (Identifier "f")) (Literal (LitFloat (-1.5)))) == "f (-1.5)") "negative float arguments are parenthesized"
+    let customFixities = Map.insert (Identifier "%%") (Fixity AssocRight 8) (prettyFixities defaultPrettyConfig)
+        customConfig = defaultPrettyConfig { prettyFixities = customFixities }
+        rightNested = Application Explicit (Application Explicit (Variable (Identifier "%%")) (Variable (Identifier "a")))
+            (Application Explicit (Application Explicit (Variable (Identifier "%%")) (Variable (Identifier "b"))) (Variable (Identifier "c")))
+        caseText = prettyExpressionWith customConfig (Case (Variable (Identifier "x")) Nothing
+            [CaseBranch PatWild [GuardedRhs [] rightNested] []])
+    assert ("a %% b %% c" `Text.isInfixOf` caseText) "case pretty printing uses the caller's fixities"
+  where
+    isImportHiding (ImportStmt False [Identifier "X"] (Just (ImportHiding [Identifier "foo"])) Nothing) = True
+    isImportHiding _ = False
+    isWhereClause (FunctionDefinition _ _ _ clauses) = any (not . null . clauseWhere) clauses
+    isWhereClause (FunctionClause clause) = not (null (clauseWhere clause))
+    isWhereClause _ = False
+    hasUnusedBinder (FunctionDefinition _ _ _ clauses) = any (any (== PatVar (Identifier "_unused")) . clausePats) clauses
+    hasUnusedBinder (FunctionClause clause) = PatVar (Identifier "_unused") `elem` clausePats clause
+    hasUnusedBinder _ = False
+    isInstance (InstanceDeclaration _ _ _ _) = True
+    isInstance _ = False
