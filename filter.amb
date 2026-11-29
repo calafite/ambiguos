@@ -1,1 +1,26 @@
+import prelude
 
+isEven :: Int -> Bool
+isEven n = primIntMod n 2 == 0
+
+keepEven :: [Int] -> [Int]
+keepEven xs = filter isEven xs
+
+partition :: List Int -> Pair (List Int) (List Int)
+partition [] = Pair [] []
+partition (x : xs) =
+    let parts = partition xs
+     in if isEven x
+            then Pair (x : fst parts) (snd parts)
+            else Pair (fst parts) (x : snd parts)
+
+takeWhileP :: (a -> Bool) -> [a] -> [a]
+takeWhileP = takeWhile
+
+dropWhileP :: (a -> Bool) -> [a] -> [a]
+dropWhileP = dropWhile
+
+count :: (a -> Bool) -> [a] -> Int
+count _ [] = 0
+count predicate (x : xs) =
+    if predicate x then 1 + count predicate xs else count predicate xs
