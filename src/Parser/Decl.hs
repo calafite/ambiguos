@@ -50,10 +50,16 @@ groupStatements (FunctionClause c@(Clause name _ _ _) : rest) =
     isMatching _ = False
 groupStatements (FunctionDefinition partial name mty clauses : rest) =
     let (matching, remaining) = span isMatching rest
-     in FunctionDefinition partial name mty (clauses ++ [cl | FunctionClause cl <- matching]) : groupStatements remaining
+        (extraPartials, extraClauses) = unzip (map extractClause matching)
+        anyPartial = partial || or extraPartials
+     in FunctionDefinition anyPartial name mty (clauses ++ concat extraClauses) : groupStatements remaining
   where
     isMatching (FunctionClause (Clause n _ _ _)) = n == name
+    isMatching (FunctionDefinition _ n Nothing _) = n == name
     isMatching _ = False
+    extractClause (FunctionClause cl) = (False, [cl])
+    extractClause (FunctionDefinition p _ _ cls) = (p, cls)
+    extractClause _ = (False, [])
 groupStatements (stmt : rest) = stmt : groupStatements rest
 
 parseDataParameter :: FixityEnv -> Parser [(Visibility, Identifier, Expression)]
@@ -468,7 +474,9 @@ parseFunctionEquation env isPartial = do
             let clause = Clause name patterns guarded wheres
             pure (case declaredType of
                 Just ty -> FunctionDefinition isPartial name (Just ty) [clause]
-                Nothing -> FunctionClause clause)
+                Nothing
+                    | isPartial -> FunctionDefinition True name Nothing [clause]
+                    | otherwise -> FunctionClause clause)
 
 parseLineExpression :: FixityEnv -> Parser Expression
 parseLineExpression = Expr.parseLineExpression expressionParser

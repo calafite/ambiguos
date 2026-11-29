@@ -282,6 +282,7 @@ testRegressions prelude = do
             , Accepts "swapOk :: Nat -> Nat -> Nat\nswapOk Zero y = y\nswapOk (Succ x) y = swapOkHelper y x\nswapOkHelper :: Nat -> Nat -> Nat\nswapOkHelper x y = swapOk x y"
             , Accepts "partial pLoopA :: Int -> Int\npLoopA x = pLoopB x\npartial pLoopB :: Int -> Int\npLoopB x = pLoopA x"
             , Accepts "idSeq x = x\npairSeq = Pair (idSeq 1) (idSeq True)"
+            , Accepts "partial loop x = loop x"
             ]
         , runGroup prelude "mutual recursion" mutualSetup
             [ Evaluates "isEvenNat (Succ (Succ Zero))" "True"
