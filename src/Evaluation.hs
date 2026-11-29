@@ -4,6 +4,7 @@ module Evaluation
     , Closure (..)
     , Environment
     , emptyEnvironment
+    , unwrapGlued
     , evaluate
     , evaluateWeakHeadNormalForm
     , normalize
@@ -15,4 +16,4 @@ module Evaluation
 import Evaluation.Equality (areDefinitionallyEqual)
 import Evaluation.Eval (evaluate, executeIO)
 import Evaluation.Quote (evaluateWeakHeadNormalForm, normalize, quote)
-import Evaluation.Value (Closure (..), Environment, Neutral (..), Value (..), emptyEnvironment)
+import Evaluation.Value (Closure (..), Environment, Neutral (..), Value (..), emptyEnvironment, unwrapGlued)

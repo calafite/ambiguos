@@ -13,7 +13,7 @@ import qualified Data.Map.Strict as Map
 import qualified Data.Text as Text
 import qualified Data.Text.IO as TextIO
 import Evaluation.Primitive (applyPrimOp, primitiveArity, valueToText)
-import Evaluation.Value (Closure (..), Environment, Neutral (..), Value (..), lookupVar)
+import Evaluation.Value (Closure (..), Environment, Neutral (..), Value (..), lookupVar, unwrapGlued)
 import PatternMatch (compileClauses)
 import System.IO (hFlush, stdout)
 
@@ -80,7 +80,12 @@ evalCase :: Environment -> Value -> [CaseBranch] -> Value
 evalCase env targetVal branches =
     case matchBranches env targetVal branches of
         Matched res -> res
-        _ -> VNeutral (NCase (case targetVal of VNeutral neu -> neu; other -> NStuck other) branches env)
+        _ -> VNeutral (NCase (stuckNeutral targetVal) branches env)
+
+stuckNeutral :: Value -> Neutral
+stuckNeutral (VNeutral neu) = neu
+stuckNeutral (VGlued neu _) = neu
+stuckNeutral other = NStuck other
 
 matchBranches :: Environment -> Value -> [CaseBranch] -> MatchResult Value
 matchBranches _ _ [] = MatchFailed
@@ -120,7 +125,7 @@ evalGuards env (GuardedRhs guards body : rest) =
 allGuardsTrue :: Environment -> [Guard] -> MatchResult Environment
 allGuardsTrue env [] = Matched env
 allGuardsTrue env (BoolGuard cond : guards) =
-    case evaluate env cond of
+    case unwrapGlued (evaluate env cond) of
         VCon (Identifier "True") [] -> allGuardsTrue env guards
         VCon (Identifier "False") [] -> MatchFailed
         _ -> MatchStuck
@@ -141,47 +146,45 @@ tryMatch (PatAs name pat) value =
         Matched bindings -> Matched ((name, value) : bindings)
         MatchFailed -> MatchFailed
         MatchStuck -> MatchStuck
-tryMatch (PatLit literal) (VLit valueLiteral)
-    | literal == valueLiteral = Matched []
-    | otherwise = MatchFailed
-tryMatch (PatLit _) (VNeutral _) = MatchStuck
-tryMatch (PatLit _) _ = MatchFailed
-tryMatch (PatCon (Identifier "[]") []) (VLit (LitString stringValue))
-    | Text.null stringValue = Matched []
-    | otherwise = MatchFailed
-tryMatch (PatCon (Identifier ":") [headPattern, tailPattern]) (VLit (LitString stringValue)) =
-    case Text.uncons stringValue of
-        Just (character, rest) ->
-            zipWithMatched tryMatch [headPattern, tailPattern] [VLit (LitChar character), VLit (LitString rest)]
-        Nothing -> MatchFailed
-tryMatch (PatCon (Identifier "Refl") patterns) value =
-    case value of
-        VRefl typeA x
+tryMatch (PatLit literal) value = case unwrapGlued value of
+    VLit valueLiteral
+        | literal == valueLiteral -> Matched []
+        | otherwise -> MatchFailed
+    VNeutral _ -> MatchStuck
+    _ -> MatchFailed
+tryMatch (PatCon constructor patterns) value =
+    case (constructor, patterns, unwrapGlued value) of
+        (Identifier "[]", [], VLit (LitString stringValue))
+            | Text.null stringValue -> Matched []
+            | otherwise -> MatchFailed
+        (Identifier ":", [headPattern, tailPattern], VLit (LitString stringValue)) ->
+            case Text.uncons stringValue of
+                Just (character, rest) ->
+                    zipWithMatched tryMatch [headPattern, tailPattern] [VLit (LitChar character), VLit (LitString rest)]
+                Nothing -> MatchFailed
+        (Identifier "Refl", _, VRefl typeA x)
             | null patterns -> Matched []
             | length patterns == 2 -> zipWithMatched tryMatch patterns [typeA, x]
             | otherwise -> MatchFailed
-        VNeutral _ -> MatchStuck
-        _ -> MatchFailed
-tryMatch (PatCon constructor patterns) value =
-    case value of
-        VCon actualConstructor args
+        (_, _, VCon actualConstructor args)
             | actualConstructor == constructor ->
                 let explicitArgs = [argument | (Explicit, argument) <- args]
                  in if length explicitArgs == length patterns
                         then zipWithMatched tryMatch patterns explicitArgs
                         else MatchFailed
             | otherwise -> MatchFailed
-        VNeutral _ -> MatchStuck
+        (_, _, VNeutral _) -> MatchStuck
         _ -> MatchFailed
-tryMatch (PatTuple []) (VCon (Identifier "Unit") []) = Matched []
-tryMatch (PatTuple []) (VNeutral _) = MatchStuck
-tryMatch (PatTuple []) _ = MatchFailed
+tryMatch (PatTuple []) value = case unwrapGlued value of
+    VCon (Identifier "Unit") [] -> Matched []
+    VNeutral _ -> MatchStuck
+    _ -> MatchFailed
 tryMatch (PatTuple [pat]) value = tryMatch pat value
 tryMatch (PatTuple (pat : patterns)) value =
     let restPattern = case patterns of
             [nextPattern] -> nextPattern
             _ -> PatTuple patterns
-     in case value of
+     in case unwrapGlued value of
             VCon (Identifier "Pair") args ->
                 let explicitArgs = [argument | (Explicit, argument) <- args]
                  in if length explicitArgs == 2
@@ -209,6 +212,8 @@ zipWithMatched _ _ _ = MatchFailed
 -- | Semantic function application.
 vApp :: Visibility -> Value -> Value -> Value
 vApp visibility function argument = case function of
+    VGlued neu unfolded ->
+        VGlued (NApp neu visibility argument) (vApp visibility unfolded argument)
     VLambda _ _ _ closure ->
         instantiateClosure closure argument
     VCon constructor args ->
@@ -251,13 +256,14 @@ fuseListConstructor (Identifier ":") args =
 fuseListConstructor _ _ = Nothing
 
 evalJ :: Value -> Value -> Value -> Value -> Value -> Value -> Value
-evalJ _ _ _ baseCaseD _ (VRefl _ _) = baseCaseD
 evalJ typeA x motiveP baseCaseD y proof =
-    VNeutral (NJ typeA x motiveP baseCaseD y (NStuck proof))
+    case unwrapGlued proof of
+        VRefl _ _ -> baseCaseD
+        _ -> VNeutral (NJ typeA x motiveP baseCaseD y (stuckNeutral proof))
 
 -- | Interpret a suspended semantic IO action in the host IO monad.
 executeIO :: Value -> IO Value
-executeIO val = case val of
+executeIO val = case unwrapGlued val of
     VPrimOp IOPure [_, x] -> pure x
     VPrimOp IOBind [_, _, ma, k] -> do
         a <- executeIO ma
@@ -291,4 +297,4 @@ executeIO val = case val of
         fail ("Expected an IO action, but encountered: " <> show other)
 
 evalAbort :: Value -> Value -> Value
-evalAbort ty v = VNeutral (NAbort ty (NStuck v))
+evalAbort ty v = VNeutral (NAbort ty (stuckNeutral v))

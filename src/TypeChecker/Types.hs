@@ -212,15 +212,23 @@ extendContextType identifier expressionType context =
 extendContextDefinition :: Identifier -> Expression -> Expression -> Context -> Context
 extendContextDefinition identifier expressionType expressionValue context =
     let oldEnv = contextEnv context
-        value = if isFunctionExpression expressionValue
-            then evaluate recursiveEnv expressionValue
-            else evaluate oldEnv expressionValue
-        recursiveEnv = Map.insert identifier (evaluate recursiveEnv expressionValue) oldEnv
+        unfoldedValue =
+            if isFunctionExpression expressionValue
+                then evaluate recursiveEnv expressionValue
+                else evaluate oldEnv expressionValue
+        gluedValue = VGlued (NVar identifier) unfoldedValue
+        recursiveEnv = Map.insert identifier gluedValue oldEnv
+        oldRuntimeEnv = contextRuntimeEnv context
+        runtimeValue =
+            if isFunctionExpression expressionValue
+                then evaluate recursiveRuntimeEnv expressionValue
+                else evaluate oldRuntimeEnv expressionValue
+        recursiveRuntimeEnv = Map.insert identifier runtimeValue oldRuntimeEnv
      in context
             { contextTypes = Map.insert identifier expressionType (contextTypes context)
             , contextValues = Map.insert identifier expressionValue (contextValues context)
-            , contextEnv = Map.insert identifier value (contextEnv context)
-            , contextRuntimeEnv = Map.insert identifier value (contextRuntimeEnv context)
+            , contextEnv = Map.insert identifier gluedValue oldEnv
+            , contextRuntimeEnv = Map.insert identifier runtimeValue oldRuntimeEnv
             }
 
 extendContextPartialDefinition :: Identifier -> Expression -> Expression -> Context -> Context
@@ -245,7 +253,7 @@ extendContextMutualDefinitions defs context =
                     let val =
                             if isPartial
                                 then VNeutral (NVar name)
-                                else evaluate compileEnv' body
+                                else VGlued (NVar name) (evaluate compileEnv' body)
                      in LazyMap.insert name val acc)
                 (contextEnv context)
                 defs

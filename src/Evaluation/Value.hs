@@ -7,6 +7,7 @@ module Evaluation.Value
     , Neutral (..)
     , emptyEnvironment
     , lookupVar
+    , unwrapGlued
     ) where
 
 import AST (CaseBranch (..), Expression (..), Identifier (..), Literal (..), PrimOp (..), PrimType (..), UniverseLevel (..), Visibility (..))
@@ -42,6 +43,7 @@ data Value
     | VPrimJ ![Value]
     | VPrimAbort ![Value]
     | VNeutral !Neutral
+    | VGlued !Neutral Value
     deriving (Eq, Show)
 
 -- | Neutral terms: computations blocked on an unknown variable or unsolved hole.
@@ -69,3 +71,8 @@ lookupVar ident env =
         _ -> case Map.lookup ident env of
             Just val -> val
             Nothing -> VNeutral (NVar ident)
+
+-- | Unwrap outer glued layers to inspect the unfolded value.
+unwrapGlued :: Value -> Value
+unwrapGlued (VGlued _ unfolded) = unwrapGlued unfolded
+unwrapGlued val = val

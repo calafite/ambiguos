@@ -176,6 +176,16 @@ testHoleContextAndCaseSplit preludeContext = do
     checkSplit "split Id" "idH :: Id a x y -> a\nidH prf = ?h" "prf" $ \_ joined ->
         "Refl -> ?" `Text.isInfixOf` joined
 
+    badVecStmts <- orFail "badVec parse"
+        (parseProgram "badVec :: {a :: Type} -> (x :: Nat) -> (y :: Nat) -> Vec (addition x y) a -> Vec Zero a\nbadVec x y v = v")
+    case checkStatements splitCtx badVecStmts of
+        Left diag ->
+            let rendered = renderTypeDiagnostic Nothing Nothing diag
+             in do
+                 assert ("addition x y" `Text.isInfixOf` rendered) ("glued type mismatch keeps addition folded: " ++ Text.unpack rendered)
+                 assert (not ("case " `Text.isInfixOf` rendered)) ("glued type mismatch does not unfold addition into case: " ++ Text.unpack rendered)
+        Right _ -> assert False "badVec should fail typechecking"
+
     ioCtx <- defineOrDie preludeContext $ Text.unlines
         [ "ioAction :: IO Int"
         , "ioAction = do"

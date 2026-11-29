@@ -19,6 +19,14 @@ areDefinitionallyEqual env e1 e2 =
 
 equalVal :: Int -> Value -> Value -> Bool
 equalVal depth v1 v2 = case (v1, v2) of
+    (VGlued n1 u1, VGlued n2 u2) ->
+        equalNeutral depth n1 n2 || equalVal depth u1 u2
+    (VGlued n1 u1, VNeutral n2) ->
+        equalNeutral depth n1 n2 || equalVal depth u1 v2
+    (VNeutral n1, VGlued n2 u2) ->
+        equalNeutral depth n1 n2 || equalVal depth v1 u2
+    (VGlued _ u1, _) -> equalVal depth u1 v2
+    (_, VGlued _ u2) -> equalVal depth v1 u2
     (VUniverse i, VUniverse j) -> i == j
     (VVoidType, VVoidType) -> True
     (VPrimType t1, VPrimType t2) -> t1 == t2
