@@ -276,20 +276,35 @@ collectUnsolvedGoals = do
         zonkedExp <- zonk (metaInfoExpected info)
         let ctx = metaInfoContext info
             normExp = weakHeadNormalType ctx zonkedExp
-        locals <- traverse (zonkLocal ctx) (contextLocals ctx)
+            uniqueLocals = List.nub (contextLocals ctx)
+        allLocals <- traverse (zonkLocal ctx) uniqueLocals
+        let (constraintPairs, bindingPairs) = List.partition (isConstraintVar . fst) allLocals
+        refinements <- concat <$> traverse (zonkRefinement ctx . fst) bindingPairs
         pure
             Goal
                 { goalId = mId
                 , goalName = metaInfoName info
                 , goalExpected = normExp
-                , goalLocals = locals
+                , goalLocals = bindingPairs
+                , goalRefinements = refinements
+                , goalConstraints = map snd constraintPairs
                 }
+
+    isConstraintVar (Identifier name) =
+        Text.isPrefixOf "_instance" name || Text.isPrefixOf "_dict" name
 
     zonkLocal ctx ident = do
         let rawType = Map.findWithDefault (Universe (UFixed (-1))) ident (contextTypes ctx)
         zonkedType <- zonk rawType
         let normType = weakHeadNormalType ctx zonkedType
         pure (ident, normType)
+
+    zonkRefinement ctx ident = case Map.lookup ident (contextValues ctx) of
+        Nothing -> pure []
+        Just rawVal -> do
+            zonkedVal <- zonk rawVal
+            let normVal = weakHeadNormalType ctx zonkedVal
+            pure [(ident, normVal) | not (alphaEquivalent normVal (Variable ident))]
 
 zonk :: Expression -> Elab Expression
 zonk expr = do

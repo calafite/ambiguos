@@ -12,15 +12,21 @@ module TypeChecker
     , lookupContext
     , renderTypeDiagnostic
     , renderGoals
+    , renderGoalsWith
+    , renderGoalWith
+    , caseSplitGoal
     ) where
 
+import TypeChecker.CaseSplit (caseSplitGoal)
 import TypeChecker.Declarations
     ( checkStatement
     , checkStatements
     , synthesize
     )
 import TypeChecker.Diagnostics
-    ( renderGoals
+    ( renderGoalWith
+    , renderGoals
+    , renderGoalsWith
     , renderTypeDiagnostic
     )
 import TypeChecker.Types

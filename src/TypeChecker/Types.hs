@@ -66,6 +66,8 @@ data Goal = Goal
     , goalName :: !(Maybe Identifier)
     , goalExpected :: !Expression
     , goalLocals :: ![(Identifier, Expression)]
+    , goalRefinements :: ![(Identifier, Expression)]
+    , goalConstraints :: ![Expression]
     }
     deriving (Eq, Show)
 
