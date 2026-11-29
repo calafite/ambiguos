@@ -10,6 +10,7 @@ module TypeChecker.Types
     , Context (..)
     , builtinData
     , emptyContext
+    , typeConstructorContext
     , extendContextType
     , extendContextDefinition
     , extendContextPartialDefinition
@@ -157,6 +158,25 @@ emptyContext =
         , contextClassDefaults = Map.empty
         }
 
+typeConstructorContext :: Context -> Context
+typeConstructorContext context =
+    let typeConTypes =
+            Map.fromList
+                [ ( name
+                  , foldr
+                      (\(vis, p, ty) codom -> Pi vis p ty codom)
+                      (dataUniverse info)
+                      (dataParams info)
+                  )
+                | (name, info) <- Map.toList (contextData context)
+                ]
+        typeConNames = Map.keys typeConTypes
+     in context
+            { contextTypes = Map.union typeConTypes (contextTypes context)
+            , contextEnv = foldr Map.delete (contextEnv context) typeConNames
+            , contextRuntimeEnv = foldr Map.delete (contextRuntimeEnv context) typeConNames
+            }
+
 extendContextType :: Identifier -> Expression -> Context -> Context
 extendContextType identifier expressionType context =
     context
@@ -219,6 +239,7 @@ data ElabState = ElabState
     , elabTrace  :: ![Text]
     , nextUnivVar :: !Int
     , univConstraints :: ![UnivConstraint]
+    , pendingInstances :: ![(Expression, Context, Expression)]
     }
 
 type Elab a = StateT ElabState (Either TypeDiagnostic) a

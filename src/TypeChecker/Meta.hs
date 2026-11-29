@@ -38,6 +38,7 @@ import TypeChecker.Types
     , MetaInfo (..)
     , TypeError (..)
     , throwError
+    , typeConstructorContext
     )
 
 freshMetaId :: Elab Int
@@ -103,9 +104,9 @@ generalizeInference context body expressionType = do
     replaceMetas replacements expression = case expression of
         MetaVar mId -> maybe expression Variable (Map.lookup mId replacements)
         Application visibility f a -> Application visibility (replaceMetas replacements f) (replaceMetas replacements a)
-        Lambda visibility parameter maybeType body -> Lambda visibility parameter (replaceMetas replacements <$> maybeType) (replaceMetas replacements body)
+        Lambda visibility parameter maybeType bdy -> Lambda visibility parameter (replaceMetas replacements <$> maybeType) (replaceMetas replacements bdy)
         Pi visibility parameter domain codomain -> Pi visibility parameter (replaceMetas replacements domain) (replaceMetas replacements codomain)
-        Let parameter maybeType definition body -> Let parameter (replaceMetas replacements <$> maybeType) (replaceMetas replacements definition) (replaceMetas replacements body)
+        Let parameter maybeType definition bdy -> Let parameter (replaceMetas replacements <$> maybeType) (replaceMetas replacements definition) (replaceMetas replacements bdy)
         Case target motive branches -> Case (replaceMetas replacements target) ((\(name, ty) -> (name, replaceMetas replacements ty)) <$> motive) (map replaceBranch branches)
           where
             replaceBranch branch = branch{branchRhss = map replaceRhs (branchRhss branch)}
@@ -132,7 +133,7 @@ collectUnsolvedGoals = do
     toGoal (mId, info) = do
         zonkedExp <- zonk (metaInfoExpected info)
         let ctx = metaInfoContext info
-            env = contextEnv ctx
+            env = contextEnv (typeConstructorContext ctx)
             normExp = evaluateWeakHeadNormalForm env zonkedExp
         locals <- traverse (zonkLocal ctx) (contextLocals ctx)
         pure
@@ -146,7 +147,7 @@ collectUnsolvedGoals = do
     zonkLocal ctx ident = do
         let rawType = Map.findWithDefault (Universe (UFixed (-1))) ident (contextTypes ctx)
         zonkedType <- zonk rawType
-        let normType = evaluateWeakHeadNormalForm (contextEnv ctx) zonkedType
+        let normType = evaluateWeakHeadNormalForm (contextEnv (typeConstructorContext ctx)) zonkedType
         pure (ident, normType)
 
 zonk :: Expression -> Elab Expression
@@ -185,7 +186,7 @@ occursIn i expr = case expr of
             Just (_, mt) -> occursIn i mt
             Nothing -> False
       where
-        occursInRhs expr = occursIn i expr
+        occursInRhs e = occursIn i e
     Annotation t ty -> occursIn i t || occursIn i ty
     Located _ e -> occursIn i e
     _ -> False

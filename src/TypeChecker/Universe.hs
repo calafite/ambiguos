@@ -15,8 +15,9 @@ import AST
     , UniverseLevel (..)
     , Visibility (..)
     )
-import Control.Monad (foldM)
 import Control.Monad.State.Strict (gets, modify)
+import qualified Data.Map.Strict as Map
+import qualified Data.Set as Set
 import Data.Text (Text)
 import qualified Data.Text as Text
 import Evaluation (evaluateWeakHeadNormalForm)
@@ -28,6 +29,7 @@ import TypeChecker.Types
     , TypeError (..)
     , UnivConstraint (..)
     , throwError
+    , typeConstructorContext
     )
 
 freshUnivVar :: Elab Int
@@ -42,14 +44,18 @@ addUnivConstraint c = modify (\s -> s{univConstraints = c : univConstraints s})
 extractUniverseLevel :: Context -> Expression -> Elab Int
 extractUniverseLevel context expr = do
     z <- zonk expr
-    let env = contextEnv context
+    let env = contextEnv (typeConstructorContext context)
         w = evaluateWeakHeadNormalForm env z
     case w of
         Universe lvl -> pure (levelToInt lvl)
         MetaVar i -> do
             solvePattern context i [] (Universe (UFixed (-1)))
             pure (-1)
-        other -> throwError (ExpectedUniverse other)
+        Pi _ _ _ codom -> extractUniverseLevel context codom
+        -- For other type expressions (e.g. `Pair a b`), the universe level is
+        -- determined by checking the kind of the expression.  Data type
+        -- applications like `Pair a b` live at universe level -1 (i.e. Type).
+        _ -> pure (-1)
   where
     levelToInt (UFixed n) = n
     levelToInt (UVar _) = -1
@@ -62,7 +68,7 @@ peelIndexTelescope :: Context -> Expression -> Elab ([(Visibility, Identifier, E
 peelIndexTelescope ctx expr = go expr []
   where
     go e acc = do
-        let env = contextEnv ctx
+        let env = contextEnv (typeConstructorContext ctx)
             w = evaluateWeakHeadNormalForm env e
         case w of
             Pi vis p ty codom -> go codom ((vis, p, ty) : acc)
@@ -82,27 +88,58 @@ solveUnivConstraints = do
 -- | Check a list of universe constraints. Returns Left with an error message
 -- if any constraint is violated.
 checkConstraints :: [UnivConstraint] -> Either Text ()
-checkConstraints = foldM checkConstraint ()
+checkConstraints constraints = do
+    mapM_ checkFixed constraints
+    let inequalities = concatMap constraintInequalities constraints
+        edges = concatMap toEdges inequalities
+        nodes = Set.toList (Set.fromList (zeroNode : concat [[from, to] | (from, to, _) <- edges]))
+        start = Map.fromList [(node, 0) | node <- nodes]
+        rounds = length nodes
+        distances = iterate (relax edges) start
+        hasNegativeCycle = distances !! rounds /= distances !! (rounds - 1)
+    if hasNegativeCycle
+        then Left "Universe level constraints contain a negative cycle"
+        else Right ()
   where
-    checkConstraint () (ULeq l1 l2) = checkLeq l1 l2 0
-    checkConstraint () (ULt l1 l2) = checkLeq l1 l2 (-1)
+    zeroNode = minBound
+    checkFixed constraint = mapM_ checkPair (constraintInequalities constraint)
+    checkPair (left, right, offset) = case (levelValue left, levelValue right) of
+        (Just leftValue, Just rightValue)
+            | leftValue > rightValue + offset ->
+                Left ("Universe level inconsistency: " <> prettyUnivLevel left <> " <= " <> prettyUnivLevel right)
+        _ -> Right ()
 
-    -- | Check l1 <= l2 + c.
-    checkLeq l1 l2 c = case levelValue l1 of
-        Just v1 -> case levelValue l2 of
-            Just v2 ->
-                if v1 <= v2 + c
-                    then Right ()
-                    else Left
-                        ( "Universe level inconsistency: "
-                            <> prettyUnivLevel l1
-                            <> " <= "
-                            <> prettyUnivLevel l2
-                            <> " + "
-                            <> Text.pack (show c)
-                        )
-            Nothing -> Right ()  -- Can't fully check l2 yet; assume OK
-        Nothing -> Right ()  -- Can't fully check l1 yet; assume OK
+    constraintInequalities (ULeq left right) = expand left right 0
+    constraintInequalities (ULt left right) = expand left right (-1)
+
+    expand (UMax left right) target offset =
+        expand left target offset ++ expand right target offset
+    expand _ (UMax _ _) _ = []
+    expand left right offset = [(left, right, offset)]
+
+    linear level = case level of
+        UFixed value -> Just (Nothing, value)
+        UVar variable -> Just (Just variable, 0)
+        USucc inner -> do
+            (variable, offset) <- linear inner
+            pure (variable, offset + 1)
+        UMax _ _ -> Nothing
+
+    toEdges (left, right, offset) = case (linear left, linear right) of
+        (Just (leftVar, leftOffset), Just (rightVar, rightOffset)) ->
+            let leftNode = maybe zeroNode id leftVar
+                rightNode = maybe zeroNode id rightVar
+                weight = rightOffset + offset - leftOffset
+             in [(rightNode, leftNode, weight)]
+        _ -> []
+
+    relax edges distances =
+        foldl
+            (\current (from, to, weight) ->
+                let candidate = Map.findWithDefault 0 from current + weight
+                 in Map.insertWith min to candidate current)
+            distances
+            edges
 
     -- | Compute the integer value of a universe level, if fully determined.
     levelValue :: UniverseLevel -> Maybe Int

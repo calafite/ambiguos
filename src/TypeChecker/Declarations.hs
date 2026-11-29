@@ -43,9 +43,10 @@ import PatternMatch (compileClauses)
 import Pretty (prettyIdentifier)
 import TypeChecker.Elaboration
     ( checkElab
+    , checkIsType
     , synthesizeElab
     )
-import TypeChecker.Meta (collectUnsolvedGoals, generalizeInference, zonk)
+import TypeChecker.Meta (collectUnsolvedGoals, freshMeta, generalizeInference, zonk)
 import TypeChecker.Termination (checkPositive, checkTerminationElab)
 import TypeChecker.Types
     ( Context (..)
@@ -64,23 +65,33 @@ import TypeChecker.Universe
     , peelIndexTelescope
     , solveUnivConstraints
     )
+import TypeChecker.Unify (solvePendingInstances, unify)
 
 checkStatement :: Context -> Statement -> Either TypeDiagnostic (Context, [Identifier], [Goal])
 checkStatement context statement = case statement of
     DataDeclaration name params universe constructors ->
         withNames (name : map fst constructors) (checkDataDeclaration context name params universe constructors)
     RecordDeclaration name params universe fields constructor ->
-        withNames (name : map recordFieldName fields) (checkRecordDeclaration context name params universe fields constructor)
+        withNames (name : map recordFieldName fields) (checkRecordDeclaration context Explicit name params universe fields constructor)
     TypeAlias name params body ->
-        let aliasType = foldr (\(_, parameter, parameterType) codomain -> Pi Explicit parameter parameterType codomain) body params
+        let aliasValue = foldr (\(vis, parameter, parameterType) codomain -> Lambda vis parameter (Just parameterType) codomain) body params
             aliasKind = foldr (\(_, parameter, parameterType) codomain -> Pi Explicit parameter parameterType codomain) (Universe (UFixed (-1))) params
-         in Right (extendContextDefinition name aliasKind aliasType context, [name], [])
+         in Right (extendContextDefinition name aliasKind aliasValue context, [name], [])
     Definition partial name maybeType body ->
         withDefinitionName name (checkDefinitionWithPartial partial context name maybeType body)
     FunctionDefinition partial name maybeType clauses ->
         withDefinitionName name (checkFunctionDefinitionWithPartial partial context name maybeType clauses)
-    ClassDeclaration name params _ fields _ ->
-        withNames [name] (checkClassDeclaration context name params fields)
+    ClassDeclaration name params _ fields methods ->
+        withNames [name] $ do
+            updated <- checkClassDeclaration context name params fields
+            let defaults =
+                    [ (method, compileClauses Nothing clauses)
+                    | (method, clauses) <- methods
+                    , not (null clauses)
+                    ]
+            pure updated
+                { contextClassDefaults = Map.insert name defaults (contextClassDefaults updated)
+                }
     InstanceDeclaration className params headType methods ->
         withNames [className] (checkInstanceDeclarationDetailed context className params headType methods)
     Evaluation expression -> do
@@ -131,7 +142,7 @@ checkDataDeclaration context dataName params univ constructors =
                                 ( \(cName, cType) ->
                                     localTrace
                                         ("while checking constructor '" <> prettyIdentifier cName <> "'")
-                                        (checkCon paramContext allArgs (cName, cType))
+                                        (checkCon paramContext (cName, cType))
                                 )
                                 constructors
                     let dataInfo = DataInfo params indices elabUniv localConstructors
@@ -147,13 +158,13 @@ checkDataDeclaration context dataName params univ constructors =
                     solveUnivConstraints
                     pure finalContext
             )
-            (ElabState 0 Map.empty Map.empty Nothing [] 0 [])
+            (ElabState 0 Map.empty Map.empty Nothing [] 0 [] [])
   where
-    checkCon pCtx allArgs (cName, cType) = do
+    checkCon pCtx (cName, cType) = do
         (elabCType, _) <- synthesizeElab pCtx cType
-        _ <- checkPositive dataName elabCType
+        _ <- checkPositive pCtx dataName elabCType
         let fullConType =
-                foldr (\(_, p, ty) codom -> Pi Implicit p ty codom) elabCType allArgs
+                foldr (\(_, p, ty) codom -> Pi Implicit p ty codom) elabCType params
         pure ((cName, elabCType), (cName, fullConType))
     addConstructor (cName, cType) ctx =
         ctx
@@ -165,13 +176,14 @@ checkDataDeclaration context dataName params univ constructors =
 
 checkRecordDeclaration ::
     Context ->
+    Visibility ->
     Identifier ->
     [(Visibility, Identifier, Expression)] ->
     Expression ->
     [RecordField] ->
     Maybe Identifier ->
     Either TypeDiagnostic Context
-checkRecordDeclaration context recName params univ fields mConName =
+checkRecordDeclaration context dictVisibility recName params univ fields mConName =
     let traceMsg = "while checking record declaration '" <> prettyIdentifier recName <> "'"
      in evalStateT
             ( localTrace traceMsg $
@@ -194,7 +206,7 @@ checkRecordDeclaration context recName params univ fields mConName =
                                 (\field acc -> Pi Explicit (recordFieldName field) (recordFieldType field) acc)
                                 conApp
                                 fields
-                    _ <- checkPositive recName conRawType
+                    _ <- checkPositive context recName conRawType
                     (elabConType, _) <- synthesizeElab paramContext conRawType
                     let fullConType =
                             foldr (\(_, p, ty) codom -> Pi Implicit p ty codom) elabConType allArgs
@@ -202,10 +214,10 @@ checkRecordDeclaration context recName params univ fields mConName =
                         projectionFor field =
                             let recVar = Identifier "record"
                                 branch = CaseBranch (PatCon conName (map PatVar conVars)) [GuardedRhs [] (Variable (recordFieldName field))] []
-                                body = Lambda Explicit recVar Nothing (Case (Variable recVar) Nothing [branch])
+                                body = Lambda dictVisibility recVar Nothing (Case (Variable recVar) Nothing [branch])
                                 value = foldr (\(_, p, _) b -> Lambda Implicit p Nothing b) body allArgs
                                 ty = foldr (\(_, p, t) b -> Pi Implicit p t b)
-                                         (Pi Explicit recVar (foldl (Application Explicit) (Variable recName) conAppArgs) (recordFieldType field))
+                                         (Pi dictVisibility recVar (foldl (Application Explicit) (Variable recName) conAppArgs) (recordFieldType field))
                                          allArgs
                              in (recordFieldName field, ty, value)
                         projectionBindings = map projectionFor fields
@@ -229,14 +241,15 @@ checkRecordDeclaration context recName params univ fields mConName =
                                 , recordConName = conName
                                 }
                         finalContext =
-                            stripRecordParameters (map (\(_, p, _) -> p) allArgs) context ctxWithProjections
-                                { contextRecords =
-                                    Map.insert recName recInfo (contextRecords ctxWithCon)
+                            (stripRecordParameters (map (\(_, p, _) -> p) allArgs) context ctxWithProjections)
+                                { contextRecords = Map.insert recName recInfo (contextRecords ctxWithCon)
+                                , contextData =
+                                    Map.insert recName (DataInfo params indices elabUniv [(conName, elabConType)]) (contextData ctxWithCon)
                                 }
                     solveUnivConstraints
                     pure finalContext
             )
-            (ElabState 0 Map.empty Map.empty Nothing [] 0 [])
+            (ElabState 0 Map.empty Map.empty Nothing [] 0 [] [])
 
 stripRecordParameters :: [Identifier] -> Context -> Context -> Context
 stripRecordParameters parameters outer inner =
@@ -256,7 +269,7 @@ stripRecordParameters parameters outer inner =
 
 checkClassDeclaration :: Context -> Identifier -> [(Visibility, Identifier, Expression)] -> [RecordField] -> Either TypeDiagnostic Context
 checkClassDeclaration context name params fields =
-    checkRecordDeclaration context name params (Universe (UFixed (-1))) fields Nothing
+    checkRecordDeclaration context Instance name params (Universe (UFixed (-1))) fields Nothing
 
 checkInstanceDeclarationDetailed :: Context -> Identifier -> [(Visibility, Identifier, Expression)] -> Expression -> [(Identifier, [Clause])] -> Either TypeDiagnostic Context
 checkInstanceDeclarationDetailed context className _params headType methods = do
@@ -291,13 +304,14 @@ synthesize context rawExpr =
     evalStateT
         ( do
             (elabExpr, rawType) <- synthesizeElab context rawExpr
+            solvePendingInstances
             zonkedType <- zonk rawType
             zonkedExpr <- zonk elabExpr
             goals <- collectUnsolvedGoals
             solveUnivConstraints
             pure (zonkedExpr, zonkedType, goals)
         )
-        (ElabState 0 Map.empty Map.empty Nothing [] 0 [])
+        (ElabState 0 Map.empty Map.empty Nothing [] 0 [] [])
 
 check :: Context -> Expression -> Expression -> Either TypeDiagnostic (Expression, [Goal])
 check context rawExpr expType =
@@ -306,12 +320,13 @@ check context rawExpr expType =
             (elabExpected, _) <- synthesizeElab context expType
             zonkedExpected <- zonk elabExpected
             elabExpr <- checkElab context rawExpr zonkedExpected
+            solvePendingInstances
             zonkedExpr <- zonk elabExpr
             goals <- collectUnsolvedGoals
             solveUnivConstraints
             pure (zonkedExpr, goals)
         )
-        (ElabState 0 Map.empty Map.empty Nothing [] 0 [])
+        (ElabState 0 Map.empty Map.empty Nothing [] 0 [] [])
 
 checkDefinition ::
     Context ->
@@ -338,7 +353,7 @@ checkDefinitionWithPartial isPartial context name maybeDeclaredType bodyTerm =
                         case maybeDeclaredType of
                             Just declaredType -> do
                                 let generalizedType = generalizeType context declaredType
-                                (elabDeclType, typeUniverse) <- synthesizeElab context generalizedType
+                                (elabDeclType, typeUniverse) <- checkIsType context generalizedType
                                 _ <- extractUniverseLevel context typeUniverse
                                 zonkedDeclType <- zonk elabDeclType
                                 -- The name is in scope for its own body (so it can
@@ -348,12 +363,17 @@ checkDefinitionWithPartial isPartial context name maybeDeclaredType bodyTerm =
                                 -- the elaboration.
                                 let recursiveContext = extendContextType name elabDeclType context
                                 elabBody <- checkElab recursiveContext bodyTerm zonkedDeclType
+                                solvePendingInstances
                                 zonkedBodyTerm <- zonk elabBody
                                 unless isPartial (checkTerminationElab name zonkedBodyTerm)
                                 zonkedFinalType <- zonk zonkedDeclType
                                 pure (zonkedBodyTerm, zonkedFinalType)
                             Nothing -> do
-                                (elabBody, rawType) <- synthesizeElab context bodyTerm
+                                inferredType <- freshMeta context (Universe (UFixed (-1)))
+                                let recursiveContext = extendContextType name inferredType context
+                                (elabBody, rawType) <- synthesizeElab recursiveContext bodyTerm
+                                unify recursiveContext inferredType rawType
+                                solvePendingInstances
                                 zonkedType <- zonk rawType
                                 zonkedBodyTerm <- zonk elabBody
                                 unless isPartial (checkTerminationElab name zonkedBodyTerm)
@@ -371,7 +391,7 @@ checkDefinitionWithPartial isPartial context name maybeDeclaredType bodyTerm =
                                 else extendContextDefinition name generalizedType finalBody context
                     pure (updatedContext, generalizedType, goals)
             )
-            (ElabState 0 Map.empty Map.empty Nothing [] 0 [])
+            (ElabState 0 Map.empty Map.empty Nothing [] 0 [] [])
 
 checkFunctionDefinition :: Context -> Identifier -> Maybe Expression -> [Clause] -> Either TypeDiagnostic (Context, Expression, [Goal])
 checkFunctionDefinition context name maybeDeclaredType clauses =
@@ -382,8 +402,8 @@ checkFunctionDefinitionWithPartial isPartial context name maybeDeclaredType clau
     case clauses of
         [] -> Left (TypeDiagnostic Nothing [] (CannotSynthesizeType (Variable name)))
         firstClause : _
-            | any ((/= length (clausePats firstClause)) . length . clausePats) clauses ->
-                Left (TypeDiagnostic Nothing [] (ArityMismatch name (length (clausePats firstClause)) (length (clausePats firstClause))))
+            | Just clause <- List.find ((/= length (clausePats firstClause)) . length . clausePats) clauses ->
+                Left (TypeDiagnostic Nothing [] (ArityMismatch name (length (clausePats firstClause)) (length (clausePats clause))))
             | otherwise ->
                 let generalizedType = fmap (generalizeType context) maybeDeclaredType
                  in checkDefinitionWithPartial isPartial context name generalizedType (compileClauses generalizedType clauses)

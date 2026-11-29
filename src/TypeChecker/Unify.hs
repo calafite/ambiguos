@@ -4,6 +4,7 @@ module TypeChecker.Unify
     ( unify
     , instantiateLeadingImplicits
     , resolveInstance
+    , solvePendingInstances
     ) where
 
 import AST
@@ -11,7 +12,7 @@ import AST
     , Identifier (..)
     , Visibility (..)
     )
-import Control.Monad.State.Strict (gets)
+import Control.Monad.State.Strict (gets, modify)
 import Control.Monad (foldM)
 import qualified Data.Map.Strict as Map
 import qualified Data.Set as Set
@@ -35,6 +36,7 @@ import TypeChecker.Types
     , UnivConstraint (..)
     , extendContextType
     , throwError
+    , typeConstructorContext
     , tryElab
     , catchElab
     )
@@ -104,7 +106,7 @@ unify ctx e1 e2 = do
   where
     unfoldAndRetry :: Expression -> Expression -> Elab ()
     unfoldAndRetry t1 t2 = do
-        let env = contextEnv ctx
+        let env = contextEnv (typeConstructorContext ctx)
             w1 = evaluateWeakHeadNormalForm env t1
             w2 = evaluateWeakHeadNormalForm env t2
             (wh1, wsp1) = unfoldApp w1
@@ -133,7 +135,7 @@ unify ctx e1 e2 = do
 instantiateLeadingImplicits :: Context -> Expression -> Expression -> Elab (Expression, Expression)
 instantiateLeadingImplicits context expr exprType = do
     zonkedType <- zonk exprType
-    let env = contextEnv context
+    let env = contextEnv (typeConstructorContext context)
         whnfType = evaluateWeakHeadNormalForm env zonkedType
     case whnfType of
         Pi Implicit param domain codomain -> do
@@ -142,7 +144,13 @@ instantiateLeadingImplicits context expr exprType = do
                 newType = substitute param meta codomain
             instantiateLeadingImplicits context newExpr newType
         Pi Instance param domain codomain -> do
-            instanceExpr <- resolveInstance context domain
+            ready <- instanceReady context domain
+            instanceExpr <- if ready
+                then resolveInstance context domain
+                else do
+                    meta <- freshMeta context domain
+                    modify (\state -> state{pendingInstances = pendingInstances state ++ [(meta, context, domain)]})
+                    pure meta
             let newExpr = Application Instance expr instanceExpr
                 newType = substitute param instanceExpr codomain
             instantiateLeadingImplicits context newExpr newType
@@ -151,6 +159,43 @@ instantiateLeadingImplicits context expr exprType = do
 
 resolveInstance :: Context -> Expression -> Elab Expression
 resolveInstance context domain = resolveInstanceDepth context 10 domain
+
+instanceReady :: Context -> Expression -> Elab Bool
+instanceReady context constraint = do
+    normalized <- zonk constraint
+    let (_, args) = unfoldApp normalized
+    case [arg | (Explicit, arg) <- args] of
+        [] -> pure False
+        argument : _ -> do
+            let env = contextEnv (typeConstructorContext context)
+                whnf = evaluateWeakHeadNormalForm env argument
+                (headExpr, _) = unfoldApp whnf
+            pure $ case headExpr of
+                MetaVar _ -> False
+                _ -> True
+
+solvePendingInstances :: Elab ()
+solvePendingInstances = loop
+  where
+    loop = do
+        pending <- gets pendingInstances
+        modify (\state -> state{pendingInstances = []})
+        (remaining, progressed) <- foldM solveOne ([], False) pending
+        modify (\state -> state{pendingInstances = reverse remaining})
+        if progressed
+            then loop
+            else case reverse remaining of
+                [] -> pure ()
+                (_, _, constraint) : _ -> zonk constraint >>= throwError . NoInstanceFound
+
+    solveOne (remaining, progressed) (meta, context, constraint) = do
+        ready <- instanceReady context constraint
+        if ready
+            then do
+                evidence <- resolveInstance context constraint
+                unify context meta evidence
+                pure (remaining, True)
+            else pure ((meta, context, constraint) : remaining, progressed)
 
 -- | Resolve a type class instance for `domain` (e.g. `Eq Int`, `Ord a`).
 -- Handles constrained instances (`C a => D b`) by recursively resolving the
@@ -168,13 +213,27 @@ resolveInstanceDepth context depth dom =
             case mClass of
                 Nothing -> throwError (NoInstanceFound dom)
                 Just cn -> do
-                    let candidates = Map.findWithDefault [] cn (contextInstances context)
-                    result <- foldM (\acc name -> case acc of
-                                        Just _ -> pure acc
-                                        Nothing -> tryCandidate context depth name dom) Nothing candidates
-                    case result of
-                        Just expr -> pure expr
-                        Nothing -> throwError (NoInstanceFound dom)
+                    local <- foldM
+                        (\acc ident -> case acc of
+                            Just _ -> pure acc
+                            Nothing -> case Map.lookup ident (contextTypes context) of
+                                Nothing -> pure Nothing
+                                Just localType ->
+                                    catchElab
+                                        (unify context localType dom >> pure (Just (Variable ident)))
+                                        (const (pure Nothing)))
+                        Nothing
+                        (contextLocals context ++ filter (`notElem` contextLocals context) (Map.keys (contextTypes context)))
+                    case local of
+                        Just evidence -> pure evidence
+                        Nothing -> do
+                            let candidates = Map.findWithDefault [] cn (contextInstances context)
+                            result <- foldM (\acc name -> case acc of
+                                Just _ -> pure acc
+                                Nothing -> tryCandidate context depth name dom) Nothing candidates
+                            case result of
+                                Just expr -> pure expr
+                                Nothing -> throwError (NoInstanceFound dom)
 
 tryCandidate :: Context -> Int -> Identifier -> Expression -> Elab (Maybe Expression)
 tryCandidate context depth name dom = do
@@ -183,23 +242,33 @@ tryCandidate context depth name dom = do
         Nothing -> pure Nothing
         Just ty -> catchElab
             (do
-                result <- matchInstance context ty dom
-                case result of
-                    Nothing -> pure Nothing
-                    Just (mConstraint, dictExpr) -> case mConstraint of
-                        Nothing -> pure (Just dictExpr)
-                        Just constraint -> do
-                            ev <- resolveInstanceDepth context (depth - 1) constraint
-                            pure (Just (Application Explicit dictExpr ev))
+                (candidateExpr, candidateType) <- instantiateCandidate (Variable name) ty
+                (constraints, instanceHead) <- peelInstances candidateExpr candidateType []
+                unify context instanceHead dom
+                (dictExpr, _) <- foldM resolveConstraint (candidateExpr, []) constraints
+                pure (Just dictExpr)
             )
             (\_ -> pure Nothing)
   where
-    matchInstance :: Context -> Expression -> Expression -> Elab (Maybe (Maybe Expression, Expression))
-    matchInstance ctx ty dom =
-        case ty of
-            Pi Instance _ constraint result -> do
-                unify ctx result dom
-                pure (Just (Just constraint, Variable name))
-            _ -> do
-                unify ctx ty dom
-                pure (Just (Nothing, Variable name))
+    instantiateCandidate expr ty = do
+        normalized <- zonk ty
+        let whnf = evaluateWeakHeadNormalForm (contextEnv (typeConstructorContext context)) normalized
+        case whnf of
+            Pi Implicit param domain codomain -> do
+                meta <- freshMeta context domain
+                instantiateCandidate (Application Implicit expr meta) (substitute param meta codomain)
+            _ -> pure (expr, whnf)
+
+    peelInstances expr ty constraints = do
+        normalized <- zonk ty
+        let whnf = evaluateWeakHeadNormalForm (contextEnv (typeConstructorContext context)) normalized
+        case whnf of
+            Pi Instance param constraint codomain ->
+                peelInstances expr codomain (constraints ++ [(param, constraint)])
+            _ -> pure (constraints, whnf)
+
+    resolveConstraint (expr, substitutions) (param, rawConstraint) = do
+        let constraint = foldr (uncurry substitute) rawConstraint substitutions
+        zonkedConstraint <- zonk constraint
+        evidence <- resolveInstanceDepth context (depth - 1) zonkedConstraint
+        pure (Application Instance expr evidence, substitutions ++ [(param, evidence)])
