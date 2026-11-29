@@ -369,6 +369,8 @@ parseEquationLhs env = parseLhs [] []
     parseEquationPattern = do
         next <- peekPosToken
         case next of
+            Just (PosToken _ TokenKeywordRefl) ->
+                consumeToken *> pure (PatCon (Identifier "Refl") [])
             Just (PosToken _ (TokenIdentifier n@(Identifier name))) -> do
                 following <- Parser $ \tokens -> case tokens of
                     _ : PosToken _ token : _ -> Right (Just token, tokens)

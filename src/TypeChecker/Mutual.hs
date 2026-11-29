@@ -619,12 +619,20 @@ replaceMetas replacements expression = case expression of
 elaborateDeclaredTypeWith :: ElabOps -> Context -> Expression -> Elab Expression
 elaborateDeclaredTypeWith ops context declaredType = do
     let freeVars = freeTypeVariables context declaredType
-    kindMetas <- mapM (\_ -> freshMeta context (Universe (UFixed 0))) freeVars
-    let wrapped =
+    (wrappedPairs, _) <-
+        foldM
+            (\(acc, ctx) ident -> do
+                kMeta <- freshMeta ctx (Universe (UFixed 0))
+                pure (acc ++ [(ident, kMeta)], extendContextType ident kMeta ctx)
+            )
+            ([], context)
+            freeVars
+    let kindMetas = map snd wrappedPairs
+        wrapped =
             foldr
                 (\(ident, kMeta) body -> Pi Implicit ident kMeta body)
                 declaredType
-                (zip freeVars kindMetas)
+                wrappedPairs
     (elabType, typeUniverse) <- opCheckIsType ops context wrapped
     _ <- extractUniverseLevel context typeUniverse
     forM_ kindMetas $ \kMeta -> case kMeta of

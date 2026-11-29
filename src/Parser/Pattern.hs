@@ -41,6 +41,8 @@ parsePatternAtom =
                 Just (PosToken _ (TokenChar c)) -> consumeToken *> pure (PatLit (LitChar c))
                 Just (PosToken _ (TokenString s)) -> consumeToken *> pure (PatLit (LitString s))
                 Just (PosToken _ (TokenHole Nothing)) -> consumeToken *> pure PatWild
+                Just (PosToken _ TokenKeywordRefl) ->
+                    consumeToken *> (PatCon (Identifier "Refl") <$> many parsePatternArgument)
                 Just (PosToken _ (TokenIdentifier name)) -> do
                     _ <- consumeToken
                     if constructorName name

@@ -151,6 +151,14 @@ tryMatch (PatCon (Identifier ":") [headPattern, tailPattern]) (VLit (LitString s
         Just (character, rest) ->
             zipWithMatched tryMatch [headPattern, tailPattern] [VLit (LitChar character), VLit (LitString rest)]
         Nothing -> MatchFailed
+tryMatch (PatCon (Identifier "Refl") patterns) value =
+    case value of
+        VRefl typeA x
+            | null patterns -> Matched []
+            | length patterns == 2 -> zipWithMatched tryMatch patterns [typeA, x]
+            | otherwise -> MatchFailed
+        VNeutral _ -> MatchStuck
+        _ -> MatchFailed
 tryMatch (PatCon constructor patterns) value =
     case value of
         VCon actualConstructor args

@@ -415,6 +415,12 @@ checkExpression context expression zonkedExpected whnfExpected = case (expressio
     (otherExpression, Pi Instance binder domain codomain) ->
         checkInsertedLambda context Instance binder domain codomain otherExpression
     (Lambda _ _ _ _, notPiType) -> throwError (ExpectedFunctionType notPiType)
+    (Reflexivity, _)
+        | (Identity, [(_, typeA), (_, lhs), (_, rhs)]) <- unfoldApp whnfExpected -> do
+            unify context lhs rhs
+            zonkedA <- zonk typeA
+            zonkedLhs <- zonk lhs
+            pure (Application Explicit (Application Explicit Reflexivity zonkedA) zonkedLhs)
     (otherExpression, _) -> checkFallback context otherExpression zonkedExpected
 
 checkTuple :: Context -> [Expression] -> Expression -> Elab Expression

@@ -2,6 +2,10 @@
 
 module TypeChecker.PatternCheck
     ( checkCaseBranches
+    , isConNonAbsurd
+    , isIdentityReflPossible
+    , IndexUnifyResult (..)
+    , unifyDependentIndices
     ) where
 
 import AST
@@ -18,12 +22,14 @@ import AST
     , Visibility (..)
     )
 import Control.Monad (filterM, foldM)
+import Control.Monad.State.Strict (get, put)
 import qualified Data.Map.Strict as Map
 import qualified Data.Set as Set
 import qualified Data.Text as Text
+import Evaluation (areDefinitionallyEqual)
 import Pretty (prettyPrimType)
-import Substitution (freshIdentifier, substitute)
-import TypeChecker.Meta (freshMeta, freshNamedMeta, unfoldApp, zonk)
+import Substitution (alphaEquivalent, freeVariables, freshIdentifier, substitute)
+import TypeChecker.Meta (freshNamedMeta, stripLocated, unfoldApp, zonk)
 import TypeChecker.Types
     ( Context (..)
     , DataInfo (..)
@@ -33,6 +39,7 @@ import TypeChecker.Types
     , extendContextDefinition
     , extendContextType
     , throwError
+    , typeConstructorContext
     , weakHeadNormalType
     )
 import TypeChecker.Unify (unify)
@@ -54,7 +61,11 @@ checkCaseBranches synthesizeElab' checkElab' checkWheres' context elabTarget whn
     let targetType = weakHeadNormalType context inferredTargetType
     case targetType of
         PrimType pt -> checkPrimitiveCaseBranches synthesizeElab' checkElab' checkWheres' context pt expType branches
-        _ -> checkDataCaseBranches synthesizeElab' checkElab' checkWheres' context elabTarget targetType expType mMotive branches
+        _
+            | (Identity, [(_, typeA), (_, lhs), (_, rhs)]) <- unfoldApp targetType ->
+                checkIdentityCaseBranches synthesizeElab' checkElab' checkWheres' context elabTarget targetType typeA lhs rhs expType mMotive branches
+            | otherwise ->
+                checkDataCaseBranches synthesizeElab' checkElab' checkWheres' context elabTarget targetType expType mMotive branches
 
 inferMetaTargetType :: Context -> Expression -> [CaseBranch] -> Elab Expression
 inferMetaTargetType context targetType branches = case targetType of
@@ -263,6 +274,270 @@ checkDataCaseBranches synthesizeElab' checkElab' checkWheres' context elabTarget
     isWildBranch (CaseBranch PatWild _ _) = True
     isWildBranch _ = False
 
+data IndexUnifyResult
+    = Unified ![(Identifier, Expression)]
+    | AbsurdClash
+    | StuckUnify !Expression !Expression
+    deriving (Eq, Show)
+
+constructorFullType :: DataInfo -> Expression -> Expression
+constructorFullType dataInfo localConType =
+    foldr (\(_, p, ty) codom -> Pi Implicit p ty codom) localConType usedParams
+  where
+    usedParams = snd (foldr step (freeVariables localConType, []) (dataParams dataInfo))
+    step param@(_, p, ty) (needed, acc)
+        | Set.member p needed = (Set.union needed (freeVariables ty), param : acc)
+        | otherwise = (needed, acc)
+
+isDataConstructor :: Context -> Identifier -> Bool
+isDataConstructor ctx ident =
+    any (any ((== ident) . fst) . dataConstructors) (Map.elems (contextData ctx))
+
+isDataTypeName :: Context -> Identifier -> Bool
+isDataTypeName ctx ident =
+    ident == Identifier "Void" || Map.member ident (contextData ctx)
+
+isCanonicalHead :: Context -> Expression -> Bool
+isCanonicalHead ctx expr = case stripLocated expr of
+    Literal _ -> True
+    PrimType _ -> True
+    VoidType -> True
+    Identity -> True
+    Reflexivity -> True
+    Universe _ -> True
+    Variable v -> isDataConstructor ctx v || isDataTypeName ctx v
+    _ -> False
+
+isRefinableVar :: Context -> Set.Set Identifier -> Identifier -> Bool
+isRefinableVar ctx impVars v =
+    Set.member v impVars
+        || ( v `elem` contextLocals ctx
+                && Map.notMember v (contextValues ctx)
+                && Map.notMember v (contextData ctx)
+                && not (isDataConstructor ctx v)
+           )
+
+applyRefinements :: [(Identifier, Expression)] -> Expression -> Expression
+applyRefinements refinements expr =
+    foldl (\e (v, term) -> substitute v term e) expr refinements
+
+applyRefinementsToContext :: [(Identifier, Expression)] -> Context -> Context
+applyRefinementsToContext refinements initialCtx =
+    foldl applyOne initialCtx refinements
+  where
+    applyOne ctx (var, term) =
+        let varTy = Map.findWithDefault (Universe (UFixed (-1))) var (contextTypes ctx)
+            ctxWithDef = extendContextDefinition var varTy term ctx
+            updatedTypes =
+                Map.mapWithKey
+                    (\k ty -> if k == var then ty else substitute var term ty)
+                    (contextTypes ctxWithDef)
+         in ctxWithDef{contextTypes = updatedTypes}
+
+unifyDependentIndices ::
+    Context ->
+    Set.Set Identifier ->
+    [(Expression, Expression)] ->
+    Elab IndexUnifyResult
+unifyDependentIndices context impVars = go []
+  where
+    go subst [] = pure (Unified subst)
+    go subst ((t0, u0) : rest) = do
+        zt <- zonk (applyRefinements subst t0)
+        zu <- zonk (applyRefinements subst u0)
+        let t = weakHeadNormalType context zt
+            u = weakHeadNormalType context zu
+        if alphaEquivalent t u
+            then go subst rest
+            else case (t, u) of
+                (Variable v, MetaVar _)
+                    | Set.member v impVars -> bindVar v u subst rest
+                (MetaVar _, Variable v)
+                    | Set.member v impVars -> bindVar v t subst rest
+                (MetaVar _, _) -> tryMeta t u subst rest
+                (_, MetaVar _) -> tryMeta t u subst rest
+                (Variable v1, Variable v2)
+                    | isRefinableVar context impVars v1 && isRefinableVar context impVars v2 ->
+                        if Set.member v1 impVars && Set.notMember v2 impVars
+                            then bindVar v1 (Variable v2) subst rest
+                            else
+                                if Set.member v2 impVars && Set.notMember v1 impVars
+                                    then bindVar v2 (Variable v1) subst rest
+                                    else bindVar v1 (Variable v2) subst rest
+                (Variable v, _)
+                    | isRefinableVar context impVars v -> bindVar v u subst rest
+                (_, Variable v)
+                    | isRefinableVar context impVars v -> bindVar v t subst rest
+                _ -> decomposeHeads t u subst rest
+
+    tryMeta t u subst rest = do
+        ok <- catchElab (unify context t u >> pure True) (const (pure False))
+        if ok
+            then go subst rest
+            else pure (StuckUnify t u)
+
+    bindVar v term subst rest
+        | Set.member v (freeVariables term) =
+            let (hd, _) = unfoldApp term
+             in case hd of
+                    Variable c | isDataConstructor context c -> pure AbsurdClash
+                    _ -> pure (StuckUnify (Variable v) term)
+        | otherwise =
+            let subst' = [(k, substitute v term val) | (k, val) <- subst] ++ [(v, term)]
+             in go subst' rest
+
+    decomposeHeads t u subst rest =
+        let (h1, args1) = unfoldApp t
+            (h2, args2) = unfoldApp u
+         in case (h1, h2) of
+                (MetaVar _, _) -> tryMeta t u subst rest
+                (_, MetaVar _) -> tryMeta t u subst rest
+                (Literal l1, Literal l2)
+                    | l1 == l2 -> go subst rest
+                    | otherwise -> pure AbsurdClash
+                (PrimType p1, PrimType p2)
+                    | p1 == p2 -> go subst rest
+                    | otherwise -> pure AbsurdClash
+                (VoidType, VoidType) -> go subst rest
+                (Universe l1, Universe l2)
+                    | l1 == l2 -> go subst rest
+                    | otherwise -> pure AbsurdClash
+                (Identity, Identity)
+                    | length args1 == length args2 ->
+                        go subst (zip (map snd args1) (map snd args2) ++ rest)
+                    | otherwise -> pure AbsurdClash
+                (Reflexivity, Reflexivity)
+                    | length args1 == length args2 ->
+                        go subst (zip (map snd args1) (map snd args2) ++ rest)
+                    | otherwise -> pure AbsurdClash
+                (Variable c1, Variable c2)
+                    | isDataConstructor context c1 && isDataConstructor context c2 ->
+                        let exp1 = [a | (Explicit, a) <- args1]
+                            exp2 = [a | (Explicit, a) <- args2]
+                         in if c1 == c2 && length exp1 == length exp2
+                                then go subst (zip exp1 exp2 ++ rest)
+                                else pure AbsurdClash
+                    | isDataTypeName context c1 && isDataTypeName context c2 ->
+                        if c1 == c2 && length args1 == length args2
+                            then go subst (zip (map snd args1) (map snd args2) ++ rest)
+                            else pure AbsurdClash
+                (Pi vis1 p1 dom1 cod1, Pi vis2 p2 dom2 cod2)
+                    | null args1 && null args2 ->
+                        if vis1 == vis2
+                            then go subst ((dom1, dom2) : (cod1, substitute p2 (Variable p1) cod2) : rest)
+                            else pure AbsurdClash
+                _
+                    | isCanonicalHead context h1 && isCanonicalHead context h2 ->
+                        pure AbsurdClash
+                    | areDefinitionallyEqual (contextEnv (typeConstructorContext context)) t u ->
+                        go subst rest
+                    | otherwise ->
+                        pure (StuckUnify t u)
+
+isIdentityReflPossible :: Context -> Expression -> Expression -> Elab Bool
+isIdentityReflPossible context lhs rhs = do
+    saved <- get
+    res <- unifyDependentIndices context Set.empty [(lhs, rhs)]
+    put saved
+    pure $ case res of
+        AbsurdClash -> False
+        _ -> True
+
+checkIdentityCaseBranches ::
+    (Context -> Expression -> Elab (Expression, Expression)) ->
+    (Context -> Expression -> Expression -> Elab Expression) ->
+    (Context -> [Statement] -> Elab (Context, [Statement])) ->
+    Context ->
+    Expression ->
+    Expression ->
+    Expression ->
+    Expression ->
+    Expression ->
+    Expression ->
+    Maybe (Identifier, Expression) ->
+    [CaseBranch] ->
+    Elab [CaseBranch]
+checkIdentityCaseBranches synthesizeElab' checkElab' checkWheres' context elabTarget whnfTargetType typeA lhs rhs expType mMotive branches = do
+    reflPossible <- isIdentityReflPossible context lhs rhs
+    let hasReflBranch =
+            any
+                (\(CaseBranch pat rhss _) -> case pat of
+                    PatCon (Identifier "Refl") subPatterns ->
+                        all (isIrrefutableInContext context) subPatterns && hasUnconditionalRhs context rhss
+                    _ -> False)
+                branches
+        hasDefault = hasDefaultPattern context branches
+        effectiveBranches =
+            if hasDefault && hasReflBranch
+                then filter (not . isWildBranch) branches
+                else branches
+    if reflPossible && not hasReflBranch && not hasDefault
+        then throwError (NonExhaustivePatternMatch (Identifier "Id") [Identifier "Refl"])
+        else traverse checkIdBranch effectiveBranches
+  where
+    isWildBranch (CaseBranch PatWild _ _) = True
+    isWildBranch _ = False
+
+    checkIdBranch (CaseBranch pat rhss wheres) =
+        checkIdBranchPat pat pat rhss wheres
+
+    checkIdBranchPat origPat pat rhss wheres = case pat of
+        PatWild ->
+            rebuildWith origPat context expType rhss wheres
+        PatVar v ->
+            rebuildWith origPat (extendContextType v whnfTargetType context) expType rhss wheres
+        PatAs name inner -> do
+            let ctx' = extendContextType name whnfTargetType context
+            checked <- checkIdentityCaseBranches synthesizeElab' checkElab' checkWheres' ctx' elabTarget whnfTargetType typeA lhs rhs expType mMotive [CaseBranch inner rhss wheres]
+            case checked of
+                [b] -> pure b{branchPattern = origPat}
+                _ -> pure (CaseBranch origPat rhss wheres)
+        PatCon (Identifier "Refl") argPatterns
+            | length argPatterns /= 0 && length argPatterns /= 2 ->
+                throwError (ArityMismatch (Identifier "Refl") 2 (length argPatterns))
+            | otherwise -> do
+                res <- unifyDependentIndices context Set.empty [(lhs, rhs)]
+                case res of
+                    AbsurdClash -> throwError (TypeMismatch lhs rhs)
+                    StuckUnify l r -> throwError (TypeMismatch l r)
+                    Unified refinements -> do
+                        let unifiedA = applyRefinements refinements typeA
+                            unifiedX = applyRefinements refinements lhs
+                            conApp = Application Explicit (Application Explicit Reflexivity unifiedA) unifiedX
+                        extCtx <- case argPatterns of
+                            [pA, pX] -> do
+                                ctx1 <- case pA of
+                                    PatVar vA -> pure (extendContextDefinition vA (Universe (UFixed (-1))) unifiedA context)
+                                    _ -> fst <$> bindNestedPattern context pA (Universe (UFixed (-1)))
+                                case pX of
+                                    PatVar vX -> pure (extendContextDefinition vX unifiedA unifiedX ctx1)
+                                    _ -> fst <$> bindNestedPattern ctx1 pX unifiedA
+                            _ -> pure context
+                        let refinedCtx = applyRefinementsToContext refinements extCtx
+                            (refContext, branchExpected) =
+                                case (elabTarget, mMotive) of
+                                    (Variable targetVar, Just (mv, mtype)) ->
+                                        ( extendContextDefinition targetVar whnfTargetType conApp refinedCtx
+                                        , substitute targetVar conApp (substitute mv conApp (applyRefinements refinements mtype))
+                                        )
+                                    (Variable targetVar, Nothing) ->
+                                        ( extendContextDefinition targetVar whnfTargetType conApp refinedCtx
+                                        , substitute targetVar conApp (applyRefinements refinements expType)
+                                        )
+                                    (_, Just (mv, mtype)) ->
+                                        (refinedCtx, substitute mv conApp (applyRefinements refinements mtype))
+                                    _ ->
+                                        (refinedCtx, applyRefinements refinements expType)
+                        rebuildWith origPat refContext branchExpected rhss wheres
+        PatCon other _ ->
+            throwError (UnknownConstructor (Identifier "Id") other)
+        _ ->
+            rebuildWith origPat context expType rhss wheres
+
+    rebuildWith origPat ctx expected rhss wheres = do
+        b <- checkAndRebuildBranch synthesizeElab' checkElab' checkWheres' ctx expected origPat rhss wheres
+        pure b{branchPattern = origPat}
+
 isConNonAbsurd ::
     Context ->
     DataInfo ->
@@ -276,40 +551,37 @@ isConNonAbsurd context dataInfo paramArgs indexArgs dataTypeName cName = do
         case lookup cName (dataConstructors dataInfo) of
             Just ty -> pure ty
             Nothing -> throwError (UnknownConstructor dataTypeName cName)
-    conIndexArgs <- extractConIndexArgs context localConType paramArgs dataTypeName
-    case conIndexArgs of
-        Just cargs -> do
-            result <-
-                catchElab
-                    ( unifyIndexArgs context cargs indexArgs >> pure True
-                    )
-                    (const (pure False))
-            pure result
+    let fullConType = constructorFullType dataInfo localConType
+        allTargetArgs = paramArgs ++ indexArgs
+    saved <- get
+    conRetArgs <- extractConReturnArgs context fullConType dataTypeName
+    res <- case conRetArgs of
+        Just cargs
+            | length cargs == length allTargetArgs -> do
+                unifyRes <- unifyDependentIndices context Set.empty (zip cargs allTargetArgs)
+                pure $ case unifyRes of
+                    AbsurdClash -> False
+                    _ -> True
+            | otherwise -> pure True
         Nothing -> pure False
+    put saved
+    pure res
 
-extractConIndexArgs ::
-    Context -> Expression -> [Expression] -> Identifier -> Elab (Maybe [Expression])
-extractConIndexArgs context expr paramArgs dataTypeName = do
+extractConReturnArgs ::
+    Context -> Expression -> Identifier -> Elab (Maybe [Expression])
+extractConReturnArgs context expr dataTypeName = do
     let w = weakHeadNormalType context expr
     case w of
-        Pi _ _ _ codom -> extractConIndexArgs context codom paramArgs dataTypeName
+        Pi _ param dom codom -> do
+            m <- freshNamedMeta (Just param) context dom
+            extractConReturnArgs context (substitute param m codom) dataTypeName
         VoidType | dataTypeName == Identifier "Void" -> pure (Just [])
         other ->
             let (headExpr, allArgs) = unfoldApp other
              in case headExpr of
                     Variable dt
-                        | dt == dataTypeName ->
-                            let numParams = length paramArgs
-                                (_, cargs) = splitAt numParams allArgs
-                             in pure (Just (map snd cargs))
+                        | dt == dataTypeName -> pure (Just (map snd allArgs))
                     _ -> pure Nothing
-
-unifyIndexArgs :: Context -> [Expression] -> [Expression] -> Elab ()
-unifyIndexArgs _ [] [] = pure ()
-unifyIndexArgs context (c : cs) (t : ts) = do
-    unify context c t
-    unifyIndexArgs context cs ts
-unifyIndexArgs _ _ _ = pure ()
 
 checkBranch ::
     (Context -> Expression -> Elab (Expression, Expression)) ->
@@ -376,42 +648,59 @@ checkConstructorBranch ::
     [GuardedRhs] ->
     [Statement] ->
     Elab CaseBranch
-checkConstructorBranch synthesizeElab' checkElab' checkWheres' context elabTarget dataInfo paramArgs _indexArgs dataTypeName whnfTargetType mMotive expType con argPatterns vars rhss wheres = do
+checkConstructorBranch synthesizeElab' checkElab' checkWheres' context elabTarget dataInfo _paramArgs _indexArgs dataTypeName whnfTargetType mMotive expType con argPatterns vars rhss wheres = do
     localConType <-
         case lookup con (dataConstructors dataInfo) of
             Just ty -> pure ty
             Nothing -> throwError (UnknownConstructor dataTypeName con)
-    let paramNames = map (\(_, p, _) -> p) (dataParams dataInfo)
-        conSubst = foldr (\(p, a) acc -> substitute p a acc) localConType (zip paramNames paramArgs)
-    (explicitArgTypes, _) <- peelConstructorArgs context vars conSubst
-    fallbackArgTypes <- mapM (\_ -> freshMeta context (Universe (UFixed (-1)))) (drop (length explicitArgTypes) vars)
-    let allArgTypes = explicitArgTypes ++ fallbackArgTypes
-    let extContext =
-            foldr (\(v, ty) ctx -> extendContextType v ty ctx) context (zip vars allArgTypes)
-    nestedContext <- foldM (\ctx (pat, ty) -> bindNestedPattern ctx pat ty) extContext (zip argPatterns allArgTypes)
-    let
+    let fullConType = constructorFullType dataInfo localConType
+    (binders, impBinders, conReturnType) <- peelConstructorBranchArgs context con vars fullConType
+    let explicitBinders = [(v, ty) | (Explicit, v, ty) <- binders]
+        extContext =
+            foldr (\(v, ty) ctx -> extendContextType v ty ctx) context (impBinders ++ explicitBinders)
+        (_, conReturnArgs) = unfoldApp conReturnType
+        (_, targetTypeArgs) = unfoldApp whnfTargetType
+        impSet = Set.fromList (map fst impBinders)
+    refinements <-
+        if length conReturnArgs == length targetTypeArgs
+            then do
+                res <- unifyDependentIndices extContext impSet (zip (map snd conReturnArgs) (map snd targetTypeArgs))
+                case res of
+                    AbsurdClash -> throwError (TypeMismatch conReturnType whnfTargetType)
+                    StuckUnify l r -> throwError (TypeMismatch l r)
+                    Unified refs -> pure refs
+            else pure []
+    let refinedExtContext = applyRefinementsToContext refinements extContext
+        refinedExplicitTypes = [applyRefinements refinements ty | (_, ty) <- explicitBinders]
+    (nestedContext, nestedRefs) <-
+        foldM
+            (\(ctx, accRefs) (pat, ty) -> do
+                (ctx', refs') <- bindNestedPattern ctx pat (applyRefinements accRefs ty)
+                pure (ctx', accRefs ++ refs')
+            )
+            (refinedExtContext, [])
+            (zip argPatterns refinedExplicitTypes)
+    let allRefs = refinements ++ nestedRefs
         conApp =
             foldl
-                (Application Explicit)
-                (foldl
-                    (Application Implicit)
-                    (Variable con)
-                    paramArgs
-                )
-                (map Variable vars)
+                (\acc (vis, v, _) -> Application vis acc (applyRefinements allRefs (Variable v)))
+                (Variable con)
+                binders
+        refinedExp = applyRefinements allRefs expType
         (refContext, branchExpected) =
             case (elabTarget, mMotive) of
                 (Variable targetVar, Just (mv, mtype)) ->
-                    ( extendContextDefinition targetVar whnfTargetType conApp nestedContext
-                    , substitute targetVar conApp (substitute mv conApp mtype)
-                    )
+                    let refinedMotive = applyRefinements allRefs mtype
+                     in ( extendContextDefinition targetVar whnfTargetType conApp nestedContext
+                        , substitute targetVar conApp (substitute mv conApp refinedMotive)
+                        )
                 (Variable targetVar, Nothing) ->
                     ( extendContextDefinition targetVar whnfTargetType conApp nestedContext
-                    , substitute targetVar conApp expType
+                    , substitute targetVar conApp refinedExp
                     )
                 (_, Just (mv, mtype)) ->
-                    (nestedContext, substitute mv conApp mtype)
-                _ -> (nestedContext, expType)
+                    (nestedContext, substitute mv conApp (applyRefinements allRefs mtype))
+                _ -> (nestedContext, refinedExp)
     checkAndRebuildBranch synthesizeElab' checkElab' checkWheres' refContext branchExpected (PatCon con (map PatVar vars)) rhss wheres
 
 checkGuardedRhss ::
@@ -449,34 +738,76 @@ checkGuard _ checkElab' (guards, guardContext) (BoolGuard expression) = do
     pure (guards ++ [BoolGuard elaboratedGuard], guardContext)
 checkGuard synthesizeElab' _ (guards, guardContext) (PatGuard pattern expression) = do
     (elaboratedExpression, expressionType) <- synthesizeElab' guardContext expression
-    patternContext <- bindNestedPattern guardContext pattern expressionType
+    (patternContext, _) <- bindNestedPattern guardContext pattern expressionType
     pure (guards ++ [PatGuard pattern elaboratedExpression], patternContext)
 
-bindNestedPattern :: Context -> Pattern -> Expression -> Elab Context
+bindNestedPattern :: Context -> Pattern -> Expression -> Elab (Context, [(Identifier, Expression)])
 bindNestedPattern context pattern ty = case pattern of
-    PatVar name -> pure (extendContextType name ty context)
+    PatVar name -> pure (extendContextType name ty context, [])
     PatAs name inner -> bindNestedPattern (extendContextType name ty context) inner ty
+    PatCon (Identifier "Refl") children -> do
+        let wTy = weakHeadNormalType context ty
+        case unfoldApp wTy of
+            (Identity, [(_, typeA), (_, lhs), (_, rhs)])
+                | length children == 0 || length children == 2 -> do
+                    res <- unifyDependentIndices context Set.empty [(lhs, rhs)]
+                    case res of
+                        AbsurdClash -> throwError (TypeMismatch lhs rhs)
+                        StuckUnify l r -> throwError (TypeMismatch l r)
+                        Unified refs -> do
+                            let unifiedA = applyRefinements refs typeA
+                                unifiedX = applyRefinements refs lhs
+                            (ctx1, refs1) <- case children of
+                                [pA, pX] -> do
+                                    (c1, r1) <- case pA of
+                                        PatVar vA -> pure (extendContextDefinition vA (Universe (UFixed (-1))) unifiedA context, [])
+                                        _ -> bindNestedPattern context pA (Universe (UFixed (-1)))
+                                    (c2, r2) <- case pX of
+                                        PatVar vX -> pure (extendContextDefinition vX unifiedA unifiedX c1, [])
+                                        _ -> bindNestedPattern c1 pX unifiedA
+                                    pure (c2, r1 ++ r2)
+                                _ -> pure (context, [])
+                            pure (applyRefinementsToContext refs ctx1, refs ++ refs1)
+                | otherwise ->
+                    throwError (ArityMismatch (Identifier "Refl") 2 (length children))
+            _ -> throwError (CannotMatchOnNonDataType ty)
     PatCon con children -> do
-        let (typeHead, typeArgs) = unfoldApp ty
+        let wTy = weakHeadNormalType context ty
+            (typeHead, typeArgs) = unfoldApp wTy
         dataName <- case typeHead of
             Variable name -> pure name
             _ -> throwError (CannotMatchOnNonDataType ty)
         dataInfo <- maybe (throwError (CannotMatchOnNonDataType ty)) pure (Map.lookup dataName (contextData context))
-        conType <- maybe (throwError (UnknownConstructor dataName con)) pure (lookup con (dataConstructors dataInfo))
-        let paramNames = map (\(_, name, _) -> name) (dataParams dataInfo)
-            paramArgs = map snd (take (length paramNames) typeArgs)
-            instantiated = foldr (\(name, arg) result -> substitute name arg result) conType (zip paramNames paramArgs)
+        localConType <- maybe (throwError (UnknownConstructor dataName con)) pure (lookup con (dataConstructors dataInfo))
+        let fullConType = constructorFullType dataInfo localConType
             names = allocateNestedNames context (length children)
-        (childTypes, _) <- peelConstructorArgs context names instantiated
-        if length children /= length childTypes
-            then throwError (ArityMismatch con (length childTypes) (length children))
-            else foldM
-                (\ctx (child, name, childType) ->
-                    bindNestedPattern (extendContextType name childType ctx) child childType)
-                context
-                (zip3 children names childTypes)
-    PatWild -> pure context
-    _ -> pure context
+        (binders, impBinders, conReturnType) <- peelConstructorBranchArgs context con names fullConType
+        let explicitBinders = [(v, cty) | (Explicit, v, cty) <- binders]
+            extContext = foldr (\(v, cty) ctx -> extendContextType v cty ctx) context (impBinders ++ explicitBinders)
+            (_, conReturnArgs) = unfoldApp conReturnType
+            impSet = Set.fromList (map fst impBinders)
+        refs <-
+            if length conReturnArgs == length typeArgs
+                then do
+                    res <- unifyDependentIndices extContext impSet (zip (map snd conReturnArgs) (map snd typeArgs))
+                    case res of
+                        AbsurdClash -> throwError (TypeMismatch conReturnType wTy)
+                        StuckUnify l r -> throwError (TypeMismatch l r)
+                        Unified rfs -> pure rfs
+                else pure []
+        let refinedExt = applyRefinementsToContext refs extContext
+            refinedChildTypes = [applyRefinements refs cty | (_, cty) <- explicitBinders]
+        (finalCtx, childRefs) <-
+            foldM
+                (\(ctx, accRefs) (child, childType) -> do
+                    (ctx', r') <- bindNestedPattern ctx child (applyRefinements accRefs childType)
+                    pure (ctx', accRefs ++ r')
+                )
+                (refinedExt, refs)
+                (zip children refinedChildTypes)
+        pure (finalCtx, childRefs)
+    PatWild -> pure (context, [])
+    _ -> pure (context, [])
 
 allocateNestedNames :: Context -> Int -> [Identifier]
 allocateNestedNames context count = go (Set.fromList (contextLocals context)) 0
@@ -486,19 +817,37 @@ allocateNestedNames context count = go (Set.fromList (contextLocals context)) 0
         let name = freshIdentifier (Identifier ("_nested" <> Text.pack (show index))) used
          in name : go (Set.insert name used) (index + 1)
 
-peelConstructorArgs :: Context -> [Identifier] -> Expression -> Elab ([Expression], Expression)
-peelConstructorArgs _ [] ty = pure ([], ty)
-peelConstructorArgs ctx (v : vs) ty = do
-    let wTy = weakHeadNormalType ctx ty
-    case wTy of
-        Pi Explicit param dom codom -> do
-            (rest, finalCodom) <- peelConstructorArgs ctx vs (substitute param (Variable v) codom)
-            pure (dom : rest, finalCodom)
-        Pi Implicit param _ codom -> do
-            m <- freshNamedMeta (Just param) ctx (Universe (UFixed (-1)))
-            peelConstructorArgs ctx (v : vs) (substitute param m codom)
-        Pi Instance param _ codom -> do
-            m <- freshNamedMeta (Just param) ctx (Universe (UFixed (-1)))
-            peelConstructorArgs ctx (v : vs) (substitute param m codom)
-        other ->
-            throwError (ExpectedFunctionType other)
+peelConstructorBranchArgs ::
+    Context ->
+    Identifier ->
+    [Identifier] ->
+    Expression ->
+    Elab ([(Visibility, Identifier, Expression)], [(Identifier, Expression)], Expression)
+peelConstructorBranchArgs ctx conName explicitVars conExpr =
+    go (Set.fromList (contextLocals ctx ++ explicitVars)) [] [] explicitVars conExpr
+  where
+    go used binders impBinders vars expr = do
+        let wTy = weakHeadNormalType ctx expr
+        case (wTy, vars) of
+            (Pi Implicit param dom codom, _) ->
+                let impVar = freshIdentifier param used
+                    used' = Set.insert impVar used
+                 in go used' ((Implicit, impVar, dom) : binders) ((impVar, dom) : impBinders) vars (substitute param (Variable impVar) codom)
+            (Pi Instance param dom codom, _) ->
+                let instVar = freshIdentifier param used
+                    used' = Set.insert instVar used
+                 in go used' ((Instance, instVar, dom) : binders) ((instVar, dom) : impBinders) vars (substitute param (Variable instVar) codom)
+            (Pi Explicit param dom codom, v : vs) ->
+                go used ((Explicit, v, dom) : binders) impBinders vs (substitute param (Variable v) codom)
+            (Pi Explicit _ _ _, []) ->
+                let extra = countExplicitPi wTy
+                 in throwError (ArityMismatch conName (length explicitVars + extra) (length explicitVars))
+            (_, []) ->
+                pure (reverse binders, reverse impBinders, wTy)
+            (other, _ : _) ->
+                throwError (ExpectedFunctionType other)
+
+    countExplicitPi expr = case weakHeadNormalType ctx expr of
+        Pi Explicit _ _ codom -> 1 + countExplicitPi codom
+        Pi _ _ _ codom -> countExplicitPi codom
+        _ -> 0
