@@ -98,12 +98,21 @@ test-suite ambiguos-test
                     , InferenceTests
                     , PropertyTests
                     , Regressions
+                    , Repl.Commands
+                    , Repl.Completion
+                    , Repl.Display
+                    , Repl.Input
+                    , Repl.Load
+                    , Repl.State
+                    , Repl.Statement
                     , Support
                     , SyntaxTests
-    hs-source-dirs:   test
+    hs-source-dirs:   test app
     build-depends:    ambiguos
                     , base ^>=4.20.2.0
                     , text
                     , containers
                     , mtl
+                    , haskeline
+                    , process
     default-language: Haskell2010
