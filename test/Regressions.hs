@@ -1,0 +1,354 @@
+{-# LANGUAGE OverloadedStrings #-}
+
+module Regressions (
+    testRegressions
+  ) where
+
+import AST (UniverseLevel (..), Identifier (..), Visibility (..))
+import Automata.DFA (compileNFAToDFA, exportDFAToJSON)
+import Automata.NFA (compileRegexToNFA)
+import Automata.Parser (parseRegex)
+import qualified Control.Exception as Exception
+import Control.Monad (foldM, unless)
+import Data.Either (isLeft, isRight)
+import qualified Data.Map.Strict as Map
+import Data.Text (Text)
+import qualified Data.Text as Text
+import Evaluation (Value (..), evaluate)
+import qualified Module
+import Parser (parseExpression, parseProgram)
+import System.Exit (exitFailure)
+import TypeChecker (Context (..), checkStatement, synthesize)
+import TypeChecker.Types (UnivConstraint (..))
+import TypeChecker.Universe (checkConstraints)
+
+data Probe
+    = Evaluates Text Text
+    | Total Text
+    | Accepts Text
+    | Rejects Text
+    | RejectsExpression Text
+
+tryDefine :: Context -> Text -> Either String Context
+tryDefine context source = case parseProgram source of
+    Left err -> Left ("parse error: " ++ show err)
+    Right statements -> foldM step context statements
+  where
+    step current statement = case checkStatement current statement of
+        Left err -> Left ("type error: " ++ show err)
+        Right (updated, _, _) -> Right updated
+
+tryEval :: Context -> Text -> Either String Value
+tryEval context source = case parseExpression source of
+    Left err -> Left ("parse error: " ++ show err)
+    Right expression -> case synthesize context expression of
+        Left err -> Left ("type error: " ++ show err)
+        Right (elaborated, _, _) -> Right (evaluate (contextRuntimeEnv context) elaborated)
+
+runProbe :: Context -> Probe -> IO [String]
+runProbe context probe = case probe of
+    Evaluates source expected -> case (tryEval context source, tryEval context expected) of
+        (Right actual, Right wanted)
+            | sameRuntimeValue actual wanted -> pure []
+            | otherwise -> pure [Text.unpack source ++ " evaluated to " ++ renderValue actual ++ ", expected " ++ renderValue wanted]
+        (Left err, _) -> pure [Text.unpack source ++ ": " ++ err]
+        (_, Left err) -> pure ["expected value " ++ Text.unpack expected ++ ": " ++ err]
+    Total source -> case tryEval context source of
+        Left err -> pure [Text.unpack source ++ ": " ++ err]
+        Right value -> do
+            outcome <- Exception.try (Exception.evaluate (length (show value))) :: IO (Either Exception.SomeException Int)
+            pure [Text.unpack source ++ " threw " ++ show err | Left err <- [outcome]]
+    Accepts source -> pure [Text.unpack source ++ " should be accepted: " ++ err | Left err <- [tryDefine context source]]
+    Rejects source -> pure [Text.unpack source ++ " should be rejected" | Right _ <- [tryDefine context source]]
+    RejectsExpression source -> pure [Text.unpack source ++ " should be rejected" | Right _ <- [tryEval context source]]
+
+renderValue :: Value -> String
+renderValue value = case value of
+    VLit literal -> show literal
+    VCon name arguments ->
+        show name ++ show [renderValue argument | (Explicit, argument) <- arguments]
+    VPrimType primitive -> show primitive
+    VNeutral neutral -> show neutral
+    VRefl _ _ -> "Refl"
+    VLambda {} -> "<function>"
+    VPi {} -> "<function type>"
+    _ -> "<value>"
+
+sameRuntimeValue :: Value -> Value -> Bool
+sameRuntimeValue (VLit left) (VLit right) = left == right
+sameRuntimeValue (VCon leftName leftArgs) (VCon rightName rightArgs) =
+    leftName == rightName
+        && sameRuntimeArgs (filter ((== Explicit) . fst) leftArgs) (filter ((== Explicit) . fst) rightArgs)
+  where
+    sameRuntimeArgs [] [] = True
+    sameRuntimeArgs ((_, left) : ls) ((_, right) : rs) =
+        sameRuntimeValue left right && sameRuntimeArgs ls rs
+    sameRuntimeArgs _ _ = False
+sameRuntimeValue left right = left == right
+
+runGroup :: Context -> String -> Text -> [Probe] -> IO [String]
+runGroup context label setup probes = case tryDefine context setup of
+    Left err -> pure [label ++ ": setup failed: " ++ err]
+    Right extended -> map ((label ++ ": ") ++) . concat <$> mapM (runProbe extended) probes
+
+loadFixture :: FilePath -> IO (Either Module.ModuleError Context)
+loadFixture name = Module.loadModule ("test/fixtures/" ++ name)
+
+testRegressions :: Context -> IO ()
+testRegressions prelude = do
+    groups <- sequence
+        [ runGroup prelude "patterns" patternSetup
+            [ Evaluates "not False" "True"
+            , Evaluates "ifThenElse False 1 2" "2"
+            , Evaluates "addition Zero (Succ Zero)" "Succ Zero"
+            , Evaluates "isOne (Succ (Succ Zero))" "False"
+            , Evaluates "isOne (Succ Zero)" "True"
+            , Evaluates "pick True [5] 9" "5"
+            , Evaluates "pick True [] 9" "9"
+            , Evaluates "pick False [] 9" "0"
+            , Evaluates "positive (Just 3)" "3"
+            , Evaluates "positive (Just (0 - 3))" "0"
+            , Evaluates "positive Nothing" "0"
+            , Evaluates "whole (Just 2)" "Just 2"
+            , Evaluates "whole (Just (0 - 2))" "(Nothing :: Maybe Int)"
+            , Evaluates "isMinusOne (0 - 1)" "True"
+            , Evaluates "isMinusOne 1" "False"
+            , Evaluates "unitFn ()" "1"
+            , Evaluates "firstTwo [1, 2]" "3"
+            , Evaluates "firstTwo [1]" "0"
+            , Evaluates "greet \"hi\"" "1"
+            , Evaluates "greet \"ho\"" "0"
+            , Evaluates "whereFn 3" "7"
+            , Evaluates "multi 2" "6"
+            , Evaluates "describe True" "1"
+            , Evaluates "describe False" "0"
+            , Evaluates "double (Succ Zero)" "Succ (Succ Zero)"
+            ]
+        , runGroup prelude "expressions" ""
+            [ Evaluates "5 > 3" "True"
+            , Evaluates "3 > 5" "False"
+            , Evaluates "3 >= 5" "False"
+            , Evaluates "5 >= 5" "True"
+            , Evaluates "2.5 > 1.5" "True"
+            , Evaluates "1.5 > 2.5" "False"
+            , Evaluates "1.5 >= 2.5" "False"
+            , Evaluates "2.5 >= 2.5" "True"
+            , Evaluates "-1.5" "0.0 - 1.5"
+            , Evaluates "1.5e10" "15000000000.0"
+            , Evaluates "let (x, y, z) = (10, 20, 30) in x + y + z" "60"
+            , Evaluates "case Just 3 of { m@(Just x) -> x ; _ -> 0 }" "3"
+            , Evaluates "case 5 of { x | x > 10 -> 1 | x > 3 -> 2 ; _ -> 3 }" "2"
+            , Evaluates "case 2 of { x | x > 10 -> 1 | x > 3 -> 2 ; _ -> 3 }" "3"
+            , Evaluates "case Just 1 of { Just x | Just y <- Just (x + 1) -> y ; _ -> 0 }" "2"
+            , Evaluates "(1 :: Float) + 2.5" "3.5"
+            , Evaluates "(identity :: Int -> Int) 5" "5"
+            , Evaluates "fst ((1, 2) :: (Int, Int))" "1"
+            , Evaluates "(==) 1 2" "False"
+            , Evaluates "(==) 2 2" "True"
+            , Evaluates "and True False" "False"
+            , Evaluates "True && True" "True"
+            , Evaluates "or False True" "True"
+            , Evaluates "False || False" "False"
+            , Evaluates "fst (1, 2)" "1"
+            , Evaluates "snd (1, 2)" "2"
+            , Evaluates "(compare 2 3)" "LT"
+            , Evaluates "(compare 2.5 2.5)" "EQ"
+            , Evaluates "(compare 'a' 'b')" "LT"
+            , Evaluates "(+) 1 2" "3"
+            , Evaluates "(+) 1.5 2.5" "4.0"
+            , Evaluates "(-) 5 2" "3"
+            , Evaluates "(-) 5.0 2.5" "2.5"
+            , Evaluates "(*) 3 4" "12"
+            , Evaluates "(*) 1.5 2.0" "3.0"
+            , Evaluates "(/) 6 2" "3"
+            , Evaluates "(/) 5.0 2.0" "2.5"
+            , Evaluates "[1, 2] == [1, 2]" "True"
+            , Evaluates "Just 2 == Just 2" "True"
+            , Evaluates "Nothing == (Nothing :: Maybe Int)" "True"
+            , Evaluates "Succ Zero == Succ Zero" "True"
+            , Evaluates "Unit == Unit" "True"
+            , Evaluates "[1, 2] <> [3]" "([1, 2, 3] :: List Int)"
+            , Evaluates "(empty :: List Int)" "[]"
+            , Evaluates "(++) [1] [2]" "([1, 2] :: List Int)"
+            , Evaluates "\"ab\" ++ \"cd\"" "\"abcd\""
+            , Evaluates "[1, 2] ++ [3]" "([1, 2, 3] :: List Int)"
+            , Evaluates "primFloatSqrt 4.0" "2.0"
+            , Evaluates "primFloatNeg 1.5" "0.0 - 1.5"
+            , Evaluates "primFloatTruncate 2.7" "2"
+            , Evaluates "primNatToInt (Succ (Succ Zero))" "2"
+            , Evaluates "primStringIndex \"abc\" 1" "Just 'b'"
+            , Evaluates "primStringIndex \"abc\" 7" "(Nothing :: Maybe Char)"
+            , Total "primIntDiv 7 0"
+            , Total "primIntMod 7 0"
+            , Total "primIntPow 2 (0 - 1)"
+            , Total "primIntToChar 1114112"
+            , Total "primIntToChar (0 - 1)"
+            , RejectsExpression "True + 1"
+            , Rejects "absurd :: Id (Int -> Int -> Int) (\\a b -> a) (\\a b -> b)\nabsurd = Refl (Int -> Int -> Int) (\\a b -> a)"
+            , Accepts "justSame :: (m :: Maybe Int) -> Id (Maybe Int) m m\njustSame Nothing = Refl (Maybe Int) Nothing\njustSame (Just x) = Refl (Maybe Int) (Just x)"
+            , Accepts "symUse :: Id Nat Zero Zero\nsymUse = symmetry (Refl Nat Zero)"
+            , Accepts "transUse :: Id Nat Zero Zero\ntransUse = transitivity (Refl Nat Zero) (Refl Nat Zero)"
+            , Accepts "congUse :: Id Nat (Succ Zero) (Succ Zero)\ncongUse = congruence Succ (Refl Nat Zero)"
+            ]
+        , runGroup prelude "aliases and records" recordSetup
+            [ Evaluates "fst same" "1"
+            , Evaluates "origin.px + origin.py" "3"
+            , Evaluates "getX origin" "1"
+            , Rejects "typo :: Point\ntypo = Point { px = 1, py = 2, pz = 3 }"
+            , Rejects "wrongField :: Int\nwrongField = origin.pz"
+            ]
+        , runGroup prelude "classes" classSetup
+            [ Evaluates "area (Sq 3)" "9"
+            , Evaluates "allEq Red Red" "True"
+            , Evaluates "allEq Red Green" "False"
+            , Evaluates "allEq 1 2" "False"
+            , Evaluates "Box 1 == Box 1" "True"
+            , Evaluates "Box Red == Box Green" "False"
+            , Evaluates "(==) Red Green" "False"
+            , Evaluates "unV (V 1 + V 2)" "3"
+            , Evaluates "V 1 < V 2" "True"
+            , Evaluates "V 3 >= V 4" "False"
+            , Evaluates "addOne 41" "42"
+            , Evaluates "measure (Marker 3)" "3"
+            , Evaluates "twiceMeasure (Marker 3)" "6"
+            , Evaluates "both 2 2" "True"
+            , RejectsExpression "area (1 :: Int)"
+            ]
+        , runGroup prelude "checks" ""
+            [ Rejects "loop :: Nat -> Nat\nloop x = case x of { y -> loop y }"
+            , Rejects "bad :: Nat -> Nat\nbad x = case Succ x of { Succ y -> bad y }"
+            , Accepts "fine :: Nat -> Nat\nfine Zero = Zero\nfine (Succ n) = fine n"
+            , Accepts "viaAs :: List Int -> Int\nviaAs [] = 0\nviaAs whole@(_ : rest) = viaAs rest"
+            , Rejects "type Not a = a -> Void\ndata Bad = MkBad (Not Bad)"
+            , Rejects "short :: Int -> Int -> Int\nshort x = x\nshort x y = y"
+            , Rejects "tooMany :: Maybe Int -> Int\ntooMany (Just a b) = a\ntooMany Nothing = 0"
+            , Rejects "tooManyCase :: Maybe Int -> Int\ntooManyCase m = case m of { Just a b -> a ; Nothing -> 0 }"
+            ]
+        ]
+    filterModule <- Module.loadModule "filter.amb"
+    selective <- loadFixture "Selective.amb"
+    selectiveBad <- loadFixture "SelectiveBad.amb"
+    hiding <- loadFixture "Hiding.amb"
+    hidingBad <- loadFixture "HidingBad.amb"
+    qualified <- loadFixture "Qualified.amb"
+    broken <- loadFixture "Broken.amb"
+    badSyntax <- loadFixture "BadSyntax.amb"
+    preservedContext <- case tryDefine prelude "kept :: Int\nkept = 7" of
+        Left _ -> pure Nothing
+        Right ctx -> either (const Nothing) Just <$> Module.loadModuleWithContext ctx "test/fixtures/Selective.amb"
+    filterFailures <- case filterModule of
+        Left err -> pure ["filter.amb load failed before evaluation: " ++ show err]
+        Right ctx -> runGroup ctx "filter" ""
+            [ Evaluates "keepEven [1, 2, 3, 4]" "([2, 4] :: List Int)"
+            , Evaluates "fst (partition [1, 2, 3, 4])" "([2, 4] :: List Int)"
+            , Evaluates "count isEven [1, 2, 3, 4]" "2"
+            , Evaluates "takeWhileP (\\x -> x < 4) [1, 2, 3, 4]" "([1, 2, 3] :: List Int)"
+            , Evaluates "dropWhileP (\\x -> x < 3) [1, 2, 3, 4]" "([3, 4] :: List Int)"
+            ]
+    let star = parseRegex "a**"
+        quoteJson = fmap (exportDFAToJSON . compileNFAToDFA . compileRegexToNFA) (parseRegex "\"")
+        slashJson = fmap (exportDFAToJSON . compileNFAToDFA . compileRegexToNFA) (parseRegex "\\\\")
+        direct =
+            [ "selective import loads: " ++ show selective | isLeft selective ]
+                ++ [ "selective import hides unlisted names" | isRight selectiveBad ]
+                ++ [ "hiding import loads: " ++ show hiding | isLeft hiding ]
+                ++ [ "hiding import hides listed names" | isRight hidingBad ]
+                ++ [ "qualified import with alias loads: " ++ show qualified | isLeft qualified ]
+                ++ [ "module type errors keep their diagnostic" | not (isModuleTypeError broken) ]
+                ++ [ "syntax errors are reported as ModuleParseError" | not (isModuleParseError badSyntax) ]
+                ++ [ "loadModuleWithContext retains existing definitions" | not (maybe False (Map.member (Identifier "kept") . contextTypes) preservedContext) ]
+                ++ [ "filter.amb loads: " ++ show filterModule | isLeft filterModule ]
+                ++ [ "chained regex stars parse" | isLeft star ]
+                ++ [ "trailing alternation is rejected" | isRight (parseRegex "a|") ]
+                ++ [ "leading alternation is rejected" | isRight (parseRegex "|a") ]
+                ++ [ "JSON export escapes double quotes" | not (either (const False) (Text.isInfixOf "\\\"") quoteJson) ]
+                ++ [ "JSON export escapes backslashes" | not (either (const False) (Text.isInfixOf "\\\\") slashJson) ]
+                ++ [ "cyclic strict universe constraints are rejected" | isRight (checkConstraints [ULt (UVar 0) (UVar 1), ULt (UVar 1) (UVar 0)]) ]
+                ++ [ "cyclic non-strict universe constraints are accepted" | isLeft (checkConstraints [ULeq (UVar 0) (UVar 1), ULeq (UVar 1) (UVar 0)]) ]
+                ++ [ "satisfiable universe chains are accepted" | isLeft (checkConstraints [ULt (UFixed 0) (UVar 0), ULt (UVar 0) (UVar 1)]) ]
+                ++ [ "universe variables bounded above and below inconsistently are rejected" | isRight (checkConstraints [ULt (UFixed 3) (UVar 0), ULeq (UVar 0) (UFixed 2)]) ]
+        failures = concat groups ++ filterFailures ++ direct
+    mapM_ (putStrLn . ("FAIL: " ++)) failures
+    unless (null failures) $ putStrLn (show (length failures) ++ " regression failures") >> exitFailure
+  where
+    isModuleTypeError (Left (Module.ModuleTypeError _ _)) = True
+    isModuleTypeError _ = False
+    isModuleParseError (Left (Module.ModuleParseError _ _)) = True
+    isModuleParseError _ = False
+
+patternSetup :: Text
+patternSetup = Text.unlines
+    [ "isOne :: Nat -> Bool"
+    , "isOne (Succ Zero) = True"
+    , "isOne _ = False"
+    , "pick :: Bool -> List Int -> Int -> Int"
+    , "pick _ (x : _) _ = x"
+    , "pick True _ z = z"
+    , "pick _ _ _ = 0"
+    , "positive :: Maybe Int -> Int"
+    , "positive (Just x) | x > 0 = x"
+    , "positive _ = 0"
+    , "whole :: Maybe Int -> Maybe Int"
+    , "whole m@(Just x) = if x > 0 then m else Nothing"
+    , "whole Nothing = Nothing"
+    , "isMinusOne :: Int -> Bool"
+    , "isMinusOne -1 = True"
+    , "isMinusOne _ = False"
+    , "unitFn :: Unit -> Int"
+    , "unitFn () = 1"
+    , "firstTwo :: List Int -> Int"
+    , "firstTwo [a, b] = a + b"
+    , "firstTwo _ = 0"
+    , "greet :: List Char -> Int"
+    , "greet \"hi\" = 1"
+    , "greet _ = 0"
+    , "whereFn :: Int -> Int"
+    , "whereFn x = y + 1 where"
+    , "  y = x * 2"
+    , "multi :: Int -> Int"
+    , "multi x ="
+    , "  let y = x + 1"
+    , "  in y * 2"
+    , "describe :: Bool -> Int"
+    , "describe b = case b of"
+    , "  True -> 1"
+    , "  False -> 0"
+    , "double Zero = Zero"
+    , "double (Succ n) = Succ (Succ (double n))"
+    ]
+
+recordSetup :: Text
+recordSetup = Text.unlines
+    [ "type PairSame a = Pair a a"
+    , "same :: PairSame Int"
+    , "same = Pair 1 2"
+    , "record Point :: Type where { constructor MkPoint; px :: Int; py :: Int }"
+    , "origin :: Point"
+    , "origin = Point { px = 1, py = 2 }"
+    , "getX :: Point -> Int"
+    , "getX (MkPoint a _) = a"
+    ]
+
+classSetup :: Text
+classSetup = Text.unlines
+    [ "class Shape a where { area :: a -> Int }"
+    , "data Sq = Sq Int"
+    , "instance Shape Sq where { area = \\s -> case s of { Sq n -> n * n } }"
+    , "data Color = Red | Green"
+    , "instance Eq Color where { (==) = \\x y -> case x of { Red -> case y of { Red -> True ; Green -> False } ; Green -> case y of { Red -> False ; Green -> True } }; (/=) = \\x y -> False }"
+    , "allEq :: Eq a => a -> a -> Bool"
+    , "allEq x y = x == y"
+    , "data Box a = Box a"
+    , "instance Eq a => Eq (Box a) where { (==) = \\x y -> case x of { Box p -> case y of { Box q -> p == q } }; (/=) = \\x y -> False }"
+    , "data V = V Int"
+    , "unV :: V -> Int"
+    , "unV (V n) = n"
+    , "instance Add V where { (+) = \\x y -> V (unV x + unV y) }"
+    , "instance Ord V where { compare = \\x y -> EQ; (<) = \\x y -> unV x < unV y; (<=) = \\x y -> unV x <= unV y; (>) = \\x y -> unV x > unV y; (>=) = \\x y -> unV x >= unV y }"
+    , "addOne x = x + 1"
+    , "class Measure a where { measure :: a -> Int; twiceMeasure :: a -> Int }"
+    , "data Marker = Marker Int"
+    , "instance Measure Marker where { measure = \\m -> case m of { Marker n -> n }; twiceMeasure = \\m -> case m of { Marker n -> n + n } }"
+    , "both :: Eq a => Ord a => a -> a -> Bool"
+    , "both x y = x == y"
+    ]

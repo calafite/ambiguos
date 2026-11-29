@@ -92,6 +92,11 @@ test-suite ambiguos-test
     ghc-options:      -rtsopts
     type:             exitcode-stdio-1.0
     main-is:          Main.hs
+    other-modules:    EvaluationTests
+                    , InferenceTests
+                    , Regressions
+                    , Support
+                    , SyntaxTests
     hs-source-dirs:   test
     build-depends:    ambiguos
                     , base ^>=4.20.2.0
