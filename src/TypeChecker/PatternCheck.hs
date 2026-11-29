@@ -101,12 +101,35 @@ literalPrimitiveType (LitFloat _) = Just PTFloat
 literalPrimitiveType (LitChar _) = Just PTChar
 literalPrimitiveType (LitString _) = Nothing
 
-hasDefaultPattern :: [CaseBranch] -> Bool
-hasDefaultPattern = any isDefault
+hasDefaultPattern :: Context -> [CaseBranch] -> Bool
+hasDefaultPattern context = any isDefault
   where
-    isDefault (CaseBranch PatWild _ _) = True
-    isDefault (CaseBranch (PatVar _) _ _) = True
-    isDefault _ = False
+    isDefault (CaseBranch pattern rhss _) =
+        isIrrefutableInContext context pattern && hasUnconditionalRhs context rhss
+
+isIrrefutableInContext :: Context -> Pattern -> Bool
+isIrrefutableInContext _ PatWild = True
+isIrrefutableInContext _ (PatVar _) = True
+isIrrefutableInContext context (PatAs _ inner) = isIrrefutableInContext context inner
+isIrrefutableInContext context (PatCon constructor subPatterns) =
+    case findConstructorType constructor (Map.toList (contextData context)) of
+        Just (_, dataInfo) ->
+            length (dataConstructors dataInfo) == 1
+                && all (isIrrefutableInContext context) subPatterns
+        Nothing -> False
+isIrrefutableInContext _ _ = False
+
+hasUnconditionalRhs :: Context -> [GuardedRhs] -> Bool
+hasUnconditionalRhs context = any isUnconditional
+  where
+    isUnconditional (GuardedRhs guards _) = all isAlwaysTrueGuardExpr guards
+    isAlwaysTrueGuardExpr (BoolGuard expr) = isAlwaysTrueGuard expr
+    isAlwaysTrueGuardExpr (PatGuard pat _) = isIrrefutableInContext context pat
+
+isAlwaysTrueGuard :: Expression -> Bool
+isAlwaysTrueGuard (Located _ inner) = isAlwaysTrueGuard inner
+isAlwaysTrueGuard (Variable (Identifier name)) = name == "otherwise" || name == "True"
+isAlwaysTrueGuard _ = False
 
 checkPrimitiveCaseBranches ::
     (Context -> Expression -> Elab (Expression, Expression)) ->
@@ -117,7 +140,7 @@ checkPrimitiveCaseBranches ::
     [CaseBranch] ->
     Elab [CaseBranch]
 checkPrimitiveCaseBranches synthesizeElab' checkElab' context pt expType branches = do
-    let defaultSeen = hasDefaultPattern branches
+    let defaultSeen = hasDefaultPattern context branches
     if not defaultSeen
         then throwError (NonExhaustivePatternMatch (Identifier (prettyPrimType pt)) [Identifier "_"])
         else traverse (checkPrimitiveBranch synthesizeElab' checkElab' context pt expType) branches
@@ -194,8 +217,13 @@ checkDataCaseBranches synthesizeElab' checkElab' context elabTarget whnfTargetTy
                     cName
             )
             expectedConstructors
-    let branchConstructors = [c | CaseBranch (PatCon c _) _ _ <- branches]
-        hasDefault = hasDefaultPattern branches
+    let branchConstructors =
+            [ c
+            | CaseBranch (PatCon c subPatterns) rhss _ <- branches
+            , all (isIrrefutableInContext context) subPatterns
+            , hasUnconditionalRhs context rhss
+            ]
+        hasDefault = hasDefaultPattern context branches
         missingConstructors =
             filter (`notElem` branchConstructors) expectedNonAbsurd
         effectiveBranches =
