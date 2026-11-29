@@ -76,10 +76,15 @@ parseDataParameter env = parseExplicit <|> parseImplicit
 
 parseConstructorDecl :: FixityEnv -> Parser (Identifier, Expression)
 parseConstructorDecl env = do
-    cName <- parseIdentifier
+    cName <- parseIdentifier <|> parseEmptyListCon
     expectToken TokenDoubleColon "'::'"
     cType <- expressionParser env
     pure (cName, cType)
+  where
+    parseEmptyListCon =
+        expectToken TokenLeftBracket "'['"
+            *> expectToken TokenRightBracket "']'"
+            *> pure (Identifier "[]")
 
 parseRecordField :: FixityEnv -> Parser RecordField
 parseRecordField env = do

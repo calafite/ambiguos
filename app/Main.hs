@@ -3,28 +3,45 @@
 
 module Main (main) where
 
+import AST (Fixity (..), Statement (..))
 import qualified Control.Exception as Exception
+import qualified Data.Map.Strict as Map
 import Data.IORef (IORef, newIORef)
 import Data.Text (Text)
 import qualified Data.Text as Text
 import qualified Data.Text.IO as TextIO
+import qualified Module
+import Parser (parseProgram, renderParseErrorWithSource)
+import Pretty
+    ( PrettyConfig (..)
+    , defaultPrettyConfig
+    , prettyExpression
+    , prettyIdentifier
+    , prettyProgramWith
+    )
 import Repl.Commands (CommandOutcome (..), ReplCommand (..), findCommand)
 import Repl.Completion (replCompletion)
-import Repl.Display (bold, dim, magenta, printWelcomeBanner, red)
+import Repl.Display (bold, dim, green, magenta, red)
 import Repl.Input (readMultiLine)
-import Repl.Load (loadFileFrom)
+import Repl.Load (loadFileFrom, renderModuleErrorWithSource)
 import Repl.State (ReplState, emptyReplState, withLoadedFile)
 import Repl.Statement (processStatement)
-import System.Console.Haskeline (
-    InputT,
-    Settings (..),
-    getInputLine,
-    outputStrLn,
-    runInputT
-  )
+import System.Console.Haskeline
+    ( InputT
+    , Settings (..)
+    , getInputLine
+    , outputStrLn
+    , runInputT
+    )
 import qualified System.Directory as Directory
 import System.Environment (getArgs)
-import TypeChecker (emptyContext)
+import System.Exit (exitFailure)
+import System.IO (hIsTerminalDevice, stdout)
+import TypeChecker
+    ( Goal (..)
+    , emptyContext
+    , renderGoals
+    )
 
 main :: IO ()
 main = do
@@ -33,6 +50,13 @@ main = do
         [] -> do
             printWelcomeBanner
             runReplWithHaskeline emptyReplState
+        ["--help"] -> TextIO.putStrLn usage
+        "check" : filePaths
+            | not (null filePaths) -> do
+                terminal <- hIsTerminalDevice stdout
+                results <- mapM (checkFile terminal) filePaths
+                if and results then pure () else exitFailure
+        ["format", filePath] -> formatFile filePath
         [filePath] -> do
             TextIO.putStrLn (dim "●" <> " Verifying " <> bold (Text.pack filePath) <> dim "...")
             result <- loadFileFrom emptyContext filePath
@@ -41,10 +65,100 @@ main = do
                     TextIO.putStrLn ("\n" <> bold (magenta "Ambiguos") <> dim " interactive REPL ready.")
                     TextIO.putStrLn (dim "Type expressions or 'quit' to exit.\n")
                     runReplWithHaskeline (withLoadedFile filePath contextWithFile emptyReplState)
-                Nothing ->
-                    TextIO.putStrLn (red "✗ " <> "Verification aborted.")
-        _ ->
-            TextIO.putStrLn (dim "Usage: " <> bold "ambiguos [file.amb]")
+                Nothing -> TextIO.putStrLn (red "✗ " <> "Verification aborted.")
+        _ -> do
+            TextIO.putStrLn usage
+            exitFailure
+
+usage :: Text
+usage =
+    Text.unlines
+        [ "Usage:"
+        , "  ambiguos [file.amb]              start the REPL (optionally loading a file)"
+        , "  ambiguos check <file.amb>...     typecheck files without starting the REPL"
+        , "  ambiguos format <file.amb>       print formatted source to stdout"
+        , "  ambiguos --help                  show this help"
+        , ""
+        , "Formatting drops comments because comments are not preserved in the syntax tree."
+        ]
+
+checkFile :: Bool -> FilePath -> IO Bool
+checkFile terminal filePath = do
+    moduleResult <- Module.loadModuleWithGoals emptyContext filePath
+    case moduleResult of
+        Left err -> do
+            let prefix = if terminal then red "✗ " else "✗ "
+            rendered <- renderModuleErrorWithSource filePath err
+            TextIO.putStrLn (prefix <> rendered)
+            pure False
+        Right (_, goals)
+            | null goals -> do
+                let prefix = if terminal then green "✓" else "✓"
+                TextIO.putStrLn (prefix <> " " <> Text.pack filePath)
+                pure True
+            | otherwise -> do
+                printUnsolvedGoals terminal filePath goals
+                pure False
+
+printUnsolvedGoals :: Bool -> FilePath -> [Goal] -> IO ()
+printUnsolvedGoals terminal filePath goals =
+    if terminal
+        then do
+            TextIO.putStrLn (red "✗ " <> Text.pack filePath <> ": unsolved goal(s):")
+            TextIO.putStr (renderGoals goals)
+        else
+            mapM_ (TextIO.putStrLn . ("✗ " <>) . renderPlainGoal filePath) goals
+
+renderPlainGoal :: FilePath -> Goal -> Text
+renderPlainGoal filePath goal =
+    let nameTag = case goalName goal of
+            Just ident -> "?" <> prettyIdentifier ident
+            Nothing -> "?" <> Text.pack (show (goalId goal))
+        header = Text.pack filePath <> ": Unsolved goal " <> nameTag <> ":\n"
+        target = "  Expected: " <> prettyExpression (goalExpected goal)
+        locals =
+            if null (goalLocals goal)
+                then ""
+                else
+                    "\n  Context:\n"
+                        <> Text.intercalate
+                            "\n"
+                            [ "    " <> prettyIdentifier v <> " :: " <> prettyExpression t
+                            | (v, t) <- reverse (goalLocals goal)
+                            ]
+     in header <> target <> locals
+
+formatFile :: FilePath -> IO ()
+formatFile filePath = do
+    source <- TextIO.readFile filePath
+    case parseProgram source of
+        Left parseError -> do
+            terminal <- hIsTerminalDevice stdout
+            let prefix = if terminal then red "✗ " else "✗ "
+            TextIO.putStrLn (prefix <> renderParseErrorWithSource (Just filePath) (Just source) parseError)
+            exitFailure
+        Right statements ->
+            TextIO.putStrLn (prettyProgramWith (formatConfig statements) statements)
+
+formatConfig :: [Statement] -> PrettyConfig
+formatConfig statements =
+    defaultPrettyConfig
+        { prettyFixities =
+            foldl addFixity (prettyFixities defaultPrettyConfig) statements
+        }
+  where
+    addFixity fixities (FixityDeclaration associativity precedence names) =
+        foldr
+            (\name -> Map.insert name (Fixity associativity precedence))
+            fixities
+            names
+    addFixity fixities _ = fixities
+
+printWelcomeBanner :: IO ()
+printWelcomeBanner = do
+    TextIO.putStrLn ("\n" <> bold (magenta "Ambiguos") <> " " <> dim "v0.1.0" <> " — " <> dim "Formal Verification System")
+    TextIO.putStrLn (dim "Calculus of Constructions with Martin-Löf Identity")
+    TextIO.putStrLn (dim "Commands: <name> = <term> | data <name> ... | :load <file> | :add <file> | :reload | :type <expr> | :info <ident> | :browse | :goals | :set +/-implicits | :paste | :!<command> | :help | quit\n")
 
 runReplWithHaskeline :: ReplState -> IO ()
 runReplWithHaskeline initialState = do

@@ -1,12 +1,15 @@
 {-# LANGUAGE OverloadedStrings #-}
+{-# LANGUAGE ScopedTypeVariables #-}
 
 module Repl.Load (
     loadFileFrom,
     renderModuleError,
+    renderModuleErrorWithSource,
     cmdLoadFile,
     cmdReload
   ) where
 
+import qualified Control.Exception as Exception
 import Control.Monad.IO.Class (liftIO)
 import Data.IORef (IORef, modifyIORef', readIORef)
 import Data.Text (Text)
@@ -47,13 +50,34 @@ loadFileFrom initialContext filePath = do
             TextIO.putStrLn (green "✓" <> " Verified " <> bold (Text.pack filePath) <> " (module loader)")
             pure (Just loadedContext)
         Left err -> do
-            TextIO.putStrLn (red "✗ " <> renderModuleError filePath err)
+            rendered <- renderModuleErrorWithSource filePath err
+            TextIO.putStrLn (red "✗ " <> rendered)
             pure Nothing
 
+renderModuleErrorWithSource :: FilePath -> Module.ModuleError -> IO Text
+renderModuleErrorWithSource fallbackPath moduleError = case moduleError of
+    Module.ModuleParseError filePath parseError -> do
+        mSource <- readSourceMaybe filePath
+        pure (renderParseErrorWithSource (Just filePath) mSource parseError)
+    Module.ModuleTypeError filePath diagnostic -> do
+        mSource <- readSourceMaybe filePath
+        pure (renderTypeDiagnostic (Just filePath) mSource diagnostic)
+    other -> pure (renderModuleError fallbackPath other)
+  where
+    readSourceMaybe path =
+        Exception.catch
+            (Just <$> TextIO.readFile path)
+            (\(_ :: Exception.IOException) -> pure Nothing)
+
 renderModuleError :: FilePath -> Module.ModuleError -> Text
-renderModuleError _fallbackPath moduleError = case moduleError of
+renderModuleError fallbackPath moduleError = case moduleError of
+    Module.ModuleNotFound paths ->
+        case paths of
+            [] -> "Module not found: '" <> Text.pack fallbackPath <> "'"
+            _ -> "Module not found: " <> Text.intercalate ", " (map (\p -> "'" <> Text.pack p <> "'") paths)
+    Module.CircularImport paths ->
+        "Circular module import detected: " <> Text.intercalate " -> " (map Text.pack paths)
     Module.ModuleParseError filePath parseError ->
         renderParseErrorWithSource (Just filePath) Nothing parseError
     Module.ModuleTypeError filePath diagnostic ->
         renderTypeDiagnostic (Just filePath) Nothing diagnostic
-    other -> Text.pack (show other)

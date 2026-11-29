@@ -16,7 +16,7 @@ import Evaluation (Value (..), areDefinitionallyEqual, emptyEnvironment, evaluat
 import Lexer (LexError (..), PosToken (..), Token (..), tokenize)
 import Layout (insertLayout)
 import Parser (parseProgram)
-import Pretty (PrettyConfig (..), defaultPrettyConfig, prettyExpression, prettyExpressionWith)
+import Pretty (PrettyConfig (..), defaultPrettyConfig, prettyExpression, prettyExpressionWith, prettyProgramWith)
 import Repl.Completion (completionCandidates, isFilenameCompletion)
 import Repl.State (emptyReplState)
 import System.Exit (exitFailure)
@@ -140,6 +140,43 @@ testParser = do
     assert ("a %% b %% c" `Text.isInfixOf` caseText) "case pretty printing uses the caller's fixities"
     testLexerEdgeCases
     testPrettyRoundTrips
+    let roundTripProgram =
+            Text.unlines
+                [ "infixl 6 ++"
+                , "data Box a = Empty | Wrap a"
+                , "record Point :: Type where"
+                , "    constructor MkPoint"
+                , "    px :: Int"
+                , "    py :: Int"
+                , "class Showable a where"
+                , "    showMe :: a -> Int"
+                , "class (Showable a, Eq a) => OrdShow a where"
+                , "    cmpShow :: a -> a -> Int"
+                , "class FunctorLike (f :: Type -> Type) where"
+                , "    mapLike :: (a -> b) -> f a -> f b"
+                , "instance Showable Int where"
+                , "    showMe x = x"
+                , "helper :: Int -> Int"
+                , "guarded :: Int -> Int"
+                , "guarded n"
+                , "    | n <= 0 = 0"
+                , "    | otherwise = res"
+                , "    where"
+                , "        res = n + 1"
+                ]
+    parsedRoundTrip <- orFail "round-trip program parse" (parseProgram roundTripProgram)
+    let formattedRoundTrip = prettyProgramWith defaultPrettyConfig parsedRoundTrip
+    reparsedRoundTrip <- orFail "formatted round-trip program reparse" (parseProgram formattedRoundTrip)
+    assert (length reparsedRoundTrip == length parsedRoundTrip) "prettyProgramWith round-trips declarations and guarded where clauses"
+    mapM_
+        ( \path -> do
+            src <- readFile path
+            stmts <- orFail ("parse " ++ path) (parseProgram (Text.pack src))
+            let formatted = prettyProgramWith defaultPrettyConfig stmts
+            reparsed <- orFail ("reparse formatted " ++ path) (parseProgram formatted)
+            assert (length reparsed == length stmts) ("formatted " ++ path ++ " preserves top-level statement count")
+        )
+        ["prelude.amb", "filter.amb", "chuddy.amb", "bindings.amb"]
   where
     testLexerEdgeCases = do
         punctToks <- either (const exitFailure) pure (tokenize "@ \\ :: : => ==> == = <- -> | || ; ( ) [ ] { } ,")

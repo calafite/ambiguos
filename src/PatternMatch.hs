@@ -266,16 +266,23 @@ compileRhss (GuardedRhs guards body : rest) fallback =
 
 compileGuards :: [Guard] -> Expression -> Expression -> Expression
 compileGuards [] body _ = body
-compileGuards (BoolGuard condition : guards) body fallback =
-    Case condition Nothing
-        [ CaseBranch (PatCon (Identifier "True") []) [GuardedRhs [] (compileGuards guards body fallback)] []
-        , CaseBranch (PatCon (Identifier "False") []) [GuardedRhs [] fallback] []
-        ]
+compileGuards (BoolGuard condition : guards) body fallback
+    | isAlwaysTrueGuard condition = compileGuards guards body fallback
+    | otherwise =
+        Case condition Nothing
+            [ CaseBranch (PatCon (Identifier "True") []) [GuardedRhs [] (compileGuards guards body fallback)] []
+            , CaseBranch (PatCon (Identifier "False") []) [GuardedRhs [] fallback] []
+            ]
 compileGuards (PatGuard pat expression : guards) body fallback =
     Case expression Nothing
         [ CaseBranch pat [GuardedRhs [] (compileGuards guards body fallback)] []
         , CaseBranch PatWild [GuardedRhs [] fallback] []
         ]
+
+isAlwaysTrueGuard :: Expression -> Bool
+isAlwaysTrueGuard (Located _ inner) = isAlwaysTrueGuard inner
+isAlwaysTrueGuard (Variable (Identifier name)) = name == "otherwise" || name == "True"
+isAlwaysTrueGuard _ = False
 
 wrapWhere :: [Statement] -> Expression -> Expression
 wrapWhere [] body = body

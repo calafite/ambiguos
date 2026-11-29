@@ -7,8 +7,7 @@ module Repl.State (
     withCheckedContext
   ) where
 
-import Parser (defaultFixityEnv)
-import Pretty (PrettyConfig (..))
+import Pretty (PrettyConfig (..), defaultPrettyConfig)
 import TypeChecker (Context (..), Goal, emptyContext)
 
 data ReplState = ReplState
@@ -19,7 +18,7 @@ data ReplState = ReplState
     }
 
 emptyReplState :: ReplState
-emptyReplState = ReplState emptyContext Nothing [] (PrettyConfig False defaultFixityEnv)
+emptyReplState = ReplState emptyContext Nothing [] defaultPrettyConfig
 
 withLoadedFile :: FilePath -> Context -> ReplState -> ReplState
 withLoadedFile filePath newCtx ReplState{replPrettyConfig = cfg} =
@@ -27,7 +26,7 @@ withLoadedFile filePath newCtx ReplState{replPrettyConfig = cfg} =
 
 withShowImplicits :: Bool -> ReplState -> ReplState
 withShowImplicits showImplicits s =
-    s{replPrettyConfig = PrettyConfig showImplicits (contextFixities (replContext s))}
+    s{replPrettyConfig = defaultPrettyConfig{prettyShowImplicits = showImplicits, prettyFixities = contextFixities (replContext s)}}
 
 withLastGoals :: [Goal] -> ReplState -> ReplState
 withLastGoals goals s = s{replLastGoals = goals}

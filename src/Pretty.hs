@@ -6,23 +6,33 @@ module Pretty
     , prettyExpression
     , prettyExpressionWith
     , prettyIdentifier
+    , prettyPrimType
+    , prettyStatement
+    , prettyProgram
+    , prettyProgramWith
     ) where
 
 import AST
     ( Associativity (..)
     , CaseBranch (..)
+    , Clause (..)
     , Expression (..)
     , Fixity (..)
     , Guard (..)
     , GuardedRhs (..)
     , Identifier (..)
+    , ImportSpec (..)
     , Literal (..)
     , Pattern (..)
     , PrimOp (..)
     , PrimType (..)
+    , RecordField (..)
+    , Statement (..)
     , UniverseLevel (..)
     , Visibility (..)
     )
+import Data.Map.Strict (Map)
+import qualified Data.Map.Strict as Map
 import Data.Text (Text)
 import qualified Data.Text as Text
 import Parser (FixityEnv, defaultFixityEnv, fixityOf)
@@ -30,17 +40,202 @@ import Parser (FixityEnv, defaultFixityEnv, fixityOf)
 data PrettyConfig = PrettyConfig
     { prettyShowImplicits :: !Bool
     , prettyFixities      :: !FixityEnv
+    , prettyMetaNames     :: !(Map Int Identifier)
     }
     deriving (Eq, Show)
 
 defaultPrettyConfig :: PrettyConfig
-defaultPrettyConfig = PrettyConfig False defaultFixityEnv
+defaultPrettyConfig = PrettyConfig False defaultFixityEnv Map.empty
 
 prettyExpression :: Expression -> Text
 prettyExpression = prettyExpressionWith defaultPrettyConfig
 
 prettyExpressionWith :: PrettyConfig -> Expression -> Text
 prettyExpressionWith c = prettyWithConfig c 0
+
+prettyProgram :: [Statement] -> Text
+prettyProgram = prettyProgramWith defaultPrettyConfig
+
+prettyProgramWith :: PrettyConfig -> [Statement] -> Text
+prettyProgramWith config = Text.intercalate "\n\n" . map (prettyStatement config)
+
+prettyStatement :: PrettyConfig -> Statement -> Text
+prettyStatement config statement = case statement of
+    TypeSignature name ty -> prettyIdentifier name <> " :: " <> expressionText ty
+    Definition partial name maybeType body ->
+        (if partial then "partial " else "")
+            <> prettyIdentifier name
+            <> maybe "" (\ty -> " :: " <> expressionText ty) maybeType
+            <> " = "
+            <> expressionText body
+    FunctionClause clause -> prettyClause config False clause
+    FunctionDefinition partial name maybeType clauses ->
+        let signature = case maybeType of
+                Just ty -> [(if partial then "partial " else "") <> prettyIdentifier name <> " :: " <> expressionText ty]
+                Nothing -> []
+            clausesText =
+                case (maybeType, clauses) of
+                    (Nothing, firstClause : rest) ->
+                        prettyClause config partial firstClause : map (prettyClause config False) rest
+                    _ -> map (prettyClause config False) clauses
+         in Text.intercalate "\n" (signature ++ clausesText)
+    Evaluation expression -> expressionText expression
+    DataDeclaration name params universe constructors ->
+        let header = "data " <> prettyIdentifier name <> parametersText config params <> " :: " <> expressionText universe <> " where"
+         in Text.intercalate "\n" (header : map prettyConstructor constructors)
+    TypeAlias name params body ->
+        "type " <> prettyIdentifier name <> parametersText config params <> " = " <> expressionText body
+    FixityDeclaration associativity precedence operators ->
+        associativityText associativity
+            <> " "
+            <> Text.pack (show precedence)
+            <> " "
+            <> Text.intercalate " " (map prettyIdentifier operators)
+    RecordDeclaration name params universe fields constructorName ->
+        let header = "record " <> prettyIdentifier name <> parametersText config params <> " :: " <> expressionText universe <> " where"
+            constructorLine = maybe [] (\constructor -> ["    constructor " <> prettyIdentifier constructor]) constructorName
+            fieldLines = map (\field -> "    " <> prettyRecordField config field) fields
+         in Text.intercalate "\n" (header : constructorLine ++ fieldLines)
+    ModuleHeader path -> "module " <> Text.intercalate "." (map prettyIdentifier path)
+    ImportStmt isQualified path importSpec alias ->
+        "import "
+            <> (if isQualified then "qualified " else "")
+            <> Text.intercalate "." (map prettyIdentifier path)
+            <> maybe "" (\name -> " as " <> prettyIdentifier name) alias
+            <> maybe "" importSpecText importSpec
+    ClassDeclaration name superclasses params _ fields methods ->
+        let superclassText = case superclasses of
+                [] -> ""
+                [c] -> expressionText c <> " => "
+                _ -> "(" <> Text.intercalate ", " (map expressionText superclasses) <> ") => "
+            header = "class " <> superclassText <> prettyIdentifier name <> classParametersText config params <> " where"
+            methodLines = concatMap (prettyClassMethod config methods) fields
+         in Text.intercalate "\n" (header : map ("    " <>) methodLines)
+    InstanceDeclaration className params headType methods ->
+        let (constraints, rawTarget) = instanceConstraints headType
+            targetType = case (constraints, stripLoc rawTarget) of
+                (_ : _, Application Explicit f arg)
+                    | stripLoc f == Variable className -> arg
+                _ -> rawTarget
+            constraintText = case constraints of
+                [] -> ""
+                [c] -> expressionText c <> " => "
+                _ -> "(" <> Text.intercalate ", " (map expressionText constraints) <> ") => "
+            header =
+                "instance"
+                    <> parametersText config params
+                    <> " "
+                    <> constraintText
+                    <> prettyIdentifier className
+                    <> " "
+                    <> prettyWithConfig config 11 targetType
+                    <> " where"
+            methodLines = concatMap (prettyClauseGroup config) methods
+         in Text.intercalate "\n" (header : map ("    " <>) methodLines)
+  where
+    expressionText = prettyExpressionWith config
+    prettyConstructor (name, ty) = "    " <> prettyIdentifier name <> " :: " <> expressionText ty
+
+classParametersText :: PrettyConfig -> [(Visibility, Identifier, Maybe Expression)] -> Text
+classParametersText config = Text.concat . map ((" " <>) . prettyClassParameter config)
+
+prettyClassParameter :: PrettyConfig -> (Visibility, Identifier, Maybe Expression) -> Text
+prettyClassParameter config (visibility, name, Nothing) = case visibility of
+    Explicit -> prettyIdentifier name
+    Implicit -> "{" <> prettyIdentifier name <> "}"
+    Instance -> "{{" <> prettyIdentifier name <> "}}"
+prettyClassParameter config (visibility, name, Just ty) =
+    prettyParameter config (visibility, name, ty)
+
+parametersText :: PrettyConfig -> [(Visibility, Identifier, Expression)] -> Text
+parametersText config = Text.concat . map ((" " <>) . prettyParameter config)
+
+prettyParameter :: PrettyConfig -> (Visibility, Identifier, Expression) -> Text
+prettyParameter config (visibility, name, ty)
+    | visibility == Explicit && stripLoc ty == Universe (UFixed (-1)) = prettyIdentifier name
+    | visibility == Explicit = "(" <> prettyIdentifier name <> " :: " <> prettyExpressionWith config ty <> ")"
+    | visibility == Implicit = "{" <> prettyIdentifier name <> " :: " <> prettyExpressionWith config ty <> "}"
+    | otherwise = "{{" <> prettyIdentifier name <> " :: " <> prettyExpressionWith config ty <> "}}"
+
+prettyRecordField :: PrettyConfig -> RecordField -> Text
+prettyRecordField config (RecordField name ty) =
+    prettyIdentifier name <> " :: " <> prettyExpressionWith config ty
+
+prettyClassMethod :: PrettyConfig -> [(Identifier, [Clause])] -> RecordField -> [Text]
+prettyClassMethod config defaults (RecordField name ty) =
+    case lookup name defaults of
+        Just [Clause _ [] [GuardedRhs [] body] []] ->
+            [prettyIdentifier name <> " :: " <> prettyExpressionWith config ty <> " = " <> prettyExpressionWith config body]
+        _ -> [prettyIdentifier name <> " :: " <> prettyExpressionWith config ty]
+
+prettyClauseGroup :: PrettyConfig -> (Identifier, [Clause]) -> [Text]
+prettyClauseGroup config (_, clauses) = map (prettyClause config False) clauses
+
+prettyClause :: PrettyConfig -> Bool -> Clause -> Text
+prettyClause config partial (Clause name patterns rhss wheres) =
+    (if partial then "partial " else "")
+        <> prettyIdentifier name
+        <> (if null patterns then "" else " " <> Text.intercalate " " (map prettyPatternAtom patterns))
+        <> rhsText
+        <> whereText
+  where
+    rhsText = case rhss of
+        [GuardedRhs [] body] -> " = " <> prettyExpressionWith config body
+        [] -> " = ?"
+        _ ->
+            "\n"
+                <> Text.intercalate
+                    "\n"
+                    [ "    | "
+                        <> Text.intercalate ", " (map (prettyGuardText config) guards)
+                        <> " = "
+                        <> prettyExpressionWith config body
+                    | GuardedRhs guards body <- rhss
+                    ]
+    whereText
+        | null wheres = ""
+        | otherwise =
+            "\n    where\n"
+                <> indentText 8 (prettyProgramWith config wheres)
+
+prettyGuardText :: PrettyConfig -> Guard -> Text
+prettyGuardText config guard = case guard of
+    BoolGuard expression -> prettyExpressionWith config expression
+    PatGuard pattern expression ->
+        prettyPattern pattern <> " <- " <> prettyExpressionWith config expression
+
+prettyImportSpec :: ImportSpec -> Text
+prettyImportSpec importSpec = case importSpec of
+    ImportSelective names -> " (" <> Text.intercalate ", " (map prettyIdentifier names) <> ")"
+    ImportHiding names -> " hiding (" <> Text.intercalate ", " (map prettyIdentifier names) <> ")"
+
+importSpecText :: ImportSpec -> Text
+importSpecText = prettyImportSpec
+
+associativityText :: Associativity -> Text
+associativityText associativity = case associativity of
+    AssocLeft -> "infixl"
+    AssocRight -> "infixr"
+    AssocNone -> "infix"
+
+instanceConstraints :: Expression -> ([Expression], Expression)
+instanceConstraints (Pi Instance _ constraint rest) =
+    let (constraints, targetType) = instanceConstraints rest
+     in (constraint : constraints, targetType)
+instanceConstraints (Located _ expression) = instanceConstraints expression
+instanceConstraints expression = ([], expression)
+
+indentText :: Int -> Text -> Text
+indentText count text =
+    Text.intercalate
+        "\n"
+        [ if Text.null line then "" else Text.replicate count " " <> line
+        | line <- Text.lines text
+        ]
+
+stripLoc :: Expression -> Expression
+stripLoc (Located _ inner) = stripLoc inner
+stripLoc expr = expr
 
 prettyWithConfig :: PrettyConfig -> Int -> Expression -> Text
 prettyWithConfig c p e
@@ -62,35 +257,36 @@ prettyWithConfig c p e
         Abort -> "abort"
         Literal x -> parenthesizeIf (p >= 7 && isNegativeLiteral x) (prettyLiteral x)
         PrimType x -> prettyPrimType x
-        PrimOp x -> maybe (prettyPrimOp x) (\s -> "(" <> s <> ")") (primitiveSymbol x)
+        PrimOp x -> prettyPrimOp x
         Hole Nothing -> "?"
         Hole (Just (Identifier x)) -> "?" <> x
-        MetaVar i -> "?" <> Text.pack (show i)
+        MetaVar i ->
+            case Map.lookup i (prettyMetaNames c) of
+                Just (Identifier name) -> "?" <> name
+                Nothing -> "?" <> Text.pack (show i)
         Projection x f -> parenthesizeIf (p >= 10) (prettyWithConfig c 9 x <> "." <> prettyIdentifier f)
         RecordLiteral n fs ->
             prettyIdentifier n
                 <> " { "
                 <> Text.intercalate ", " [prettyIdentifier f <> " = " <> prettyWithConfig c 0 x | (f, x) <- fs]
                 <> " }"
-        Case t _ bs ->
-            parenthesizeIf (p > 2)
+        Case t mMotive bs ->
+            parenthesizeIf
+                (p > 2)
                 ( "case "
                     <> prettyWithConfig c 0 t
+                    <> maybe "" (\(mv, mt) -> " as " <> prettyIdentifier mv <> " return " <> prettyWithConfig c 0 mt) mMotive
                     <> " of { "
                     <> Text.intercalate "; " [prettyCaseBranch c q | q <- bs]
                     <> " }"
                 )
         Annotation x t -> parenthesizeIf (p > 1) (prettyWithConfig c 3 x <> " :: " <> prettyWithConfig c 0 t)
         Lambda v n mt b -> parenthesizeIf (p > 2) (lambdaText c v n mt b)
-        Application Explicit (Application Explicit (PrimOp op) a) b
-            | Just s <- primitiveSymbol op ->
-                prettyInfixApp c (prettyFixities c) (Identifier s) a b p
-        Application Explicit (PrimOp op) a
-            | Just s <- primitiveSymbol op ->
-                parenthesizeIf (p > 7) ("(" <> s <> ") " <> prettyWithConfig c 10 a)
-        Application Explicit (Application Explicit (Variable op) a) b
-            | isSymbolic op ->
-                prettyInfixApp c (prettyFixities c) op a b p
+        Application Explicit f a
+            | Application Explicit h x <- stripLoc f
+            , Variable op <- stripLoc h
+            , isSymbolic op ->
+                prettyInfixApp c (prettyFixities c) op x a p
         Application Explicit f a ->
             parenthesizeIf (p > 10) (prettyWithConfig c 10 f <> " " <> prettyWithConfig c 11 a)
         Application Implicit f a
@@ -106,8 +302,11 @@ prettyWithConfig c p e
             parenthesizeIf (p > 3) ("(" <> prettyIdentifier n <> " :: " <> prettyWithConfig c 0 d <> ") -> " <> prettyWithConfig c 3 r)
         Pi Implicit n d r ->
             parenthesizeIf (p > 3) ("{" <> prettyIdentifier n <> " :: " <> prettyWithConfig c 0 d <> "} -> " <> prettyWithConfig c 3 r)
-        Pi Instance n d r ->
-            parenthesizeIf (p > 3) ("{{" <> prettyIdentifier n <> " :: " <> prettyWithConfig c 0 d <> "}} -> " <> prettyWithConfig c 3 r)
+        Pi Instance n d r
+            | n == Identifier "_" || Text.isPrefixOf "_instance" (unIdentifier n) ->
+                parenthesizeIf (p > 3) (prettyWithConfig c 7 d <> " => " <> prettyWithConfig c 3 r)
+            | otherwise ->
+                parenthesizeIf (p > 3) ("{{" <> prettyIdentifier n <> " :: " <> prettyWithConfig c 0 d <> "}} -> " <> prettyWithConfig c 3 r)
         Let n mt d b ->
             parenthesizeIf (p > 2) ("let " <> prettyIdentifier n <> maybe "" (\t -> " :: " <> prettyWithConfig c 0 t) mt <> " = " <> prettyWithConfig c 0 d <> " in " <> prettyWithConfig c 0 b)
 lambdaText :: PrettyConfig -> Visibility -> Identifier -> Maybe Expression -> Expression -> Text
@@ -137,22 +336,40 @@ prettyIdentifier i@(Identifier n)
     | otherwise = n
 
 prettyPattern :: Pattern -> Text
-prettyPattern PatWild = "_"
-prettyPattern (PatVar n) = prettyIdentifier n
-prettyPattern (PatAs n p) = prettyIdentifier n <> "@" <> prettyPattern p
-prettyPattern (PatLit n) = prettyLiteral n
-prettyPattern (PatCon (Identifier ":") [x, xs]) = prettyPattern x <> " : " <> prettyPattern xs
-prettyPattern (PatCon n xs) = Text.unwords (prettyIdentifier n : map (\x -> "(" <> prettyPattern x <> ")") xs)
-prettyPattern (PatTuple xs) = tupleTextPattern xs
-prettyPattern (PatList xs) = "[" <> Text.intercalate ", " (map prettyPattern xs) <> "]"
+prettyPattern pattern = case pattern of
+    PatWild -> "_"
+    PatVar n -> prettyIdentifier n
+    PatAs n p -> prettyIdentifier n <> "@" <> prettyPatternAtom p
+    PatLit n -> prettyLiteral n
+    PatCon (Identifier ":") [x, xs] -> prettyPatternConsLeft x <> " : " <> prettyPattern xs
+    PatCon n xs -> Text.unwords (prettyIdentifier n : map prettyPatternAtom xs)
+    PatTuple xs -> tupleTextPattern xs
+    PatList xs -> "[" <> Text.intercalate ", " (map prettyPattern xs) <> "]"
+  where
+    prettyPatternConsLeft p@(PatCon (Identifier ":") _) = "(" <> prettyPattern p <> ")"
+    prettyPatternConsLeft p@(PatAs _ _) = "(" <> prettyPattern p <> ")"
+    prettyPatternConsLeft p = prettyPattern p
+
+prettyPatternAtom :: Pattern -> Text
+prettyPatternAtom pattern = case pattern of
+    PatWild -> "_"
+    PatVar n -> prettyIdentifier n
+    PatLit n
+        | isNegativeLiteral n -> "(" <> prettyLiteral n <> ")"
+        | otherwise -> prettyLiteral n
+    PatCon _ [] -> prettyPattern pattern
+    PatTuple xs -> tupleTextPattern xs
+    PatList xs -> "[" <> Text.intercalate ", " (map prettyPattern xs) <> "]"
+    _ -> "(" <> prettyPattern pattern <> ")"
 
 prettyCaseBranch :: PrettyConfig -> CaseBranch -> Text
-prettyCaseBranch c (CaseBranch pat rhss _) =
-    prettyPattern pat <> " -> " <> Text.intercalate " | " [prettyGuardedRhs r | r <- rhss]
+prettyCaseBranch c (CaseBranch pat rhss _) = case rhss of
+    [GuardedRhs [] body] -> prettyPattern pat <> " -> " <> prettyWithConfig c 0 body
+    _ -> prettyPattern pat <> " " <> Text.intercalate " " [prettyGuardedRhs r | r <- rhss]
   where
-    prettyGuardedRhs (GuardedRhs [] body) = prettyWithConfig c 0 body
+    prettyGuardedRhs (GuardedRhs [] body) = "-> " <> prettyWithConfig c 0 body
     prettyGuardedRhs (GuardedRhs guards body) =
-        Text.intercalate " && " [prettyGuard g | g <- guards] <> " -> " <> prettyWithConfig c 0 body
+        "| " <> Text.intercalate ", " [prettyGuard g | g <- guards] <> " -> " <> prettyWithConfig c 0 body
     prettyGuard (BoolGuard e) = prettyWithConfig c 0 e
     prettyGuard (PatGuard p e) = prettyPattern p <> " <- " <> prettyWithConfig c 0 e
 
@@ -191,51 +408,44 @@ prettyUniverseArgument (USucc a) = "(succ " <> prettyUniverseArgument a <> ")"
 prettyPrimOp :: PrimOp -> Text
 prettyPrimOp op = "prim" <> Text.pack (show op)
 
-primitiveSymbol :: PrimOp -> Maybe Text
-primitiveSymbol IntAdd = Just "+"
-primitiveSymbol IntSub = Just "-"
-primitiveSymbol IntMul = Just "*"
-primitiveSymbol IntDiv = Just "/"
-primitiveSymbol IntPow = Just "^"
-primitiveSymbol IntEq = Just "=="
-primitiveSymbol IntNeq = Just "/="
-primitiveSymbol IntLt = Just "<"
-primitiveSymbol IntLe = Just "<="
-primitiveSymbol IntGt = Just ">"
-primitiveSymbol IntGe = Just ">="
-primitiveSymbol StringAppend = Just "++"
-primitiveSymbol _ = Nothing
-
 isSymbolic :: Identifier -> Bool
-isSymbolic (Identifier n) = case Text.uncons n of
-    Just (x, _) -> x `elem` ("+-*/<>=!&|$%^~." :: String)
-    Nothing -> False
+isSymbolic (Identifier n)
+    | n == ":" = True
+    | otherwise = case Text.uncons n of
+        Just (x, _) -> x `elem` ("+-*/<>=!&|$%^~." :: String)
+        Nothing -> False
 
 peanoToInteger :: Expression -> Maybe Integer
 peanoToInteger _ = Nothing
 
 stripImplicit :: Expression -> Expression
 stripImplicit (Application Implicit x _) = stripImplicit x
+stripImplicit (Located _ x) = stripImplicit x
 stripImplicit x = x
 
 peanoListToElements :: Expression -> Maybe [Expression]
 peanoListToElements x = case stripImplicit x of
     Variable (Identifier "[]") -> Just []
-    Application Explicit (Application Explicit h a) r
-        | stripImplicit h == Variable (Identifier ":") -> (a :) <$> peanoListToElements r
-    Located _ y -> peanoListToElements y
+    Application Explicit f r
+        | Application Explicit h a <- stripLoc f
+        , stripImplicit h == Variable (Identifier ":") ->
+            (a :) <$> peanoListToElements r
     _ -> Nothing
 
 pairToElements :: Expression -> Maybe [Expression]
 pairToElements x = case stripImplicit x of
-    Application Explicit (Application Explicit h a) b
-        | stripImplicit h == Variable (Identifier "pair") -> Just (a : maybe [b] id (pairToElements b))
+    Application Explicit f b
+        | Application Explicit h a <- stripLoc f
+        , stripImplicit h == Variable (Identifier "pair") ->
+            Just (a : maybe [b] id (pairToElements b))
     _ -> Nothing
 
 pairTypeToElements :: Expression -> Maybe [Expression]
 pairTypeToElements x = case stripImplicit x of
-    Application Explicit (Application Explicit h a) b
-        | stripImplicit h == Variable (Identifier "Pair") -> Just (a : maybe [b] id (pairTypeToElements b))
+    Application Explicit f b
+        | Application Explicit h a <- stripLoc f
+        , stripImplicit h == Variable (Identifier "Pair") ->
+            Just (a : maybe [b] id (pairTypeToElements b))
     _ -> Nothing
 
 prettyInfixApp :: PrettyConfig -> FixityEnv -> Identifier -> Expression -> Expression -> Int -> Text
@@ -248,21 +458,15 @@ prettyInfixApp c env op a b p =
 
 
 infixOperand :: PrettyConfig -> FixityEnv -> Int -> Associativity -> Bool -> Expression -> Text
-infixOperand c env q assoc left x = case stripLocated x of
-    Application Explicit (Application Explicit (PrimOp op) a) b
-        | Just s <- primitiveSymbol op ->
-            renderInfix (Identifier s) a b
-    Application Explicit (Application Explicit (Variable op) a) b
-        | isSymbolic op ->
-            renderInfix op a b
+infixOperand c env q assoc left x = case stripLoc x of
+    Application Explicit f b
+        | Application Explicit h a <- stripLoc f
+        , Variable op <- stripLoc h
+        , isSymbolic op ->
+            let Fixity assoc2 q2 = fixityOf env op
+                rendered = prettyInfixApp c env op a b 0
+                needs = if left
+                    then q2 < q || (q2 == q && not (assoc == AssocLeft && assoc2 == AssocLeft))
+                    else q2 <= q && not (assoc == AssocRight && assoc2 == AssocRight)
+             in if needs then "(" <> rendered <> ")" else rendered
     _ -> prettyWithConfig c (max 4 q) x
-  where
-    stripLocated (Located _ inner) = stripLocated inner
-    stripLocated inner = inner
-    renderInfix op a b =
-        let Fixity assoc2 q2 = fixityOf env op
-            rendered = prettyInfixApp c env op a b 0
-            needs = if left
-                then q2 < q || (q2 == q && not (assoc == AssocLeft && assoc2 == AssocLeft))
-                else q2 <= q && not (assoc == AssocRight && assoc2 == AssocRight)
-         in if needs then "(" <> rendered <> ")" else rendered
