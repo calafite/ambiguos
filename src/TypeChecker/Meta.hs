@@ -18,10 +18,12 @@ module TypeChecker.Meta
 
 import AST
     ( CaseBranch (..)
+    , Clause (..)
     , Expression (..)
     , Guard (..)
     , GuardedRhs (..)
     , Identifier (..)
+    , Statement (..)
     , UniverseLevel (..)
     , Visibility (..)
     )
@@ -164,10 +166,20 @@ generalizeInference context body0 expressionType0 = do
                 : map branchIdents branches
                 )
           where
-            branchIdents (CaseBranch _ rhss _) = Set.unions (map rhsIdents rhss)
+            branchIdents (CaseBranch _ rhss wheres) =
+                Set.unions (map rhsIdents rhss ++ map stmtIdents wheres)
             rhsIdents (GuardedRhs guards b) = Set.unions (allIdentifiers b : map guardIdents guards)
             guardIdents (BoolGuard e) = allIdentifiers e
             guardIdents (PatGuard _ e) = allIdentifiers e
+            stmtIdents (Definition _ name mTy defBody) =
+                Set.insert name (Set.union (maybe Set.empty allIdentifiers mTy) (allIdentifiers defBody))
+            stmtIdents (FunctionDefinition _ name mTy clauses) =
+                Set.insert name (Set.unions (maybe Set.empty allIdentifiers mTy : map clauseIdents clauses))
+            stmtIdents (FunctionClause clause) = clauseIdents clause
+            stmtIdents (TypeSignature name ty) = Set.insert name (allIdentifiers ty)
+            stmtIdents _ = Set.empty
+            clauseIdents (Clause name _ rhss ws) =
+                Set.insert name (Set.unions (map rhsIdents rhss ++ map stmtIdents ws))
         Annotation term ty -> Set.union (allIdentifiers term) (allIdentifiers ty)
         Located _ inner -> allIdentifiers inner
         Projection term _ -> allIdentifiers term
@@ -190,7 +202,11 @@ generalizeInference context body0 expressionType0 = do
         Let parameter maybeType definition bdy -> Let parameter (replaceMetas replacements <$> maybeType) (replaceMetas replacements definition) (replaceMetas replacements bdy)
         Case target motive branches -> Case (replaceMetas replacements target) ((\(name, ty) -> (name, replaceMetas replacements ty)) <$> motive) (map replaceBranch branches)
           where
-            replaceBranch branch = branch{branchRhss = map replaceRhs (branchRhss branch)}
+            replaceBranch branch =
+                branch
+                    { branchRhss = map replaceRhs (branchRhss branch)
+                    , branchWhere = map replaceStmt (branchWhere branch)
+                    }
             replaceRhs rhs =
                 rhs
                     { guardedRhsGuards = map replaceGuard (guardedRhsGuards rhs)
@@ -198,6 +214,15 @@ generalizeInference context body0 expressionType0 = do
                     }
             replaceGuard (BoolGuard g) = BoolGuard (replaceMetas replacements g)
             replaceGuard (PatGuard pat g) = PatGuard pat (replaceMetas replacements g)
+            replaceStmt (Definition p n mTy e) =
+                Definition p n (replaceMetas replacements <$> mTy) (replaceMetas replacements e)
+            replaceStmt (FunctionDefinition p n mTy cs) =
+                FunctionDefinition p n (replaceMetas replacements <$> mTy) (map replaceClause cs)
+            replaceStmt (FunctionClause c) = FunctionClause (replaceClause c)
+            replaceStmt (TypeSignature n ty) = TypeSignature n (replaceMetas replacements ty)
+            replaceStmt otherStmt = otherStmt
+            replaceClause (Clause n pats rhss ws) =
+                Clause n pats (map replaceRhs rhss) (map replaceStmt ws)
         Annotation term ty -> Annotation (replaceMetas replacements term) (replaceMetas replacements ty)
         Located spanInfo inner -> Located spanInfo (replaceMetas replacements inner)
         Projection term field -> Projection (replaceMetas replacements term) field
@@ -215,11 +240,19 @@ orderedMetaIds expression = case expression of
     Case target motive branches ->
         orderedMetaIds target
             ++ maybe [] (orderedMetaIds . snd) motive
-            ++ concatMap (concatMap rhsMetaIds . branchRhss) branches
+            ++ concatMap branchMetaIds branches
       where
+        branchMetaIds (CaseBranch _ rhss wheres) =
+            concatMap rhsMetaIds rhss ++ concatMap stmtMetaIds wheres
         rhsMetaIds (GuardedRhs guards body) = concatMap guardMetaIds guards ++ orderedMetaIds body
         guardMetaIds (BoolGuard g) = orderedMetaIds g
         guardMetaIds (PatGuard _ g) = orderedMetaIds g
+        stmtMetaIds (Definition _ _ mTy e) = maybe [] orderedMetaIds mTy ++ orderedMetaIds e
+        stmtMetaIds (FunctionDefinition _ _ mTy cs) = maybe [] orderedMetaIds mTy ++ concatMap clauseMetaIds cs
+        stmtMetaIds (FunctionClause c) = clauseMetaIds c
+        stmtMetaIds (TypeSignature _ ty) = orderedMetaIds ty
+        stmtMetaIds _ = []
+        clauseMetaIds (Clause _ _ rhss ws) = concatMap rhsMetaIds rhss ++ concatMap stmtMetaIds ws
     Annotation term ty -> orderedMetaIds term ++ orderedMetaIds ty
     Located _ inner -> orderedMetaIds inner
     Projection term _ -> orderedMetaIds term
@@ -271,11 +304,24 @@ occursIn i expr = case expr of
     Pi _ _ d c -> occursIn i d || occursIn i c
     Let _ ty d b -> maybe False (occursIn i) ty || occursIn i d || occursIn i b
     Case target mMotive branches ->
-        occursIn i target || any (\(CaseBranch _ rhss _) -> any (occursInRhs . guardedRhsBody) rhss) branches || case mMotive of
-            Just (_, mt) -> occursIn i mt
-            Nothing -> False
+        occursIn i target
+            || any occursInBranch branches
+            || case mMotive of
+                Just (_, mt) -> occursIn i mt
+                Nothing -> False
       where
-        occursInRhs e = occursIn i e
+        occursInBranch (CaseBranch _ rhss wheres) =
+            any occursInRhs rhss || any occursInStmt wheres
+        occursInRhs (GuardedRhs guards body) =
+            any occursInGuard guards || occursIn i body
+        occursInGuard (BoolGuard g) = occursIn i g
+        occursInGuard (PatGuard _ g) = occursIn i g
+        occursInStmt (Definition _ _ mTy e) = maybe False (occursIn i) mTy || occursIn i e
+        occursInStmt (FunctionDefinition _ _ mTy cs) = maybe False (occursIn i) mTy || any occursInClause cs
+        occursInStmt (FunctionClause c) = occursInClause c
+        occursInStmt (TypeSignature _ ty) = occursIn i ty
+        occursInStmt _ = False
+        occursInClause (Clause _ _ rhss ws) = any occursInRhs rhss || any occursInStmt ws
     Annotation t ty -> occursIn i t || occursIn i ty
     Located _ e -> occursIn i e
     _ -> False

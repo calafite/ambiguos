@@ -1,15 +1,23 @@
 {-# LANGUAGE OverloadedStrings #-}
 
-module TypeChecker.Declarations.Data (checkDataDeclaration) where
+module TypeChecker.Declarations.Data
+    ( checkDataDeclaration
+    , checkMutualDataDeclarations
+    , checkMutualDataDeclarationsElab
+    ) where
 
 import AST
 import qualified Data.Map.Strict as Map
+import qualified Data.Set as Set
 import Evaluation (Value (..))
 import Pretty (prettyIdentifier)
-import TypeChecker.Elaboration (synthesizeElab)
-import TypeChecker.Termination (checkPositive)
-import TypeChecker.Types (Context (..), DataInfo (..), TypeDiagnostic, extendContextType, localTrace, runElab)
+import TypeChecker.Elaboration (checkIsType, synthesizeElab)
+import TypeChecker.Termination (checkPositiveGroup)
+import TypeChecker.Types (Context (..), DataInfo (..), Elab, TypeDiagnostic, extendContextType, localTrace, runElab)
 import TypeChecker.Universe (checkConstructorUniverse, peelIndexTelescope, solveUnivConstraints)
+
+type DataDeclSpec =
+    (Identifier, [(Visibility, Identifier, Expression)], Expression, [(Identifier, Expression)])
 
 checkDataDeclaration ::
     Context ->
@@ -19,49 +27,79 @@ checkDataDeclaration ::
     [(Identifier, Expression)] ->
     Either TypeDiagnostic Context
 checkDataDeclaration context dataName params univ constructors =
-    let traceMsg = "while checking data declaration '" <> prettyIdentifier dataName <> "'"
-     in runElab ( localTrace traceMsg $
-                do
-                    (elabUniv, _) <- synthesizeElab context univ
-                    (indices, lvl) <- peelIndexTelescope context elabUniv
-                    let allArgs = params ++ indices
-                        typeConType = foldr (\(vis, p, ty) codom -> Pi vis p ty codom) (Universe lvl) allArgs
-                        contextWithType = extendContextType dataName typeConType context
-                        paramContext =
-                            foldr
-                                (\(_, p, ty) ctx -> extendContextType p ty ctx)
-                                contextWithType
-                                allArgs
-                    (localConstructors, fullConstructors) <-
-                        unzip
-                            <$> traverse
-                                ( \(cName, cType) ->
-                                    localTrace
-                                        ("while checking constructor '" <> prettyIdentifier cName <> "'")
-                                        (checkCon paramContext lvl (cName, cType))
-                                )
-                                constructors
-                    let dataInfo = DataInfo params indices elabUniv localConstructors
-                        finalContext =
-                            foldr
-                                addConstructor
-                                ( contextWithType
-                                    { contextData =
-                                        Map.insert dataName dataInfo (contextData contextWithType)
-                                    }
-                                )
-                                fullConstructors
-                    solveUnivConstraints
-                    pure finalContext
-            )
+    checkMutualDataDeclarations context [(dataName, params, univ, constructors)]
+
+checkMutualDataDeclarations :: Context -> [DataDeclSpec] -> Either TypeDiagnostic Context
+checkMutualDataDeclarations context decls =
+    runElab $ do
+        finalContext <- checkMutualDataDeclarationsElab context decls
+        solveUnivConstraints
+        pure finalContext
+
+checkMutualDataDeclarationsElab :: Context -> [DataDeclSpec] -> Elab Context
+checkMutualDataDeclarationsElab context decls = do
+    let groupNames = Set.fromList [dName | (dName, _, _, _) <- decls]
+    prepared <- traverse prepareData decls
+    let contextWithTypes =
+            foldr
+                (\(dName, _, _, _, _, typeConType, _) ctx ->
+                    let ctx' = extendContextType dName typeConType ctx
+                     in ctx'{contextData = Map.delete dName (contextData ctx')}
+                )
+                context
+                prepared
+    checked <- traverse (checkDataGroup groupNames contextWithTypes) prepared
+    pure (foldr applyChecked contextWithTypes checked)
   where
-    checkCon pCtx lvl (cName, cType) = do
+    prepareData (dataName, params, univ, constructors) =
+        localTrace ("while checking data declaration '" <> prettyIdentifier dataName <> "'") $ do
+            (elabParams, paramOnlyCtx) <- elaborateDataParams context params
+            (elabUniv, _) <- synthesizeElab paramOnlyCtx univ
+            (indices, lvl) <- peelIndexTelescope paramOnlyCtx elabUniv
+            let allArgs = elabParams ++ indices
+                typeConType = foldr (\(vis, p, ty) codom -> Pi vis p ty codom) (Universe lvl) allArgs
+            pure (dataName, elabParams, indices, elabUniv, lvl, typeConType, constructors)
+
+    elaborateDataParams currentCtx [] = pure ([], currentCtx)
+    elaborateDataParams currentCtx ((vis, p, ty) : rest) = do
+        (elabTy, _) <- checkIsType currentCtx ty
+        (elabRest, finalCtx) <- elaborateDataParams (extendContextType p elabTy currentCtx) rest
+        pure ((vis, p, elabTy) : elabRest, finalCtx)
+
+    checkDataGroup groupNames ctxWithTypes (dataName, elabParams, indices, elabUniv, lvl, _, constructors) =
+        localTrace ("while checking data declaration '" <> prettyIdentifier dataName <> "'") $ do
+            let allArgs = elabParams ++ indices
+                paramContext =
+                    foldr
+                        (\(_, p, ty) ctx -> extendContextType p ty ctx)
+                        ctxWithTypes
+                        allArgs
+            (localConstructors, fullConstructors) <-
+                unzip
+                    <$> traverse
+                        (\(cName, cType) ->
+                            localTrace
+                                ("while checking constructor '" <> prettyIdentifier cName <> "'")
+                                (checkCon groupNames dataName elabParams paramContext lvl (cName, cType))
+                        )
+                        constructors
+            let dataInfo = DataInfo elabParams indices elabUniv localConstructors
+            pure (dataName, dataInfo, fullConstructors)
+
+    checkCon groupNames dataName elabParams pCtx lvl (cName, cType) = do
         (elabCType, constructorUniverse) <- synthesizeElab pCtx cType
         checkConstructorUniverse pCtx dataName cName lvl constructorUniverse
-        _ <- checkPositive pCtx dataName elabCType
+        checkPositiveGroup pCtx groupNames dataName elabCType
         let fullConType =
-                foldr (\(_, p, ty) codom -> Pi Implicit p ty codom) elabCType params
+                foldr (\(_, p, ty) codom -> Pi Implicit p ty codom) elabCType elabParams
         pure ((cName, elabCType), (cName, fullConType))
+
+    applyChecked (dataName, dataInfo, fullConstructors) ctx =
+        foldr
+            addConstructor
+            (ctx{contextData = Map.insert dataName dataInfo (contextData ctx)})
+            fullConstructors
+
     addConstructor (cName, cType) ctx =
         ctx
             { contextTypes = Map.insert cName cType (contextTypes ctx)

@@ -90,7 +90,8 @@ substituteUnderBinder target replacement binder additionalFreeVariables body reb
 
 substituteBranch :: Identifier -> Expression -> CaseBranch -> CaseBranch
 substituteBranch target replacement (CaseBranch pat rhss wheres)
-    | target `elem` patternBindings pat = CaseBranch pat rhss wheres
+    | target `elem` patternBindings pat || target `elem` concatMap statementBindings wheres =
+        CaseBranch pat rhss wheres
     | otherwise =
         let collisions = filter (`Set.member` replacementFreeVariables) (nub (patternBindings pat))
             (_, pat', rhss', wheres') = foldl renameOne (used, pat, rhss, wheres) collisions

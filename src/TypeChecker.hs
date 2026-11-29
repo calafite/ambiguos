@@ -7,6 +7,7 @@ module TypeChecker
     , DataInfo (..)
     , emptyContext
     , checkStatement
+    , checkStatements
     , synthesize
     , lookupContext
     , renderTypeDiagnostic
@@ -15,6 +16,7 @@ module TypeChecker
 
 import TypeChecker.Declarations
     ( checkStatement
+    , checkStatements
     , synthesize
     )
 import TypeChecker.Diagnostics

@@ -13,8 +13,8 @@ import Data.IORef (IORef, modifyIORef', readIORef)
 import Data.Text (Text)
 import qualified Data.Text as Text
 import Evaluation (normalize)
-import Parser (parseStatementWith, renderParseErrorWithSource)
-import Pretty (PrettyConfig, prettyExpressionWith, prettyIdentifier)
+import Parser (parseProgramWith, renderParseErrorWithSource)
+import Pretty (PrettyConfig (prettyFixities), prettyExpressionWith, prettyIdentifier)
 import Repl.Display (
     bold,
     dim,
@@ -32,6 +32,7 @@ import TypeChecker (
     Context (..),
     Goal,
     checkStatement,
+    checkStatements,
     lookupContext,
     renderTypeDiagnostic,
     synthesize
@@ -42,13 +43,47 @@ processStatement contextRef input
     | Text.null (Text.strip input) = pure ()
     | otherwise = do
         ReplState{replContext = ctx, replPrettyConfig = cfg} <- liftIO (readIORef contextRef)
-        case parseStatementWith (contextFixities ctx) input of
+        case parseProgramWith (contextFixities ctx) input of
             Left parseError ->
                 outputError (renderParseErrorWithSource Nothing (Just input) parseError)
-            Right (Evaluation expression) ->
+            Right [] ->
+                pure ()
+            Right [Evaluation expression] ->
                 processEvaluation contextRef ctx cfg input expression
-            Right statement ->
+            Right [statement] ->
                 processDeclaration contextRef ctx cfg input statement
+            Right statements ->
+                processStatementsChunked contextRef input statements
+
+processStatementsChunked :: IORef ReplState -> Text -> [Statement] -> InputT IO ()
+processStatementsChunked _ _ [] = pure ()
+processStatementsChunked contextRef input (Evaluation expression : rest) = do
+    ReplState{replContext = ctx, replPrettyConfig = cfg} <- liftIO (readIORef contextRef)
+    processEvaluation contextRef ctx cfg input expression
+    processStatementsChunked contextRef input rest
+processStatementsChunked contextRef input stmts = do
+    let (declRun, rest) = break isEvaluation stmts
+    ReplState{replContext = ctx, replPrettyConfig = cfg} <- liftIO (readIORef contextRef)
+    case checkStatements ctx declRun of
+        Left typeError ->
+            outputError (renderTypeDiagnostic Nothing (Just input) typeError)
+        Right (updatedContext, _, goals) -> do
+            let updatedCfg = cfg{prettyFixities = contextFixities updatedContext}
+                defNames = [statementIdentifier s | s <- declRun, isDefStmt s]
+                shownStmts = filter (not . isAttachedTypeSig defNames) declRun
+            mapM_ (\s -> outputText (declarationSummary updatedCfg updatedContext s goals)) shownStmts
+            outputGoals (yellow "Unsolved goal(s):") goals
+            liftIO (modifyIORef' contextRef (withCheckedContext updatedContext goals))
+            processStatementsChunked contextRef input rest
+  where
+    isEvaluation (Evaluation _) = True
+    isEvaluation _ = False
+    isDefStmt (Definition _ _ _ _) = True
+    isDefStmt (FunctionDefinition _ _ _ _) = True
+    isDefStmt (FunctionClause _) = True
+    isDefStmt _ = False
+    isAttachedTypeSig defNames (TypeSignature n _) = n `elem` defNames
+    isAttachedTypeSig _ _ = False
 
 processEvaluation :: IORef ReplState -> Context -> PrettyConfig -> Text -> Expression -> InputT IO ()
 processEvaluation contextRef ctx cfg input expression =

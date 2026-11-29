@@ -1,0 +1,705 @@
+{-# LANGUAGE OverloadedStrings #-}
+
+module TypeChecker.Mutual
+    ( ElabOps (..)
+    , DefinitionItem
+    , checkMutualDefinitionsElab
+    , checkWhereBlockElab
+    , elaborateDeclaredTypeWith
+    , generalizeType
+    , freeTypeVariables
+    , finishElaborationWith
+    , finishElaborationStrictWith
+    , checkMetaUniversesWith
+    , groupMutualStatements
+    , StatementGroup (..)
+    ) where
+
+import AST
+    ( CaseBranch (..)
+    , Clause (..)
+    , Expression (..)
+    , Fixity (..)
+    , Guard (..)
+    , GuardedRhs (..)
+    , Identifier (..)
+    , Statement (..)
+    , UniverseLevel (..)
+    , Visibility (..)
+    )
+import Control.Monad (foldM, forM_, unless, when)
+import Control.Monad.State.Strict (get, gets, modify, put)
+import Data.Char (isLower)
+import Data.Graph (SCC (..), stronglyConnComp)
+import qualified Data.List as List
+import qualified Data.Map.Strict as Map
+import qualified Data.Maybe as Maybe
+import Data.Set (Set)
+import qualified Data.Set as Set
+import qualified Data.Text as Text
+import Parser.Decl (groupStatements)
+import PatternMatch (compileClauses)
+import Pretty (prettyExpression, prettyIdentifier)
+import Substitution (alphaEquivalent, freeVariables, freshIdentifier, patternBindings, statementBindings)
+import Substitution.FreeVariables (freeVariablesStmt)
+import TypeChecker.Meta
+    ( freshMeta
+    , orderedMetaIds
+    , solvePattern
+    , zonk
+    )
+import TypeChecker.Termination (checkMutualTerminationElab, checkTerminationElab)
+import TypeChecker.Types
+    ( Context (..)
+    , Elab
+    , ElabState (..)
+    , MetaInfo (..)
+    , TypeError (..)
+    , catchElab
+    , extendContextDefinition
+    , extendContextMutualDefinitions
+    , extendContextPartialDefinition
+    , extendContextType
+    , localTrace
+    , throwError
+    , weakHeadNormalType
+    )
+import TypeChecker.Unify (requireNoPendingInstances, solvePendingInstances, unify)
+import TypeChecker.Universe (extractUniverseLevel, universeLevelToInt)
+
+data ElabOps = ElabOps
+    { opSynthesize :: Context -> Expression -> Elab (Expression, Expression)
+    , opCheck :: Context -> Expression -> Expression -> Elab Expression
+    , opCheckIsType :: Context -> Expression -> Elab (Expression, Expression)
+    }
+
+type DefinitionItem = (Bool, Identifier, Maybe Expression, Either Expression [Clause])
+
+data StatementGroup
+    = DataGroup [(Identifier, [(Visibility, Identifier, Expression)], Expression, [(Identifier, Expression)])]
+    | DefinitionGroup [DefinitionItem]
+    | SingleStatement Statement
+
+-- | Group consecutive data declarations and consecutive definitions into
+-- dependency-connected strongly connected components, preserving sequential
+-- scoping when names are shadowed or statements are interleaved.
+groupMutualStatements :: [Statement] -> [StatementGroup]
+groupMutualStatements = groupRuns . groupStatements
+  where
+    groupRuns [] = []
+    groupRuns (DataDeclaration name params univ cons : rest) =
+        let (moreData, remaining) = spanData (Set.singleton name) rest
+            run = (name, params, univ, cons) : moreData
+         in map DataGroup (sccDataRun run) ++ groupRuns remaining
+      where
+        spanData names (DataDeclaration d p u cs : xs)
+            | Set.notMember d names =
+                let (ds, r) = spanData (Set.insert d names) xs
+                 in ((d, p, u, cs) : ds, r)
+        spanData _ xs = ([], xs)
+    groupRuns stmts@(stmt : _)
+        | isDefOrSig stmt =
+            let (runStmts, remaining) = spanDefRun Set.empty stmts
+                entries = attachSignatures runStmts
+                leftovers = [SingleStatement s | Left s <- entries]
+                items = [item | Right item <- entries]
+             in leftovers ++ map DefinitionGroup (sccDefRun items) ++ groupRuns remaining
+      where
+        isDefOrSig (Definition {}) = True
+        isDefOrSig (FunctionDefinition {}) = True
+        isDefOrSig (FunctionClause {}) = True
+        isDefOrSig (TypeSignature _ _) = True
+        isDefOrSig _ = False
+
+        spanDefRun :: Set Identifier -> [Statement] -> ([Statement], [Statement])
+        spanDefRun seen (s : xs) = case defNameOf s of
+            Just n
+                | Set.member n seen -> ([], s : xs)
+                | otherwise ->
+                    let (ds, r) = spanDefRun (Set.insert n seen) xs
+                     in (s : ds, r)
+            Nothing -> case s of
+                TypeSignature n _
+                    | Set.member n seen -> ([], s : xs)
+                    | otherwise ->
+                        let (ds, r) = spanDefRun seen xs
+                         in (s : ds, r)
+                _ -> ([], s : xs)
+        spanDefRun _ [] = ([], [])
+
+        defNameOf (Definition _ n _ _) = Just n
+        defNameOf (FunctionDefinition _ n _ _) = Just n
+        defNameOf (FunctionClause (Clause n _ _ _)) = Just n
+        defNameOf _ = Nothing
+
+        attachSignatures :: [Statement] -> [Either Statement DefinitionItem]
+        attachSignatures xs =
+            let sigMap = Map.fromList [(n, ty) | TypeSignature n ty <- xs]
+                defNames = Set.fromList (Maybe.mapMaybe defNameOf xs)
+             in concatMap (convert sigMap defNames) xs
+          where
+            convert _ defNames s@(TypeSignature n _)
+                | Set.member n defNames = []
+                | otherwise = [Left s]
+            convert sigMap _ (Definition isPartial n mTy body) =
+                [Right (isPartial, n, maybe (Map.lookup n sigMap) Just mTy, Left body)]
+            convert sigMap _ (FunctionDefinition isPartial n mTy clauses) =
+                [Right (isPartial, n, maybe (Map.lookup n sigMap) Just mTy, Right clauses)]
+            convert sigMap _ (FunctionClause c@(Clause n _ _ _)) =
+                [Right (False, n, Map.lookup n sigMap, Right [c])]
+            convert _ _ s = [Left s]
+
+        sccDefRun :: [DefinitionItem] -> [[DefinitionItem]]
+        sccDefRun items =
+            let itemNodes =
+                    [ (item, idx, depIndices)
+                    | (idx, item@(_, _, mTy, body)) <- zip [0 :: Int ..] items
+                    , let refs = defRefs mTy body
+                          depIndices =
+                            [ j
+                            | (j, (_, targetName, _, _)) <- zip [0 :: Int ..] items
+                            , Set.member targetName refs
+                            ]
+                    ]
+                sccs = stronglyConnComp itemNodes
+             in map flattenOne sccs
+          where
+            flattenOne (AcyclicSCC item) = [item]
+            flattenOne (CyclicSCC clique) = clique
+            defRefs mTy (Left body) = Set.union (maybe Set.empty freeVariables mTy) (freeVariables body)
+            defRefs mTy (Right clauses) =
+                Set.unions
+                    ( maybe Set.empty freeVariables mTy
+                    : map (\c -> freeVariablesStmt (FunctionDefinition False (clauseName c) Nothing [c])) clauses
+                    )
+    groupRuns (stmt : rest) = SingleStatement stmt : groupRuns rest
+
+sccDataRun ::
+    [(Identifier, [(Visibility, Identifier, Expression)], Expression, [(Identifier, Expression)])] ->
+    [[(Identifier, [(Visibility, Identifier, Expression)], Expression, [(Identifier, Expression)])]]
+sccDataRun decls =
+    let conOwners =
+            Map.fromList
+                [ (cName, idx)
+                | (idx, (_, _, _, cons)) <- zip [0 :: Int ..] decls
+                , (cName, _) <- cons
+                ]
+        nameOwners =
+            Map.fromList
+                [ (dName, idx)
+                | (idx, (dName, _, _, _)) <- zip [0 :: Int ..] decls
+                ]
+        nodes =
+            [ (decl, idx, deps)
+            | (idx, decl@(dName, params, univ, cons)) <- zip [0 :: Int ..] decls
+            , let boundParams = Set.fromList (dName : [p | (_, p, _) <- params])
+                  paramRefs = Set.unions [freeVariables ty | (_, _, ty) <- params]
+                  univRefs = freeVariables univ
+                  conRefs = Set.unions [freeVariables cTy | (_, cTy) <- cons]
+                  allRefs = Set.difference (Set.unions [paramRefs, univRefs, conRefs]) boundParams
+                  deps =
+                    List.nub $
+                        Maybe.mapMaybe (`Map.lookup` nameOwners) (Set.toList allRefs)
+                            ++ Maybe.mapMaybe (`Map.lookup` conOwners) (Set.toList allRefs)
+            ]
+        sccs = stronglyConnComp nodes
+     in map flattenOne sccs
+  where
+    flattenOne (AcyclicSCC d) = [d]
+    flattenOne (CyclicSCC ds) = ds
+
+checkWhereBlockElab :: ElabOps -> Context -> [Statement] -> Elab (Context, [Statement])
+checkWhereBlockElab ops context rawStmts = do
+    let groups = groupMutualStatements rawStmts
+    outerPending <- gets pendingInstances
+    modify (\s -> s{pendingInstances = []})
+    let outerLocalMetas =
+            Set.fromList $
+                concatMap
+                    (\ident -> maybe [] orderedMetaIds (Map.lookup ident (contextTypes context)))
+                    (contextLocals context)
+    (finalCtx, revStmts) <- go outerLocalMetas context [] groups
+    wherePending <- gets pendingInstances
+    modify (\s -> s{pendingInstances = outerPending ++ wherePending})
+    pure (finalCtx, reverse revStmts)
+  where
+    go _ ctx acc [] = pure (ctx, acc)
+    go outerMetas ctx acc (DefinitionGroup [item] : rest) = do
+        (ctx', defs) <- checkDefGroupInWhere ops outerMetas ctx [item]
+        let stmts' = [Definition isP name (Just ty) body | (isP, name, ty, body) <- defs]
+        go outerMetas ctx' (reverse stmts' ++ acc) rest
+    go outerMetas ctx acc (DefinitionGroup items : rest) = do
+        (ctx', defs) <- checkDefGroupInWhere ops outerMetas ctx items
+        let stmts' = [Definition isP name (Just ty) body | (isP, name, ty, body) <- defs]
+        go outerMetas ctx' (reverse stmts' ++ acc) rest
+    go outerMetas ctx acc (SingleStatement (FixityDeclaration assoc prec operators) : rest) =
+        let ctx' = ctx{contextFixities = foldr (\op -> Map.insert op (Fixity assoc prec)) (contextFixities ctx) operators}
+         in go outerMetas ctx' (FixityDeclaration assoc prec operators : acc) rest
+    go outerMetas ctx acc (SingleStatement s : rest) =
+        go outerMetas ctx (s : acc) rest
+    go outerMetas ctx acc (DataGroup _ : rest) =
+        go outerMetas ctx acc rest
+
+checkDefGroupInWhere ::
+    ElabOps ->
+    Set Int ->
+    Context ->
+    [DefinitionItem] ->
+    Elab (Context, [(Bool, Identifier, Expression, Expression)])
+checkDefGroupInWhere ops outerMetas context items = do
+    (ctxWithDefs, checkedDefs) <- checkMutualCore ops False outerMetas context items
+    pure (ctxWithDefs, checkedDefs)
+
+checkMutualDefinitionsElab ::
+    ElabOps ->
+    Bool ->
+    Context ->
+    [DefinitionItem] ->
+    Elab (Context, [(Bool, Identifier, Expression, Expression)])
+checkMutualDefinitionsElab ops isTopLevel context items =
+    checkMutualCore ops isTopLevel Set.empty context items
+
+checkMutualCore ::
+    ElabOps ->
+    Bool ->
+    Set Int ->
+    Context ->
+    [DefinitionItem] ->
+    Elab (Context, [(Bool, Identifier, Expression, Expression)])
+checkMutualCore ops isTopLevel excludedMetas context items = do
+    -- Validate arity of all FunctionDefinitions
+    forM_ items $ \(_, name, _, bodyOrClauses) -> case bodyOrClauses of
+        Right [] -> throwError (CannotSynthesizeType (Variable name))
+        Right (firstClause : restClauses) ->
+            case List.find ((/= length (clausePats firstClause)) . length . clausePats) restClauses of
+                Just badClause ->
+                    throwError (ArityMismatch name (length (clausePats firstClause)) (length (clausePats badClause)))
+                Nothing -> pure ()
+        Left _ -> pure ()
+
+    -- Prepare each definition's expected type and compiled body
+    prepared <- traverse prepareItem items
+    let sharedRecursiveContext =
+            foldr
+                (\(_, name, _, _, prepType, _) ctx -> extendContextType name prepType ctx)
+                context
+                prepared
+
+    -- Elaborate all bodies in the shared recursive context
+    elaborated <- traverse (elaborateItem sharedRecursiveContext) prepared
+
+    let anyUnannotated = any (\(_, _, mDecl, _, _, _) -> Maybe.isNothing mDecl) prepared
+    if isTopLevel
+        then
+            if anyUnannotated
+                then finishElaborationWith ops
+                else finishElaborationStrictWith ops
+        else solvePendingInstances
+
+    -- Zonk types and bodies
+    zonked <- traverse
+        (\(isPartial, name, mDecl, prepType, elabBody) -> do
+            zType <- zonk prepType
+            zBody <- zonk elabBody
+            pure (isPartial, name, mDecl, zType, zBody)
+        )
+        elaborated
+
+    -- Termination check (single or mutual SCT)
+    case zonked of
+        [(isPartial, name, _, _, zBody)] ->
+            unless isPartial (checkTerminationElab name zBody)
+        _ ->
+            checkMutualTerminationElab
+                [(isPartial, name, zBody) | (isPartial, name, _, _, zBody) <- zonked]
+
+    -- Re-zonk types after termination
+    reZonked <- traverse
+        (\(isPartial, name, mDecl, zType, zBody) -> do
+            zType' <- zonk zType
+            zBody' <- zonk zBody
+            pure (isPartial, name, mDecl, zType', zBody')
+        )
+        zonked
+
+    finalDefs <- generalizeGroup isTopLevel excludedMetas context reZonked
+    let updatedContext = case finalDefs of
+            [(isPartial, name, finalType, finalBody)] ->
+                if isPartial
+                    then extendContextPartialDefinition name finalType finalBody context
+                    else extendContextDefinition name finalType finalBody context
+            _ -> extendContextMutualDefinitions finalDefs context
+    pure (updatedContext, finalDefs)
+  where
+    prepareItem (isPartial, name, mDecl, bodyOrClauses) =
+        localTrace ("while preparing definition '" <> prettyIdentifier name <> "'") $ do
+            elabDecl <- traverse (elaborateDeclaredTypeWith ops context) mDecl
+            prepType <- case elabDecl of
+                Just ty -> pure ty
+                Nothing -> freshMeta context (Universe (UFixed (-1)))
+            let bodyExpr = case bodyOrClauses of
+                    Left expr -> expr
+                    Right clauses -> compileClauses elabDecl clauses
+            pure (isPartial, name, mDecl, elabDecl, prepType, bodyExpr)
+
+    elaborateItem recCtx (isPartial, name, mDecl, _, prepType, bodyExpr) =
+        localTrace ("while checking definition '" <> prettyIdentifier name <> "'") $ do
+            elabBody <- case mDecl of
+                Just _ -> opCheck ops recCtx bodyExpr prepType
+                Nothing -> do
+                    (b, rawTy) <- opSynthesize ops recCtx bodyExpr
+                    unify recCtx prepType rawTy
+                    pure b
+            pure (isPartial, name, mDecl, prepType, elabBody)
+
+generalizeGroup ::
+    Bool ->
+    Set Int ->
+    Context ->
+    [(Bool, Identifier, Maybe Expression, Expression, Expression)] ->
+    Elab [(Bool, Identifier, Expression, Expression)]
+generalizeGroup isTopLevel excludedMetas context defs = do
+    registry <- gets metaRegistry
+    substitutions <- gets metaSubst
+    pending <- gets pendingInstances
+    outerZonkedMetas <-
+        if Set.null excludedMetas
+            then pure Set.empty
+            else Set.fromList . concat <$> traverse (fmap orderedMetaIds . zonk . MetaVar) (Set.toList excludedMetas)
+    let isGeneralizable mId =
+            Map.notMember mId substitutions
+                && Set.notMember mId outerZonkedMetas
+                && case Map.lookup mId registry of
+                    Just info -> not (metaIsUserHole info)
+                    Nothing -> False
+        collectMeta mId (visited, acc)
+            | Set.member mId visited || not (isGeneralizable mId) = pure (visited, acc)
+            | otherwise = do
+                let visited1 = Set.insert mId visited
+                deps <- case Map.lookup mId registry of
+                    Just info -> orderedMetaIds <$> zonk (metaInfoExpected info)
+                    Nothing -> pure []
+                (visited2, acc2) <- foldM (flip collectMeta) (visited1, acc) deps
+                pure (visited2, acc2 ++ [mId])
+    candsPerDef <- traverse
+        (\(_, _, mDecl, zType, _) ->
+            if Maybe.isJust mDecl
+                then pure []
+                else snd <$> foldM (flip collectMeta) (Set.empty, []) (orderedMetaIds zType)
+        )
+        defs
+    let allCands = List.nub (concat candsPerDef)
+        allCandSet = Set.fromList allCands
+    zonkedPending <- traverse (\(meta, _, constraint) -> (,) <$> zonk meta <*> zonk constraint) pending
+    let partitionPending (zMeta, zConstraint) =
+            let cMetas = Set.fromList (orderedMetaIds zConstraint)
+             in if not (Set.null cMetas) && Set.isSubsetOf cMetas allCandSet
+                    then Right (zMeta, zConstraint)
+                    else Left (zMeta, zConstraint)
+        (nonLocalPending, localPending) =
+            foldr
+                (\p (bad, good) -> case partitionPending p of
+                    Left x -> (x : bad, good)
+                    Right x -> (bad, x : good))
+                ([], [])
+                zonkedPending
+    when (isTopLevel && not (null nonLocalPending)) $
+        case nonLocalPending of
+            (_, badConstraint) : _ -> throwError (NoInstanceFound badConstraint)
+            [] -> pure ()
+    if isTopLevel
+        then modify (\s -> s{pendingInstances = []})
+        else modify (\s -> s{pendingInstances = [(m, context, c) | (m, c) <- nonLocalPending]})
+    if null allCands && null localPending
+        then pure [(isPartial, name, zType, zBody) | (isPartial, name, _, zType, zBody) <- defs]
+        else do
+            let allUsed =
+                    Set.unions $
+                        Set.fromList (Map.keys (contextTypes context))
+                            : [allIdentifiers zType | (_, _, _, zType, _) <- defs]
+                            ++ [allIdentifiers zBody | (_, _, _, _, zBody) <- defs]
+                            ++ [allIdentifiers c | (_, c) <- localPending]
+                typeNames = freshNames allUsed allCands
+                usedAfterTypes = Set.union allUsed (Set.fromList typeNames)
+                typeReplacements = Map.fromList (zip allCands typeNames)
+                (uniqueConstraints, dictReplacements, _) =
+                    foldl addConstraint ([], Map.empty, usedAfterTypes) localPending
+                  where
+                    addConstraint (acc, dictMap, usedSet) (zMeta, zConstraint) =
+                        case List.find (\(_, existing) -> alphaEquivalent existing zConstraint) acc of
+                            Just (existingDict, _) ->
+                                let dictMap' = case zMeta of
+                                        MetaVar dId -> Map.insert dId existingDict dictMap
+                                        _ -> dictMap
+                                 in (acc, dictMap', usedSet)
+                            Nothing ->
+                                let dictName = freshIdentifier (Identifier "_dict") usedSet
+                                    dictMap' = case zMeta of
+                                        MetaVar dId -> Map.insert dId dictName dictMap
+                                        _ -> dictMap
+                                 in (acc ++ [(dictName, zConstraint)], dictMap', Set.insert dictName usedSet)
+                wrappersMap =
+                    Map.fromList
+                        [ (name, (cands, insts))
+                        | ((_, name, mDecl, _, _), cands) <- zip defs candsPerDef
+                        , Maybe.isNothing mDecl
+                        , let candSet = Set.fromList cands
+                              insts =
+                                [ (dictName, zConstraint, cMetas)
+                                | (dictName, zConstraint) <- uniqueConstraints
+                                , let cMetas = Set.fromList (orderedMetaIds zConstraint)
+                                , Set.isSubsetOf cMetas candSet
+                                ]
+                        ]
+            traverse
+                (\((isPartial, name, mDecl, zType, zBody), cands) ->
+                    case mDecl of
+                        Just _ ->
+                            let rewrittenBody = rewriteSiblingCalls wrappersMap typeReplacements Set.empty Set.empty zBody
+                             in pure (isPartial, name, zType, rewrittenBody)
+                        Nothing -> do
+                            let candSet = Set.fromList cands
+                                insts =
+                                    [ (dictName, zConstraint)
+                                    | (dictName, zConstraint) <- uniqueConstraints
+                                    , Set.isSubsetOf (Set.fromList (orderedMetaIds zConstraint)) candSet
+                                    ]
+                                dictSet = Set.fromList (map fst insts)
+                                localTypeRepl = Map.filterWithKey (\k _ -> Set.member k candSet) typeReplacements
+                                localDictRepl = Map.filter (`Set.member` dictSet) dictReplacements
+                                replacements = Map.union localTypeRepl localDictRepl
+                                rewrittenBody = rewriteSiblingCalls wrappersMap typeReplacements candSet dictSet zBody
+                                genType = replaceMetas replacements zType
+                                genBody = replaceMetas replacements rewrittenBody
+                            candKinds <- traverse
+                                (\mId -> case Map.lookup mId registry of
+                                    Just info -> replaceMetas replacements <$> zonk (metaInfoExpected info)
+                                    Nothing -> pure (Universe (UFixed (-1))))
+                                cands
+                            let (constrainedType, constrainedBody) =
+                                    foldr
+                                        (\(dictName, rawConstraint) (ty, term) ->
+                                            let constraint = replaceMetas replacements rawConstraint
+                                             in ( Pi Instance dictName constraint ty
+                                                , Lambda Instance dictName (Just constraint) term
+                                                )
+                                        )
+                                        (genType, genBody)
+                                        insts
+                                (finalType, finalBody) =
+                                    foldr
+                                        (\(tName, kind) (ty, term) ->
+                                            ( Pi Implicit tName kind ty
+                                            , Lambda Implicit tName (Just kind) term
+                                            )
+                                        )
+                                        (constrainedType, constrainedBody)
+                                        (zip [typeReplacements Map.! mId | mId <- cands] candKinds)
+                            pure (isPartial, name, finalType, finalBody)
+                )
+                (zip defs candsPerDef)
+
+rewriteSiblingCalls ::
+    Map.Map Identifier ([Int], [(Identifier, Expression, Set Int)]) ->
+    Map.Map Int Identifier ->
+    Set Int ->
+    Set Identifier ->
+    Expression ->
+    Expression
+rewriteSiblingCalls wrappersMap typeReplacements callerCands callerDicts = go Set.empty
+  where
+    go shadowed expr = case expr of
+        Variable ident
+            | Set.notMember ident shadowed
+            , Just (cands, insts) <- Map.lookup ident wrappersMap ->
+                let withImplicits =
+                        foldl
+                            (\fn mId ->
+                                let arg =
+                                        if Set.member mId callerCands
+                                            then Variable (typeReplacements Map.! mId)
+                                            else MetaVar mId
+                                 in Application Implicit fn arg
+                            )
+                            (Variable ident)
+                            cands
+                    withInstances =
+                        foldl
+                            (\fn (dictName, _, _) ->
+                                if Set.member dictName callerDicts
+                                    then Application Instance fn (Variable dictName)
+                                    else fn
+                            )
+                            withImplicits
+                            insts
+                 in withInstances
+        Application vis f a -> Application vis (go shadowed f) (go shadowed a)
+        Lambda vis p mTy body ->
+            Lambda vis p (fmap (go shadowed) mTy) (go (Set.insert p shadowed) body)
+        Pi vis p dom cod ->
+            Pi vis p (go shadowed dom) (go (Set.insert p shadowed) cod)
+        Let p mTy def body ->
+            Let p (fmap (go shadowed) mTy) (go shadowed def) (go (Set.insert p shadowed) body)
+        Case target motive branches ->
+            Case
+                (go shadowed target)
+                (fmap (\(mv, mt) -> (mv, go (Set.insert mv shadowed) mt)) motive)
+                (map goBranch branches)
+          where
+            goBranch (CaseBranch pat rhss wheres) =
+                let shadowed' = foldr Set.insert shadowed (patternBindings pat ++ concatMap statementBindings wheres)
+                    goGuard (BoolGuard g) = BoolGuard (go shadowed' g)
+                    goGuard (PatGuard p g) = PatGuard p (go shadowed' g)
+                    goRhs (GuardedRhs gs b) = GuardedRhs (map goGuard gs) (go shadowed' b)
+                 in CaseBranch pat (map goRhs rhss) wheres
+        Annotation t ty -> Annotation (go shadowed t) (go shadowed ty)
+        Located sp inner -> Located sp (go shadowed inner)
+        Projection t fld -> Projection (go shadowed t) fld
+        RecordLiteral r flds -> RecordLiteral r [(f, go shadowed v) | (f, v) <- flds]
+        Tuple elems -> Tuple (map (go shadowed) elems)
+        other -> other
+
+freshNames :: Set Identifier -> [Int] -> [Identifier]
+freshNames used ids =
+    take (length ids) [candidate | index <- [0 ..], let candidate = nameAt index, Set.notMember candidate used]
+  where
+    nameAt index
+        | index < 26 = Identifier (Text.singleton (toEnum (fromEnum 'a' + index)))
+        | otherwise = Identifier ("a" <> Text.pack (show index))
+
+allIdentifiers :: Expression -> Set Identifier
+allIdentifiers expr = case expr of
+    Variable ident -> Set.singleton ident
+    Application _ f a -> Set.union (allIdentifiers f) (allIdentifiers a)
+    Lambda _ p mTy term -> Set.insert p (Set.union (maybe Set.empty allIdentifiers mTy) (allIdentifiers term))
+    Pi _ p dom cod -> Set.insert p (Set.union (allIdentifiers dom) (allIdentifiers cod))
+    Let p mTy def term -> Set.insert p (Set.unions [maybe Set.empty allIdentifiers mTy, allIdentifiers def, allIdentifiers term])
+    Case target motive branches ->
+        Set.unions
+            ( allIdentifiers target
+            : maybe Set.empty (\(mv, mt) -> Set.insert mv (allIdentifiers mt)) motive
+            : map branchIdents branches
+            )
+      where
+        branchIdents (CaseBranch _ rhss _) = Set.unions (map rhsIdents rhss)
+        rhsIdents (GuardedRhs guards b) = Set.unions (allIdentifiers b : map guardIdents guards)
+        guardIdents (BoolGuard e) = allIdentifiers e
+        guardIdents (PatGuard _ e) = allIdentifiers e
+    Annotation term ty -> Set.union (allIdentifiers term) (allIdentifiers ty)
+    Located _ inner -> allIdentifiers inner
+    Projection term _ -> allIdentifiers term
+    RecordLiteral _ fields -> Set.unions (map (allIdentifiers . snd) fields)
+    Tuple elements -> Set.unions (map allIdentifiers elements)
+    _ -> Set.empty
+
+replaceMetas :: Map.Map Int Identifier -> Expression -> Expression
+replaceMetas replacements expression = case expression of
+    MetaVar mId -> maybe expression Variable (Map.lookup mId replacements)
+    Application visibility f a -> Application visibility (replaceMetas replacements f) (replaceMetas replacements a)
+    Lambda visibility parameter maybeType bdy -> Lambda visibility parameter (replaceMetas replacements <$> maybeType) (replaceMetas replacements bdy)
+    Pi visibility parameter domain codomain -> Pi visibility parameter (replaceMetas replacements domain) (replaceMetas replacements codomain)
+    Let parameter maybeType definition bdy -> Let parameter (replaceMetas replacements <$> maybeType) (replaceMetas replacements definition) (replaceMetas replacements bdy)
+    Case target motive branches -> Case (replaceMetas replacements target) ((\(name, ty) -> (name, replaceMetas replacements ty)) <$> motive) (map replaceBranch branches)
+      where
+        replaceBranch branch = branch{branchRhss = map replaceRhs (branchRhss branch)}
+        replaceRhs rhs =
+            rhs
+                { guardedRhsGuards = map replaceGuard (guardedRhsGuards rhs)
+                , guardedRhsBody = replaceMetas replacements (guardedRhsBody rhs)
+                }
+        replaceGuard (BoolGuard g) = BoolGuard (replaceMetas replacements g)
+        replaceGuard (PatGuard pat g) = PatGuard pat (replaceMetas replacements g)
+    Annotation term ty -> Annotation (replaceMetas replacements term) (replaceMetas replacements ty)
+    Located spanInfo inner -> Located spanInfo (replaceMetas replacements inner)
+    Projection term field -> Projection (replaceMetas replacements term) field
+    RecordLiteral recName fields -> RecordLiteral recName [(name, replaceMetas replacements value) | (name, value) <- fields]
+    Tuple elements -> Tuple (map (replaceMetas replacements) elements)
+    other -> other
+
+elaborateDeclaredTypeWith :: ElabOps -> Context -> Expression -> Elab Expression
+elaborateDeclaredTypeWith ops context declaredType = do
+    let freeVars = freeTypeVariables context declaredType
+    kindMetas <- mapM (\_ -> freshMeta context (Universe (UFixed 0))) freeVars
+    let wrapped =
+            foldr
+                (\(ident, kMeta) body -> Pi Implicit ident kMeta body)
+                declaredType
+                (zip freeVars kindMetas)
+    (elabType, typeUniverse) <- opCheckIsType ops context wrapped
+    _ <- extractUniverseLevel context typeUniverse
+    forM_ kindMetas $ \kMeta -> case kMeta of
+        MetaVar mId -> do
+            subst <- gets metaSubst
+            when (Map.notMember mId subst) $
+                solvePattern context mId [] (Universe (UFixed (-1)))
+        _ -> pure ()
+    zonk elabType
+
+generalizeType :: Context -> Expression -> Expression
+generalizeType context signature =
+    foldr (\ident body -> Pi Implicit ident (Universe (UFixed (-1))) body)
+        signature
+        (freeTypeVariables context signature)
+
+freeTypeVariables :: Context -> Expression -> [Identifier]
+freeTypeVariables context expression =
+    List.nub [ident | ident <- orderedFreeVars expression, isCandidate ident]
+  where
+    isCandidate ident@(Identifier name) =
+        case Text.uncons name of
+            Just (firstChar, _) -> isLower firstChar && Map.notMember ident (contextTypes context)
+            Nothing -> False
+
+    orderedFreeVars expr = case expr of
+        Variable ident -> [ident]
+        Pi _ parameter domain codomain ->
+            orderedFreeVars domain ++ filter (/= parameter) (orderedFreeVars codomain)
+        Application _ function argument -> orderedFreeVars function ++ orderedFreeVars argument
+        Annotation term ty -> orderedFreeVars term ++ orderedFreeVars ty
+        Tuple terms -> concatMap orderedFreeVars terms
+        Located _ inner -> orderedFreeVars inner
+        _ -> []
+
+finishElaborationWith :: ElabOps -> Elab ()
+finishElaborationWith ops = solvePendingInstances >> checkMetaUniversesWith ops
+
+finishElaborationStrictWith :: ElabOps -> Elab ()
+finishElaborationStrictWith ops = solvePendingInstances >> requireNoPendingInstances >> checkMetaUniversesWith ops
+
+checkMetaUniversesWith :: ElabOps -> Elab ()
+checkMetaUniversesWith ops = do
+    solutions <- gets metaSubst
+    registry <- gets metaRegistry
+    forM_ (Map.toList solutions) $ \(metaId, solution) ->
+        forM_ (Map.lookup metaId registry) $ \info -> do
+            let context = metaInfoContext info
+            expected <- zonk (metaInfoExpected info)
+            case weakHeadNormalType context expected of
+                Universe expectedLevel -> do
+                    zonkedSolution <- zonk solution
+                    actual <- solutionUniverse context zonkedSolution
+                    forM_ actual $ \actualLevel ->
+                        when (universeLevelToInt actualLevel > universeLevelToInt expectedLevel) $
+                            throwError
+                                ( UniverseInconsistency
+                                    ( "inferred type '"
+                                        <> prettyExpression zonkedSolution
+                                        <> "' lives in a larger universe than the one it is used at"
+                                    )
+                                )
+                _ -> pure ()
+  where
+    solutionUniverse context solution = do
+        saved <- get
+        result <-
+            catchElab
+                ( do
+                    (_, solutionType) <- opSynthesize ops context solution
+                    zonkedType <- zonk solutionType
+                    pure $ case weakHeadNormalType context zonkedType of
+                        Universe level -> Just level
+                        _ -> Nothing
+                )
+                (const (pure Nothing))
+        put saved
+        pure result

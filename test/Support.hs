@@ -17,7 +17,7 @@ import qualified Module
 import Parser (parseExpression, parseProgram)
 import Pretty (prettyExpression)
 import System.Exit (exitFailure)
-import TypeChecker (Context (..), checkStatement, lookupContext, synthesize)
+import TypeChecker (Context (..), checkStatements, lookupContext, synthesize)
 
 assert :: Bool -> String -> IO ()
 assert True _ = pure ()
@@ -49,13 +49,9 @@ evalOrDie context source = do
 defineOrDie :: Context -> Text -> IO Context
 defineOrDie context source = do
     statements <- orFail "definition parse" (parseProgram source)
-    foldl define (pure context) statements
-  where
-    define ioContext statement = do
-        current <- ioContext
-        (updated, _, goals) <- orFail "definition typecheck" (checkStatement current statement)
-        assert (null goals) ("inference left goals for " ++ Text.unpack source)
-        pure updated
+    (updated, _, goals) <- orFail "definition typecheck" (checkStatements context statements)
+    assert (null goals) ("inference left goals for " ++ Text.unpack source)
+    pure updated
 
 unwrap :: Expression -> Expression
 unwrap (Located _ e) = unwrap e

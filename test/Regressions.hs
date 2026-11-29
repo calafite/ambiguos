@@ -9,7 +9,7 @@ import Automata.DFA (compileNFAToDFA, exportDFAToJSON)
 import Automata.NFA (compileRegexToNFA)
 import Automata.Parser (parseRegex)
 import qualified Control.Exception as Exception
-import Control.Monad (foldM, unless)
+import Control.Monad (unless)
 import Data.Either (isLeft, isRight)
 import qualified Data.Map.Strict as Map
 import Data.Text (Text)
@@ -18,7 +18,7 @@ import Evaluation (Value (..), evaluate)
 import qualified Module
 import Parser (parseExpression, parseProgram)
 import System.Exit (exitFailure)
-import TypeChecker (Context (..), checkStatement, synthesize)
+import TypeChecker (Context (..), checkStatements, synthesize)
 import TypeChecker.Types (UnivConstraint (..))
 import TypeChecker.Universe (checkConstraints)
 
@@ -32,9 +32,7 @@ data Probe
 tryDefine :: Context -> Text -> Either String Context
 tryDefine context source = case parseProgram source of
     Left err -> Left ("parse error: " ++ show err)
-    Right statements -> foldM step context statements
-  where
-    step current statement = case checkStatement current statement of
+    Right statements -> case checkStatements context statements of
         Left err -> Left ("type error: " ++ show err)
         Right (updated, _, _) -> Right updated
 
@@ -277,6 +275,23 @@ testRegressions prelude = do
             , Rejects "guardedPrimCase :: Int -> Int\nguardedPrimCase n = case n of { x | n > 0 -> x }"
             , Accepts "guardedWithFallbackCase :: Bool -> Int\nguardedWithFallbackCase b = case b of { True | False -> 0 ; _ | otherwise -> 1 }"
             , Accepts "nestedWithFallbackCase :: List Int -> Int\nnestedWithFallbackCase xs = case xs of { [x] -> x ; _ -> 0 }"
+            , Rejects "data BadA = MkA (BadB -> Void)\ndata BadB = MkB BadA"
+            , Rejects "data Small :: Type where\n  MkSmall :: Big -> Small\ndata Big :: Type 1 where\n  MkBig :: Type -> Big"
+            , Rejects "fLoop x = gLoop x\ngLoop x = fLoop x"
+            , Rejects "swapBad :: Nat -> Nat -> Nat\nswapBad Zero y = y\nswapBad (Succ x) y = swapHelper y (Succ (Succ x))\nswapHelper :: Nat -> Nat -> Nat\nswapHelper x y = swapBad x y"
+            , Accepts "swapOk :: Nat -> Nat -> Nat\nswapOk Zero y = y\nswapOk (Succ x) y = swapOkHelper y x\nswapOkHelper :: Nat -> Nat -> Nat\nswapOkHelper x y = swapOk x y"
+            , Accepts "partial pLoopA :: Int -> Int\npLoopA x = pLoopB x\npartial pLoopB :: Int -> Int\npLoopB x = pLoopA x"
+            , Accepts "idSeq x = x\npairSeq = Pair (idSeq 1) (idSeq True)"
+            ]
+        , runGroup prelude "mutual recursion" mutualSetup
+            [ Evaluates "isEvenNat (Succ (Succ Zero))" "True"
+            , Evaluates "isEvenNat (Succ (Succ (Succ Zero)))" "False"
+            , Evaluates "isOddNat (Succ Zero)" "True"
+            , Evaluates "inferredEven (Succ (Succ Zero))" "True"
+            , Evaluates "inferredOdd (Succ (Succ Zero))" "False"
+            , Evaluates "fwdEven (Succ (Succ Zero))" "True"
+            , Evaluates "whereParity (Succ (Succ (Succ Zero)))" "False"
+            , Evaluates "treeSize (Node (FCons (Leaf 1) (FCons (Node (FCons (Leaf 2) FNil)) FNil)))" "2"
             ]
         ]
     filterModule <- Module.loadModule "filter.amb"
@@ -427,4 +442,38 @@ classSetup = Text.unlines
     , "instance Measure Marker where { measure = \\m -> case m of { Marker n -> n }; twiceMeasure = \\m -> case m of { Marker n -> n + n } }"
     , "both :: Eq a => Ord a => a -> a -> Bool"
     , "both x y = x == y"
+    ]
+
+mutualSetup :: Text
+mutualSetup = Text.unlines
+    [ "isEvenNat :: Nat -> Bool"
+    , "isEvenNat Zero = True"
+    , "isEvenNat (Succ n) = isOddNat n"
+    , "isOddNat :: Nat -> Bool"
+    , "isOddNat Zero = False"
+    , "isOddNat (Succ n) = isEvenNat n"
+    , "inferredEven Zero = True"
+    , "inferredEven (Succ n) = inferredOdd n"
+    , "inferredOdd Zero = False"
+    , "inferredOdd (Succ n) = inferredEven n"
+    , "fwdEven :: Nat -> Bool"
+    , "fwdOdd :: Nat -> Bool"
+    , "fwdEven Zero = True"
+    , "fwdEven (Succ n) = fwdOdd n"
+    , "fwdOdd Zero = False"
+    , "fwdOdd (Succ n) = fwdEven n"
+    , "whereParity :: Nat -> Bool"
+    , "whereParity n = ev n where"
+    , "  ev Zero = True"
+    , "  ev (Succ k) = od k"
+    , "  od Zero = False"
+    , "  od (Succ k) = ev k"
+    , "data Tree a = Leaf a | Node (Forest a)"
+    , "data Forest a = FNil | FCons (Tree a) (Forest a)"
+    , "treeSize :: Tree a -> Int"
+    , "treeSize (Leaf _) = 1"
+    , "treeSize (Node f) = forestSize f"
+    , "forestSize :: Forest a -> Int"
+    , "forestSize FNil = 0"
+    , "forestSize (FCons t f) = treeSize t + forestSize f"
     ]
