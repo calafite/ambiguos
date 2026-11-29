@@ -66,18 +66,20 @@ prettyWithConfig c p e
         Hole Nothing -> "?"
         Hole (Just (Identifier x)) -> "?" <> x
         MetaVar i -> "?" <> Text.pack (show i)
-        Projection x f -> prettyWithConfig c p x <> "." <> prettyIdentifier f
+        Projection x f -> parenthesizeIf (p >= 10) (prettyWithConfig c 9 x <> "." <> prettyIdentifier f)
         RecordLiteral n fs ->
             prettyIdentifier n
                 <> " { "
                 <> Text.intercalate ", " [prettyIdentifier f <> " = " <> prettyWithConfig c 0 x | (f, x) <- fs]
                 <> " }"
         Case t _ bs ->
-            "case "
-                <> prettyWithConfig c 0 t
-                <> " of { "
-                <> Text.intercalate "; " [prettyCaseBranch c q | q <- bs]
-                <> " }"
+            parenthesizeIf (p > 2)
+                ( "case "
+                    <> prettyWithConfig c 0 t
+                    <> " of { "
+                    <> Text.intercalate "; " [prettyCaseBranch c q | q <- bs]
+                    <> " }"
+                )
         Annotation x t -> parenthesizeIf (p > 1) (prettyWithConfig c 3 x <> " :: " <> prettyWithConfig c 0 t)
         Lambda v n mt b -> parenthesizeIf (p > 2) (lambdaText c v n mt b)
         Application Explicit (Application Explicit (PrimOp op) a) b
@@ -90,7 +92,7 @@ prettyWithConfig c p e
             | isSymbolic op ->
                 prettyInfixApp c (prettyFixities c) op a b p
         Application Explicit f a ->
-            parenthesizeIf (p > 7) (prettyWithConfig c 7 f <> " " <> prettyWithConfig c 10 a)
+            parenthesizeIf (p > 10) (prettyWithConfig c 10 f <> " " <> prettyWithConfig c 11 a)
         Application Implicit f a
             | prettyShowImplicits c ->
                 parenthesizeIf (p > 7) (prettyWithConfig c 7 f <> " {" <> prettyWithConfig c 0 a <> "}")
@@ -246,12 +248,21 @@ prettyInfixApp c env op a b p =
 
 
 infixOperand :: PrettyConfig -> FixityEnv -> Int -> Associativity -> Bool -> Expression -> Text
-infixOperand c env q assoc left x = case x of
-    Application Explicit (Application Explicit (Variable op) a) b ->
+infixOperand c env q assoc left x = case stripLocated x of
+    Application Explicit (Application Explicit (PrimOp op) a) b
+        | Just s <- primitiveSymbol op ->
+            renderInfix (Identifier s) a b
+    Application Explicit (Application Explicit (Variable op) a) b
+        | isSymbolic op ->
+            renderInfix op a b
+    _ -> prettyWithConfig c (max 4 q) x
+  where
+    stripLocated (Located _ inner) = stripLocated inner
+    stripLocated inner = inner
+    renderInfix op a b =
         let Fixity assoc2 q2 = fixityOf env op
-            rendered = prettyInfixApp c env op a b q
+            rendered = prettyInfixApp c env op a b 0
             needs = if left
                 then q2 < q || (q2 == q && not (assoc == AssocLeft && assoc2 == AssocLeft))
                 else q2 <= q && not (assoc == AssocRight && assoc2 == AssocRight)
          in if needs then "(" <> rendered <> ")" else rendered
-    _ -> prettyWithConfig c q x
