@@ -15,6 +15,7 @@ module AST (
     Expression (..),
     RecordField (..),
     RecordInfo (..),
+    ImportSpec (..),
     Statement (..),
 ) where
 
@@ -69,7 +70,7 @@ data PrimOp
     | IntEq | IntNeq | IntLt | IntLe | IntGt | IntGe | BoolEq
     | IntFold
     | FloatAdd | FloatSub | FloatMul | FloatDiv | FloatNeg
-    | FloatEq | FloatLt | FloatLe | FloatSqrt | FloatSin | FloatCos | FloatExp | FloatLog
+    | FloatEq | FloatLt | FloatLe | FloatGt | FloatGe | FloatSqrt | FloatSin | FloatCos | FloatExp | FloatLog
     | NatToInt | IntToFloat | FloatToInt | FloatTruncate
     | CharEq | CharToInt | IntToChar
     | StringAppend | StringLength | StringEq | StringIndex | StringSlice
@@ -161,6 +162,11 @@ data Clause = Clause
     }
     deriving (Eq, Show)
 
+data ImportSpec
+    = ImportSelective ![Identifier]
+    | ImportHiding ![Identifier]
+    deriving (Eq, Show)
+
 -- | Top-level statements.
 data Statement
     = TypeSignature !Identifier !Expression
@@ -173,7 +179,7 @@ data Statement
     | FixityDeclaration !Associativity !Int ![Identifier]
     | RecordDeclaration Identifier [(Visibility, Identifier, Expression)] Expression [RecordField] (Maybe Identifier)
     | ModuleHeader [Identifier]
-    | ImportStmt !Bool ![Identifier] !(Maybe [Identifier]) !(Maybe Identifier)
+    | ImportStmt !Bool ![Identifier] !(Maybe ImportSpec) !(Maybe Identifier)
     | ClassDeclaration Identifier [(Visibility, Identifier, Expression)] Expression [RecordField] [(Identifier, [Clause])]
     | InstanceDeclaration Identifier [(Visibility, Identifier, Expression)] Expression [(Identifier, [Clause])]
     deriving (Eq, Show)
