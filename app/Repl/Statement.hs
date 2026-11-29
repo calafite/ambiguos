@@ -6,13 +6,15 @@ module Repl.Statement (
     statementIdentifier
   ) where
 
-import AST (Clause (..), Expression, Identifier (..), Statement (..))
+import AST (Clause (..), Expression (..), Identifier (..), PrimType (..), Statement (..), Visibility (..))
 import qualified Control.Exception as Exception
+import Control.Monad (unless)
 import Control.Monad.IO.Class (liftIO)
 import Data.IORef (IORef, modifyIORef', readIORef)
+import qualified Data.Set as Set
 import Data.Text (Text)
 import qualified Data.Text as Text
-import Evaluation (normalize)
+import Evaluation (evaluate, evaluateWeakHeadNormalForm, executeIO, normalize, quote)
 import Parser (parseProgramWith, renderParseErrorWithSource)
 import Pretty (PrettyConfig (prettyFixities), prettyExpressionWith, prettyIdentifier)
 import Repl.Display (
@@ -92,21 +94,46 @@ processEvaluation contextRef ctx cfg input expression =
             outputError (renderTypeDiagnostic Nothing (Just input) typeError)
         Right (elaboratedExpr, inferredType, goals) -> do
             let values = contextRuntimeEnv ctx
-            evalResult <-
-                liftIO $
-                    Exception.try $
-                        Exception.evaluate
-                            ( normalize values inferredType
-                            , normalize values elaboratedExpr
-                            )
-            case evalResult of
-                Left (ex :: Exception.SomeException) ->
-                    outputError ("Evaluation exception: " <> Text.pack (show ex))
-                Right (normType, normExpr) -> do
-                    outputInferredType cfg normType
-                    outputText ("  " <> dim "=" <> " " <> bold (green (prettyExpressionWith cfg normExpr)))
-                    outputGoals warningGoalsHeading goals
-                    liftIO (modifyIORef' contextRef (withLastGoals goals))
+            case evaluateWeakHeadNormalForm (contextEnv ctx) inferredType of
+                Application Explicit (PrimType PTIO) innerType -> do
+                    normRes <-
+                        liftIO $
+                            Exception.try $
+                                Exception.evaluate
+                                    ( normalize values inferredType
+                                    , normalize values innerType
+                                    )
+                    case normRes of
+                        Left (ex :: Exception.SomeException) ->
+                            outputError ("Evaluation exception: " <> Text.pack (show ex))
+                        Right (normType, normInner) -> do
+                            outputInferredType cfg normType
+                            ioResult <- liftIO (Exception.try (executeIO (evaluate values elaboratedExpr)))
+                            case ioResult of
+                                Left (ex :: Exception.SomeException) ->
+                                    outputError ("IO exception: " <> Text.pack (show ex))
+                                Right resultVal ->
+                                    unless (normInner == Variable (Identifier "Unit")) $
+                                        let quotedVal = quote Set.empty resultVal
+                                         in outputText ("  " <> dim "=" <> " " <> bold (green (prettyExpressionWith cfg quotedVal)))
+                            outputGoals warningGoalsHeading goals
+                            liftIO (modifyIORef' contextRef (withLastGoals goals))
+                _ -> do
+                    evalResult <-
+                        liftIO $
+                            Exception.try $
+                                Exception.evaluate
+                                    ( normalize values inferredType
+                                    , normalize values elaboratedExpr
+                                    )
+                    case evalResult of
+                        Left (ex :: Exception.SomeException) ->
+                            outputError ("Evaluation exception: " <> Text.pack (show ex))
+                        Right (normType, normExpr) -> do
+                            outputInferredType cfg normType
+                            outputText ("  " <> dim "=" <> " " <> bold (green (prettyExpressionWith cfg normExpr)))
+                            outputGoals warningGoalsHeading goals
+                            liftIO (modifyIORef' contextRef (withLastGoals goals))
 
 processDeclaration :: IORef ReplState -> Context -> PrettyConfig -> Text -> Statement -> InputT IO ()
 processDeclaration contextRef ctx cfg input statement =

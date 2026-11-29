@@ -63,6 +63,7 @@ data PrimType
     = PTInt
     | PTFloat
     | PTChar
+    | PTIO
     deriving (Eq, Ord, Show)
 
 data PrimOp
@@ -76,6 +77,7 @@ data PrimOp
     | StringAppend | StringLength | StringEq | StringIndex | StringSlice
     | StringToList | ListToString
     | IntToString | FloatToString | CharToString
+    | IOPure | IOBind | IOPutStr | IOPutStrLn | IOGetLine | IOReadFile | IOWriteFile
     deriving (Eq, Ord, Show)
 
 -- | Guard for pattern matching: boolean condition or pattern guard.

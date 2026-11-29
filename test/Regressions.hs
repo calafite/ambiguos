@@ -242,6 +242,13 @@ testRegressions prelude = do
             , Rejects "instance Eq a => Eq (List a) where { (==) = \\_ _ -> True; (/=) = \\_ _ -> False }"
             , Rejects "class MultiC1 a where { mc1 :: a -> Int }\nclass MultiC2 a where { mc2 :: a -> Int }\nclass (MultiC1 a, MultiC2 a) => MultiD a where { md :: a -> Int }\ndata OnlyC1 = OnlyC1\ninstance MultiC1 OnlyC1 where { mc1 = \\_ -> 1 }\ninstance MultiD OnlyC1 where { md = \\_ -> 2 }"
             , Accepts "class Functor2 f where { fmap2 :: (a -> b) -> f a -> f b }\ninstance Functor2 Maybe where { fmap2 _ Nothing = Nothing; fmap2 f (Just x) = Just (f x) }"
+            , Evaluates "do { x <- Just 2; y <- Just 3; pure (x + y) }" "Just 5"
+            , Evaluates "do { x <- Just 2; _ <- (Nothing :: Maybe Int); pure x }" "(Nothing :: Maybe Int)"
+            , Evaluates "do { let z = 10; (a, b) <- Just (1, 2); pure (a + b + z) }" "Just 13"
+            , Evaluates "do { x <- [1, 2]; y <- [10, 20]; pure (x + y) }" "([11, 21, 12, 22] :: List Int)"
+            , Evaluates "fmap (\\x -> x + 1) (Just 10)" "Just 11"
+            , Accepts "ioProg :: IO Unit\nioProg = do\n  let msg = showInt 42\n  putStrLn msg\n  putStr \"ok\""
+            , Rejects "badIO :: IO Int -> Int\nbadIO x = case x of { _ -> 0 }"
             ]
         , runGroup prelude "checks" ""
             [ Rejects "loop :: Nat -> Nat\nloop x = case x of { y -> loop y }"

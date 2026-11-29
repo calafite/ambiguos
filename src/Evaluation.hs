@@ -9,9 +9,10 @@ module Evaluation
     , normalize
     , quote
     , areDefinitionallyEqual
+    , executeIO
     ) where
 
 import Evaluation.Equality (areDefinitionallyEqual)
-import Evaluation.Eval (evaluate)
+import Evaluation.Eval (evaluate, executeIO)
 import Evaluation.Quote (evaluateWeakHeadNormalForm, normalize, quote)
 import Evaluation.Value (Closure (..), Environment, Neutral (..), Value (..), emptyEnvironment)

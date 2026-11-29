@@ -106,6 +106,7 @@ unify ctx e1 e2 = do
             (J, J) -> pure ()
             (VoidType, VoidType) -> pure ()
             (Abort, Abort) -> pure ()
+            (PrimType p1, PrimType p2) | p1 == p2 -> pure ()
             (Variable x, Variable y) | x == y -> pure ()
             _ -> unfoldAndRetry z1 z2
   where

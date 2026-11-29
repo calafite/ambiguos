@@ -475,3 +475,53 @@ concat (x : xs) = append x (concat xs)
 replicate :: Int -> a -> [a]
 replicate n x | n <= 0 = []
 replicate n x = x : replicate (n - 1) x
+
+infixl 1 >> >>=
+
+class Functor m => Monad (m :: Type -> Type) where
+    pure :: a -> m a
+    (>>=) :: m a -> (a -> m b) -> m b
+
+(>>) :: Monad m => m a -> m b -> m b
+(>>) ma mb = ma >>= (\_ -> mb)
+
+instance Monad Maybe where
+    pure x = Just x
+    (>>=) Nothing _ = Nothing
+    (>>=) (Just x) f = f x
+
+bindList :: [a] -> (a -> [b]) -> [b]
+bindList [] _ = []
+bindList (x : xs) f = append (f x) (bindList xs f)
+
+instance Monad List where
+    pure x = [x]
+    (>>=) = bindList
+
+instance Functor IO where
+    fmap f ma = primIOBind ma (\x -> primIOPure (f x))
+
+instance Monad IO where
+    pure = primIOPure
+    (>>=) = primIOBind
+
+putStr :: String -> IO Unit
+putStr = primIOPutStr
+
+putStrLn :: String -> IO Unit
+putStrLn = primIOPutStrLn
+
+getLine :: IO String
+getLine = primIOGetLine
+
+readFile :: String -> IO String
+readFile = primIOReadFile
+
+writeFile :: String -> String -> IO Unit
+writeFile = primIOWriteFile
+
+showInt :: Int -> String
+showInt = primIntToString
+
+printInt :: Int -> IO Unit
+printInt n = putStrLn (showInt n)

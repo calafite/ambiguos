@@ -3,10 +3,12 @@
 module Evaluation.Primitive
     ( primitiveArity
     , applyPrimOp
+    , valueToText
     ) where
 
 import AST (Identifier (..), Literal (..), PrimOp (..), PrimType (..), Visibility (..))
 import Data.Char (chr)
+import Data.Text (Text)
 import qualified Data.Text as Text
 import Evaluation.Value (Value (..))
 
@@ -59,6 +61,13 @@ primitiveArity operation = case operation of
     IntFold -> 4
     StringIndex -> 2
     StringSlice -> 2
+    IOGetLine -> 0
+    IOPutStr -> 1
+    IOPutStrLn -> 1
+    IOReadFile -> 1
+    IOPure -> 2
+    IOWriteFile -> 2
+    IOBind -> 4
 
 applyPrimOp :: (Value -> Value -> Value) -> PrimOp -> [Value] -> Value
 applyPrimOp applyValue operation args = case (operation, args) of
@@ -148,11 +157,13 @@ applyPrimOp applyValue operation args = case (operation, args) of
             [n] -> (+ 1) <$> natToInteger n
             _ -> Nothing
     natToInteger _ = Nothing
-    textToList = Text.foldr (\c rest -> VCon (Identifier ":") [(Explicit, VLit (LitChar c)), (Explicit, rest)]) (VCon (Identifier "[]") []) 
-    valueToText (VLit (LitString s)) = Just s
-    valueToText (VCon (Identifier "[]") _) = Just Text.empty
-    valueToText (VCon (Identifier ":") constructorArgs) =
-        case [v | (Explicit, v) <- constructorArgs] of
-            [VLit (LitChar c), rest] -> Text.cons c <$> valueToText rest
-            _ -> Nothing
-    valueToText _ = Nothing
+    textToList = Text.foldr (\c rest -> VCon (Identifier ":") [(Explicit, VLit (LitChar c)), (Explicit, rest)]) (VCon (Identifier "[]") [])
+
+valueToText :: Value -> Maybe Text
+valueToText (VLit (LitString s)) = Just s
+valueToText (VCon (Identifier "[]") _) = Just Text.empty
+valueToText (VCon (Identifier ":") constructorArgs) =
+    case [v | (Explicit, v) <- constructorArgs] of
+        [VLit (LitChar c), rest] -> Text.cons c <$> valueToText rest
+        _ -> Nothing
+valueToText _ = Nothing

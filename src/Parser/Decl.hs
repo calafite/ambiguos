@@ -240,7 +240,7 @@ parseInstanceDeclaration env = do
 
     parseMethod = do
         name <- parseIdentifier
-        pats <- many parseCasePattern
+        (pats, _) <- parseEquationLhs env
         expectToken TokenEquals "'='"
         body <- parseLineExpression env
         pure (name, Clause name pats [GuardedRhs [] body] [])
