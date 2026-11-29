@@ -2,17 +2,51 @@
 
 module TypeChecker.Declarations
     ( checkStatement
+    , checkStatements
     , statementNames
     , synthesize
     ) where
 
 import AST (Clause (..), Fixity (..), Identifier (..), RecordField (..), Statement (..), Visibility (..))
+import Control.Monad (foldM)
 import qualified Data.Map.Strict as Map
 import PatternMatch (compileClauses)
-import TypeChecker.Declarations.Data (checkDataDeclaration)
-import TypeChecker.Declarations.Definition (checkDefinition, checkFunctionDefinition, checkTypeAlias, synthesize)
+import TypeChecker.Declarations.Data (checkDataDeclaration, checkMutualDataDeclarations)
+import TypeChecker.Declarations.Definition
+    ( checkDefinition
+    , checkFunctionDefinition
+    , checkMutualDefinitions
+    , checkTypeAlias
+    , synthesize
+    )
 import TypeChecker.Declarations.Record (checkClassDeclaration, checkInstanceDeclaration, checkRecordDeclaration)
+import TypeChecker.Mutual (StatementGroup (..), groupMutualStatements)
 import TypeChecker.Types (Context (..), Goal, TypeDiagnostic)
+
+checkStatements :: Context -> [Statement] -> Either TypeDiagnostic (Context, [Identifier], [Goal])
+checkStatements initialCtx statements =
+    foldM step (initialCtx, [], []) (groupMutualStatements statements)
+  where
+    step (ctx, accNames, accGoals) group = case group of
+        DataGroup [(name, params, univ, constructors)] -> do
+            updated <- checkDataDeclaration ctx name params univ constructors
+            pure (updated, accNames ++ (name : map fst constructors), accGoals)
+        DataGroup decls -> do
+            updated <- checkMutualDataDeclarations ctx decls
+            let names = concat [name : map fst constructors | (name, _, _, constructors) <- decls]
+            pure (updated, accNames ++ names, accGoals)
+        DefinitionGroup [(isPartial, name, maybeType, Left body)] -> do
+            (updated, _, goals) <- checkDefinition isPartial ctx name maybeType body
+            pure (updated, accNames ++ [name], accGoals ++ goals)
+        DefinitionGroup [(isPartial, name, maybeType, Right clauses)] -> do
+            (updated, _, goals) <- checkFunctionDefinition isPartial ctx name maybeType clauses
+            pure (updated, accNames ++ [name], accGoals ++ goals)
+        DefinitionGroup items -> do
+            (updated, names, goals) <- checkMutualDefinitions ctx items
+            pure (updated, accNames ++ names, accGoals ++ goals)
+        SingleStatement stmt -> do
+            (updated, names, goals) <- checkStatement ctx stmt
+            pure (updated, accNames ++ names, accGoals ++ goals)
 
 checkStatement :: Context -> Statement -> Either TypeDiagnostic (Context, [Identifier], [Goal])
 checkStatement context statement = case statement of

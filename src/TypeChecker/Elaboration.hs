@@ -32,6 +32,7 @@ import TypeChecker.Meta
     , unfoldApp
     , zonk
     )
+import TypeChecker.Mutual (ElabOps (..), checkWhereBlockElab)
 import TypeChecker.PatternCheck (checkCaseBranches)
 import TypeChecker.Primitives
     ( numericOperator
@@ -434,7 +435,8 @@ checkCase context target motive branches expected = do
     (elaboratedTarget, rawTargetType) <- synthesizeElab context target
     zonkedTargetType <- zonk rawTargetType
     let whnfTargetType = weakHeadNormalType context zonkedTargetType
-    elaboratedBranches <- checkCaseBranches synthesizeElab checkElab context elaboratedTarget whnfTargetType expected motive branches
+        ops = ElabOps synthesizeElab checkElab checkIsType
+    elaboratedBranches <- checkCaseBranches synthesizeElab checkElab (checkWhereBlockElab ops) context elaboratedTarget whnfTargetType expected motive branches
     pure (Case elaboratedTarget motive elaboratedBranches)
 
 checkLet :: Context -> Identifier -> Maybe Expression -> Expression -> Expression -> Expression -> Elab Expression

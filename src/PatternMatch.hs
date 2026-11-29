@@ -286,13 +286,8 @@ isAlwaysTrueGuard _ = False
 
 wrapWhere :: [Statement] -> Expression -> Expression
 wrapWhere [] body = body
-wrapWhere (Definition _ name ty definition : statements) body =
-    Let name ty definition (wrapWhere statements body)
-wrapWhere (FunctionDefinition _ name ty clauses : statements) body =
-    Let name ty (compileClauses ty clauses) (wrapWhere statements body)
-wrapWhere (FunctionClause clause : statements) body =
-    Let (clauseName clause) Nothing (compileClauses Nothing [clause]) (wrapWhere statements body)
-wrapWhere (_ : statements) body = wrapWhere statements body
+wrapWhere wheres body =
+    Case (Literal (LitInt 0)) Nothing [CaseBranch PatWild [GuardedRhs [] body] wheres]
 
 patternShape :: Pattern -> Pattern
 patternShape (PatAs _ pat) = patternShape pat

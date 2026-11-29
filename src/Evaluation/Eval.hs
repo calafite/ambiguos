@@ -7,6 +7,7 @@ module Evaluation.Eval
     ) where
 
 import AST (CaseBranch (..), Clause (..), Expression (..), Guard (..), GuardedRhs (..), Identifier (..), Literal (..), Pattern (..), Statement (..), Visibility (..))
+import qualified Data.Map.Lazy as LazyMap
 import qualified Data.Map.Strict as Map
 import qualified Data.Text as Text
 import Evaluation.Primitive (applyPrimOp, primitiveArity)
@@ -94,14 +95,16 @@ matchBranches env value (CaseBranch pat rhss wheres : branches) =
 
 insertWheres :: Environment -> [Statement] -> Environment
 insertWheres env [] = env
-insertWheres env (Definition _ name _ defExpr : statements) =
-    insertWheres (Map.insert name (evaluate env defExpr) env) statements
-insertWheres env (FunctionDefinition _ name mType clauses : statements) =
-    insertWheres (Map.insert name (evaluate env (compileClauses mType clauses)) env) statements
-insertWheres env (FunctionClause clause : statements) =
-    let name = clauseName clause
-     in insertWheres (Map.insert name (evaluate env (compileClauses Nothing [clause])) env) statements
-insertWheres env (_ : statements) = insertWheres env statements
+insertWheres env statements = env'
+  where
+    env' = foldl insertOne env statements
+    insertOne acc (Definition _ name _ defExpr) =
+        LazyMap.insert name (evaluate env' defExpr) acc
+    insertOne acc (FunctionDefinition _ name mType clauses) =
+        LazyMap.insert name (evaluate env' (compileClauses mType clauses)) acc
+    insertOne acc (FunctionClause clause) =
+        LazyMap.insert (clauseName clause) (evaluate env' (compileClauses Nothing [clause])) acc
+    insertOne acc _ = acc
 
 evalGuards :: Environment -> [GuardedRhs] -> MatchResult Value
 evalGuards _ [] = MatchFailed

@@ -14,6 +14,7 @@ module TypeChecker.Types
     , extendContextType
     , extendContextDefinition
     , extendContextPartialDefinition
+    , extendContextMutualDefinitions
     , lookupContext
     , ElabState (..)
     , Elab
@@ -30,18 +31,21 @@ module TypeChecker.Types
 
 import AST
     ( CaseBranch (..)
+    , Clause (..)
     , Expression (..)
     , Fixity (..)
     , Guard (..)
     , GuardedRhs (..)
     , Identifier (..)
     , RecordInfo (..)
+    , Statement (..)
     , UniverseLevel (..)
     , Visibility (..)
     )
 import Control.Monad.State.Strict (StateT (..), evalStateT, gets, modify)
 import Control.Monad.Trans (lift)
 import Data.Map.Strict (Map)
+import qualified Data.Map.Lazy as LazyMap
 import qualified Data.Map.Strict as Map
 import qualified Data.Maybe as Maybe
 import Data.Text (Text)
@@ -231,6 +235,41 @@ extendContextPartialDefinition identifier expressionType expressionValue context
             , contextRuntimeEnv = Map.insert identifier runtimeValue oldRuntimeEnv
             }
 
+extendContextMutualDefinitions :: [(Bool, Identifier, Expression, Expression)] -> Context -> Context
+extendContextMutualDefinitions defs context =
+    let compileEnv' =
+            foldr
+                (\(isPartial, name, _, body) acc ->
+                    let val =
+                            if isPartial
+                                then VNeutral (NVar name)
+                                else evaluate compileEnv' body
+                     in LazyMap.insert name val acc)
+                (contextEnv context)
+                defs
+        runtimeEnv' =
+            foldr
+                (\(_, name, _, body) acc ->
+                    LazyMap.insert name (evaluate runtimeEnv' body) acc)
+                (contextRuntimeEnv context)
+                defs
+        types' =
+            foldr
+                (\(_, name, ty, _) acc -> Map.insert name ty acc)
+                (contextTypes context)
+                defs
+        values' =
+            foldr
+                (\(_, name, _, body) acc -> Map.insert name body acc)
+                (contextValues context)
+                defs
+     in context
+            { contextTypes = types'
+            , contextValues = values'
+            , contextEnv = compileEnv'
+            , contextRuntimeEnv = runtimeEnv'
+            }
+
 -- Recursive definitions are represented by closures whose environment contains
 -- their own binding.  Restricting this knot to lambdas is important: a bare
 -- value redefinition such as `a = successor a` must read the old environment,
@@ -315,7 +354,18 @@ zonkExpr substMap expr = case expr of
             (map zonkBranch branches)
       where
         zonkBranch (CaseBranch pat rhss wheres) =
-            CaseBranch pat (map zonkRhs rhss) wheres
+            CaseBranch pat (map zonkRhs rhss) (map zonkStmt wheres)
+        zonkStmt (Definition p n mty e) =
+            Definition p n (fmap (zonkExpr substMap) mty) (zonkExpr substMap e)
+        zonkStmt (FunctionDefinition p n mty clauses) =
+            FunctionDefinition p n (fmap (zonkExpr substMap) mty) (map zonkClause clauses)
+        zonkStmt (FunctionClause clause) =
+            FunctionClause (zonkClause clause)
+        zonkStmt (TypeSignature n ty) =
+            TypeSignature n (zonkExpr substMap ty)
+        zonkStmt otherStmt = otherStmt
+        zonkClause (Clause n pats rhss ws) =
+            Clause n pats (map zonkRhs rhss) (map zonkStmt ws)
         zonkRhs (GuardedRhs guards body) =
             GuardedRhs (map zonkGuard guards) (zonkExpr substMap body)
         zonkGuard (BoolGuard cond) = BoolGuard (zonkExpr substMap cond)

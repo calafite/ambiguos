@@ -16,7 +16,7 @@ import qualified Data.Text as Text
 import Parser (ParseError, parseProgramWith, defaultFixityEnv)
 import System.Directory (doesFileExist)
 import System.FilePath ((</>), (<.>), takeDirectory, takeExtension)
-import TypeChecker (Context (..), Goal, TypeDiagnostic, checkStatement, emptyContext)
+import TypeChecker (Context (..), Goal, TypeDiagnostic, checkStatements, emptyContext)
 
 data ModuleError
     = ModuleNotFound [FilePath]
@@ -129,11 +129,9 @@ loadModuleWithGoals initialCtx entry = do
                 , contextRecords = addPrefix (contextRecords ctx)
                 }
 
-    verify base statements = foldM step (base, []) statements
-      where
-        step (ctx, accGoals) stmt = do
-            (updated, _, stmtGoals) <- checkStatement ctx stmt
-            pure (updated, accGoals ++ stmtGoals)
+    verify base statements = do
+        (ctx, _, goals) <- checkStatements base statements
+        pure (ctx, goals)
 
     mergeContexts a b = Context
         { contextTypes = Map.union (contextTypes a) (contextTypes b)

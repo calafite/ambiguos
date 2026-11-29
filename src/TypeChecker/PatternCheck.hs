@@ -13,6 +13,7 @@ import AST
     , Literal (..)
     , Pattern (..)
     , PrimType (..)
+    , Statement (..)
     , UniverseLevel (..)
     , Visibility (..)
     )
@@ -39,6 +40,7 @@ import TypeChecker.Unify (unify)
 checkCaseBranches ::
     (Context -> Expression -> Elab (Expression, Expression)) ->
     (Context -> Expression -> Expression -> Elab Expression) ->
+    (Context -> [Statement] -> Elab (Context, [Statement])) ->
     Context ->
     Expression ->
     Expression ->
@@ -46,13 +48,13 @@ checkCaseBranches ::
     Maybe (Identifier, Expression) ->
     [CaseBranch] ->
     Elab [CaseBranch]
-checkCaseBranches synthesizeElab' checkElab' context elabTarget whnfTargetType expType mMotive branches = do
+checkCaseBranches synthesizeElab' checkElab' checkWheres' context elabTarget whnfTargetType expType mMotive branches = do
     zonkedTargetType <- zonk whnfTargetType
     inferredTargetType <- inferMetaTargetType context zonkedTargetType branches
     let targetType = weakHeadNormalType context inferredTargetType
     case targetType of
-        PrimType pt -> checkPrimitiveCaseBranches synthesizeElab' checkElab' context pt expType branches
-        _ -> checkDataCaseBranches synthesizeElab' checkElab' context elabTarget targetType expType mMotive branches
+        PrimType pt -> checkPrimitiveCaseBranches synthesizeElab' checkElab' checkWheres' context pt expType branches
+        _ -> checkDataCaseBranches synthesizeElab' checkElab' checkWheres' context elabTarget targetType expType mMotive branches
 
 inferMetaTargetType :: Context -> Expression -> [CaseBranch] -> Elab Expression
 inferMetaTargetType context targetType branches = case targetType of
@@ -134,26 +136,28 @@ isAlwaysTrueGuard _ = False
 checkPrimitiveCaseBranches ::
     (Context -> Expression -> Elab (Expression, Expression)) ->
     (Context -> Expression -> Expression -> Elab Expression) ->
+    (Context -> [Statement] -> Elab (Context, [Statement])) ->
     Context ->
     PrimType ->
     Expression ->
     [CaseBranch] ->
     Elab [CaseBranch]
-checkPrimitiveCaseBranches synthesizeElab' checkElab' context pt expType branches = do
+checkPrimitiveCaseBranches synthesizeElab' checkElab' checkWheres' context pt expType branches = do
     let defaultSeen = hasDefaultPattern context branches
     if not defaultSeen
         then throwError (NonExhaustivePatternMatch (Identifier (prettyPrimType pt)) [Identifier "_"])
-        else traverse (checkPrimitiveBranch synthesizeElab' checkElab' context pt expType) branches
+        else traverse (checkPrimitiveBranch synthesizeElab' checkElab' checkWheres' context pt expType) branches
 
 checkPrimitiveBranch ::
     (Context -> Expression -> Elab (Expression, Expression)) ->
     (Context -> Expression -> Expression -> Elab Expression) ->
+    (Context -> [Statement] -> Elab (Context, [Statement])) ->
     Context ->
     PrimType ->
     Expression ->
     CaseBranch ->
     Elab CaseBranch
-checkPrimitiveBranch synthesizeElab' checkElab' context primitiveType expected (CaseBranch pattern rhss _) = do
+checkPrimitiveBranch synthesizeElab' checkElab' checkWheres' context primitiveType expected (CaseBranch pattern rhss wheres) = do
     let (effectivePattern, branchContext) = case pattern of
             PatVar name -> (PatVar name, extendContextType name (PrimType primitiveType) context)
             PatAs name _ -> (PatVar name, extendContextType name (PrimType primitiveType) context)
@@ -167,23 +171,30 @@ checkPrimitiveBranch synthesizeElab' checkElab' context primitiveType expected (
             throwError (TypeMismatch (PrimType primitiveType) (literalExpressionType literal))
         PatCon _ _ -> throwError (CannotMatchOnNonDataType (PrimType primitiveType))
         _ -> pure ()
-    checkAndRebuildBranch synthesizeElab' checkElab' branchContext expected effectivePattern rhss
+    checkAndRebuildBranch synthesizeElab' checkElab' checkWheres' branchContext expected effectivePattern rhss wheres
 
 checkAndRebuildBranch ::
     (Context -> Expression -> Elab (Expression, Expression)) ->
     (Context -> Expression -> Expression -> Elab Expression) ->
+    (Context -> [Statement] -> Elab (Context, [Statement])) ->
     Context ->
     Expression ->
     Pattern ->
     [GuardedRhs] ->
+    [Statement] ->
     Elab CaseBranch
-checkAndRebuildBranch synthesizeElab' checkElab' context expected pattern rhss = do
-    elaboratedRhss <- checkGuardedRhss synthesizeElab' checkElab' context expected rhss
-    pure (CaseBranch pattern elaboratedRhss [])
+checkAndRebuildBranch synthesizeElab' checkElab' checkWheres' context expected pattern rhss wheres = do
+    (whereContext, elaboratedWheres) <-
+        if null wheres
+            then pure (context, [])
+            else checkWheres' context wheres
+    elaboratedRhss <- checkGuardedRhss synthesizeElab' checkElab' whereContext expected rhss
+    pure (CaseBranch pattern elaboratedRhss elaboratedWheres)
 
 checkDataCaseBranches ::
     (Context -> Expression -> Elab (Expression, Expression)) ->
     (Context -> Expression -> Expression -> Elab Expression) ->
+    (Context -> [Statement] -> Elab (Context, [Statement])) ->
     Context ->
     Expression ->
     Expression ->
@@ -191,7 +202,7 @@ checkDataCaseBranches ::
     Maybe (Identifier, Expression) ->
     [CaseBranch] ->
     Elab [CaseBranch]
-checkDataCaseBranches synthesizeElab' checkElab' context elabTarget whnfTargetType expType mMotive branches = do
+checkDataCaseBranches synthesizeElab' checkElab' checkWheres' context elabTarget whnfTargetType expType mMotive branches = do
     let (headExpr, typeArgs) = unfoldApp whnfTargetType
     dataTypeName <- case headExpr of
         Variable ident -> pure ident
@@ -236,6 +247,7 @@ checkDataCaseBranches synthesizeElab' checkElab' context elabTarget whnfTargetTy
             ( checkBranch
                 synthesizeElab'
                 checkElab'
+                checkWheres'
                 context
                 elabTarget
                 dataInfo
@@ -302,6 +314,7 @@ unifyIndexArgs _ _ _ = pure ()
 checkBranch ::
     (Context -> Expression -> Elab (Expression, Expression)) ->
     (Context -> Expression -> Expression -> Elab Expression) ->
+    (Context -> [Statement] -> Elab (Context, [Statement])) ->
     Context ->
     Expression ->
     DataInfo ->
@@ -313,21 +326,21 @@ checkBranch ::
     Expression ->
     CaseBranch ->
     Elab CaseBranch
-checkBranch synthesizeElab' checkElab' context elabTarget dataInfo paramArgs indexArgs dataTypeName whnfTargetType mMotive expType (CaseBranch pat rhss _) = do
+checkBranch synthesizeElab' checkElab' checkWheres' context elabTarget dataInfo paramArgs indexArgs dataTypeName whnfTargetType mMotive expType (CaseBranch pat rhss wheres) = do
     let (con, argPatterns, vars) = branchPatternInfo pat
     if con == Identifier "_"
         then case pat of
             PatAs name inner -> do
                 let context' = extendContextType name whnfTargetType context
-                branch <- checkBranch synthesizeElab' checkElab' context' elabTarget dataInfo paramArgs indexArgs dataTypeName whnfTargetType mMotive expType (CaseBranch inner rhss [])
+                branch <- checkBranch synthesizeElab' checkElab' checkWheres' context' elabTarget dataInfo paramArgs indexArgs dataTypeName whnfTargetType mMotive expType (CaseBranch inner rhss wheres)
                 pure branch { branchPattern = pat }
             _ -> do
                 let extContext = case pat of
                         PatVar v -> extendContextType v whnfTargetType context
                         _ -> context
-                checkAndRebuildBranch synthesizeElab' checkElab' extContext expType pat rhss
+                checkAndRebuildBranch synthesizeElab' checkElab' checkWheres' extContext expType pat rhss wheres
         else do
-            checked <- checkConstructorBranch synthesizeElab' checkElab' context elabTarget dataInfo paramArgs indexArgs dataTypeName whnfTargetType mMotive expType con argPatterns vars rhss
+            checked <- checkConstructorBranch synthesizeElab' checkElab' checkWheres' context elabTarget dataInfo paramArgs indexArgs dataTypeName whnfTargetType mMotive expType con argPatterns vars rhss wheres
             pure checked { branchPattern = pat }
 
 branchPatternInfo :: Pattern -> (Identifier, [Pattern], [Identifier])
@@ -347,6 +360,7 @@ branchPatternInfo pattern = case pattern of
 checkConstructorBranch ::
     (Context -> Expression -> Elab (Expression, Expression)) ->
     (Context -> Expression -> Expression -> Elab Expression) ->
+    (Context -> [Statement] -> Elab (Context, [Statement])) ->
     Context ->
     Expression ->
     DataInfo ->
@@ -360,8 +374,9 @@ checkConstructorBranch ::
     [Pattern] ->
     [Identifier] ->
     [GuardedRhs] ->
+    [Statement] ->
     Elab CaseBranch
-checkConstructorBranch synthesizeElab' checkElab' context elabTarget dataInfo paramArgs _indexArgs dataTypeName whnfTargetType mMotive expType con argPatterns vars rhss = do
+checkConstructorBranch synthesizeElab' checkElab' checkWheres' context elabTarget dataInfo paramArgs _indexArgs dataTypeName whnfTargetType mMotive expType con argPatterns vars rhss wheres = do
     localConType <-
         case lookup con (dataConstructors dataInfo) of
             Just ty -> pure ty
@@ -397,7 +412,7 @@ checkConstructorBranch synthesizeElab' checkElab' context elabTarget dataInfo pa
                 (_, Just (mv, mtype)) ->
                     (nestedContext, substitute mv conApp mtype)
                 _ -> (nestedContext, expType)
-    checkAndRebuildBranch synthesizeElab' checkElab' refContext branchExpected (PatCon con (map PatVar vars)) rhss
+    checkAndRebuildBranch synthesizeElab' checkElab' checkWheres' refContext branchExpected (PatCon con (map PatVar vars)) rhss wheres
 
 checkGuardedRhss ::
     (Context -> Expression -> Elab (Expression, Expression)) ->

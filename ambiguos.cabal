@@ -49,6 +49,7 @@ library
                     , TypeChecker.Universe
                     , TypeChecker.Unify
                     , TypeChecker.Termination
+                    , TypeChecker.Mutual
                     , TypeChecker.PatternCheck
                     , TypeChecker.Elaboration
                     , TypeChecker.Operators
