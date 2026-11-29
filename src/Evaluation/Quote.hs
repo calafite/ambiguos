@@ -192,12 +192,7 @@ quoteNeutralCase depth target branches env =
                 (baseAvoid, Map.empty)
                 allNeededLevelKeys
         neededExprs = [(name, qrBuild valRes lvlPhMap) | (name, valRes) <- needed]
-        (_, placeholders) = foldl pickPlaceholder (avoidWithLvlPh, []) neededExprs
-        pickPlaceholder (used, acc) (name, replacement) =
-            let placeholder = freshIdentifier (Identifier "_env") used
-             in (Set.insert placeholder used, (name, placeholder, replacement) : acc)
-        renamed = foldl (\acc (name, placeholder, _) -> substitute name (Variable placeholder) acc) shell placeholders
-        closed = foldl (\acc (_, placeholder, replacement) -> substitute placeholder replacement acc) renamed placeholders
+        closed = substituteSimultaneous avoidWithLvlPh neededExprs shell
         closedBranches = case closed of
             Case _ _ bs -> bs
             _ -> branches
@@ -356,10 +351,151 @@ branchBinders (CaseBranch pat rhss wheres) =
         ++ concat [patternBindings guardPattern | GuardedRhs guards _ <- rhss, PatGuard guardPattern _ <- guards]
         ++ concatMap statementBindings wheres
 
--- | Evaluates an expression to weak head normal form.
+substituteSimultaneous :: Set Identifier -> [(Identifier, Expression)] -> Expression -> Expression
+substituteSimultaneous extraAvoid bindings targetExpr
+    | null bindings = targetExpr
+    | otherwise =
+        let avoid =
+                Set.unions
+                    ( extraAvoid
+                        : freeVariables targetExpr
+                        : allBindersExpr targetExpr
+                        : map (freeVariables . snd) bindings
+                    )
+            (_, placeholders) = foldl pickPlaceholder (avoid, []) bindings
+            pickPlaceholder (used, acc) (name, replacement) =
+                let placeholder = freshIdentifier (Identifier "_env") used
+                 in (Set.insert placeholder used, (name, placeholder, replacement) : acc)
+            renamed = foldl (\acc (name, placeholder, _) -> substitute name (Variable placeholder) acc) targetExpr placeholders
+         in foldl (\acc (_, placeholder, replacement) -> substitute placeholder replacement acc) renamed placeholders
+
+-- | Evaluates an expression to weak head normal form without reducing under
+-- binders or forcing nested glued thunks.
 evaluateWeakHeadNormalForm :: Environment -> Expression -> Expression
 evaluateWeakHeadNormalForm env expr =
-    quote (Map.keysSet env `Set.union` freeVariables expr) (evaluate env expr)
+    quoteWeakHeadTop env (evaluate env expr)
+
+quoteWeakHeadTop :: Environment -> Value -> Expression
+quoteWeakHeadTop outerEnv val = case val of
+    VGlued neu unfolded ->
+        if isBlockedOnEliminator unfolded
+            then quoteWeakHeadNeutral outerEnv neu
+            else quoteWeakHeadTop outerEnv unfolded
+    _ -> quoteWeakHeadSub outerEnv val
+
+quoteWeakHeadSub :: Environment -> Value -> Expression
+quoteWeakHeadSub outerEnv val = case val of
+    VUniverse lvl -> Universe lvl
+    VPi vis param dom clos ->
+        let (param', body) = quoteWeakHeadClosure outerEnv param clos
+         in Pi vis param' (quoteWeakHeadSub outerEnv dom) body
+    VLambda vis param mType clos ->
+        let (param', body) = quoteWeakHeadClosure outerEnv param clos
+         in Lambda vis param' (fmap (quoteWeakHeadSub outerEnv) mType) body
+    VCon con args ->
+        foldl (\acc (vis, a) -> Application vis acc (quoteWeakHeadSub outerEnv a)) (Variable con) args
+    VId a x y ->
+        foldl (Application Explicit) Identity (map (quoteWeakHeadSub outerEnv) [a, x, y])
+    VRefl a x ->
+        foldl (Application Explicit) Reflexivity (map (quoteWeakHeadSub outerEnv) [a, x])
+    VPrimJ args ->
+        foldl (Application Explicit) J (map (quoteWeakHeadSub outerEnv) args)
+    VPrimAbort args ->
+        foldl (Application Explicit) Abort (map (quoteWeakHeadSub outerEnv) args)
+    VPrimIdentity args ->
+        foldl (Application Explicit) Identity (map (quoteWeakHeadSub outerEnv) args)
+    VPrimReflexivity args ->
+        foldl (Application Explicit) Reflexivity (map (quoteWeakHeadSub outerEnv) args)
+    VPrimOp operation args ->
+        foldl (Application Explicit) (PrimOp operation) (map (quoteWeakHeadSub outerEnv) args)
+    VLit lit -> Literal lit
+    VPrimType pt -> PrimType pt
+    VVoidType -> VoidType
+    VNeutral neu -> quoteWeakHeadNeutral outerEnv neu
+    VGlued neu _ -> quoteWeakHeadNeutral outerEnv neu
+    VMetaVar _ -> Hole Nothing
+    VHole _ -> Hole Nothing
+
+quoteWeakHeadClosure :: Environment -> Identifier -> Closure -> (Identifier, Expression)
+quoteWeakHeadClosure outerEnv _param (Closure cParam cBody cEnv) =
+    let bodyFree = Set.delete cParam (freeVariables cBody)
+        needed =
+            [ (name, quoteWeakHeadSub outerEnv value)
+            | (name, value) <- Map.toList cEnv
+            , Set.member name bodyFree
+            , not (isSelfBinding name value)
+            , not (isSameOuterEntry outerEnv name value)
+            , not (isWeakHeadRecursive name value)
+            ]
+        replacementFree = Set.unions (map (freeVariables . snd) needed)
+        avoid = Set.unions [replacementFree, freeVariables cBody, allBindersExpr cBody, Map.keysSet cEnv]
+        cParam' = if Set.member cParam replacementFree then freshIdentifier cParam avoid else cParam
+        renamedBody =
+            if cParam' /= cParam
+                then substitute cParam (Variable cParam') cBody
+                else cBody
+     in (cParam', substituteSimultaneous avoid needed renamedBody)
+
+isWeakHeadRecursive :: Identifier -> Value -> Bool
+isWeakHeadRecursive name value = case value of
+    VGlued (NVar other) _ -> other == name
+    VLambda _ param _ (Closure closureParameter body closureEnvironment) ->
+        case Map.lookup name closureEnvironment of
+            Just (VLambda _ param' _ (Closure closureParameter' body' _)) ->
+                param == param' && closureParameter == closureParameter' && body == body'
+            Just (VGlued (NVar other) _) -> other == name
+            _ -> False
+    _ -> False
+
+isSameOuterEntry :: Environment -> Identifier -> Value -> Bool
+isSameOuterEntry outerEnv name value = case Map.lookup name outerEnv of
+    Nothing -> False
+    Just outerValue -> sameOuterHead outerValue value
+  where
+    sameOuterHead (VGlued (NVar n1) _) (VGlued (NVar n2) _) = n1 == name && n2 == name
+    sameOuterHead (VNeutral (NVar n1)) (VNeutral (NVar n2)) = n1 == name && n2 == name
+    sameOuterHead (VCon c1 []) (VCon c2 []) = c1 == name && c2 == name
+    sameOuterHead _ _ = False
+
+quoteWeakHeadNeutral :: Environment -> Neutral -> Expression
+quoteWeakHeadNeutral outerEnv neutralTerm = case neutralTerm of
+    NVar x -> Variable x
+    NLevel lvl -> Variable (Identifier ("_l" <> Text.pack (show lvl)))
+    NMetaVar i -> MetaVar i
+    NHole _ -> Hole Nothing
+    NApp neu vis arg ->
+        Application vis (quoteWeakHeadNeutral outerEnv neu) (quoteWeakHeadSub outerEnv arg)
+    NCase target branches env ->
+        let shell = Case (Hole Nothing) Nothing branches
+            branchVars = freeVariables shell
+            needed =
+                [ (name, quoteWeakHeadSub outerEnv value)
+                | (name, value) <- Map.toList env
+                , Set.member name branchVars
+                , not (isSelfBinding name value)
+                , not (isSameOuterEntry outerEnv name value)
+                , not (isWeakHeadRecursive name value)
+                ]
+            extraAvoid = Set.unions [Set.fromList (concatMap branchBinders branches), Map.keysSet env]
+         in case substituteSimultaneous extraAvoid needed shell of
+                Case _ ann branches' -> Case (quoteWeakHeadNeutral outerEnv target) ann branches'
+                other -> other
+    NJ a x p d y prf ->
+        foldl
+            (Application Explicit)
+            J
+            [ quoteWeakHeadSub outerEnv a
+            , quoteWeakHeadSub outerEnv x
+            , quoteWeakHeadSub outerEnv p
+            , quoteWeakHeadSub outerEnv d
+            , quoteWeakHeadSub outerEnv y
+            , quoteWeakHeadNeutral outerEnv prf
+            ]
+    NAbort ty v ->
+        Application Explicit (Application Explicit Abort (quoteWeakHeadSub outerEnv ty)) (quoteWeakHeadNeutral outerEnv v)
+    NStuck v -> quoteWeakHeadSub outerEnv v
+    NPrimOp operation args ->
+        foldl (Application Explicit) (PrimOp operation) (map (quoteWeakHeadSub outerEnv) args)
 
 -- | Fully normalizes an expression (evaluates under binders).
 normalize :: Environment -> Expression -> Expression
