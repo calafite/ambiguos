@@ -8,7 +8,7 @@ import AST (Expression (..), Identifier (..), PrimOp (..), PrimType (..), Visibi
 import TypeChecker.Meta (unfoldApp, zonk)
 import TypeChecker.Primitives (coerceNumeric, numericKind, numericPrimitive)
 import TypeChecker.Types (Context, Elab, TypeError (..), throwError)
-import TypeChecker.Unify (resolveInstance, unify)
+import TypeChecker.Unify (resolveOrDeferInstance, unify)
 
 numericBinary :: (Context -> Expression -> Elab (Expression, Expression)) -> Context -> Identifier -> Expression -> Expression -> Elab (Expression, Expression)
 numericBinary synthesizeTerm context op left right = do
@@ -59,7 +59,7 @@ numericBinary synthesizeTerm context op left right = do
                   -- apply its (==) method to the operands.
                   unify context leftType rightType
                   commonType <- zonk leftType
-                  dictExpr <- resolveInstance context
+                  dictExpr <- resolveOrDeferInstance context
                       (Application Explicit (Variable (Identifier "Eq")) commonType)
                   let eqAtType = Application Implicit (Variable (Identifier "==")) commonType
                       eqWithDict = Application Instance eqAtType dictExpr
@@ -77,7 +77,7 @@ numericBinary synthesizeTerm context op left right = do
     arithmetic elabLeft elabRight leftType rightType = do
         case knownPrimitive leftType rightType of
             Just targetKind | targetKind `elem` [PTInt, PTFloat] -> primitiveArithmetic targetKind
-            _ | hasMetaHead leftType || hasMetaHead rightType -> primitiveArithmetic PTInt
+            _ | op == Identifier "^" && (hasMetaHead leftType || hasMetaHead rightType) -> primitiveArithmetic PTInt
             _ -> do
                 unify context leftType rightType
                 commonType <- zonk leftType
@@ -92,7 +92,7 @@ numericBinary synthesizeTerm context op left right = do
                     Identifier "<=" -> pure "Ord"
                     _ -> throwError (TypeMismatch leftType rightType)
                 let classType = Application Explicit (Variable (Identifier className)) commonType
-                dict <- resolveInstance context classType
+                dict <- resolveOrDeferInstance context classType
                 let method = Application Implicit (Variable op) commonType
                     core = Application Explicit (Application Instance method dict) elabLeft
                     result = Application Explicit core elabRight

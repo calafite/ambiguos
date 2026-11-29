@@ -41,6 +41,7 @@ import TypeChecker.Types
     ( Context (..)
     , Elab
     , ElabState (..)
+    , MetaInfo (..)
     , TypeError (..)
     , UnivConstraint (..)
     , extendContextDefinition
@@ -216,8 +217,12 @@ synthesizeMetaVariable context i = do
     case Map.lookup i substMap of
         Just term -> synthesizeElab context term
         Nothing -> do
-            tMeta <- freshMeta context (Universe (UFixed (-1)))
-            pure (MetaVar i, tMeta)
+            reg <- gets metaRegistry
+            case Map.lookup i reg of
+                Just info -> pure (MetaVar i, metaInfoExpected info)
+                Nothing -> do
+                    tMeta <- freshMeta context (Universe (UFixed (-1)))
+                    pure (MetaVar i, tMeta)
 synthesizeHole :: Context -> Maybe Identifier -> Elab (Expression, Expression)
 synthesizeHole context mName = do
     tMeta <- freshMeta context (Universe (UFixed (-1)))

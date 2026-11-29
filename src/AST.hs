@@ -180,6 +180,6 @@ data Statement
     | RecordDeclaration Identifier [(Visibility, Identifier, Expression)] Expression [RecordField] (Maybe Identifier)
     | ModuleHeader [Identifier]
     | ImportStmt !Bool ![Identifier] !(Maybe ImportSpec) !(Maybe Identifier)
-    | ClassDeclaration Identifier [(Visibility, Identifier, Expression)] Expression [RecordField] [(Identifier, [Clause])]
+    | ClassDeclaration Identifier [Expression] [(Visibility, Identifier, Maybe Expression)] Expression [RecordField] [(Identifier, [Clause])]
     | InstanceDeclaration Identifier [(Visibility, Identifier, Expression)] Expression [(Identifier, [Clause])]
     deriving (Eq, Show)

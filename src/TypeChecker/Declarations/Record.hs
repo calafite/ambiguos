@@ -8,17 +8,34 @@ module TypeChecker.Declarations.Record
     ) where
 
 import AST
-import Control.Monad.State.Strict (lift)
+import Control.Monad (forM_, when)
+import Control.Monad.State.Strict (get, lift, put)
 import qualified Data.Map.Strict as Map
 import Data.Maybe (fromMaybe)
+import qualified Data.Set as Set
 import qualified Data.Text as Text
 import Evaluation (Value (..))
 import PatternMatch (compileClauses)
 import Pretty (prettyIdentifier)
-import TypeChecker.Declarations.Definition (checkDefinition)
-import TypeChecker.Elaboration (synthesizeElab)
-import TypeChecker.Termination (checkPositive)
-import TypeChecker.Types (Context (..), DataInfo (..), TypeDiagnostic (..), TypeError (..), extendContextDefinition, extendContextType, localTrace, runElab)
+import Substitution (substitute)
+import TypeChecker.Declarations.Definition (elaborateDeclaredType, finishElaborationStrict)
+import TypeChecker.Elaboration (checkElab, checkIsType, synthesizeElab)
+import TypeChecker.Meta (freshMeta, solvePattern, unfoldApp, zonk)
+import TypeChecker.Termination (checkPositive, checkTerminationElab)
+import TypeChecker.Types
+    ( Context (..)
+    , DataInfo (..)
+    , TypeDiagnostic (..)
+    , TypeError (..)
+    , catchElab
+    , extendContextDefinition
+    , extendContextType
+    , localTrace
+    , runElab
+    , throwError
+    , weakHeadNormalType
+    )
+import TypeChecker.Unify (resolveInstance, unify)
 import TypeChecker.Universe (checkConstructorUniverse, extractUniverseLevel, peelIndexTelescope, solveUnivConstraints, universeLevelToInt)
 
 checkRecordDeclaration ::
@@ -117,27 +134,155 @@ stripRecordParameters parameters outer inner =
             Just original -> Map.insert name original current
             Nothing -> Map.delete name current
 
-checkClassDeclaration :: Context -> Identifier -> [(Visibility, Identifier, Expression)] -> [RecordField] -> Either TypeDiagnostic Context
-checkClassDeclaration context name params fields =
-    checkRecordDeclaration context Instance name params (Universe (UFixed (-1))) fields Nothing
+checkClassDeclaration ::
+    Context ->
+    Identifier ->
+    [Expression] ->
+    [(Visibility, Identifier, Maybe Expression)] ->
+    [RecordField] ->
+    Either TypeDiagnostic Context
+checkClassDeclaration context name superclasses rawParams rawFields = do
+    (elabParams, elabSupers, elabMethods) <-
+        runElab $
+            localTrace ("while checking class declaration '" <> prettyIdentifier name <> "'") $ do
+                (paramBinders, paramCtx) <- elaborateClassParams context rawParams
+                let placeholderType = foldr (\(vis, p, ty) codom -> Pi vis p ty codom) (Universe (UFixed (-1))) paramBinders
+                    ctxWithClass = extendContextType name placeholderType paramCtx
+                elabSups <- traverse (fmap fst . checkIsType ctxWithClass) superclasses
+                elabFlds <- traverse (\(RecordField mName mType) -> RecordField mName <$> elaborateDeclaredType paramCtx mType) rawFields
+                finalParams <- traverse (defaultParamKind paramCtx) paramBinders
+                finalSups <- traverse zonk elabSups
+                finalFlds <- traverse (\(RecordField mName mTy) -> RecordField mName <$> zonk mTy) elabFlds
+                solveUnivConstraints
+                pure (finalParams, finalSups, finalFlds)
+    let superFields =
+            [ RecordField (superFieldName idx supType) supType
+            | (idx, supType) <- zip [0 :: Int ..] elabSupers
+            ]
+    updated <- checkRecordDeclaration context Instance name elabParams (Universe (UFixed (-1))) (superFields ++ elabMethods) Nothing
+    pure
+        updated
+            { contextClassSuperclasses = Map.insert name (map recordFieldName superFields) (contextClassSuperclasses updated)
+            }
+  where
+    elaborateClassParams ctx [] = pure ([], ctx)
+    elaborateClassParams ctx ((vis, p, mKind) : rest) = do
+        kindExpr <- case mKind of
+            Just k -> fst <$> checkIsType ctx k
+            Nothing -> freshMeta ctx (Universe (UFixed 0))
+        (restBinders, finalCtx) <- elaborateClassParams (extendContextType p kindExpr ctx) rest
+        pure ((vis, p, kindExpr) : restBinders, finalCtx)
+
+    defaultParamKind ctx (vis, p, kindExpr) = do
+        fixedKind <- defaultKindMetas ctx kindExpr
+        pure (vis, p, fixedKind)
+
+    defaultKindMetas ctx expr = do
+        z <- zonk expr
+        case z of
+            MetaVar mId -> do
+                solvePattern ctx mId [] (Universe (UFixed (-1)))
+                pure (Universe (UFixed (-1)))
+            Pi vis p dom cod ->
+                Pi vis p <$> defaultKindMetas ctx dom <*> defaultKindMetas (extendContextType p dom ctx) cod
+            Application vis f a ->
+                Application vis <$> defaultKindMetas ctx f <*> defaultKindMetas ctx a
+            other -> pure other
+
+    superFieldName idx supType =
+        let supHead = case fst (unfoldApp supType) of
+                Variable n -> unIdentifier n
+                _ -> "super"
+         in Identifier ("_super_" <> unIdentifier name <> "_" <> Text.pack (show idx) <> "_" <> supHead)
 
 checkInstanceDeclaration :: Context -> Identifier -> Expression -> [(Identifier, [Clause])] -> Either TypeDiagnostic Context
 checkInstanceDeclaration context className headType methods = do
     info <- case Map.lookup className (contextRecords context) of
         Just x -> Right x
         Nothing -> Left (TypeDiagnostic Nothing [] (UnboundVariable className))
-    let instanceName = Identifier ("instance_" <> unIdentifier className <> "_" <> Text.pack (show headType))
-        fields = [(name, compileClauses Nothing clauses) | (name, clauses) <- methods]
-        supplied = Map.fromList fields
+    let superNames = Set.fromList (Map.findWithDefault [] className (contextClassSuperclasses context))
+        methodFields = filter (\f -> Set.notMember (recordFieldName f) superNames) (recordFields info)
+        methodFieldNames = Set.fromList (map recordFieldName methodFields)
+        suppliedList = [(name, compileClauses Nothing clauses) | (name, clauses) <- methods]
+        supplied = Map.fromList suppliedList
         defaults = Map.fromList (Map.findWithDefault [] className (contextClassDefaults context))
-        ordered = traverse (\f -> case Map.lookup (recordFieldName f) supplied of
-                Just value -> Right value
-                Nothing -> maybe (Left (TypeDiagnostic Nothing [] (UnknownField (recordFieldName f) className))) Right (Map.lookup (recordFieldName f) defaults)) (recordFields info)
-    values <- ordered
-    let instanceType =
+    case filter (`Set.notMember` methodFieldNames) (map fst suppliedList) of
+        unknown : _ -> Left (TypeDiagnostic Nothing [] (UnknownField unknown className))
+        [] -> pure ()
+    orderedMethods <- traverse (\f -> case Map.lookup (recordFieldName f) supplied of
+            Just value -> Right (recordFieldName f, value)
+            Nothing -> maybe (Left (TypeDiagnostic Nothing [] (UnknownField (recordFieldName f) className))) (Right . (,) (recordFieldName f)) (Map.lookup (recordFieldName f) defaults)) methodFields
+    let instanceName = Identifier ("instance_" <> unIdentifier className <> "_" <> Text.pack (show headType))
+        instanceType =
             case headType of
                 Pi Instance _ _ _ -> headType
                 _ -> Application Explicit (Variable className) headType
-        dict = foldl (Application Explicit) (Variable (recordConName info)) values
-    (updated, _, _) <- checkDefinition False context instanceName (Just instanceType) dict
-    Right updated { contextInstances = Map.insertWith (++) className [instanceName] (contextInstances updated) }
+        traceMsg = "while checking instance '" <> prettyIdentifier className <> "'"
+    runElab $ localTrace traceMsg $ do
+        elabInstanceType <- elaborateDeclaredType context instanceType
+        checkCoherence context className elabInstanceType
+        (binders, targetApp, instCtx) <- peelInstanceBinders context elabInstanceType
+        let (_, classArgs) = unfoldApp (weakHeadNormalType instCtx targetApp)
+            paramSubst = zip [p | (_, p, _) <- recordParams info] [arg | (_, arg) <- classArgs]
+            substParams ty = foldr (\(p, arg) acc -> substitute p arg acc) ty paramSubst
+            methodMap = Map.fromList orderedMethods
+        resolvedFields <- traverse (resolveOrCheckField instCtx substParams methodMap superNames) (recordFields info)
+        let conApplied = foldl (Application Implicit) (Variable (recordConName info)) [arg | (_, arg) <- classArgs]
+            dictBody = foldl (Application Explicit) conApplied resolvedFields
+            fullDict = foldr (\(vis, p, ty) acc -> Lambda vis p (Just ty) acc) dictBody binders
+        finishElaborationStrict
+        zonkedDict <- zonk fullDict
+        zonkedType <- zonk elabInstanceType
+        checkTerminationElab instanceName zonkedDict
+        solveUnivConstraints
+        let updated = extendContextDefinition instanceName zonkedType zonkedDict context
+        pure updated
+            { contextInstances = Map.insertWith (\new old -> old ++ new) className [instanceName] (contextInstances updated)
+            }
+  where
+    resolveOrCheckField instCtx substParams methodMap superNames (RecordField fName fType) = do
+        expectedFieldType <- zonk (substParams fType)
+        if Set.member fName superNames
+            then resolveInstance instCtx expectedFieldType
+            else case Map.lookup fName methodMap of
+                Just rawBody -> checkElab instCtx rawBody expectedFieldType
+                Nothing -> throwError (UnknownField fName className)
+
+    peelInstanceBinders ctx ty = do
+        z <- zonk ty
+        case weakHeadNormalType ctx z of
+            Pi vis param dom cod | vis /= Explicit -> do
+                let extCtx = extendContextType param dom ctx
+                (restBinders, target, finalCtx) <- peelInstanceBinders extCtx cod
+                pure ((vis, param, dom) : restBinders, target, finalCtx)
+            other -> pure ([], other, ctx)
+
+    checkCoherence ctx clsName newType = do
+        let existing = Map.findWithDefault [] clsName (contextInstances ctx)
+        forM_ existing $ \existingName ->
+            case Map.lookup existingName (contextTypes ctx) of
+                Nothing -> pure ()
+                Just existingType -> do
+                    saved <- get
+                    overlaps <- catchElab
+                        (do
+                            existingHead <- instantiateHead ctx existingType
+                            newHead <- instantiateHead ctx newType
+                            unify ctx existingHead newHead
+                            pure True
+                        )
+                        (const (pure False))
+                    put saved
+                    when overlaps $ do
+                        newHead <- instantiateHead ctx newType
+                        zHead <- zonk newHead
+                        throwError (AmbiguousInstance zHead [existingName])
+
+    instantiateHead ctx ty = do
+        z <- zonk ty
+        case weakHeadNormalType ctx z of
+            Pi Implicit param dom cod -> do
+                meta <- freshMeta ctx dom
+                instantiateHead ctx (substitute param meta cod)
+            Pi Instance _ _ cod -> instantiateHead ctx cod
+            other -> pure other

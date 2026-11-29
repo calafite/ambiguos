@@ -12,22 +12,25 @@ module TypeChecker.Meta
     , isLinear
     , solvePattern
     , generalizeInference
+    , orderedMetaIds
     ) where
 
 import AST
     ( CaseBranch (..)
     , Expression (..)
+    , Guard (..)
     , GuardedRhs (..)
     , Identifier (..)
     , UniverseLevel (..)
     , Visibility (..)
     )
+import Control.Monad (foldM)
 import Control.Monad.State.Strict (gets, modify)
 import qualified Data.List as List
 import qualified Data.Map.Strict as Map
 import qualified Data.Set as Set
 import qualified Data.Text as Text
-import Substitution (freeVariables)
+import Substitution (alphaEquivalent, freeVariables, freshIdentifier)
 import TypeChecker.Types
     ( Context (..)
     , Elab
@@ -52,45 +55,115 @@ freshMeta ctx expType = do
     pure (MetaVar mId)
 
 generalizeInference :: Context -> Expression -> Expression -> Elab (Expression, Expression)
-generalizeInference context body expressionType = do
+generalizeInference context body0 expressionType0 = do
+    body <- zonk body0
+    expressionType <- zonk expressionType0
     registry <- gets metaRegistry
     substitutions <- gets metaSubst
-    let candidates =
-            List.nub
-                [ mId
-                | mId <- orderedMetaIds expressionType
-                , Map.notMember mId substitutions
-                , Just info <- [Map.lookup mId registry]
-                , not (metaIsUserHole info)
-                ]
-        used = Set.unions [Set.fromList (Map.keys (contextTypes context)), freeVariables expressionType, freeVariables body]
-        names = freshNames used candidates
-        replacements = Map.fromList (zip candidates names)
+    pending <- gets pendingInstances
+    let isGeneralizable mId =
+            Map.notMember mId substitutions
+                && case Map.lookup mId registry of
+                    Just info -> not (metaIsUserHole info)
+                    Nothing -> False
+        collectMeta mId (visited, acc)
+            | Set.member mId visited || not (isGeneralizable mId) = pure (visited, acc)
+            | otherwise = do
+                let visited1 = Set.insert mId visited
+                deps <- case Map.lookup mId registry of
+                    Just info -> orderedMetaIds <$> zonk (metaInfoExpected info)
+                    Nothing -> pure []
+                (visited2, acc2) <- foldM (flip collectMeta) (visited1, acc) deps
+                pure (visited2, acc2 ++ [mId])
+    (_, candidates) <- foldM (flip collectMeta) (Set.empty, []) (orderedMetaIds expressionType)
+    let candidateSet = Set.fromList candidates
+    zonkedPending <- traverse (\(meta, _, constraint) -> (,) <$> zonk meta <*> zonk constraint) pending
+    let partitionPending (zMeta, zConstraint) =
+            let cMetas = Set.fromList (orderedMetaIds zConstraint)
+             in if not (Set.null cMetas) && Set.isSubsetOf cMetas candidateSet
+                    then Right (zMeta, zConstraint)
+                    else Left zConstraint
+    generalizablePending <- case traverse partitionPending zonkedPending of
+        Left badConstraint -> throwError (NoInstanceFound badConstraint)
+        Right valid -> pure valid
+    modify (\s -> s{pendingInstances = []})
+    let allUsed = Set.unions
+            ( Set.fromList (Map.keys (contextTypes context))
+            : allIdentifiers expressionType
+            : allIdentifiers body
+            : [allIdentifiers c | (_, c) <- generalizablePending]
+            )
+        typeNames = freshNames allUsed candidates
+        usedAfterTypes = Set.union allUsed (Set.fromList typeNames)
+        typeReplacements = Map.fromList (zip candidates typeNames)
+        (uniqueConstraints, dictReplacements, _) =
+            foldl addConstraint ([], Map.empty, usedAfterTypes) generalizablePending
+          where
+            addConstraint (acc, dictMap, usedSet) (zMeta, zConstraint) =
+                case List.find (\(_, existing) -> alphaEquivalent existing zConstraint) acc of
+                    Just (existingDict, _) ->
+                        let dictMap' = case zMeta of
+                                MetaVar dId -> Map.insert dId existingDict dictMap
+                                _ -> dictMap
+                         in (acc, dictMap', usedSet)
+                    Nothing ->
+                        let dictName = freshIdentifier (Identifier "_dict") usedSet
+                            dictMap' = case zMeta of
+                                MetaVar dId -> Map.insert dId dictName dictMap
+                                _ -> dictMap
+                         in (acc ++ [(dictName, zConstraint)], dictMap', Set.insert dictName usedSet)
+        replacements = Map.union typeReplacements dictReplacements
         generalizedType = replaceMetas replacements expressionType
         generalizedBody = replaceMetas replacements body
-        wrap (ty, term) name =
-            ( Pi Implicit name (Universe (UFixed (-1))) ty
-            , Lambda Implicit name (Just (Universe (UFixed (-1)))) term
-            )
-        (finalType, finalBody) = foldr (\name acc -> wrap acc name) (generalizedType, generalizedBody) names
+    candidateKinds <- traverse
+        (\mId -> case Map.lookup mId registry of
+            Just info -> replaceMetas replacements <$> zonk (metaInfoExpected info)
+            Nothing -> pure (Universe (UFixed (-1))))
+        candidates
+    let (constrainedType, constrainedBody) =
+            foldr
+                (\(dictName, rawConstraint) (ty, term) ->
+                    let constraint = replaceMetas replacements rawConstraint
+                     in ( Pi Instance dictName constraint ty
+                        , Lambda Instance dictName (Just constraint) term
+                        )
+                )
+                (generalizedType, generalizedBody)
+                uniqueConstraints
+        (finalType, finalBody) =
+            foldr
+                (\(name, kind) (ty, term) ->
+                    ( Pi Implicit name kind ty
+                    , Lambda Implicit name (Just kind) term
+                    )
+                )
+                (constrainedType, constrainedBody)
+                (zip typeNames candidateKinds)
     pure (finalBody, finalType)
   where
-    orderedMetaIds expression = case expression of
-        MetaVar mId -> [mId]
-        Application _ f a -> orderedMetaIds f ++ orderedMetaIds a
-        Lambda _ _ maybeType term -> maybe [] orderedMetaIds maybeType ++ orderedMetaIds term
-        Pi _ _ domain codomain -> orderedMetaIds domain ++ orderedMetaIds codomain
-        Let _ maybeType definition term -> maybe [] orderedMetaIds maybeType ++ orderedMetaIds definition ++ orderedMetaIds term
+    allIdentifiers expr = case expr of
+        Variable ident -> Set.singleton ident
+        Application _ f a -> Set.union (allIdentifiers f) (allIdentifiers a)
+        Lambda _ p mTy term -> Set.insert p (Set.union (maybe Set.empty allIdentifiers mTy) (allIdentifiers term))
+        Pi _ p dom cod -> Set.insert p (Set.union (allIdentifiers dom) (allIdentifiers cod))
+        Let p mTy def term -> Set.insert p (Set.unions [maybe Set.empty allIdentifiers mTy, allIdentifiers def, allIdentifiers term])
         Case target motive branches ->
-            orderedMetaIds target
-                ++ maybe [] (orderedMetaIds . snd) motive
-                ++ concatMap (concatMap (orderedMetaIds . guardedRhsBody . id) . branchRhss) branches
-        Annotation term ty -> orderedMetaIds term ++ orderedMetaIds ty
-        Located _ inner -> orderedMetaIds inner
-        Projection term _ -> orderedMetaIds term
-        RecordLiteral _ fields -> concatMap (orderedMetaIds . snd) fields
-        Tuple elements -> concatMap orderedMetaIds elements
-        _ -> []
+            Set.unions
+                ( allIdentifiers target
+                : maybe Set.empty (\(mv, mt) -> Set.insert mv (allIdentifiers mt)) motive
+                : map branchIdents branches
+                )
+          where
+            branchIdents (CaseBranch _ rhss _) = Set.unions (map rhsIdents rhss)
+            rhsIdents (GuardedRhs guards b) = Set.unions (allIdentifiers b : map guardIdents guards)
+            guardIdents (BoolGuard e) = allIdentifiers e
+            guardIdents (PatGuard _ e) = allIdentifiers e
+        Annotation term ty -> Set.union (allIdentifiers term) (allIdentifiers ty)
+        Located _ inner -> allIdentifiers inner
+        Projection term _ -> allIdentifiers term
+        RecordLiteral _ fields -> Set.unions (map (allIdentifiers . snd) fields)
+        Tuple elements -> Set.unions (map allIdentifiers elements)
+        _ -> Set.empty
 
     freshNames used ids =
         take (length ids) [candidate | index <- [0 ..], let candidate = nameAt index, Set.notMember candidate used]
@@ -108,13 +181,41 @@ generalizeInference context body expressionType = do
         Case target motive branches -> Case (replaceMetas replacements target) ((\(name, ty) -> (name, replaceMetas replacements ty)) <$> motive) (map replaceBranch branches)
           where
             replaceBranch branch = branch{branchRhss = map replaceRhs (branchRhss branch)}
-            replaceRhs rhs = rhs{guardedRhsBody = replaceMetas replacements (guardedRhsBody rhs)}
+            replaceRhs rhs =
+                rhs
+                    { guardedRhsGuards = map replaceGuard (guardedRhsGuards rhs)
+                    , guardedRhsBody = replaceMetas replacements (guardedRhsBody rhs)
+                    }
+            replaceGuard (BoolGuard g) = BoolGuard (replaceMetas replacements g)
+            replaceGuard (PatGuard pat g) = PatGuard pat (replaceMetas replacements g)
         Annotation term ty -> Annotation (replaceMetas replacements term) (replaceMetas replacements ty)
         Located spanInfo inner -> Located spanInfo (replaceMetas replacements inner)
         Projection term field -> Projection (replaceMetas replacements term) field
         RecordLiteral recName fields -> RecordLiteral recName [(name, replaceMetas replacements value) | (name, value) <- fields]
         Tuple elements -> Tuple (map (replaceMetas replacements) elements)
         other -> other
+
+orderedMetaIds :: Expression -> [Int]
+orderedMetaIds expression = case expression of
+    MetaVar mId -> [mId]
+    Application _ f a -> orderedMetaIds f ++ orderedMetaIds a
+    Lambda _ _ maybeType term -> maybe [] orderedMetaIds maybeType ++ orderedMetaIds term
+    Pi _ _ domain codomain -> orderedMetaIds domain ++ orderedMetaIds codomain
+    Let _ maybeType definition term -> maybe [] orderedMetaIds maybeType ++ orderedMetaIds definition ++ orderedMetaIds term
+    Case target motive branches ->
+        orderedMetaIds target
+            ++ maybe [] (orderedMetaIds . snd) motive
+            ++ concatMap (concatMap rhsMetaIds . branchRhss) branches
+      where
+        rhsMetaIds (GuardedRhs guards body) = concatMap guardMetaIds guards ++ orderedMetaIds body
+        guardMetaIds (BoolGuard g) = orderedMetaIds g
+        guardMetaIds (PatGuard _ g) = orderedMetaIds g
+    Annotation term ty -> orderedMetaIds term ++ orderedMetaIds ty
+    Located _ inner -> orderedMetaIds inner
+    Projection term _ -> orderedMetaIds term
+    RecordLiteral _ fields -> concatMap (orderedMetaIds . snd) fields
+    Tuple elements -> concatMap orderedMetaIds elements
+    _ -> []
 
 recordMeta :: Bool -> Int -> Maybe Identifier -> Context -> Expression -> Elab ()
 recordMeta isUserHole mId mName context expType = do

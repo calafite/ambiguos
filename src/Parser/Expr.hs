@@ -285,12 +285,18 @@ parseAnnotation env = do
     case hasConstraint of
         Just () -> do
             rest <- expressionParser env
-            let binder = case nextPos of
+            let baseName = case nextPos of
                     Just (PosToken position _) ->
-                        Identifier ("_instance_" <> Text.pack (show (posLine position)) <> "_" <> Text.pack (show (posColumn position)))
-                    _ -> Identifier "_instance"
-            pure (Pi Instance binder termExpr rest)
+                        "_instance_" <> Text.pack (show (posLine position)) <> "_" <> Text.pack (show (posColumn position))
+                    _ -> "_instance"
+                constraints = unpackConstraints termExpr
+                indexed = zip [0 :: Int ..] constraints
+            pure (foldr (\(idx, c) acc -> Pi Instance (Identifier (baseName <> "_" <> Text.pack (show idx))) c acc) rest indexed)
         Nothing -> parseAnnotationTail env termExpr
+  where
+    unpackConstraints (Located _ inner) = unpackConstraints inner
+    unpackConstraints (Tuple cs) = cs
+    unpackConstraints other = [other]
 
 parseAnnotationTail :: FixityEnv -> Expression -> Parser Expression
 parseAnnotationTail env termExpr = do
