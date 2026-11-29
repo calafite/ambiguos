@@ -163,6 +163,8 @@ testParser = do
                 , "    | otherwise = res"
                 , "    where"
                 , "        res = n + 1"
+                , "sym :: Id a x y -> Id a y x"
+                , "sym Refl = refl"
                 ]
     parsedRoundTrip <- orFail "round-trip program parse" (parseProgram roundTripProgram)
     let formattedRoundTrip = prettyProgramWith defaultPrettyConfig parsedRoundTrip

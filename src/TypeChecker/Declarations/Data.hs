@@ -11,7 +11,9 @@ import qualified Data.Map.Strict as Map
 import qualified Data.Set as Set
 import Evaluation (Value (..))
 import Pretty (prettyIdentifier)
-import TypeChecker.Elaboration (checkIsType, synthesizeElab)
+import Substitution (freeVariables)
+import TypeChecker.Elaboration (checkElab, checkIsType, synthesizeElab)
+import TypeChecker.Mutual (ElabOps (..), elaborateDeclaredTypeWith, freeTypeVariables)
 import TypeChecker.Termination (checkPositiveGroup)
 import TypeChecker.Types (Context (..), DataInfo (..), Elab, TypeDiagnostic, extendContextType, localTrace, runElab)
 import TypeChecker.Universe (checkConstructorUniverse, peelIndexTelescope, solveUnivConstraints)
@@ -87,12 +89,27 @@ checkMutualDataDeclarationsElab context decls = do
             pure (dataName, dataInfo, fullConstructors)
 
     checkCon groupNames dataName elabParams pCtx lvl (cName, cType) = do
-        (elabCType, constructorUniverse) <- synthesizeElab pCtx cType
+        let ops = ElabOps synthesizeElab checkElab checkIsType
+            freeVars = freeTypeVariables pCtx cType
+        (elabCType, constructorUniverse) <-
+            if null freeVars
+                then synthesizeElab pCtx cType
+                else do
+                    elaborated <- elaborateDeclaredTypeWith ops pCtx cType
+                    (_, univ) <- checkIsType pCtx elaborated
+                    pure (elaborated, univ)
         checkConstructorUniverse pCtx dataName cName lvl constructorUniverse
         checkPositiveGroup pCtx groupNames dataName elabCType
-        let fullConType =
-                foldr (\(_, p, ty) codom -> Pi Implicit p ty codom) elabCType elabParams
+        let usedParams = usedParamsFor elabParams elabCType
+            fullConType =
+                foldr (\(_, p, ty) codom -> Pi Implicit p ty codom) elabCType usedParams
         pure ((cName, elabCType), (cName, fullConType))
+
+    usedParamsFor ps target = snd (foldr step (freeVariables target, []) ps)
+      where
+        step param@(_, p, ty) (needed, acc)
+            | Set.member p needed = (Set.union needed (freeVariables ty), param : acc)
+            | otherwise = (needed, acc)
 
     applyChecked (dataName, dataInfo, fullConstructors) ctx =
         foldr
