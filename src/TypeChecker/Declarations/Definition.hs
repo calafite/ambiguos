@@ -31,13 +31,14 @@ import TypeChecker.Types
     , Elab
     , ElabState (..)
     , MetaInfo (..)
-    , TypeDiagnostic (..)
+    , TypeDiagnostic
     , TypeError (..)
     , catchElab
     , extendContextDefinition
     , extendContextPartialDefinition
     , extendContextType
     , localTrace
+    , plainDiagnostic
     , runElab
     , throwError
     , weakHeadNormalType
@@ -142,10 +143,10 @@ checkDefinitionWith generalizeDecl isPartial context name maybeDeclaredType body
 checkFunctionDefinition :: Bool -> Context -> Identifier -> Maybe Expression -> [Clause] -> Either TypeDiagnostic (Context, Expression, [Goal])
 checkFunctionDefinition isPartial context name maybeDeclaredType clauses =
     case clauses of
-        [] -> Left (TypeDiagnostic Nothing [] (CannotSynthesizeType (Variable name)))
+        [] -> Left (plainDiagnostic (CannotSynthesizeType (Variable name)))
         firstClause : _
             | Just clause <- List.find ((/= length (clausePats firstClause)) . length . clausePats) clauses ->
-                Left (TypeDiagnostic Nothing [] (ArityMismatch name (length (clausePats firstClause)) (length (clausePats clause))))
+                Left (plainDiagnostic (ArityMismatch name (length (clausePats firstClause)) (length (clausePats clause))))
             | otherwise -> do
                 elabDeclared <- traverse (runElab . elaborateDeclaredType context) maybeDeclaredType
                 checkDefinitionWith False isPartial context name elabDeclared (compileClauses elabDeclared clauses)

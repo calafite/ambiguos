@@ -18,6 +18,8 @@ module TypeChecker.Types
     , ElabState (..)
     , Elab
     , runElab
+    , plainDiagnostic
+    , zonkExpr
     , throwError
     , liftEither
     , localSpan
@@ -27,8 +29,11 @@ module TypeChecker.Types
     ) where
 
 import AST
-    ( Expression (..)
+    ( CaseBranch (..)
+    , Expression (..)
     , Fixity (..)
+    , Guard (..)
+    , GuardedRhs (..)
     , Identifier (..)
     , RecordInfo (..)
     , UniverseLevel (..)
@@ -38,6 +43,7 @@ import Control.Monad.State.Strict (StateT (..), evalStateT, gets, modify)
 import Control.Monad.Trans (lift)
 import Data.Map.Strict (Map)
 import qualified Data.Map.Strict as Map
+import qualified Data.Maybe as Maybe
 import Data.Text (Text)
 import Diagnostics (SourceSpan (..))
 import Evaluation
@@ -111,10 +117,14 @@ data UnivConstraint
     deriving (Eq, Show)
 
 data TypeDiagnostic = TypeDiagnostic
-    { diagSpan  :: !(Maybe SourceSpan)
-    , diagTrace :: ![Text]
-    , diagError :: !TypeError
+    { diagSpan      :: !(Maybe SourceSpan)
+    , diagTrace     :: ![Text]
+    , diagError     :: !TypeError
+    , diagMetaNames :: !(Map Int Identifier)
     } deriving (Eq, Show)
+
+plainDiagnostic :: TypeError -> TypeDiagnostic
+plainDiagnostic err = TypeDiagnostic Nothing [] err Map.empty
 
 data Context = Context
     { contextTypes :: Map Identifier Expression
@@ -271,7 +281,52 @@ throwError :: TypeError -> Elab a
 throwError err = do
     sp <- gets activeSpan
     trace <- gets elabTrace
-    lift $ Left (TypeDiagnostic sp trace err)
+    substMap <- gets metaSubst
+    registry <- gets metaRegistry
+    let zonkedErr = zonkTypeError substMap err
+        metaNames = Map.fromList [(mId, name) | (mId, info) <- Map.toList registry, Just name <- [metaInfoName info]]
+    lift $ Left (TypeDiagnostic sp trace zonkedErr metaNames)
+
+zonkTypeError :: Map Int Expression -> TypeError -> TypeError
+zonkTypeError substMap err = case err of
+    TypeMismatch expected actual -> TypeMismatch (zonkExpr substMap expected) (zonkExpr substMap actual)
+    ExpectedFunctionType actual -> ExpectedFunctionType (zonkExpr substMap actual)
+    ExpectedUniverse actual -> ExpectedUniverse (zonkExpr substMap actual)
+    CannotSynthesizeType term -> CannotSynthesizeType (zonkExpr substMap term)
+    CannotMatchOnNonDataType term -> CannotMatchOnNonDataType (zonkExpr substMap term)
+    ExpectedDataType term -> ExpectedDataType (zonkExpr substMap term)
+    NoInstanceFound domain -> NoInstanceFound (zonkExpr substMap domain)
+    AmbiguousInstance domain names -> AmbiguousInstance (zonkExpr substMap domain) names
+    OccursCheckFailed i term -> OccursCheckFailed i (zonkExpr substMap term)
+    ScopeEscapeFailed i var term -> ScopeEscapeFailed i var (zonkExpr substMap term)
+    other -> other
+
+zonkExpr :: Map Int Expression -> Expression -> Expression
+zonkExpr substMap expr = case expr of
+    MetaVar i -> Maybe.maybe (MetaVar i) (zonkExpr substMap) (Map.lookup i substMap)
+    Application vis f a -> Application vis (zonkExpr substMap f) (zonkExpr substMap a)
+    Lambda vis p ty body -> Lambda vis p (fmap (zonkExpr substMap) ty) (zonkExpr substMap body)
+    Pi vis p d c -> Pi vis p (zonkExpr substMap d) (zonkExpr substMap c)
+    Let p ty d b -> Let p (fmap (zonkExpr substMap) ty) (zonkExpr substMap d) (zonkExpr substMap b)
+    Case target mMotive branches ->
+        Case
+            (zonkExpr substMap target)
+            (fmap (\(mv, mt) -> (mv, zonkExpr substMap mt)) mMotive)
+            (map zonkBranch branches)
+      where
+        zonkBranch (CaseBranch pat rhss wheres) =
+            CaseBranch pat (map zonkRhs rhss) wheres
+        zonkRhs (GuardedRhs guards body) =
+            GuardedRhs (map zonkGuard guards) (zonkExpr substMap body)
+        zonkGuard (BoolGuard cond) = BoolGuard (zonkExpr substMap cond)
+        zonkGuard (PatGuard pat rhsExpr) = PatGuard pat (zonkExpr substMap rhsExpr)
+    Annotation t ty -> Annotation (zonkExpr substMap t) (zonkExpr substMap ty)
+    Located sp e -> Located sp (zonkExpr substMap e)
+    Projection term field -> Projection (zonkExpr substMap term) field
+    RecordLiteral recName fields ->
+        RecordLiteral recName [(field, zonkExpr substMap value) | (field, value) <- fields]
+    Tuple elements -> Tuple (map (zonkExpr substMap) elements)
+    other -> other
 
 liftEither :: Either TypeError a -> Elab a
 liftEither (Left err) = throwError err

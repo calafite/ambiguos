@@ -5,11 +5,27 @@ module TypeChecker.Diagnostics
     , renderTypeDiagnostic
     ) where
 
-import AST (Identifier (..))
+import AST
+    ( CaseBranch (..)
+    , Expression (..)
+    , Guard (..)
+    , GuardedRhs (..)
+    , Identifier (..)
+    )
+import Data.Map.Strict (Map)
+import qualified Data.Map.Strict as Map
+import Data.Set (Set)
+import qualified Data.Set as Set
 import Data.Text (Text)
 import qualified Data.Text as Text
 import Diagnostics (formatSourceSnippet)
-import Pretty (prettyExpression, prettyIdentifier)
+import Pretty
+    ( PrettyConfig (..)
+    , defaultPrettyConfig
+    , prettyExpression
+    , prettyExpressionWith
+    , prettyIdentifier
+    )
 import TypeChecker.Types
     ( Goal (..)
     , TypeDiagnostic (..)
@@ -31,78 +47,174 @@ renderGoals goals = Text.concat (map formatGoal goals)
                     else
                         "    \ESC[1mContext:\ESC[0m\n"
                             <> Text.concat
-                                [ "      " <> prettyIdentifier v <> " : " <> prettyExpression t <> "\n"
+                                [ "      " <> prettyIdentifier v <> " :: " <> prettyExpression t <> "\n"
                                 | (v, t) <- reverse (goalLocals g)
                                 ]
          in header <> target <> locals
 
-renderTypeError :: TypeError -> Text
-renderTypeError typeError = case typeError of
-    UnboundVariable (Identifier name) ->
-        "Unbound variable: '" <> name <> "'"
-    TypeMismatch expected actual ->
-        "Type mismatch:\n  Expected: "
-            <> prettyExpression expected
-            <> "\n  Actual:   "
-            <> prettyExpression actual
-    ExpectedFunctionType actual ->
-        "Expected a function (Pi) type, but encountered:\n  "
-            <> prettyExpression actual
-    ExpectedUniverse actual ->
-        "Expected a Type universe, but encountered:\n  "
-            <> prettyExpression actual
-    CannotSynthesizeType term ->
-        "Cannot synthesize type for unannotated expression:\n  "
-            <> prettyExpression term
-            <> "\nProvide an explicit type annotation: (term : Type)"
-    CannotMatchOnNonDataType term ->
-        "Cannot pattern match on non-data type: " <> prettyExpression term
-    ExpectedDataType term ->
-        "Expected a record/data value, but encountered: " <> prettyExpression term
-    UnknownField (Identifier field) (Identifier recName) ->
-        "Unknown field '" <> field <> "' on record '" <> recName <> "'"
-    NoInstanceFound domain ->
-        "No instance found for " <> prettyExpression domain
-    AmbiguousInstance domain names ->
-        "Ambiguous instances for " <> prettyExpression domain <> ": " <> Text.intercalate ", " (map prettyIdentifier names)
-    NonExhaustivePatternMatch (Identifier dName) missing ->
-        "Non-exhaustive pattern match on data type '"
-            <> dName
-            <> "'. Missing constructor(s):\n  "
-            <> Text.intercalate ", " (map prettyIdentifier missing)
-    UnknownConstructor (Identifier dName) (Identifier cName) ->
-        "Constructor '" <> cName <> "' does not belong to data type '" <> dName <> "'"
-    NonStrictlyPositive (Identifier dName) (Identifier cName) ->
-        "Non-strictly positive occurrence of '"
-            <> dName
-            <> "' in constructor '"
-            <> cName
-            <> "'"
-    NonTerminatingDefinition (Identifier name) ->
-        "Non-terminating definition: recursive calls to '"
-            <> name
-            <> "' do not apply a structurally decreasing argument"
-    ArityMismatch (Identifier cName) expected actual ->
-        "Constructor '"
-            <> cName
-            <> "' expects "
-            <> Text.pack (show expected)
-            <> " arguments, but found "
-            <> Text.pack (show actual)
-    OccursCheckFailed i term ->
-        "Occurs check failed: ?" <> Text.pack (show i) <> " occurs in " <> prettyExpression term
-    ScopeEscapeFailed i (Identifier var) term ->
-        "Scope escape error: Variable '"
-            <> var
-            <> "' cannot appear in the solution for ?"
-            <> Text.pack (show i)
-            <> " := "
-            <> prettyExpression term
-            <> " because it was bound outside the metavariable's scope."
-    UnsolvedMetavariable i ->
-        "Unsolved metavariable: ?" <> Text.pack (show i)
-    UniverseInconsistency msg ->
-        "Universe inconsistency: " <> msg
+resolveMetaNames :: Map Int Identifier -> TypeError -> Map Int Identifier
+resolveMetaNames rawNames typeError =
+    let usedIds = Set.toList (errorMetaIds typeError)
+        namedEntries =
+            [ (mId, name)
+            | mId <- usedIds
+            , Just name <- [Map.lookup mId rawNames]
+            ]
+        grouped =
+            Map.fromListWith (++) [(name, [mId]) | (mId, name) <- namedEntries]
+     in Map.fromList
+            [ (mId, disambiguated name ids mId)
+            | (name, ids) <- Map.toList grouped
+            , mId <- ids
+            ]
+  where
+    disambiguated (Identifier base) ids mId
+        | length ids <= 1 = Identifier base
+        | otherwise = Identifier (base <> Text.pack (show mId))
+
+errorMetaIds :: TypeError -> Set Int
+errorMetaIds typeError = case typeError of
+    TypeMismatch expected actual -> Set.union (exprMetaIds expected) (exprMetaIds actual)
+    ExpectedFunctionType actual -> exprMetaIds actual
+    ExpectedUniverse actual -> exprMetaIds actual
+    CannotSynthesizeType term -> exprMetaIds term
+    CannotMatchOnNonDataType term -> exprMetaIds term
+    ExpectedDataType term -> exprMetaIds term
+    NoInstanceFound domain -> exprMetaIds domain
+    AmbiguousInstance domain _ -> exprMetaIds domain
+    OccursCheckFailed i term -> Set.insert i (exprMetaIds term)
+    ScopeEscapeFailed i _ term -> Set.insert i (exprMetaIds term)
+    UnsolvedMetavariable i -> Set.singleton i
+    _ -> Set.empty
+
+exprMetaIds :: Expression -> Set Int
+exprMetaIds expr = case expr of
+    MetaVar i -> Set.singleton i
+    Application _ f a -> Set.union (exprMetaIds f) (exprMetaIds a)
+    Lambda _ _ ty body -> Set.union (maybe Set.empty exprMetaIds ty) (exprMetaIds body)
+    Pi _ _ d c -> Set.union (exprMetaIds d) (exprMetaIds c)
+    Let _ ty d b -> Set.unions [maybe Set.empty exprMetaIds ty, exprMetaIds d, exprMetaIds b]
+    Case target mMotive branches ->
+        Set.unions
+            ( exprMetaIds target
+                : maybe Set.empty (exprMetaIds . snd) mMotive
+                : map branchMetaIds branches
+            )
+      where
+        branchMetaIds (CaseBranch _ rhss _) = Set.unions (map rhsMetaIds rhss)
+        rhsMetaIds (GuardedRhs guards body) = Set.unions (exprMetaIds body : map guardMetaIds guards)
+        guardMetaIds (BoolGuard cond) = exprMetaIds cond
+        guardMetaIds (PatGuard _ rhsExpr) = exprMetaIds rhsExpr
+    Annotation t ty -> Set.union (exprMetaIds t) (exprMetaIds ty)
+    Located _ inner -> exprMetaIds inner
+    Projection term _ -> exprMetaIds term
+    RecordLiteral _ fields -> Set.unions (map (exprMetaIds . snd) fields)
+    Tuple elements -> Set.unions (map exprMetaIds elements)
+    _ -> Set.empty
+
+renderMeta :: Map Int Identifier -> Int -> Text
+renderMeta metaNames i = case Map.lookup i metaNames of
+    Just (Identifier name) -> "?" <> name
+    Nothing -> "?" <> Text.pack (show i)
+
+renderMismatch :: PrettyConfig -> Expression -> Expression -> Text
+renderMismatch cfg expected actual =
+    let expText = prettyExpressionWith cfg expected
+        actText = prettyExpressionWith cfg actual
+        (expFinal, actFinal) =
+            if expText == actText && not (prettyShowImplicits cfg)
+                then
+                    let explicitCfg = cfg{prettyShowImplicits = True}
+                     in (prettyExpressionWith explicitCfg expected, prettyExpressionWith explicitCfg actual)
+                else (expText, actText)
+     in if not (Text.any (== '\n') expFinal)
+            && not (Text.any (== '\n') actFinal)
+            && Text.length expFinal + Text.length actFinal <= 50
+            then "Type mismatch:\n  Expected: " <> expFinal <> "  |  Actual: " <> actFinal
+            else "Type mismatch:\n  Expected: " <> expFinal <> "\n  Actual:   " <> actFinal
+
+renderTypeError :: Map Int Identifier -> TypeError -> Text
+renderTypeError rawMetaNames typeError =
+    let resolvedNames = resolveMetaNames rawMetaNames typeError
+        cfg = defaultPrettyConfig{prettyMetaNames = resolvedNames}
+        exprText = prettyExpressionWith cfg
+     in case typeError of
+            UnboundVariable (Identifier name) ->
+                "Unbound variable: '" <> name <> "'"
+            TypeMismatch expected actual ->
+                renderMismatch cfg expected actual
+            ExpectedFunctionType actual ->
+                "Expected a function (Pi) type, but encountered:\n  "
+                    <> exprText actual
+            ExpectedUniverse actual ->
+                "Expected a Type universe, but encountered:\n  "
+                    <> exprText actual
+            CannotSynthesizeType term ->
+                "Cannot synthesize type for unannotated expression:\n  "
+                    <> exprText term
+                    <> "\nProvide an explicit type annotation: (term :: Type)"
+            CannotMatchOnNonDataType term ->
+                "Cannot pattern match on non-data type: " <> exprText term
+            ExpectedDataType term ->
+                "Expected a record/data value, but encountered: " <> exprText term
+            UnknownField (Identifier field) (Identifier recName) ->
+                "Unknown field '" <> field <> "' on record '" <> recName <> "'"
+            NoInstanceFound domain ->
+                "No instance found for " <> exprText domain
+            AmbiguousInstance domain names ->
+                "Ambiguous instances for " <> exprText domain <> ": " <> Text.intercalate ", " (map prettyIdentifier names)
+            NonExhaustivePatternMatch (Identifier dataTypeName) missing ->
+                let primitiveName = case dataTypeName of
+                        "PTInt" -> Just "Int"
+                        "PTFloat" -> Just "Float"
+                        "PTChar" -> Just "Char"
+                        "Int" -> Just "Int"
+                        "Float" -> Just "Float"
+                        "Char" -> Just "Char"
+                        _ -> Nothing
+                    typeDescription =
+                        case primitiveName of
+                            Just name -> "primitive type '" <> name <> "'"
+                            Nothing -> "data type '" <> dataTypeName <> "'"
+                 in case missing of
+                        [Identifier "_"] ->
+                            "Non-exhaustive pattern match on " <> typeDescription <> ". Missing a catch-all pattern."
+                        _ ->
+                            "Non-exhaustive pattern match on " <> typeDescription <> ". Missing constructor(s):\n  "
+                                <> Text.intercalate ", " (map prettyIdentifier missing)
+            UnknownConstructor (Identifier dName) (Identifier cName) ->
+                "Constructor '" <> cName <> "' does not belong to data type '" <> dName <> "'"
+            NonStrictlyPositive (Identifier dName) (Identifier cName) ->
+                "Non-strictly positive occurrence of '"
+                    <> dName
+                    <> "' in constructor '"
+                    <> cName
+                    <> "'"
+            NonTerminatingDefinition (Identifier name) ->
+                "Non-terminating definition: recursive calls to '"
+                    <> name
+                    <> "' do not apply a structurally decreasing argument"
+            ArityMismatch (Identifier cName) expected actual ->
+                "Constructor '"
+                    <> cName
+                    <> "' expects "
+                    <> Text.pack (show expected)
+                    <> " arguments, but found "
+                    <> Text.pack (show actual)
+            OccursCheckFailed i term ->
+                "Occurs check failed: " <> renderMeta resolvedNames i <> " occurs in " <> exprText term
+            ScopeEscapeFailed i (Identifier var) term ->
+                "Scope escape error: Variable '"
+                    <> var
+                    <> "' cannot appear in the solution for "
+                    <> renderMeta resolvedNames i
+                    <> " := "
+                    <> exprText term
+                    <> " because it was bound outside the metavariable's scope."
+            UnsolvedMetavariable i ->
+                "Unsolved metavariable: " <> renderMeta resolvedNames i
+            UniverseInconsistency msg ->
+                "Universe inconsistency: " <> msg
 
 renderTypeDiagnostic :: Maybe FilePath -> Maybe Text -> TypeDiagnostic -> Text
 renderTypeDiagnostic mFile mSource diag =
@@ -110,7 +222,8 @@ renderTypeDiagnostic mFile mSource diag =
             if null (diagTrace diag)
                 then ""
                 else "  " <> Text.intercalate "\n  " (diagTrace diag) <> "\n"
+        errText = renderTypeError (diagMetaNames diag) (diagError diag)
         snippetPart = case (mSource, diagSpan diag) of
-            (Just src, Just sp) -> formatSourceSnippet mFile src sp (renderTypeError (diagError diag))
-            _ -> renderTypeError (diagError diag)
+            (Just src, Just sp) -> formatSourceSnippet mFile src sp errText
+            _ -> errText
      in tracePart <> snippetPart
