@@ -8,9 +8,6 @@ module Lexer (
     tokenize,
     renderLexError,
     prettyToken,
-    initialPos,
-    advancePosChar,
-    advancePosString,
 ) where
 
 import AST (Identifier (..))
@@ -96,6 +93,45 @@ data Token
     | TokenIdentifier Identifier
     deriving (Eq, Ord, Show)
 
+keywordTable :: [(Token, Text, [Text])]
+keywordTable =
+    [ (TokenKeywordType, "Type", ["Type"])
+    , (TokenKeywordTypeDecl, "type", ["type"])
+    , (TokenKeywordPartial, "partial", ["partial"])
+    , (TokenKeywordData, "data", ["data"])
+    , (TokenKeywordWhere, "where", ["where"])
+    , (TokenKeywordCase, "case", ["case"])
+    , (TokenKeywordOf, "of", ["of"])
+    , (TokenKeywordLet, "let", ["let"])
+    , (TokenKeywordIn, "in", ["in"])
+    , (TokenKeywordIf, "if", ["if"])
+    , (TokenKeywordThen, "then", ["then"])
+    , (TokenKeywordElse, "else", ["else"])
+    , (TokenKeywordDo, "do", ["do"])
+    , (TokenKeywordOtherwise, "otherwise", ["otherwise"])
+    , (TokenKeywordId, "Id", ["Id"])
+    , (TokenKeywordRefl, "refl", ["refl", "Refl"])
+    , (TokenKeywordJ, "J", ["J"])
+    , (TokenKeywordVoid, "Void", ["Void"])
+    , (TokenKeywordAbort, "abort", ["abort"])
+    , (TokenKeywordInfixL, "infixl", ["infixl"])
+    , (TokenKeywordInfixR, "infixr", ["infixr"])
+    , (TokenKeywordInfix, "infix", ["infix"])
+    , (TokenKeywordAs, "as", ["as"])
+    , (TokenKeywordReturn, "return", ["return"])
+    , (TokenKeywordModule, "module", ["module"])
+    , (TokenKeywordImport, "import", ["import"])
+    , (TokenKeywordQualified, "qualified", ["qualified"])
+    , (TokenKeywordHiding, "hiding", ["hiding"])
+    , (TokenKeywordRecord, "record", ["record"])
+    , (TokenKeywordClass, "class", ["class"])
+    , (TokenKeywordInstance, "instance", ["instance"])
+    , (TokenKeywordInt, "Int", ["Int"])
+    , (TokenKeywordFloat, "Float", ["Float"])
+    , (TokenKeywordChar, "Char", ["Char"])
+    , (TokenKeywordString, "String", ["String"])
+    ]
+
 data PosToken = PosToken
     { tokenPos :: !SourcePos
     , tokenValue :: !Token
@@ -111,47 +147,17 @@ data LexError
     deriving (Eq, Show)
 
 prettyToken :: Token -> Text
-prettyToken tok = case tok of
-    TokenKeywordType -> "'Type'"
-    TokenKeywordTypeDecl -> "'type'"
-    TokenKeywordPartial -> "'partial'"
-    TokenKeywordData -> "'data'"
-    TokenKeywordWhere -> "'where'"
-    TokenKeywordCase -> "'case'"
-    TokenKeywordOf -> "'of'"
-    TokenKeywordLet -> "'let'"
-    TokenKeywordIn -> "'in'"
-    TokenKeywordIf -> "'if'"
-    TokenKeywordThen -> "'then'"
-    TokenKeywordElse -> "'else'"
-    TokenKeywordDo -> "'do'"
-    TokenKeywordOtherwise -> "'otherwise'"
-    TokenKeywordId -> "'Id'"
-    TokenKeywordRefl -> "'refl'"
-    TokenKeywordJ -> "'J'"
-    TokenKeywordVoid -> "'Void'"
-    TokenKeywordAbort -> "'abort'"
-    TokenKeywordInfixL -> "'infixl'"
-    TokenKeywordInfixR -> "'infixr'"
-    TokenKeywordInfix  -> "'infix'"
-    TokenKeywordAs     -> "'as'"
-    TokenKeywordReturn -> "'return'"
+prettyToken token = case lookup token [(keyword, spelling) | (keyword, spelling, _) <- keywordTable] of
+    Just spelling -> "'" <> spelling <> "'"
+    Nothing -> prettyOtherToken token
+
+prettyOtherToken :: Token -> Text
+prettyOtherToken tok = case tok of
     TokenDot           -> "'.'"
     TokenDoubleColon   -> "'::'"
     TokenFatArrow      -> "'=>'"
     TokenAt            -> "'@'"
     TokenLeftArrow     -> "'<-'"
-    TokenKeywordModule -> "'module'"
-    TokenKeywordImport -> "'import'"
-    TokenKeywordQualified -> "'qualified'"
-    TokenKeywordHiding -> "'hiding'"
-    TokenKeywordRecord -> "'record'"
-    TokenKeywordClass -> "'class'"
-    TokenKeywordInstance -> "'instance'"
-    TokenKeywordInt -> "'Int'"
-    TokenKeywordFloat -> "'Float'"
-    TokenKeywordChar -> "'Char'"
-    TokenKeywordString -> "'String'"
     TokenNatural n -> Text.pack (show n)
     TokenFloat n -> Text.pack (show n)
     TokenChar c -> "'" <> Text.singleton c <> "'"
@@ -173,6 +179,7 @@ prettyToken tok = case tok of
     TokenHole (Just (Identifier name)) -> "'?" <> name <> "'"
     TokenOperator (Identifier op) -> "'" <> op <> "'"
     TokenIdentifier (Identifier ident) -> "'" <> ident <> "'"
+    _ -> error "prettyOtherToken: keyword token"
 
 dfaIdentifier :: DFA
 dfaIdentifier = compileNFAToDFA (compileRegexToNFA regex)
@@ -286,45 +293,11 @@ tokenize sourceText = scanLoop initialPos (Text.unpack sourceText) ' '
                 ',' -> (PosToken pos TokenComma :) <$> scanLoop (advancePosChar pos headChar) rest ','
                 c -> Left (UnexpectedCharacter pos c)
 
-    classifyIdentifier text = case text of
-        "Type" -> TokenKeywordType
-        "type" -> TokenKeywordTypeDecl
-        "partial" -> TokenKeywordPartial
-        "data" -> TokenKeywordData
-        "where" -> TokenKeywordWhere
-        "case" -> TokenKeywordCase
-        "of" -> TokenKeywordOf
-        "let" -> TokenKeywordLet
-        "in" -> TokenKeywordIn
-        "if" -> TokenKeywordIf
-        "then" -> TokenKeywordThen
-        "else" -> TokenKeywordElse
-        "do" -> TokenKeywordDo
-        "otherwise" -> TokenKeywordOtherwise
-        "Id" -> TokenKeywordId
-        "Refl" -> TokenKeywordRefl
-        "refl" -> TokenKeywordRefl
-        "J" -> TokenKeywordJ
-        "Void" -> TokenKeywordVoid
-        "abort" -> TokenKeywordAbort
-        "infixl" -> TokenKeywordInfixL
-        "infixr" -> TokenKeywordInfixR
-        "infix"  -> TokenKeywordInfix
-        "as"     -> TokenKeywordAs
-        "return" -> TokenKeywordReturn
-        "record" -> TokenKeywordRecord
-        "class" -> TokenKeywordClass
-        "instance" -> TokenKeywordInstance
-        "Int" -> TokenKeywordInt
-        "Float" -> TokenKeywordFloat
-        "Char" -> TokenKeywordChar
-        "String" -> TokenKeywordString
-        "module" -> TokenKeywordModule
-        "import" -> TokenKeywordImport
-        "qualified" -> TokenKeywordQualified
-        "hiding" -> TokenKeywordHiding
-        "_" -> TokenHole Nothing
-        _ -> TokenIdentifier (Identifier text)
+    classifyIdentifier text =
+        case [token | (token, _, spellings) <- keywordTable, text `elem` spellings] of
+            token : _ -> token
+            [] | text == "_" -> TokenHole Nothing
+            [] -> TokenIdentifier (Identifier text)
 
     skipBlockComment pos 0 text = Right (pos, text)
     skipBlockComment pos _ [] = Left (UnterminatedBlockComment pos)
