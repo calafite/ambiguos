@@ -13,7 +13,7 @@ import Control.Monad (void)
 import qualified Data.Map.Strict as Map
 import qualified Data.Text as Text
 import Evaluation (Value (..), areDefinitionallyEqual, emptyEnvironment, evaluate)
-import Lexer (PosToken (..), Token (..), tokenize)
+import Lexer (LexError (..), PosToken (..), Token (..), tokenize)
 import Layout (insertLayout)
 import Parser (parseProgram)
 import Pretty (PrettyConfig (..), defaultPrettyConfig, prettyExpression, prettyExpressionWith)
@@ -121,7 +121,95 @@ testParser = do
         caseText = prettyExpressionWith customConfig (Case (Variable (Identifier "x")) Nothing
             [CaseBranch PatWild [GuardedRhs [] rightNested] []])
     assert ("a %% b %% c" `Text.isInfixOf` caseText) "case pretty printing uses the caller's fixities"
+    testLexerEdgeCases
+    testPrettyRoundTrips
   where
+    testLexerEdgeCases = do
+        punctToks <- either (const exitFailure) pure (tokenize "@ \\ :: : => ==> == = <- -> | || ; ( ) [ ] { } ,")
+        assert
+            (map tokenValue punctToks
+                == [ TokenAt
+                   , TokenBackslash
+                   , TokenDoubleColon
+                   , TokenColon
+                   , TokenFatArrow
+                   , TokenOperator (Identifier "==>")
+                   , TokenOperator (Identifier "==")
+                   , TokenEquals
+                   , TokenLeftArrow
+                   , TokenArrow
+                   , TokenPipe
+                   , TokenOperator (Identifier "||")
+                   , TokenSemicolon
+                   , TokenLeftParen
+                   , TokenRightParen
+                   , TokenLeftBracket
+                   , TokenRightBracket
+                   , TokenLeftBrace
+                   , TokenRightBrace
+                   , TokenComma
+                   ]
+            )
+            "punctuation, arrows, and multi-char operators lex consistently"
+        dotToks <- either (const exitFailure) pure (tokenize "r.field (a).b r..field f . g")
+        assert
+            (map tokenValue dotToks
+                == [ TokenIdentifier (Identifier "r")
+                   , TokenDot
+                   , TokenIdentifier (Identifier "field")
+                   , TokenLeftParen
+                   , TokenIdentifier (Identifier "a")
+                   , TokenRightParen
+                   , TokenDot
+                   , TokenIdentifier (Identifier "b")
+                   , TokenIdentifier (Identifier "r")
+                   , TokenOperator (Identifier "..")
+                   , TokenIdentifier (Identifier "field")
+                   , TokenIdentifier (Identifier "f")
+                   , TokenOperator (Identifier ".")
+                   , TokenIdentifier (Identifier "g")
+                   ]
+            )
+            "contextual dot distinguishes projection from composition and .. operator"
+        commentToks <- either (const exitFailure) pure (tokenize "a -- line comment\n{- outer {- inner -} outer -} b")
+        assert
+            (map tokenValue commentToks == [TokenIdentifier (Identifier "a"), TokenIdentifier (Identifier "b")])
+            "line and nested block comments are skipped"
+        numToks <- either (const exitFailure) pure (tokenize "-1 1.5e-2 1.5e+2 1e10 ? ?foo_1")
+        assert
+            (map tokenValue numToks
+                == [ TokenOperator (Identifier "-")
+                   , TokenNatural 1
+                   , TokenFloat 1.5e-2
+                   , TokenFloat 1.5e+2
+                   , TokenFloat 1.0e10
+                   , TokenHole Nothing
+                   , TokenHole (Just (Identifier "foo_1"))
+                   ]
+            )
+            "signed operators, scientific floats, and holes lex accurately"
+        escapeToks <- either (const exitFailure) pure (tokenize "\"a\\n\\x41\\u0042\\\"\" '\\''")
+        assert
+            (map tokenValue escapeToks == [TokenString "a\nAB\"", TokenChar '\''])
+            "string and character escapes decode properly"
+        assert
+            (case tokenize "#" of Left (UnexpectedCharacter _ '#') -> True; _ -> False)
+            "unexpected characters report lexical errors"
+    testPrettyRoundTrips = do
+        let roundTripSample source = do
+                parsed <- parseOrDie source
+                reparsed <- parseOrDie (prettyExpression parsed)
+                assert (alphaEquivalent parsed reparsed) ("round-trip failed for: " ++ Text.unpack source)
+        mapM_
+            roundTripSample
+            [ "1 - (2 - 3)"
+            , "2 * (3 * 4)"
+            , "(if 1 < 2 then 3 else 4) + 1"
+            , "f (if 1 < 2 then 3 else 4)"
+            , "f (case 1 < 2 of { True -> 3; False -> 4 })"
+            , "(a * b) c"
+            , "(1 + 2).x"
+            ]
     isImportHiding (ImportStmt False [Identifier "X"] (Just (ImportHiding [Identifier "foo"])) Nothing) = True
     isImportHiding _ = False
     isWhereClause (FunctionDefinition _ _ _ clauses) = any (not . null . clauseWhere) clauses

@@ -14,7 +14,8 @@ import AST (Identifier (..))
 import Automata.DFA (compileNFAToDFA, matchPrefixDFA)
 import Automata.NFA (compileRegexToNFA)
 import Automata.Types (DFA, Regex (..), literalString, matchAny)
-import Data.Char (chr, isAlphaNum, isDigit, isHexDigit, isSpace, digitToInt)
+import Data.Char (chr, digitToInt, isAlphaNum, isHexDigit, isSpace)
+import Data.Maybe (listToMaybe, mapMaybe)
 import Data.Text (Text)
 import qualified Data.Text as Text
 import Diagnostics (SourcePos (..))
@@ -181,27 +182,72 @@ prettyOtherToken tok = case tok of
     TokenIdentifier (Identifier ident) -> "'" <> ident <> "'"
     _ -> error "prettyOtherToken: keyword token"
 
-dfaIdentifier :: DFA
-dfaIdentifier = compileNFAToDFA (compileRegexToNFA regex)
-  where
-    alphaChars = ['a' .. 'z'] ++ ['A' .. 'Z'] ++ ['_']
-    digitChars = ['0' .. '9']
-    startPattern = matchAny alphaChars
-    restPattern = matchAny (alphaChars ++ digitChars)
-    regex = Concat startPattern (Star restPattern)
+compileRegex :: Regex -> DFA
+compileRegex = compileNFAToDFA . compileRegexToNFA
 
-dfaNatural :: DFA
-dfaNatural = compileNFAToDFA (compileRegexToNFA regex)
-  where
-    digitChars = ['0' .. '9']
-    digits = matchAny digitChars
-    regex = Concat digits (Star digits)
+alphaChars :: [Char]
+alphaChars = ['a' .. 'z'] ++ ['A' .. 'Z'] ++ ['_']
 
-dfaArrow :: DFA
-dfaArrow = compileNFAToDFA (compileRegexToNFA (literalString "->"))
+digitChars :: [Char]
+digitChars = ['0' .. '9']
 
 opSymbols :: [Char]
 opSymbols = "+-*/<>=!&|$%^~."
+
+punctuationTable :: [(Char, Token)]
+punctuationTable =
+    [ ('@', TokenAt)
+    , ('\\', TokenBackslash)
+    , (':', TokenColon)
+    , (';', TokenSemicolon)
+    , ('(', TokenLeftParen)
+    , (')', TokenRightParen)
+    , ('[', TokenLeftBracket)
+    , (']', TokenRightBracket)
+    , ('{', TokenLeftBrace)
+    , ('}', TokenRightBrace)
+    , (',', TokenComma)
+    ]
+
+dfaIdentifier :: DFA
+dfaIdentifier = compileRegex (Concat startPattern (Star restPattern))
+  where
+    startPattern = matchAny alphaChars
+    restPattern = matchAny (alphaChars ++ digitChars)
+
+dfaNatural :: DFA
+dfaNatural = compileRegex (Concat digits (Star digits))
+  where
+    digits = matchAny digitChars
+
+dfaFloat :: DFA
+dfaFloat = compileRegex (Concat digits (Union (Concat (Literal '.') (Concat digits (Union Epsilon exponentPart))) exponentPart))
+  where
+    digit = matchAny digitChars
+    digits = Concat digit (Star digit)
+    exponentPart = Concat (matchAny "eE") (Concat (Union Epsilon (matchAny "+-")) digits)
+
+dfaHole :: DFA
+dfaHole = compileRegex (Concat (Literal '?') (Star (matchAny (alphaChars ++ digitChars))))
+
+dfaOperator :: DFA
+dfaOperator = compileRegex (Concat symbol (Star symbol))
+  where
+    symbol = matchAny opSymbols
+
+dfaDot :: DFA
+dfaDot = compileRegex (Literal '.')
+
+dfaPunctuation :: DFA
+dfaPunctuation = compileRegex (matchAny (map fst punctuationTable))
+
+dfaReservedSymbols :: [(DFA, Token)]
+dfaReservedSymbols =
+    [ (compileRegex (literalString "->"), TokenArrow)
+    , (compileRegex (literalString "::"), TokenDoubleColon)
+    , (compileRegex (literalString "=>"), TokenFatArrow)
+    , (compileRegex (literalString "<-"), TokenLeftArrow)
+    ]
 
 -- | A `.` lexes as `TokenDot` (for `r.field` / `Module.name`) only when it is
 -- not surrounded by whitespace: prev non-space char must be identifier-like
@@ -212,6 +258,57 @@ isDotOp prevNxt nextChar =
   where
     isDotPrev c = isAlphaNum c || c == '_' || c `elem` [')', ']', '}']
     isIdentStart c = isAlphaNum c || c == '_'
+
+data TokenRule = TokenRule
+    { ruleEnabled :: Char -> String -> Bool
+    , ruleDfa :: DFA
+    , ruleBuildToken :: String -> Token
+    }
+
+tokenRules :: [TokenRule]
+tokenRules =
+    [ TokenRule always dfa (const token) | (dfa, token) <- dfaReservedSymbols ]
+        ++ [ TokenRule always dfaFloat (TokenFloat . read)
+           , TokenRule always dfaNatural (TokenNatural . read)
+           , TokenRule always dfaHole buildHole
+           , TokenRule dotGuard dfaDot (const TokenDot)
+           , TokenRule always dfaIdentifier (classifyIdentifier . Text.pack)
+           , TokenRule always dfaOperator classifyOperator
+           , TokenRule always dfaPunctuation buildPunctuation
+           ]
+  where
+    always _ _ = True
+    dotGuard prevNonSpace (_ : nextChar : _) = isDotOp prevNonSpace nextChar
+    dotGuard _ _ = False
+    buildHole (_ : identChars)
+        | null identChars = TokenHole Nothing
+        | otherwise = TokenHole (Just (Identifier (Text.pack identChars)))
+    buildHole [] = TokenHole Nothing
+    buildPunctuation [c] = case lookup c punctuationTable of
+        Just token -> token
+        Nothing -> error ("buildPunctuation: unexpected character " ++ [c])
+    buildPunctuation s = error ("buildPunctuation: unexpected token " ++ s)
+
+classifyIdentifier :: Text -> Token
+classifyIdentifier text =
+    case [token | (token, _, spellings) <- keywordTable, text `elem` spellings] of
+        token : _ -> token
+        [] | text == "_" -> TokenHole Nothing
+        [] -> TokenIdentifier (Identifier text)
+
+classifyOperator :: String -> Token
+classifyOperator "=" = TokenEquals
+classifyOperator "|" = TokenPipe
+classifyOperator opStr = TokenOperator (Identifier (Text.pack opStr))
+
+matchTokenRules :: Char -> String -> Maybe (Token, String, String)
+matchTokenRules prevNonSpace input = listToMaybe (mapMaybe tryRule tokenRules)
+  where
+    tryRule rule
+        | not (ruleEnabled rule prevNonSpace input) = Nothing
+        | otherwise = do
+            (matched, restAfter) <- matchPrefixDFA (ruleDfa rule) input
+            pure (ruleBuildToken rule matched, matched, restAfter)
 
 tokenize :: Text -> Either LexError [PosToken]
 tokenize sourceText = scanLoop initialPos (Text.unpack sourceText) ' '
@@ -228,21 +325,6 @@ tokenize sourceText = scanLoop initialPos (Text.unpack sourceText) ' '
             case skipBlockComment (advancePosString pos "{-") (1 :: Int) (drop 2 remaining) of
                 Left err -> Left err
                 Right (pos', afterBlock) -> scanLoop pos' afterBlock prevNonSpace
-        | Just (arrowStr, restAfter) <- matchPrefixDFA dfaArrow remaining =
-            let pos' = advancePosString pos arrowStr
-             in (PosToken pos TokenArrow :) <$> scanLoop pos' restAfter '-'
-        | take 2 remaining == "::" =
-            let pos' = advancePosString pos "::"
-             in (PosToken pos TokenDoubleColon :) <$> scanLoop pos' (drop 2 remaining) ':'
-        | take 2 remaining == "=>" =
-            let pos' = advancePosString pos "=>"
-             in (PosToken pos TokenFatArrow :) <$> scanLoop pos' (drop 2 remaining) '>'
-        | take 2 remaining == "<-" =
-            let pos' = advancePosString pos "<-"
-             in (PosToken pos TokenLeftArrow :) <$> scanLoop pos' (drop 2 remaining) '-'
-        | headChar == '@' =
-            let pos' = advancePosChar pos headChar
-             in (PosToken pos TokenAt :) <$> scanLoop pos' rest '@'
         | headChar == '"' = do
             (value, pos', restAfter) <- scanQuoted pos '"' rest
             (PosToken pos (TokenString (Text.pack value)) :) <$> scanLoop pos' restAfter '"'
@@ -251,53 +333,11 @@ tokenize sourceText = scanLoop initialPos (Text.unpack sourceText) ' '
             case value of
                 [c] -> (PosToken pos (TokenChar c) :) <$> scanLoop pos' restAfter '\''
                 _ -> Left (InvalidCharLiteral pos)
-        | Just (floatValue, rawFloat, restAfter) <- scanFloat remaining =
-            let pos' = advancePosString pos rawFloat
-             in (PosToken pos (TokenFloat floatValue) :) <$> scanLoop pos' restAfter (last rawFloat)
-        | Just (numStr, restAfter) <- matchPrefixDFA dfaNatural remaining =
-            let n = read numStr :: Integer
-                pos' = advancePosString pos numStr
-             in (PosToken pos (TokenNatural n) :) <$> scanLoop pos' restAfter (last numStr)
-        | headChar == '?' =
-            let (identChars, restAfter) = span (\c -> isAlphaNum c || c == '_') rest
-                mIdent = if null identChars then Nothing else Just (Identifier (Text.pack identChars))
-                consumed = headChar : identChars
-                pos' = advancePosString pos consumed
-             in (PosToken pos (TokenHole mIdent) :) <$> scanLoop pos' restAfter '?'
-        | headChar == '.', nextChar : _ <- rest, isDotOp prevNonSpace nextChar =
-            let pos' = advancePosChar pos headChar
-             in (PosToken pos TokenDot :) <$> scanLoop pos' rest '.'
-        | Just (identStr, restAfter) <- matchPrefixDFA dfaIdentifier remaining =
-            let token = classifyIdentifier (Text.pack identStr)
-                pos' = advancePosString pos identStr
-             in (PosToken pos token :) <$> scanLoop pos' restAfter (last identStr)
-        | headChar `elem` opSymbols =
-            let (opStr, restAfter) = span (`elem` opSymbols) remaining
-                pos' = advancePosString pos opStr
-                token = case opStr of
-                    "=" -> TokenEquals
-                    "|" -> TokenPipe
-                    _ -> TokenOperator (Identifier (Text.pack opStr))
-             in (PosToken pos token :) <$> scanLoop pos' restAfter (last opStr)
+        | Just (token, matched, restAfter) <- matchTokenRules prevNonSpace remaining =
+            let pos' = advancePosString pos matched
+             in (PosToken pos token :) <$> scanLoop pos' restAfter (last matched)
         | otherwise =
-            case headChar of
-                '\\' -> (PosToken pos TokenBackslash :) <$> scanLoop (advancePosChar pos headChar) rest '\\'
-                ':' -> (PosToken pos TokenColon :) <$> scanLoop (advancePosChar pos headChar) rest ':'
-                ';' -> (PosToken pos TokenSemicolon :) <$> scanLoop (advancePosChar pos headChar) rest ';'
-                '(' -> (PosToken pos TokenLeftParen :) <$> scanLoop (advancePosChar pos headChar) rest '('
-                ')' -> (PosToken pos TokenRightParen :) <$> scanLoop (advancePosChar pos headChar) rest ')'
-                '[' -> (PosToken pos TokenLeftBracket :) <$> scanLoop (advancePosChar pos headChar) rest '['
-                ']' -> (PosToken pos TokenRightBracket :) <$> scanLoop (advancePosChar pos headChar) rest ']'
-                '{' -> (PosToken pos TokenLeftBrace :) <$> scanLoop (advancePosChar pos headChar) rest '{'
-                '}' -> (PosToken pos TokenRightBrace :) <$> scanLoop (advancePosChar pos headChar) rest '}'
-                ',' -> (PosToken pos TokenComma :) <$> scanLoop (advancePosChar pos headChar) rest ','
-                c -> Left (UnexpectedCharacter pos c)
-
-    classifyIdentifier text =
-        case [token | (token, _, spellings) <- keywordTable, text `elem` spellings] of
-            token : _ -> token
-            [] | text == "_" -> TokenHole Nothing
-            [] -> TokenIdentifier (Identifier text)
+            Left (UnexpectedCharacter pos headChar)
 
     skipBlockComment pos 0 text = Right (pos, text)
     skipBlockComment pos _ [] = Left (UnterminatedBlockComment pos)
@@ -307,41 +347,6 @@ tokenize sourceText = scanLoop initialPos (Text.unpack sourceText) ' '
         skipBlockComment (advancePosString pos "-}") (depth - 1) rest
     skipBlockComment pos depth (c : rest) =
         skipBlockComment (advancePosChar pos c) depth rest
-
-    scanFloat input =
-        let (whole, afterWhole) = span isDigit input
-         in if null whole
-                then Nothing
-                else case afterWhole of
-                    '.' : afterDot ->
-                        let (fraction, afterFraction) = span isDigit afterDot
-                         in if null fraction
-                                then Nothing
-                                else case afterFraction of
-                                    e : afterE | e == 'e' || e == 'E' ->
-                                        let (sign, afterSign) = case afterE of
-                                                s : xs | s == '+' || s == '-' -> ([s], xs)
-                                                _ -> ([], afterE)
-                                            (expDigits, rest) = span isDigit afterSign
-                                         in if null expDigits
-                                                then Nothing
-                                                else
-                                                    let raw = whole <> "." <> fraction <> [e] <> sign <> expDigits
-                                                     in Just (read raw, raw, rest)
-                                    _ ->
-                                        let raw = whole <> "." <> fraction
-                                         in Just (read raw, raw, afterFraction)
-                    e : afterE | e == 'e' || e == 'E' ->
-                        let (sign, afterSign) = case afterE of
-                                s : xs | s == '+' || s == '-' -> ([s], xs)
-                                _ -> ([], afterE)
-                            (expDigits, rest) = span isDigit afterSign
-                         in if null expDigits
-                                then Nothing
-                                else
-                                    let raw = whole <> [e] <> sign <> expDigits
-                                     in Just (read raw, raw, rest)
-                    _ -> Nothing
 
     scanQuoted start quote input = go (advancePosChar start quote) input []
       where
