@@ -97,7 +97,7 @@ prettyWithConfig c p e
             "case "
                 <> prettyWithConfig c 0 t
                 <> " of { "
-                <> Text.intercalate "; " [prettyCaseBranch q | q <- bs]
+                <> Text.intercalate "; " [prettyCaseBranch c q | q <- bs]
                 <> " }"
         Annotation x t -> parenthesizeIf (p > 1) (prettyWithConfig c 3 x <> " :: " <> prettyWithConfig c 0 t)
         Lambda v n mt b -> parenthesizeIf (p > 2) (lambdaText c v n mt b)
@@ -134,11 +134,11 @@ lambdaText c v n mt b = "\\" <> binder <> " -> " <> prettyWithConfig c 0 b
   where
     binder = case (v, mt) of
         (Explicit, Nothing) -> prettyIdentifier n
-        (Explicit, Just t) -> "(" <> prettyIdentifier n <> " : " <> prettyWithConfig c 0 t <> ")"
+        (Explicit, Just t) -> "(" <> prettyIdentifier n <> " :: " <> prettyWithConfig c 0 t <> ")"
         (Implicit, Nothing) -> "{" <> prettyIdentifier n <> "}"
-        (Implicit, Just t) -> "{" <> prettyIdentifier n <> " : " <> prettyWithConfig c 0 t <> "}"
+        (Implicit, Just t) -> "{" <> prettyIdentifier n <> " :: " <> prettyWithConfig c 0 t <> "}"
         (Instance, Nothing) -> "{{" <> prettyIdentifier n <> "}}"
-        (Instance, Just t) -> "{{" <> prettyIdentifier n <> " : " <> prettyWithConfig c 0 t <> "}}"
+        (Instance, Just t) -> "{{" <> prettyIdentifier n <> " :: " <> prettyWithConfig c 0 t <> "}}"
 
 tupleText :: PrettyConfig -> [Expression] -> Text
 tupleText c xs = "(" <> Text.intercalate ", " (map (prettyWithConfig c 0) xs) <> ")"
@@ -165,15 +165,15 @@ prettyPattern (PatCon n xs) = Text.unwords (prettyIdentifier n : map (\x -> "(" 
 prettyPattern (PatTuple xs) = tupleTextPattern xs
 prettyPattern (PatList xs) = "[" <> Text.intercalate ", " (map prettyPattern xs) <> "]"
 
-prettyCaseBranch :: CaseBranch -> Text
-prettyCaseBranch (CaseBranch pat rhss _) =
+prettyCaseBranch :: PrettyConfig -> CaseBranch -> Text
+prettyCaseBranch c (CaseBranch pat rhss _) =
     prettyPattern pat <> " -> " <> Text.intercalate " | " [prettyGuardedRhs r | r <- rhss]
   where
-    prettyGuardedRhs (GuardedRhs [] body) = prettyWithConfig (PrettyConfig False defaultFixityEnv) 0 body
+    prettyGuardedRhs (GuardedRhs [] body) = prettyWithConfig c 0 body
     prettyGuardedRhs (GuardedRhs guards body) =
-        Text.intercalate " && " [prettyGuard g | g <- guards] <> " -> " <> prettyWithConfig (PrettyConfig False defaultFixityEnv) 0 body
-    prettyGuard (BoolGuard e) = prettyWithConfig (PrettyConfig False defaultFixityEnv) 0 e
-    prettyGuard (PatGuard p e) = prettyPattern p <> " <- " <> prettyWithConfig (PrettyConfig False defaultFixityEnv) 0 e
+        Text.intercalate " && " [prettyGuard g | g <- guards] <> " -> " <> prettyWithConfig c 0 body
+    prettyGuard (BoolGuard e) = prettyWithConfig c 0 e
+    prettyGuard (PatGuard p e) = prettyPattern p <> " <- " <> prettyWithConfig c 0 e
 
 tupleTextPattern :: [Pattern] -> Text
 tupleTextPattern xs = "(" <> Text.intercalate ", " (map prettyPattern xs) <> ")"
@@ -186,6 +186,7 @@ prettyLiteral (LitString x) = "\"" <> x <> "\""
 
 isNegativeLiteral :: Literal -> Bool
 isNegativeLiteral (LitInt n) = n < 0
+isNegativeLiteral (LitFloat n) = n < 0
 isNegativeLiteral _ = False
 
 prettyPrimType :: PrimType -> Text
@@ -197,11 +198,17 @@ prettyUniverseLevel :: UniverseLevel -> Text
 prettyUniverseLevel (UFixed (-1)) = "Type"
 prettyUniverseLevel (UFixed n) = "Type " <> Text.pack (show n)
 prettyUniverseLevel (UVar n) = "Type ?" <> Text.pack (show n)
-prettyUniverseLevel (UMax a b) = "Type (max " <> prettyUniverseLevel a <> " " <> prettyUniverseLevel b <> ")"
-prettyUniverseLevel (USucc a) = "Type (succ " <> prettyUniverseLevel a <> ")"
+prettyUniverseLevel (UMax a b) = "Type (max " <> prettyUniverseArgument a <> " " <> prettyUniverseArgument b <> ")"
+prettyUniverseLevel (USucc a) = "Type (succ " <> prettyUniverseArgument a <> ")"
+
+prettyUniverseArgument :: UniverseLevel -> Text
+prettyUniverseArgument (UFixed n) = Text.pack (show n)
+prettyUniverseArgument (UVar n) = "?" <> Text.pack (show n)
+prettyUniverseArgument (UMax a b) = "(max " <> prettyUniverseArgument a <> " " <> prettyUniverseArgument b <> ")"
+prettyUniverseArgument (USucc a) = "(succ " <> prettyUniverseArgument a <> ")"
 
 prettyPrimOp :: PrimOp -> Text
-prettyPrimOp op = "prim" <> Text.pack (drop 3 (show op))
+prettyPrimOp op = "prim" <> Text.pack (show op)
 
 primitiveSymbol :: PrimOp -> Maybe Text
 primitiveSymbol IntAdd = Just "+"
@@ -256,21 +263,8 @@ prettyInfixApp c env op a b p =
   where
     Fixity assoc q = fixityOf env op
     Identifier n = op
-    rightText = case infixParts b of
-        Just _ -> "(" <> prettyWithConfig c q b <> ")"
-        _ -> infixOperand c env q assoc False b
+    rightText = infixOperand c env q assoc False b
 
-infixParts :: Expression -> Maybe (Expression, Expression)
-infixParts x = case stripExpr x of
-    Application Explicit f b -> case stripExpr f of
-        Application Explicit op a
-            | Variable _ <- stripExpr op -> Just (a, b)
-        _ -> Nothing
-    _ -> Nothing
-
-stripExpr :: Expression -> Expression
-stripExpr (Located _ x) = stripExpr x
-stripExpr x = x
 
 infixOperand :: PrettyConfig -> FixityEnv -> Int -> Associativity -> Bool -> Expression -> Text
 infixOperand c env q assoc left x = case x of
