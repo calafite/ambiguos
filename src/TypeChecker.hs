@@ -1,59 +1,31 @@
 {-# LANGUAGE OverloadedStrings #-}
 
 module TypeChecker
-    ( TypeError (..)
-    , TypeDiagnostic (..)
+    ( TypeDiagnostic (..)
     , Goal (..)
     , Context (..)
     , DataInfo (..)
     , emptyContext
-    , extendContextType
-    , extendContextDefinition
-    , checkDataDeclaration
     , checkStatement
-    , checkRecordDeclaration
-    , checkClassDeclaration
-    , checkInstanceDeclaration
-    , checkInstanceDeclarationDetailed
     , synthesize
-    , check
-    , checkDefinition
-    , checkDefinitionWithPartial
-    , checkFunctionDefinition
-    , checkFunctionDefinitionWithPartial
     , lookupContext
-    , renderTypeError
     , renderTypeDiagnostic
     , renderGoals
     ) where
 
 import TypeChecker.Declarations
-    ( check
-    , checkClassDeclaration
-    , checkDataDeclaration
-    , checkStatement
-    , checkDefinition
-    , checkDefinitionWithPartial
-    , checkFunctionDefinition
-    , checkFunctionDefinitionWithPartial
-    , checkInstanceDeclaration
-    , checkInstanceDeclarationDetailed
-    , checkRecordDeclaration
+    ( checkStatement
     , synthesize
     )
 import TypeChecker.Diagnostics
     ( renderGoals
     , renderTypeDiagnostic
-    , renderTypeError
     )
 import TypeChecker.Types
     ( Context (..)
     , DataInfo (..)
     , Goal (..)
     , TypeDiagnostic (..)
-    , TypeError (..)
     , emptyContext
-    , extendContextDefinition
-    , extendContextType
     , lookupContext
     )

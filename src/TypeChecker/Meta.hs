@@ -28,7 +28,6 @@ import qualified Data.List as List
 import qualified Data.Map.Strict as Map
 import qualified Data.Set as Set
 import qualified Data.Text as Text
-import Evaluation (evaluateWeakHeadNormalForm)
 import Substitution (freeVariables)
 import TypeChecker.Types
     ( Context (..)
@@ -38,7 +37,7 @@ import TypeChecker.Types
     , MetaInfo (..)
     , TypeError (..)
     , throwError
-    , typeConstructorContext
+    , weakHeadNormalType
     )
 
 freshMetaId :: Elab Int
@@ -133,8 +132,7 @@ collectUnsolvedGoals = do
     toGoal (mId, info) = do
         zonkedExp <- zonk (metaInfoExpected info)
         let ctx = metaInfoContext info
-            env = contextEnv (typeConstructorContext ctx)
-            normExp = evaluateWeakHeadNormalForm env zonkedExp
+            normExp = weakHeadNormalType ctx zonkedExp
         locals <- traverse (zonkLocal ctx) (contextLocals ctx)
         pure
             Goal
@@ -147,7 +145,7 @@ collectUnsolvedGoals = do
     zonkLocal ctx ident = do
         let rawType = Map.findWithDefault (Universe (UFixed (-1))) ident (contextTypes ctx)
         zonkedType <- zonk rawType
-        let normType = evaluateWeakHeadNormalForm (contextEnv (typeConstructorContext ctx)) zonkedType
+        let normType = weakHeadNormalType ctx zonkedType
         pure (ident, normType)
 
 zonk :: Expression -> Elab Expression

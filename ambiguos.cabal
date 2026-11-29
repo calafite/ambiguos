@@ -51,7 +51,11 @@ library
                     , TypeChecker.Termination
                     , TypeChecker.PatternCheck
                     , TypeChecker.Elaboration
+                    , TypeChecker.Operators
                     , TypeChecker.Declarations
+                    , TypeChecker.Declarations.Data
+                    , TypeChecker.Declarations.Record
+                    , TypeChecker.Declarations.Definition
                     , Module
                     , PatternMatch
     build-depends:    base ^>=4.20.2.0

@@ -11,6 +11,7 @@ module TypeChecker.Types
     , builtinData
     , emptyContext
     , typeConstructorContext
+    , weakHeadNormalType
     , extendContextType
     , extendContextDefinition
     , extendContextPartialDefinition
@@ -18,6 +19,8 @@ module TypeChecker.Types
     , lookupContext
     , ElabState (..)
     , Elab
+    , initialElabState
+    , runElab
     , throwError
     , liftEither
     , localSpan
@@ -34,7 +37,7 @@ import AST
     , UniverseLevel (..)
     , Visibility (..)
     )
-import Control.Monad.State.Strict (StateT (..), gets, modify)
+import Control.Monad.State.Strict (StateT (..), evalStateT, gets, modify)
 import Control.Monad.Trans (lift)
 import Data.Map.Strict (Map)
 import qualified Data.Map.Strict as Map
@@ -46,6 +49,7 @@ import Evaluation
     , Value (..)
     , emptyEnvironment
     , evaluate
+    , evaluateWeakHeadNormalForm
     )
 import Parser (defaultFixityEnv)
 import TypeChecker.Primitives (primitiveTypes, primitiveValues)
@@ -177,6 +181,10 @@ typeConstructorContext context =
             , contextRuntimeEnv = foldr Map.delete (contextRuntimeEnv context) typeConNames
             }
 
+weakHeadNormalType :: Context -> Expression -> Expression
+weakHeadNormalType context =
+    evaluateWeakHeadNormalForm (contextEnv (typeConstructorContext context))
+
 extendContextType :: Identifier -> Expression -> Context -> Context
 extendContextType identifier expressionType context =
     context
@@ -243,6 +251,22 @@ data ElabState = ElabState
     }
 
 type Elab a = StateT ElabState (Either TypeDiagnostic) a
+
+initialElabState :: ElabState
+initialElabState =
+    ElabState
+        { nextMetaId = 0
+        , metaSubst = Map.empty
+        , metaRegistry = Map.empty
+        , activeSpan = Nothing
+        , elabTrace = []
+        , nextUnivVar = 0
+        , univConstraints = []
+        , pendingInstances = []
+        }
+
+runElab :: Elab a -> Either TypeDiagnostic a
+runElab action = evalStateT action initialElabState
 
 throwError :: TypeError -> Elab a
 throwError err = do
