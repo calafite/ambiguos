@@ -299,6 +299,11 @@ min x y = if x <= y then x else y
 max :: Int -> Int -> Int
 max x y = if x <= y then y else x
 
+truncate :: Int -> Float -> Float
+truncate n x = if n <= 0
+    then primIntToFloat (primFloatTruncate x)
+    else let factor = primIntToFloat (primIntPow 10 n) in primIntToFloat (primFloatTruncate (x * factor)) / factor
+
 addition :: Nat -> Nat -> Nat
 addition Zero y = y
 addition (Succ x) y = Succ (addition x y)
