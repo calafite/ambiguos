@@ -313,6 +313,7 @@ Fixity declarations travel with their operators across imports, transitively: `i
 | `(+ 1)`, `(2 *)`, `(: [])`, `(R.<+> x)` | Operator sections: `(op e)` is `\y -> y op e` and `(e op)` is `\y -> e op y`. As in Haskell, `e` must bind at least as tightly as `op` (`(a * b +)` is fine, `(a + b *)` is rejected), and `(- e)` is negation, not a section. `(op)` alone is the prefix operator. |
 | `data L a = Nil \| a :> L a`, `(:>) x xs` | Operator constructors: an operator starting with `:` names a constructor, declared infix or prefix (`Nil \| (:>) a (L a)`) in simple `data` declarations or as `(:>) :: a -> L a -> L a` in GADT-style ones, and matched infix (`x :> xs`, chains nest to the right regardless of fixity) or prefix (`(:>) x xs`) |
 | `Point { px = 1, py = 2 }`, `p.px` | Record literal construction and postfix field projection |
+| `<->`, `->>`, `::>`, `-->` | Operators are lexed by maximal munch, as in Haskell: a run of operator characters is a reserved symbol (`->`, `<-`, `::`, `=>`, `=`, `\|`, `:`) only if the whole run is one, and `--` starts a comment only when no other operator character follows the dashes |
 | `Point { px, py }`, `p { px = 10 }`, `r { origin.px = 1 }` | Field punning, functional update, and nested update (see [records](#record-literals-punning-and-updates)) |
 | `?goal`, `_` | Named interactive proof hole / anonymous placeholder |
 | `let x = e1 in e2`, `let (x, y) = p in e` | Local definitions and tuple/pattern destructuring |
