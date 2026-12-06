@@ -310,6 +310,7 @@ Fixity declarations travel with their operators across imports, transitively: `i
 | `42`, `3.14`, `'a'`, `"hello"` | `Int`, `Float`, `Char`, and `String` (`[Char]`) literals |
 | `[x, y, z]` | List literal sugar (`x : y : z : []`) |
 | `(x, y)`, `(x, y, z)` | Tuple value sugar (right-nested `Pair`) and type sugar (`Pair A B`) |
+| `data L a = Nil \| a :> L a`, `(:>) x xs` | Operator constructors: an operator starting with `:` names a constructor, declared infix or prefix (`Nil \| (:>) a (L a)`) in simple `data` declarations or as `(:>) :: a -> L a -> L a` in GADT-style ones, and matched infix (`x :> xs`, chains nest to the right regardless of fixity) or prefix (`(:>) x xs`) |
 | `Point { px = 1, py = 2 }`, `p.px` | Record literal construction and postfix field projection |
 | `Point { px, py }`, `p { px = 10 }`, `r { origin.px = 1 }` | Field punning, functional update, and nested update (see [records](#record-literals-punning-and-updates)) |
 | `?goal`, `_` | Named interactive proof hole / anonymous placeholder |

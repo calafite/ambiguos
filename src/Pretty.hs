@@ -38,6 +38,7 @@ import Data.Map.Strict (Map)
 import qualified Data.Map.Strict as Map
 import Data.Text (Text)
 import qualified Data.Text as Text
+import Lexer (isConstructorOperator)
 import Parser (FixityEnv, defaultFixityEnv, fixityOf)
 
 data PrettyConfig = PrettyConfig
@@ -359,12 +360,13 @@ prettyPattern pattern = case pattern of
     PatVar n -> prettyIdentifier n
     PatAs n p -> prettyIdentifier n <> "@" <> prettyPatternAtom p
     PatLit n -> prettyLiteral n
-    PatCon (Identifier ":") [x, xs] -> prettyPatternConsLeft x <> " : " <> prettyPattern xs
+    PatCon op@(Identifier opText) [x, xs]
+        | isConstructorOperator op -> prettyPatternConsLeft x <> " " <> opText <> " " <> prettyPattern xs
     PatCon n xs -> Text.unwords (prettyIdentifier n : map prettyPatternAtom xs)
     PatTuple xs -> tupleTextPattern xs
     PatList xs -> "[" <> Text.intercalate ", " (map prettyPattern xs) <> "]"
   where
-    prettyPatternConsLeft p@(PatCon (Identifier ":") _) = "(" <> prettyPattern p <> ")"
+    prettyPatternConsLeft p@(PatCon op [_, _]) | isConstructorOperator op = "(" <> prettyPattern p <> ")"
     prettyPatternConsLeft p@(PatAs _ _) = "(" <> prettyPattern p <> ")"
     prettyPatternConsLeft p = prettyPattern p
 
@@ -431,7 +433,7 @@ isSymbolic :: Identifier -> Bool
 isSymbolic (Identifier n)
     | n == ":" = True
     | otherwise = case Text.uncons (unqualifiedPart n) of
-        Just (x, _) -> x `elem` ("+-*/<>=!&|$%^~." :: String)
+        Just (x, _) -> x `elem` ("+-*/<>=!&|$%^~.:" :: String)
         Nothing -> False
   where
     -- A qualified operator such as @R.<+>@ is symbolic after its qualifier.

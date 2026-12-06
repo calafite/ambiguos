@@ -119,6 +119,7 @@ testSyntax = do
     testLayoutErrorMessages
     testValidSyntaxSweep
     testRecordSyntax
+    testOperatorConstructors
 
 -- | Malformed programs must be rejected with an error at the token that is
 -- actually wrong, not at a later token left over after the parser backtracked
@@ -266,6 +267,57 @@ testLayoutErrorMessages = do
     assert (any isInserted (insertLayout tokensEnd tokens)) "layout marks the tokens it inserts"
   where
     isInserted token = tokenOrigin token /= Written
+
+-- | Constructors named by operators: @(op)@ in simple data declarations and
+-- infix @a :> L a@, matched in patterns both ways.
+testOperatorConstructors :: IO ()
+testOperatorConstructors = do
+    opToks <- either (const exitFailure) pure (tokenize "x :> y : z :: T")
+    assert
+        (map tokenValue opToks
+            == [ TokenIdentifier (Identifier "x")
+               , TokenOperator (Identifier ":>")
+               , TokenIdentifier (Identifier "y")
+               , TokenColon
+               , TokenIdentifier (Identifier "z")
+               , TokenDoubleColon
+               , TokenIdentifier (Identifier "T")
+               ])
+        "operators may start with ':' while ':' and '::' keep their tokens"
+    let constructorsOf source = case parseProgram source of
+            Right [DataDeclaration _ _ _ constructors] -> Right [name | (name, _) <- constructors]
+            other -> Left (show other)
+    assert (constructorsOf "data L a = Nil | (:>) a (L a)" == Right [Identifier "Nil", Identifier ":>"]) "prefix operator constructors parse in simple data declarations"
+    assert (constructorsOf "data L a = Nil | a :> L a" == Right [Identifier "Nil", Identifier ":>"]) "infix operator constructors parse in simple data declarations"
+    assert (constructorsOf "data P = Int :* Int" == Right [Identifier ":*"]) "infix constructors take applied operand types"
+    assert (constructorsOf "data L a :: Type where\n  Nil :: L a\n  (:>) :: a -> L a -> L a" == Right [Identifier "Nil", Identifier ":>"]) "operator constructors parse in GADT-style declarations"
+    case (parseProgram "data L a = Nil | (:>) a (L a)", parseProgram "data L a = Nil | a :> L a") of
+        (Right prefixForm, Right infixForm) ->
+            assert
+                (prettyProgramWith defaultPrettyConfig prefixForm == prettyProgramWith defaultPrettyConfig infixForm)
+                "infix and prefix constructor declarations agree"
+        other -> assert False ("operator constructor declarations parse, got " ++ show other)
+    case parseProgram "data L a = Nil | (<>) a (L a)" of
+        Left _ -> pure ()
+        Right parsed -> assert False ("a constructor operator must start with ':', parsed " ++ show parsed)
+    patterns <- orFail "operator constructor patterns parse"
+        (parseProgram "f (x :> xs) = x\ng ((:>) x xs) = xs\nh (x :> y :> rest) = rest")
+    assert
+        (concatMap clausePatterns patterns
+            == [ PatCon (Identifier ":>") [PatVar (Identifier "x"), PatVar (Identifier "xs")]
+               , PatCon (Identifier ":>") [PatVar (Identifier "x"), PatVar (Identifier "xs")]
+               , PatCon (Identifier ":>") [PatVar (Identifier "x"), PatCon (Identifier ":>") [PatVar (Identifier "y"), PatVar (Identifier "rest")]]
+               ])
+        ("operator constructor patterns parse infix and prefix, got " ++ show (concatMap clausePatterns patterns))
+    parsedProgram <- orFail "operator constructor program parse" (parseProgram "data L a = Nil | a :> L a\nf (x :> xs) = x :> xs")
+    let text = prettyProgramWith defaultPrettyConfig parsedProgram
+    reparsedProgram <- orFail ("reparse " ++ Text.unpack text) (parseProgram text)
+    assert (prettyProgramWith defaultPrettyConfig reparsedProgram == text) ("operator constructors round-trip through the formatter: " ++ Text.unpack text)
+  where
+    clausePatterns statement = case statement of
+        FunctionClause clause -> clausePats clause
+        FunctionDefinition _ _ _ clauses -> concatMap clausePats clauses
+        _ -> []
 
 -- | Valid syntax that leans on the parser's intentional ambiguity (an
 -- expression statement that starts like an equation, a constraint in

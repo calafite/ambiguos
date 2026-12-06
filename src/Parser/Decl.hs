@@ -7,11 +7,11 @@ module Parser.Decl
 
 import AST (Associativity (..), Clause (..), Expression (..), Guard (..), GuardedRhs (..), Identifier (..), ImportSpec (..), Pattern (..), RecordField (..), Statement (..), UniverseLevel (..), Visibility (..))
 import Control.Applicative (Alternative (..), many, optional)
-import Data.Char (isLower, isUpper)
+import Data.Char (isAlpha, isLower, isUpper)
 import Data.Text (Text)
 import qualified Data.Text as Text
 import qualified Data.Set as Set
-import Lexer (PosToken (..), SourcePos (..), Token (..))
+import Lexer (PosToken (..), SourcePos (..), Token (..), isConstructorOperator)
 import Parser.Expr (expressionParser, parseApplication, parseAtomicExpression)
 import qualified Parser.Expr as Expr
 import Parser.Monad
@@ -400,14 +400,47 @@ parseDataDeclarationRest env = do
         rest <- many (expectToken TokenPipe "'|'" *> committed (parseSimpleConstructor resultType))
         pure (first : rest)
 
+    -- A constructor applied prefix (@Cons a (L a)@, @(:>) a (L a)@) or an
+    -- infix constructor operator between two argument types (@a :> L a@).
     parseSimpleConstructor resultType = do
         start <- peekPosToken
-        con <- parseIdentifier <|> parseListConstructor
         let startLine = maybe 0 (posLine . tokenPos) start
-        args <- many (parseAtomicExpressionForData startLine)
+        (con, args) <- parseInfixConstructor startLine <|> parsePrefixConstructor startLine
         let argTypes = zipWith (\i ty -> (Explicit, Identifier ("arg" <> Text.pack (show i)), ty)) [0 :: Int ..] args
             conType = foldr (\(_, p, ty) body -> Pi Explicit p ty body) resultType argTypes
         pure (con, conType)
+
+    parsePrefixConstructor startLine = do
+        start <- peekPosToken
+        con <- parseIdentifier <|> parseListConstructor
+        case start of
+            Just startToken
+                | symbolicName con && not (isConstructorOperator con) ->
+                    committed (parseFailure (expectedAt "a constructor (a constructor operator must start with ':')" startToken))
+            _ -> pure ()
+        args <- many (parseAtomicExpressionForData startLine)
+        pure (con, args)
+
+    parseInfixConstructor startLine = do
+        leftType <- parseDataOperand startLine
+        next <- peekToken
+        op <- case next of
+            Just TokenColon -> pure (Identifier ":")
+            Just (TokenOperator op) | isConstructorOperator op -> pure op
+            _ -> empty
+        _ <- consumeToken
+        rightType <- committed (parseDataOperand startLine)
+        pure (op, [leftType, rightType])
+
+    -- An argument type of an infix constructor: an application of atoms.
+    parseDataOperand startLine = do
+        headType <- parseAtomicExpressionForData startLine
+        argTypes <- many (parseAtomicExpressionForData startLine)
+        pure (foldl (Application Explicit) headType argTypes)
+
+    symbolicName (Identifier text) = case Text.uncons text of
+        Just (c, _) -> not (isAlpha c || c == '_' || c == '[')
+        Nothing -> False
 
     parseListConstructor = do
         m <- peekToken

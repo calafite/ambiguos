@@ -403,6 +403,18 @@ testRegressions prelude = do
             , Rejects "reflectBoolFalse :: Id Bool (not True) True\nreflectBoolFalse = isTrueToId (not True) Unit"
             , Accepts "fromIdBool :: IsTrue (not False)\nfromIdBool = idToIsTrue (Refl Bool True)"
             ]
+        , runGroup prelude "operator constructors" operatorSetup
+            [ Evaluates "streamSum (1 :> 2 :> 3 :> Done)" "6"
+            , Evaluates "streamSum ((:>) 4 Done)" "4"
+            , Evaluates "streamSum (foldr (:>) Done [1, 2, 3])" "6"
+            , Evaluates "firstOf (7 :> Done)" "Just 7"
+            , Evaluates "firstOf (Done :: Stream Int)" "(Nothing :: Maybe Int)"
+            , Evaluates "productOf (6 :* 7)" "42"
+            , Evaluates "treeSize (Leaf :^: (Leaf :^: Leaf))" "2"
+            , Accepts "swapPair :: Pairing -> Pairing\nswapPair (a :* b) = b :* a"
+            , Accepts "streamTail :: Stream a -> Stream a\nstreamTail Done = Done\nstreamTail ((:>) _ rest) = rest"
+            , Rejects "badStream :: Stream Int\nbadStream = True :> Done"
+            ]
         , runGroup prelude "explicit implicit application" implicitSetup
             [ Accepts "kExplicit :: Type\nkExplicit = kImp {Nat} Zero"
             , Accepts "kInserted :: Type\nkInserted = kImp Zero"
@@ -688,6 +700,25 @@ mutualSetup = Text.unlines
     , "forestSize :: Forest a -> Int"
     , "forestSize FNil = 0"
     , "forestSize (FCons t f) = treeSize t + forestSize f"
+    ]
+
+operatorSetup :: Text
+operatorSetup = Text.unlines
+    [ "infixr 5 :>"
+    , "data Stream a = Done | a :> Stream a"
+    , "data Pairing = Int :* Int"
+    , "data Tree = Leaf | (:^:) Tree Tree"
+    , "streamSum :: Stream Int -> Int"
+    , "streamSum Done = 0"
+    , "streamSum (x :> rest) = x + streamSum rest"
+    , "firstOf :: Stream a -> Maybe a"
+    , "firstOf ((:>) x _) = Just x"
+    , "firstOf Done = Nothing"
+    , "productOf :: Pairing -> Int"
+    , "productOf (a :* b) = a * b"
+    , "treeSize :: Tree -> Int"
+    , "treeSize Leaf = 0"
+    , "treeSize (l :^: r) = 1 + treeSize l + treeSize r"
     ]
 
 implicitSetup :: Text
