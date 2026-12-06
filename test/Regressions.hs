@@ -11,6 +11,7 @@ import Automata.Parser (parseRegex)
 import qualified Control.Exception as Exception
 import Control.Monad (unless)
 import Data.Either (isLeft, isRight)
+import Data.List (isInfixOf)
 import qualified Data.Map.Strict as Map
 import Data.Text (Text)
 import qualified Data.Text as Text
@@ -28,6 +29,7 @@ data Probe
     | Accepts Text
     | Rejects Text
     | RejectsExpression Text
+    | RejectsWith Text Text
 
 tryDefine :: Context -> Text -> Either String Context
 tryDefine context source = case parseProgramWith (contextFixities context) source of
@@ -59,6 +61,11 @@ runProbe context probe = case probe of
     Accepts source -> pure [Text.unpack source ++ " should be accepted: " ++ err | Left err <- [tryDefine context source]]
     Rejects source -> pure [Text.unpack source ++ " should be rejected" | Right _ <- [tryDefine context source]]
     RejectsExpression source -> pure [Text.unpack source ++ " should be rejected" | Right _ <- [tryEval context source]]
+    RejectsWith source needle -> case tryDefine context source of
+        Right _ -> pure [Text.unpack source ++ " should be rejected"]
+        Left err
+            | Text.unpack needle `isInfixOf` err -> pure []
+            | otherwise -> pure [Text.unpack source ++ " should be rejected mentioning " ++ Text.unpack needle ++ ", got: " ++ err]
 
 renderValue :: Value -> String
 renderValue value = case value of
@@ -336,8 +343,14 @@ testRegressions prelude = do
             , Rejects ("chainWrong :: (n :: Nat) -> Id Nat (addition Zero n) n\nchainWrong n = addition Zero n ==< Refl >== Succ n ==< Refl >== qed n")
             , Accepts "reflectAdd :: Id Nat (addition three four) seven\nreflectAdd = fromYes (decEqNat (addition three four) seven) Unit"
             , Accepts "reflectMul :: Id Nat (multiplication three four) (addition seven (addition four (Succ Zero)))\nreflectMul = fromYes (decEqNat (multiplication three four) (addition seven (addition four (Succ Zero)))) Unit"
-            , Rejects "reflectFalse :: Id Nat (addition three four) four\nreflectFalse = fromYes (decEqNat (addition three four) four) Unit"
-            , Rejects "reflectFalseMul :: Id Nat (multiplication three three) seven\nreflectFalseMul = fromYes (decEqNat (multiplication three three) seven) Unit"
+            , RejectsWith "reflectFalse :: Id Nat (addition three four) four\nreflectFalse = fromYes (decEqNat (addition three four) four) Unit" "VoidType"
+            , RejectsWith "reflectFalseMul :: Id Nat (multiplication three three) seven\nreflectFalseMul = fromYes (decEqNat (multiplication three three) seven) Unit" "VoidType"
+            , Accepts "isYesImplicit :: IsYes (decEqNat three three)\nisYesImplicit = Unit"
+            , Accepts "isYesExplicit :: IsYes {Id Nat three three} (decEqNat three three)\nisYesExplicit = Unit"
+            , Accepts "fromYesExplicit :: Id Nat four four\nfromYesExplicit = fromYes {Id Nat four four} (decEqNat four four) Unit"
+            , Accepts "isYesArg :: (d :: Dec (Id Nat four four)) -> IsYes d -> Id Nat four four\nisYesArg d evidence = fromYes d evidence"
+            , RejectsWith "isYesNo :: IsYes (decEqNat three four)\nisYesNo = Unit" "VoidType"
+            , Rejects "isYesWrongProp :: IsYes {Nat} (decEqNat three three)\nisYesWrongProp = Unit"
             , Evaluates "decided (decEqNat (addition three four) seven)" "True"
             , Evaluates "decided (decEqNat (addition three four) four)" "False"
             , Evaluates "decided (decEqNat Zero (Succ Zero))" "False"
