@@ -1,0 +1,7 @@
+import qualified RightOps as R
+
+(<+>) :: Int -> Int -> Int
+(<+>) x y = x - y
+
+leftNested :: Int
+leftNested = 10 <+> 3 <+> 2

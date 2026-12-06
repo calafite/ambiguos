@@ -14,7 +14,7 @@ import qualified Data.Text as Text
 import qualified Data.Text.IO as TextIO
 import Evaluation (evaluate, evaluateWeakHeadNormalForm, executeIO, normalize)
 import qualified Module
-import Parser (parseProgram, renderParseErrorWithSource)
+import Parser (FixityEnv, defaultFixityEnv, parseImportsWith)
 import Pretty
     ( PrettyConfig (..)
     , defaultPrettyConfig
@@ -152,15 +152,16 @@ renderPlainGoal filePath goal =
 
 formatFile :: FilePath -> IO ()
 formatFile filePath = do
-    source <- TextIO.readFile filePath
-    case parseProgram source of
-        Left parseError -> do
+    parsed <- Module.parseModuleWithImports filePath
+    case parsed of
+        Left moduleError -> do
             terminal <- hIsTerminalDevice stdout
             let prefix = if terminal then red "✗ " else "✗ "
-            TextIO.putStrLn (prefix <> renderParseErrorWithSource (Just filePath) (Just source) parseError)
+            rendered <- renderModuleErrorWithSource filePath moduleError
+            TextIO.putStrLn (prefix <> rendered)
             exitFailure
-        Right statements ->
-            TextIO.putStrLn (prettyProgramWith (formatConfig statements) statements)
+        Right (importedFixities, statements) ->
+            TextIO.putStrLn (prettyProgramWith (formatConfig importedFixities statements) statements)
 
 runProgramFile :: FilePath -> IO ()
 runProgramFile filePath = do
@@ -215,18 +216,16 @@ runProgramFile filePath = do
             then pure False
             else do
                 src <- TextIO.readFile path
-                pure $ case parseProgram src of
-                    Right stmts -> any isPreludeImport stmts
-                    Left _ -> False
+                pure (any isPreludeImport (parseImportsWith defaultFixityEnv src))
 
     isPreludeImport (ImportStmt _ [Identifier "prelude"] _ _) = True
     isPreludeImport _ = False
 
-formatConfig :: [Statement] -> PrettyConfig
-formatConfig statements =
+formatConfig :: FixityEnv -> [Statement] -> PrettyConfig
+formatConfig importedFixities statements =
     defaultPrettyConfig
         { prettyFixities =
-            foldl addFixity (prettyFixities defaultPrettyConfig) statements
+            foldl addFixity (Map.union importedFixities (prettyFixities defaultPrettyConfig)) statements
         }
   where
     addFixity fixities (FixityDeclaration associativity precedence names) =
