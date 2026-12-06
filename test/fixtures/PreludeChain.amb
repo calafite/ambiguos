@@ -1,0 +1,12 @@
+import prelude
+
+plusZero :: (n :: Nat) -> Id Nat (addition n Zero) n
+plusZero Zero = Refl Nat Zero
+plusZero (Succ k) = cong Succ (plusZero k)
+
+chainZero :: (n :: Nat) -> Id Nat (addition Zero (addition n Zero)) n
+chainZero n =
+    addition Zero (addition n Zero)
+        ==<> addition n Zero
+        ==< plusZero n
+        >== qed n

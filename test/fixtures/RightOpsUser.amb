@@ -1,0 +1,4 @@
+import RightOps
+
+three :: Stack
+three = 1 <+> 2 <+> 3 <+> Empty

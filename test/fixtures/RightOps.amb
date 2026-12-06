@@ -1,0 +1,10 @@
+data Stack = Empty | Push Int Stack
+
+infixr 2 <+>
+
+(<+>) :: Int -> Stack -> Stack
+(<+>) x s = Push x s
+
+depth :: Stack -> Int
+depth Empty = 0
+depth (Push _ s) = 1 + depth s

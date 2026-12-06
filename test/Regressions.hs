@@ -16,7 +16,7 @@ import Data.Text (Text)
 import qualified Data.Text as Text
 import Evaluation (Value (..), evaluate)
 import qualified Module
-import Parser (parseExpression, parseProgram)
+import Parser (parseExpressionWith, parseProgramWith)
 import System.Exit (exitFailure)
 import TypeChecker (Context (..), checkStatements, synthesize)
 import TypeChecker.Types (UnivConstraint (..))
@@ -30,14 +30,14 @@ data Probe
     | RejectsExpression Text
 
 tryDefine :: Context -> Text -> Either String Context
-tryDefine context source = case parseProgram source of
+tryDefine context source = case parseProgramWith (contextFixities context) source of
     Left err -> Left ("parse error: " ++ show err)
     Right statements -> case checkStatements context statements of
         Left err -> Left ("type error: " ++ show err)
         Right (updated, _, _) -> Right updated
 
 tryEval :: Context -> Text -> Either String Value
-tryEval context source = case parseExpression source of
+tryEval context source = case parseExpressionWith (contextFixities context) source of
     Left err -> Left ("parse error: " ++ show err)
     Right expression -> case synthesize context expression of
         Left err -> Left ("type error: " ++ show err)
@@ -331,9 +331,9 @@ testRegressions prelude = do
             , Rejects "missingRefl :: Id a x y -> Int\nmissingRefl prf = case prf of {}"
             ]
         , runGroup prelude "proof automation" proofSetup
-            [ Accepts (chainFixity <> "chainZero :: (n :: Nat) -> Id Nat (addition Zero (addition n Zero)) n\nchainZero n =\n    addition Zero (addition n Zero)\n        ==<> addition n Zero\n        ==< plusZero n\n        >== qed n")
-            , Accepts (chainFixity <> "chainSucc :: (x y :: Nat) -> Id Nat x y -> Id Nat (addition Zero (Succ x)) (Succ (addition y Zero))\nchainSucc x y p =\n    addition Zero (Succ x) ==< Refl\n    >== Succ x ==< cong Succ p\n    >== Succ y ==< cong Succ (symmetry (plusZero y))\n    >== qed (Succ (addition y Zero))")
-            , Rejects (chainFixity <> "chainWrong :: (n :: Nat) -> Id Nat (addition Zero n) n\nchainWrong n = addition Zero n ==< Refl >== Succ n ==< Refl >== qed n")
+            [ Accepts ("chainZero :: (n :: Nat) -> Id Nat (addition Zero (addition n Zero)) n\nchainZero n =\n    addition Zero (addition n Zero)\n        ==<> addition n Zero\n        ==< plusZero n\n        >== qed n")
+            , Accepts ("chainSucc :: (x y :: Nat) -> Id Nat x y -> Id Nat (addition Zero (Succ x)) (Succ (addition y Zero))\nchainSucc x y p =\n    addition Zero (Succ x) ==< Refl\n    >== Succ x ==< cong Succ p\n    >== Succ y ==< cong Succ (symmetry (plusZero y))\n    >== qed (Succ (addition y Zero))")
+            , Rejects ("chainWrong :: (n :: Nat) -> Id Nat (addition Zero n) n\nchainWrong n = addition Zero n ==< Refl >== Succ n ==< Refl >== qed n")
             , Accepts "reflectAdd :: Id Nat (addition three four) seven\nreflectAdd = fromYes (decEqNat (addition three four) seven) Unit"
             , Accepts "reflectMul :: Id Nat (multiplication three four) (addition seven (addition four (Succ Zero)))\nreflectMul = fromYes (decEqNat (multiplication three four) (addition seven (addition four (Succ Zero)))) Unit"
             , Rejects "reflectFalse :: Id Nat (addition three four) four\nreflectFalse = fromYes (decEqNat (addition three four) four) Unit"
@@ -355,6 +355,11 @@ testRegressions prelude = do
     qualified <- loadFixture "Qualified.amb"
     broken <- loadFixture "Broken.amb"
     badSyntax <- loadFixture "BadSyntax.amb"
+    rightOpsUser <- loadFixture "RightOpsUser.amb"
+    rightOpsSelective <- loadFixture "RightOpsSelective.amb"
+    rightOpsHiding <- loadFixture "RightOpsHiding.amb"
+    rightOpsQualified <- loadFixture "RightOpsQualified.amb"
+    preludeChain <- loadFixture "PreludeChain.amb"
     preservedContext <- case tryDefine prelude "kept :: Int\nkept = 7" of
         Left _ -> pure Nothing
         Right ctx -> either (const Nothing) Just <$> Module.loadModuleWithContext ctx "test/fixtures/Selective.amb"
@@ -367,6 +372,13 @@ testRegressions prelude = do
             , Evaluates "takeWhileP (\\x -> x < 4) [1, 2, 3, 4]" "([1, 2, 3] :: List Int)"
             , Evaluates "dropWhileP (\\x -> x < 3) [1, 2, 3, 4]" "([3, 4] :: List Int)"
             ]
+    fixityFailures <- concat <$> sequence
+        [ fixtureGroup "imported infixr fixity" rightOpsUser [Evaluates "depth three" "3", Evaluates "depth (4 <+> 5 <+> Empty)" "2"]
+        , fixtureGroup "selective import keeps listed fixity" rightOpsSelective [Evaluates "depth two" "2"]
+        , fixtureGroup "hiding import drops hidden fixity" rightOpsHiding [Evaluates "depth three" "3"]
+        , fixtureGroup "qualified import keeps fixity qualified" rightOpsQualified [Evaluates "leftNested" "5"]
+        , fixtureGroup "prelude chain without restated fixity" preludeChain [Accepts "chainOne :: Id Nat (addition Zero (Succ Zero)) (Succ Zero)\nchainOne = addition Zero (Succ Zero) ==<> Succ Zero ==< Refl >== qed (Succ Zero)"]
+        ]
     let star = parseRegex "a**"
         quoteJson = fmap (exportDFAToJSON . compileNFAToDFA . compileRegexToNFA) (parseRegex "\"")
         slashJson = fmap (exportDFAToJSON . compileNFAToDFA . compileRegexToNFA) (parseRegex "\\\\")
@@ -389,10 +401,13 @@ testRegressions prelude = do
                 ++ [ "cyclic non-strict universe constraints are accepted" | isLeft (checkConstraints [ULeq (UVar 0) (UVar 1), ULeq (UVar 1) (UVar 0)]) ]
                 ++ [ "satisfiable universe chains are accepted" | isLeft (checkConstraints [ULt (UFixed 0) (UVar 0), ULt (UVar 0) (UVar 1)]) ]
                 ++ [ "universe variables bounded above and below inconsistently are rejected" | isRight (checkConstraints [ULt (UFixed 3) (UVar 0), ULeq (UVar 0) (UFixed 2)]) ]
-        failures = concat groups ++ filterFailures ++ direct
+        failures = concat groups ++ filterFailures ++ fixityFailures ++ direct
     mapM_ (putStrLn . ("FAIL: " ++)) failures
     unless (null failures) $ putStrLn (show (length failures) ++ " regression failures") >> exitFailure
   where
+    fixtureGroup label loaded probes = case loaded of
+        Left err -> pure [label ++ ": fixture load failed: " ++ show err]
+        Right ctx -> runGroup ctx label "" probes
     isModuleTypeError (Left (Module.ModuleTypeError _ _)) = True
     isModuleTypeError _ = False
     isModuleParseError (Left (Module.ModuleParseError _ _)) = True
@@ -530,11 +545,6 @@ mutualSetup = Text.unlines
     , "forestSize FNil = 0"
     , "forestSize (FCons t f) = treeSize t + forestSize f"
     ]
-
--- Imported fixities do not reach the parser of a later source text, so
--- equational chains restate the prelude's fixity for (==<), (==<>) and (>==).
-chainFixity :: Text
-chainFixity = "infixr 1 ==< ==<> >==\n"
 
 proofSetup :: Text
 proofSetup = Text.unlines
