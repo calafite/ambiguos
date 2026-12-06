@@ -32,6 +32,7 @@ import AST
     , UniverseLevel (..)
     , Visibility (..)
     )
+import Data.Char (isAlphaNum, isUpper)
 import Data.Map.Strict (Map)
 import qualified Data.Map.Strict as Map
 import Data.Text (Text)
@@ -413,9 +414,19 @@ prettyPrimOp op = "prim" <> Text.pack (show op)
 isSymbolic :: Identifier -> Bool
 isSymbolic (Identifier n)
     | n == ":" = True
-    | otherwise = case Text.uncons n of
+    | otherwise = case Text.uncons (unqualifiedPart n) of
         Just (x, _) -> x `elem` ("+-*/<>=!&|$%^~." :: String)
         Nothing -> False
+  where
+    -- A qualified operator such as @R.<+>@ is symbolic after its qualifier.
+    unqualifiedPart name = case Text.uncons name of
+        Just (c, _)
+            | isUpper c
+            , (qualifier, rest) <- Text.breakOn "." name
+            , not (Text.null rest)
+            , Text.all (\q -> isAlphaNum q || q == '_' || q == '.') qualifier ->
+                unqualifiedPart (Text.drop 1 rest)
+        _ -> name
 
 peanoToInteger :: Expression -> Maybe Integer
 peanoToInteger _ = Nothing
