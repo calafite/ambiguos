@@ -192,8 +192,20 @@ synthesizeElab context expression = case expression of
 synthesizeVariable :: Context -> Identifier -> Elab (Expression, Expression)
 synthesizeVariable context identifier = do
     rawType <- liftEither (lookupContext identifier context)
-    result <- instantiateLeadingImplicits context (Variable identifier) rawType
-    pure result
+    instantiateLeadingImplicits context (Variable identifier) rawType
+
+-- | Synthesize the head of an implicit or instance application without
+-- inserting metas for its leading implicit parameters, so that `f {x}` binds
+-- `x` to the first implicit parameter of `f` (Agda/Idris convention). This
+-- also makes re-elaborating an already-elaborated spine such as `f {?p} x`
+-- idempotent: the head is not instantiated a second time.
+synthesizeApplicationHead :: Context -> Expression -> Elab (Expression, Expression)
+synthesizeApplicationHead context expression = case expression of
+    Located sp inner -> localSpan sp (synthesizeApplicationHead context inner)
+    Variable identifier -> do
+        rawType <- liftEither (lookupContext identifier context)
+        pure (Variable identifier, rawType)
+    _ -> synthesizeElab context expression
 synthesizeUniverse :: UniverseLevel -> Elab (Expression, Expression)
 synthesizeUniverse lvl = do
     case lvl of
@@ -332,27 +344,21 @@ synthesizeApplication context function argument = do
         nonFunctionType ->
             throwError (ExpectedFunctionType nonFunctionType)
 synthesizeImplicitApplication :: Context -> Expression -> Expression -> Elab (Expression, Expression)
-synthesizeImplicitApplication context function argument = do
-    (fnExpr, functionType) <- synthesizeElab context function
-    zonkedType <- zonk functionType
-    case weakHeadNormalType context zonkedType of
-        Pi Implicit parameter domain codomain -> do
-            elabArg <- checkElab context argument domain
-            zonkedArg <- zonk elabArg
-            pure (Application Implicit fnExpr zonkedArg, substitute parameter zonkedArg codomain)
-        nonFunctionType ->
-            throwError (ExpectedFunctionType nonFunctionType)
+synthesizeImplicitApplication context = synthesizeNonExplicitApplication context Implicit
 synthesizeInstanceApplication :: Context -> Expression -> Expression -> Elab (Expression, Expression)
-synthesizeInstanceApplication context function argument = do
-    (fnExpr, functionType) <- synthesizeElab context function
+synthesizeInstanceApplication context = synthesizeNonExplicitApplication context Instance
+synthesizeNonExplicitApplication :: Context -> Visibility -> Expression -> Expression -> Elab (Expression, Expression)
+synthesizeNonExplicitApplication context visibility function argument = do
+    (fnExpr, functionType) <- synthesizeApplicationHead context function
     zonkedType <- zonk functionType
     case weakHeadNormalType context zonkedType of
-        Pi Instance parameter domain codomain -> do
-            elabArg <- checkElab context argument domain
-            zonkedArg <- zonk elabArg
-            pure (Application Instance fnExpr zonkedArg, substitute parameter zonkedArg codomain)
-        nonFunctionType ->
-            throwError (ExpectedFunctionType nonFunctionType)
+        Pi piVisibility parameter domain codomain
+            | piVisibility == visibility -> do
+                elabArg <- checkElab context argument domain
+                zonkedArg <- zonk elabArg
+                pure (Application visibility fnExpr zonkedArg, substitute parameter zonkedArg codomain)
+        otherType ->
+            throwError (UnexpectedNonExplicitArgument visibility otherType)
 synthesizeLambda :: Context -> Visibility -> Identifier -> Maybe Expression -> Expression -> Elab (Expression, Expression)
 synthesizeLambda context vis parameter (Just parameterType) body = do
     (elabParamType, _) <- checkIsType context parameterType

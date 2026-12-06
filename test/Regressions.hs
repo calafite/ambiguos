@@ -11,6 +11,7 @@ import Automata.Parser (parseRegex)
 import qualified Control.Exception as Exception
 import Control.Monad (unless)
 import Data.Either (isLeft, isRight)
+import Data.List (isInfixOf)
 import qualified Data.Map.Strict as Map
 import Data.Text (Text)
 import qualified Data.Text as Text
@@ -28,6 +29,7 @@ data Probe
     | Accepts Text
     | Rejects Text
     | RejectsExpression Text
+    | RejectsWith Text Text
 
 tryDefine :: Context -> Text -> Either String Context
 tryDefine context source = case parseProgramWith (contextFixities context) source of
@@ -59,6 +61,11 @@ runProbe context probe = case probe of
     Accepts source -> pure [Text.unpack source ++ " should be accepted: " ++ err | Left err <- [tryDefine context source]]
     Rejects source -> pure [Text.unpack source ++ " should be rejected" | Right _ <- [tryDefine context source]]
     RejectsExpression source -> pure [Text.unpack source ++ " should be rejected" | Right _ <- [tryEval context source]]
+    RejectsWith source needle -> case tryDefine context source of
+        Right _ -> pure [Text.unpack source ++ " should be rejected"]
+        Left err
+            | Text.unpack needle `isInfixOf` err -> pure []
+            | otherwise -> pure [Text.unpack source ++ " should be rejected mentioning " ++ Text.unpack needle ++ ", got: " ++ err]
 
 renderValue :: Value -> String
 renderValue value = case value of
@@ -336,8 +343,14 @@ testRegressions prelude = do
             , Rejects ("chainWrong :: (n :: Nat) -> Id Nat (addition Zero n) n\nchainWrong n = addition Zero n ==< Refl >== Succ n ==< Refl >== qed n")
             , Accepts "reflectAdd :: Id Nat (addition three four) seven\nreflectAdd = fromYes (decEqNat (addition three four) seven) Unit"
             , Accepts "reflectMul :: Id Nat (multiplication three four) (addition seven (addition four (Succ Zero)))\nreflectMul = fromYes (decEqNat (multiplication three four) (addition seven (addition four (Succ Zero)))) Unit"
-            , Rejects "reflectFalse :: Id Nat (addition three four) four\nreflectFalse = fromYes (decEqNat (addition three four) four) Unit"
-            , Rejects "reflectFalseMul :: Id Nat (multiplication three three) seven\nreflectFalseMul = fromYes (decEqNat (multiplication three three) seven) Unit"
+            , RejectsWith "reflectFalse :: Id Nat (addition three four) four\nreflectFalse = fromYes (decEqNat (addition three four) four) Unit" "VoidType"
+            , RejectsWith "reflectFalseMul :: Id Nat (multiplication three three) seven\nreflectFalseMul = fromYes (decEqNat (multiplication three three) seven) Unit" "VoidType"
+            , Accepts "isYesImplicit :: IsYes (decEqNat three three)\nisYesImplicit = Unit"
+            , Accepts "isYesExplicit :: IsYes {Id Nat three three} (decEqNat three three)\nisYesExplicit = Unit"
+            , Accepts "fromYesExplicit :: Id Nat four four\nfromYesExplicit = fromYes {Id Nat four four} (decEqNat four four) Unit"
+            , Accepts "isYesArg :: (d :: Dec (Id Nat four four)) -> IsYes d -> Id Nat four four\nisYesArg d evidence = fromYes d evidence"
+            , RejectsWith "isYesNo :: IsYes (decEqNat three four)\nisYesNo = Unit" "VoidType"
+            , Rejects "isYesWrongProp :: IsYes {Nat} (decEqNat three three)\nisYesWrongProp = Unit"
             , Evaluates "decided (decEqNat (addition three four) seven)" "True"
             , Evaluates "decided (decEqNat (addition three four) four)" "False"
             , Evaluates "decided (decEqNat Zero (Succ Zero))" "False"
@@ -345,6 +358,31 @@ testRegressions prelude = do
             , Accepts "reflectBool :: Id Bool (not (not True)) True\nreflectBool = isTrueToId (not (not True)) Unit"
             , Rejects "reflectBoolFalse :: Id Bool (not True) True\nreflectBoolFalse = isTrueToId (not True) Unit"
             , Accepts "fromIdBool :: IsTrue (not False)\nfromIdBool = idToIsTrue (Refl Bool True)"
+            ]
+        , runGroup prelude "explicit implicit application" implicitSetup
+            [ Accepts "kExplicit :: Type\nkExplicit = kImp {Nat} Zero"
+            , Accepts "kInserted :: Type\nkInserted = kImp Zero"
+            , Accepts "kSig :: (x :: Nat) -> kImp x -> Nat\nkSig x _ = x"
+            , Accepts "kSigLambda :: (x :: Nat) -> kImp x -> Nat\nkSigLambda = \\x y -> x"
+            , Accepts "kSigExplicit :: (x :: Nat) -> kImp {Nat} x -> Nat\nkSigExplicit x _ = x"
+            , Accepts "pairExplicit :: Nat\npairExplicit = twoImp {Nat} {Bool} Zero True"
+            , Accepts "pairPartial :: Nat\npairPartial = twoImp {Nat} Zero True"
+            , Accepts "idNat :: Nat -> Nat\nidNat = identity {Nat}"
+            , Accepts "justExplicit :: Maybe Nat\njustExplicit = Just {Nat} Zero"
+            , Accepts "eqExplicit :: Bool\neqExplicit = (==) {Int} 1 2"
+            , Accepts "qedExplicit :: Id Nat Zero Zero\nqedExplicit = qed {Nat} Zero"
+            , Accepts "symExplicitArg :: Id Nat Zero Zero\nsymExplicitArg = symmetry {Nat} {Zero} {Zero} (Refl Nat Zero)"
+            , Evaluates "kImp {Nat} Zero" "Nat"
+            , Evaluates "twoImp {Nat} {Bool} (Succ Zero) False" "Succ Zero"
+            , Evaluates "identity {Int} 5" "5"
+            , Rejects "kWrongArg :: Type\nkWrongArg = kImp {Nat} True"
+            , Rejects "kWrongSig :: (x :: Nat) -> kImp {Bool} x -> Nat\nkWrongSig x _ = x"
+            , RejectsExpression "kImp {Nat} True"
+            , RejectsExpression "explicitOnly {Nat}"
+            , RejectsExpression "kImp {Nat} {Nat} Zero"
+            , RejectsExpression "kImp Zero {Nat}"
+            , RejectsExpression "Zero {Nat}"
+            , RejectsExpression "Refl {Nat} Zero"
             ]
         ]
     filterModule <- Module.loadModule "filter.amb"
@@ -544,6 +582,16 @@ mutualSetup = Text.unlines
     , "forestSize :: Forest a -> Int"
     , "forestSize FNil = 0"
     , "forestSize (FCons t f) = treeSize t + forestSize f"
+    ]
+
+implicitSetup :: Text
+implicitSetup = Text.unlines
+    [ "kImp :: {p :: Type} -> p -> Type"
+    , "kImp _ = Nat"
+    , "twoImp :: {a b :: Type} -> a -> b -> a"
+    , "twoImp x _ = x"
+    , "explicitOnly :: Type -> Type"
+    , "explicitOnly t = t"
     ]
 
 proofSetup :: Text

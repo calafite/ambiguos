@@ -416,14 +416,15 @@ qed x = Refl a x
 
 -- Proof by reflection: fromYes (decEqNat m n) Unit proves Id Nat m n when the
 -- evaluator decides Yes; for a false claim IsYes reduces to Void and Unit is rejected.
+-- IsYes takes its proposition implicitly; write IsYes {p} d to fix p by hand.
 -- Top names the type Unit in term position, where Unit means the constructor.
 type Top = Unit
 
-IsYes :: (p :: Type) -> Dec p -> Type
-IsYes _ (Yes _) = Top
-IsYes _ (No _) = Void
+IsYes :: {p :: Type} -> Dec p -> Type
+IsYes (Yes _) = Top
+IsYes (No _) = Void
 
-fromYes :: {p :: Type} -> (d :: Dec p) -> IsYes p d -> p
+fromYes :: {p :: Type} -> (d :: Dec p) -> IsYes d -> p
 fromYes (Yes proof) _ = proof
 fromYes (No _) absurd = abort p absurd
 
