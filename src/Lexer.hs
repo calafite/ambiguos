@@ -17,7 +17,7 @@ module Lexer (
 import AST (Identifier (..))
 import Automata.DFA (compileNFAToDFA, matchPrefixDFA)
 import Automata.NFA (compileRegexToNFA)
-import Automata.Types (DFA, Regex (..), literalString, matchAny)
+import Automata.Types (DFA, Regex (..), matchAny)
 import Data.Char (chr, digitToInt, isAlpha, isAlphaNum, isHexDigit, isSpace, isUpper)
 import Data.Maybe (listToMaybe, mapMaybe)
 import Data.Text (Text)
@@ -267,12 +267,20 @@ dfaDot = compileRegex (Literal '.')
 dfaPunctuation :: DFA
 dfaPunctuation = compileRegex (matchAny (map fst punctuationTable))
 
-dfaReservedSymbols :: [(DFA, Token)]
-dfaReservedSymbols =
-    [ (compileRegex (literalString "->"), TokenArrow)
-    , (compileRegex (literalString "::"), TokenDoubleColon)
-    , (compileRegex (literalString "=>"), TokenFatArrow)
-    , (compileRegex (literalString "<-"), TokenLeftArrow)
+-- | The runs of operator characters that are reserved symbols rather than
+-- operators. As in Haskell, the lexer reads the longest run of operator
+-- characters (maximal munch), and the run is reserved only if all of it is
+-- one of these, so @<->@, @->>@ and @::>@ are ordinary operators. (@\\@ and
+-- @\@@ are not operator characters, so they are always punctuation.)
+reservedSymbols :: [(String, Token)]
+reservedSymbols =
+    [ ("->", TokenArrow)
+    , ("::", TokenDoubleColon)
+    , ("=>", TokenFatArrow)
+    , ("<-", TokenLeftArrow)
+    , (":", TokenColon)
+    , ("=", TokenEquals)
+    , ("|", TokenPipe)
     ]
 
 -- | A `.` lexes as `TokenDot` (for `r.field` / `Module.name`) only when it is
@@ -293,15 +301,14 @@ data TokenRule = TokenRule
 
 tokenRules :: [TokenRule]
 tokenRules =
-    [ TokenRule always dfa (const token) | (dfa, token) <- dfaReservedSymbols ]
-        ++ [ TokenRule always dfaFloat (TokenFloat . read)
-           , TokenRule always dfaNatural (TokenNatural . read)
-           , TokenRule always dfaHole buildHole
-           , TokenRule dotGuard dfaDot (const TokenDot)
-           , TokenRule always dfaIdentifier (classifyIdentifier . Text.pack)
-           , TokenRule always dfaOperator classifyOperator
-           , TokenRule always dfaPunctuation buildPunctuation
-           ]
+    [ TokenRule always dfaFloat (TokenFloat . read)
+    , TokenRule always dfaNatural (TokenNatural . read)
+    , TokenRule always dfaHole buildHole
+    , TokenRule dotGuard dfaDot (const TokenDot)
+    , TokenRule always dfaIdentifier (classifyIdentifier . Text.pack)
+    , TokenRule always dfaOperator classifyOperator
+    , TokenRule always dfaPunctuation buildPunctuation
+    ]
   where
     always _ _ = True
     dotGuard prevNonSpace (_ : nextChar : _) = isDotOp prevNonSpace nextChar
@@ -322,11 +329,12 @@ classifyIdentifier text =
         [] | text == "_" -> TokenHole Nothing
         [] -> TokenIdentifier (Identifier text)
 
+-- | A whole run of operator characters: a reserved symbol if all of it is
+-- one, otherwise an operator.
 classifyOperator :: String -> Token
-classifyOperator ":" = TokenColon
-classifyOperator "=" = TokenEquals
-classifyOperator "|" = TokenPipe
-classifyOperator opStr = TokenOperator (Identifier (Text.pack opStr))
+classifyOperator opStr = case lookup opStr reservedSymbols of
+    Just token -> token
+    Nothing -> TokenOperator (Identifier (Text.pack opStr))
 
 matchTokenRules :: Char -> String -> Maybe (Token, String, String)
 matchTokenRules prevNonSpace input = listToMaybe (mapMaybe tryRule tokenRules)
@@ -355,7 +363,7 @@ tokenizeWithEnd sourceText = do
     scanLoop pos remaining@(headChar : rest) prevNonSpace
         | isSpace headChar =
             scanLoop (advancePosChar pos headChar) rest ' '
-        | take 2 remaining == "--" =
+        | isLineComment remaining =
             let (comment, restAfter) = span (/= '\n') remaining
                 pos' = advancePosString pos comment
              in scanLoop pos' restAfter prevNonSpace
@@ -376,6 +384,11 @@ tokenizeWithEnd sourceText = do
              in ((PosToken pos token, pos') :) <$> scanLoop pos' restAfter (last matched)
         | otherwise =
             Left (UnexpectedCharacter pos headChar)
+
+    -- As in Haskell, two or more dashes start a line comment only when they
+    -- are not part of a longer operator: @-->@ and @--|@ are operators.
+    isLineComment input =
+        take 2 input == "--" && all (== '-') (takeWhile (`elem` opSymbols) input)
 
     qualify (Just (TokenIdentifier _, matched@(c : _), restAfter))
         | isUpper c

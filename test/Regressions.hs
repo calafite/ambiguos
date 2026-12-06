@@ -431,6 +431,15 @@ testRegressions prelude = do
             , Accepts "halveAll :: [Int] -> [Int]\nhalveAll xs = map (/ 2) xs"
             , Evaluates "streamSum ((5 :>) ((:> Done) 6))" "11"
             ]
+        , runGroup prelude "maximal munch operators" maximalMunchSetup
+            [ Evaluates "1 <-> 2 <-> 3" "(1 - 2) - 3"
+            , Evaluates "10 ->> 3 ->> 1" "10 - (3 - 1)"
+            , Evaluates "snocSum (Empty ::> 1 ::> 2 ::> 3)" "6"
+            , Evaluates "snocLast (Empty ::> 4 ::> 5)" "5"
+            , Evaluates "map (<-> 1) [5]" "([4] :: List Int)"
+            , Evaluates "(->>) 7 2" "5"
+            , Evaluates "2 --> 3" "5"
+            ]
         , runGroup prelude "explicit implicit application" implicitSetup
             [ Accepts "kExplicit :: Type\nkExplicit = kImp {Nat} Zero"
             , Accepts "kInserted :: Type\nkInserted = kImp Zero"
@@ -735,6 +744,28 @@ operatorSetup = Text.unlines
     , "treeSize :: Tree -> Int"
     , "treeSize Leaf = 0"
     , "treeSize (l :^: r) = 1 + treeSize l + treeSize r"
+    ]
+
+-- | Operators that start with a reserved symbol (@<-@, @->@, @::@, @--@).
+maximalMunchSetup :: Text
+maximalMunchSetup = Text.unlines
+    [ "infixl 6 <->"
+    , "infixr 6 ->>"
+    , "infixl 5 ::>"
+    , "infixl 6 -->"
+    , "(<->) :: Int -> Int -> Int"
+    , "(<->) a b = a - b"
+    , "(->>) :: Int -> Int -> Int"
+    , "(->>) a b = a - b"
+    , "(-->) :: Int -> Int -> Int"
+    , "(-->) a b = a + b"
+    , "data Snoc a = Empty | Snoc a ::> a"
+    , "snocSum :: Snoc Int -> Int"
+    , "snocSum Empty = 0"
+    , "snocSum (rest ::> x) = snocSum rest + x"
+    , "snocLast :: Snoc Int -> Int"
+    , "snocLast Empty = 0"
+    , "snocLast (_ ::> x) = x"
     ]
 
 implicitSetup :: Text

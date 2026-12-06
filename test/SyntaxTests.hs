@@ -121,6 +121,33 @@ testSyntax = do
     testRecordSyntax
     testOperatorSections
     testOperatorConstructors
+    testMaximalMunch
+
+-- | The lexer reads the longest run of operator characters and treats it as a
+-- reserved symbol only if all of it is one, as in Haskell.
+testMaximalMunch :: IO ()
+testMaximalMunch = do
+    let lexesAs source wanted =
+            case tokenize source of
+                Right toks ->
+                    assert (map tokenValue toks == wanted)
+                        ("lexing " ++ Text.unpack source ++ " gives " ++ show wanted ++ ", got " ++ show (map tokenValue toks))
+                Left err -> assert False ("lexing " ++ Text.unpack source ++ " failed: " ++ show err)
+        op = TokenOperator . Identifier
+        ident = TokenIdentifier . Identifier
+    lexesAs "a <-> b" [ident "a", op "<->", ident "b"]
+    lexesAs "a->>b" [ident "a", op "->>", ident "b"]
+    lexesAs "a ::> b" [ident "a", op "::>", ident "b"]
+    lexesAs "a =>> b <-- c" [ident "a", op "=>>", ident "b", op "<--", ident "c"]
+    lexesAs "a ||| b |= c" [ident "a", op "|||", ident "b", op "|=", ident "c"]
+    lexesAs "a :=: b" [ident "a", op ":=:", ident "b"]
+    lexesAs "x->y <- z::T => w = v | u : t"
+        [ ident "x", TokenArrow, ident "y", TokenLeftArrow, ident "z", TokenDoubleColon, ident "T"
+        , TokenFatArrow, ident "w", TokenEquals, ident "v", TokenPipe, ident "u", TokenColon, ident "t" ]
+    lexesAs "a --> b" [ident "a", op "-->", ident "b"]
+    lexesAs "a --| b" [ident "a", op "--|", ident "b"]
+    lexesAs "a --- comment\nb -- another" [ident "a", ident "b"]
+    lexesAs "R.<-> r.x" [op "R.<->", ident "r", TokenDot, ident "x"]
 
 -- | Malformed programs must be rejected with an error at the token that is
 -- actually wrong, not at a later token left over after the parser backtracked
