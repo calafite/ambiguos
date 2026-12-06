@@ -397,6 +397,66 @@ congruence = cong
 transport :: {a :: Type} -> (p :: a -> Type) -> {x y :: a} -> Id a x y -> p x -> p y
 transport p proof px = J a x (\z _ -> p x -> p z) (\px2 -> px2) y proof px
 
+-- Equational reasoning: x ==< p >== y ==< q >== qed z proves Id a x z.
+-- (==<>) marks a step that holds by computation alone: x ==<> y ==< q >== qed z.
+-- Fixities are not imported into a module's parser, so a file using chains
+-- must restate this infixr line (the REPL picks it up from the prelude).
+infixr 1 ==< ==<> >==
+
+(==<) :: {a :: Type} -> (x :: a) -> {y :: a} -> Id a x y -> Id a x y
+(==<) _ proof = proof
+
+(==<>) :: {a :: Type} -> (x :: a) -> {y :: a} -> Id a x y -> Id a x y
+(==<>) _ proof = proof
+
+(>==) :: {a :: Type} -> {x y z :: a} -> Id a x y -> Id a y z -> Id a x z
+(>==) pxy pyz = transitivity pxy pyz
+
+qed :: {a :: Type} -> (x :: a) -> Id a x x
+qed x = Refl a x
+
+-- Proof by reflection: fromYes (decEqNat m n) Unit proves Id Nat m n when the
+-- evaluator decides Yes; for a false claim IsYes reduces to Void and Unit is rejected.
+-- Top names the type Unit in term position, where Unit means the constructor.
+type Top = Unit
+
+IsYes :: (p :: Type) -> Dec p -> Type
+IsYes _ (Yes _) = Top
+IsYes _ (No _) = Void
+
+fromYes :: {p :: Type} -> (d :: Dec p) -> IsYes p d -> p
+fromYes (Yes proof) _ = proof
+fromYes (No _) absurd = abort p absurd
+
+IsZero :: Nat -> Type
+IsZero Zero = Top
+IsZero (Succ _) = Void
+
+zeroNotSucc :: {n :: Nat} -> Id Nat Zero (Succ n) -> Void
+zeroNotSucc proof = transport IsZero proof Unit
+
+succInjective :: {x y :: Nat} -> Id Nat (Succ x) (Succ y) -> Id Nat x y
+succInjective proof = cong natPredecessor proof
+
+decEqNat :: (x y :: Nat) -> Dec (Id Nat x y)
+decEqNat Zero Zero = Yes (Refl Nat Zero)
+decEqNat Zero (Succ _) = No zeroNotSucc
+decEqNat (Succ _) Zero = No (\proof -> zeroNotSucc (symmetry proof))
+decEqNat (Succ m) (Succ n) = case decEqNat m n of
+    Yes proof -> Yes (cong Succ proof)
+    No contra -> No (\proof -> contra (succInjective proof))
+
+IsTrue :: Bool -> Type
+IsTrue True = Top
+IsTrue False = Void
+
+isTrueToId :: (b :: Bool) -> IsTrue b -> Id Bool b True
+isTrueToId True _ = Refl Bool True
+isTrueToId False absurd = abort (Id Bool False True) absurd
+
+idToIsTrue :: {b :: Bool} -> Id Bool b True -> IsTrue b
+idToIsTrue proof = transport IsTrue (symmetry proof) Unit
+
 foldr :: (a -> b -> b) -> b -> [a] -> b
 foldr _ z [] = z
 foldr f z (x : xs) = f x (foldr f z xs)
