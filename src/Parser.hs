@@ -20,19 +20,19 @@ module Parser
 import AST (Expression (..), Fixity (..), Statement (..))
 import qualified Data.Map.Strict as Map
 import Data.Text (Text)
-import Lexer (PosToken (..), tokenize)
+import Lexer (PosToken (..), tokenizeWithEnd)
 import Layout (insertLayout)
 import Parser.Decl (groupStatements, statementParser)
 import Parser.Error (renderParseError, renderParseErrorWithSource)
 import Parser.Expr (expressionParser)
-import Parser.Monad (FixityEnv, ParseError (..), Parser, defaultFixityEnv, fixityOf, runParser)
+import Parser.Monad (FixityEnv, ParseError (..), Parser, defaultFixityEnv, fixityOf, runParser, unexpectedToken)
 import Parser.Normalize (normalizePatterns, normalizeStatement)
 
 runCompleteParser :: Parser a -> [PosToken] -> Either ParseError a
 runCompleteParser parser tokens =
     case runParser parser tokens of
         Right (result, []) -> Right result
-        Right (_, PosToken pos unconsumed : _) -> Left (UnexpectedToken unconsumed pos)
+        Right (_, unconsumed : _) -> Left (unexpectedToken unconsumed)
         Left err -> Left (locateEndOfInput tokens err)
 
 -- | Give a running-out-of-input error the position of the last token, so it
@@ -47,9 +47,9 @@ parseExpression = parseExpressionWith defaultFixityEnv
 
 parseExpressionWith :: FixityEnv -> Text -> Either ParseError Expression
 parseExpressionWith env input = do
-    tokens <- case tokenize input of
+    tokens <- case tokenizeWithEnd input of
         Left lexErr -> Left (ErrorLexical lexErr)
-        Right toks -> Right (insertLayout toks)
+        Right (toks, end) -> Right (insertLayout end toks)
     expr <- runCompleteParser (expressionParser env) tokens
     pure (normalizePatterns expr)
 
@@ -83,20 +83,20 @@ parseImportsWith env input = case tokenizeProgram input of
     Right tokens -> [stmt | stmt@ImportStmt{} <- fst (parseStatements env tokens)]
 
 tokenizeProgram :: Text -> Either ParseError [PosToken]
-tokenizeProgram input = case tokenize input of
+tokenizeProgram input = case tokenizeWithEnd input of
     Left lexErr -> Left (ErrorLexical lexErr)
-    Right toks -> Right (insertLayout toks)
+    Right (toks, end) -> Right (insertLayout end toks)
 
 -- | Parses statements one at a time, extending the fixity environment with
 -- each fixity declaration, and returns the statements read before the
 -- first error (if any).
 parseStatements :: FixityEnv -> [PosToken] -> ([Statement], Maybe ParseError)
 parseStatements _ [] = ([], Nothing)
-parseStatements env toks@(PosToken pos t : _) =
+parseStatements env toks@(firstToken : _) =
     case runParser (statementParser env) toks of
         Left err -> ([], Just err)
         Right (stmt, rest)
-            | length rest == length toks -> ([], Just (UnexpectedToken t pos))
+            | length rest == length toks -> ([], Just (unexpectedToken firstToken))
             | otherwise ->
                 let env' = case stmt of
                         FixityDeclaration assoc prec ops ->
