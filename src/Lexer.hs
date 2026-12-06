@@ -11,6 +11,7 @@ module Lexer (
     tokenizeWithEnd,
     renderLexError,
     prettyToken,
+    isConstructorOperator,
 ) where
 
 import AST (Identifier (..))
@@ -217,7 +218,7 @@ digitChars :: [Char]
 digitChars = ['0' .. '9']
 
 opSymbols :: [Char]
-opSymbols = "+-*/<>=!&|$%^~."
+opSymbols = "+-*/<>=!&|$%^~.:"
 
 punctuationTable :: [(Char, Token)]
 punctuationTable =
@@ -322,6 +323,7 @@ classifyIdentifier text =
         [] -> TokenIdentifier (Identifier text)
 
 classifyOperator :: String -> Token
+classifyOperator ":" = TokenColon
 classifyOperator "=" = TokenEquals
 classifyOperator "|" = TokenPipe
 classifyOperator opStr = TokenOperator (Identifier (Text.pack opStr))
@@ -436,6 +438,21 @@ extendQualified qualifier ('.' : rest@(c : _))
         let qualified = qualifier ++ "." ++ operator
          in Just (TokenOperator (Identifier (Text.pack qualified)), qualified, afterOperator)
 extendQualified _ _ = Nothing
+
+-- | Whether an operator names a constructor: like in Haskell, constructor
+-- operators start with @:@ (after a module qualifier, as in @R.:>@). The list
+-- constructor @:@ is one.
+isConstructorOperator :: Identifier -> Bool
+isConstructorOperator (Identifier name) = Text.isPrefixOf ":" (unqualified name)
+  where
+    unqualified text = case Text.uncons text of
+        Just (c, _)
+            | isUpper c
+            , (qualifier, rest) <- Text.span (\q -> isAlphaNum q || q == '_') text
+            , not (Text.null qualifier)
+            , Just ('.', operator) <- Text.uncons rest ->
+                unqualified operator
+        _ -> text
 
 renderLexError :: LexError -> Text
 renderLexError err = case err of
