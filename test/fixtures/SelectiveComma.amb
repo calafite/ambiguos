@@ -1,0 +1,4 @@
+import Lib (libOne, libTwo)
+
+useBoth :: Int
+useBoth = libOne + libTwo

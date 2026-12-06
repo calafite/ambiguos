@@ -1,0 +1,10 @@
+import RightOps
+    ( Stack
+    , Empty
+    , Push
+    , depth
+    , (<+>)
+    )
+
+two :: Stack
+two = 1 <+> 2 <+> Empty

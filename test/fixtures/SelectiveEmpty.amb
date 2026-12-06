@@ -1,0 +1,4 @@
+import Lib ()
+
+useNothing :: Int
+useNothing = libOne
