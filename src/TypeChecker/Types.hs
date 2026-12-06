@@ -96,6 +96,7 @@ data TypeError
     | ExpectedFunctionType
         { actualType :: Expression
         }
+    | UnexpectedNonExplicitArgument Visibility Expression
     | ExpectedUniverse
         { actualType :: Expression
         }
@@ -340,6 +341,7 @@ zonkTypeError :: Map Int Expression -> TypeError -> TypeError
 zonkTypeError substMap err = case err of
     TypeMismatch expected actual -> TypeMismatch (zonkExpr substMap expected) (zonkExpr substMap actual)
     ExpectedFunctionType actual -> ExpectedFunctionType (zonkExpr substMap actual)
+    UnexpectedNonExplicitArgument vis actual -> UnexpectedNonExplicitArgument vis (zonkExpr substMap actual)
     ExpectedUniverse actual -> ExpectedUniverse (zonkExpr substMap actual)
     CannotSynthesizeType term -> CannotSynthesizeType (zonkExpr substMap term)
     CannotMatchOnNonDataType term -> CannotMatchOnNonDataType (zonkExpr substMap term)

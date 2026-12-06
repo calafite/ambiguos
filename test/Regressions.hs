@@ -346,6 +346,31 @@ testRegressions prelude = do
             , Rejects "reflectBoolFalse :: Id Bool (not True) True\nreflectBoolFalse = isTrueToId (not True) Unit"
             , Accepts "fromIdBool :: IsTrue (not False)\nfromIdBool = idToIsTrue (Refl Bool True)"
             ]
+        , runGroup prelude "explicit implicit application" implicitSetup
+            [ Accepts "kExplicit :: Type\nkExplicit = kImp {Nat} Zero"
+            , Accepts "kInserted :: Type\nkInserted = kImp Zero"
+            , Accepts "kSig :: (x :: Nat) -> kImp x -> Nat\nkSig x _ = x"
+            , Accepts "kSigLambda :: (x :: Nat) -> kImp x -> Nat\nkSigLambda = \\x y -> x"
+            , Accepts "kSigExplicit :: (x :: Nat) -> kImp {Nat} x -> Nat\nkSigExplicit x _ = x"
+            , Accepts "pairExplicit :: Nat\npairExplicit = twoImp {Nat} {Bool} Zero True"
+            , Accepts "pairPartial :: Nat\npairPartial = twoImp {Nat} Zero True"
+            , Accepts "idNat :: Nat -> Nat\nidNat = identity {Nat}"
+            , Accepts "justExplicit :: Maybe Nat\njustExplicit = Just {Nat} Zero"
+            , Accepts "eqExplicit :: Bool\neqExplicit = (==) {Int} 1 2"
+            , Accepts "qedExplicit :: Id Nat Zero Zero\nqedExplicit = qed {Nat} Zero"
+            , Accepts "symExplicitArg :: Id Nat Zero Zero\nsymExplicitArg = symmetry {Nat} {Zero} {Zero} (Refl Nat Zero)"
+            , Evaluates "kImp {Nat} Zero" "Nat"
+            , Evaluates "twoImp {Nat} {Bool} (Succ Zero) False" "Succ Zero"
+            , Evaluates "identity {Int} 5" "5"
+            , Rejects "kWrongArg :: Type\nkWrongArg = kImp {Nat} True"
+            , Rejects "kWrongSig :: (x :: Nat) -> kImp {Bool} x -> Nat\nkWrongSig x _ = x"
+            , RejectsExpression "kImp {Nat} True"
+            , RejectsExpression "explicitOnly {Nat}"
+            , RejectsExpression "kImp {Nat} {Nat} Zero"
+            , RejectsExpression "kImp Zero {Nat}"
+            , RejectsExpression "Zero {Nat}"
+            , RejectsExpression "Refl {Nat} Zero"
+            ]
         ]
     filterModule <- Module.loadModule "filter.amb"
     selective <- loadFixture "Selective.amb"
@@ -544,6 +569,16 @@ mutualSetup = Text.unlines
     , "forestSize :: Forest a -> Int"
     , "forestSize FNil = 0"
     , "forestSize (FCons t f) = treeSize t + forestSize f"
+    ]
+
+implicitSetup :: Text
+implicitSetup = Text.unlines
+    [ "kImp :: {p :: Type} -> p -> Type"
+    , "kImp _ = Nat"
+    , "twoImp :: {a b :: Type} -> a -> b -> a"
+    , "twoImp x _ = x"
+    , "explicitOnly :: Type -> Type"
+    , "explicitOnly t = t"
     ]
 
 proofSetup :: Text
