@@ -17,9 +17,11 @@ module AST (
     RecordInfo (..),
     ImportSpec (..),
     Statement (..),
+    recordUpdateBinder,
 ) where
 
 import Data.Text (Text)
+import qualified Data.Text as Text
 import Diagnostics (SourceSpan (..))
 
 newtype Identifier = Identifier
@@ -154,6 +156,13 @@ data Expression
     | RecordLiteral !Identifier ![(Identifier, Expression)]
     | Tuple ![Expression]
     deriving (Eq, Show)
+
+-- | The variable a record update binds the updated record to. The parser
+-- reads @e { f = v }@ as @let record# = e in record# { f = v }@, so @e@ is
+-- evaluated once and stays an ordinary subterm; the name cannot be written in
+-- source code, so it never captures or shadows a user's variable.
+recordUpdateBinder :: Identifier
+recordUpdateBinder = Identifier (Text.pack "record#")
 
 -- | A clause: name, patterns, guarded right-hand sides, optional where bindings.
 data Clause = Clause
