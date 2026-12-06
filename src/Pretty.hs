@@ -31,6 +31,7 @@ import AST
     , Statement (..)
     , UniverseLevel (..)
     , Visibility (..)
+    , recordUpdateBinder
     )
 import Data.Char (isAlphaNum, isUpper)
 import Data.Map.Strict (Map)
@@ -267,11 +268,7 @@ prettyWithConfig c p e
                 Just (Identifier name) -> "?" <> name
                 Nothing -> "?" <> Text.pack (show i)
         Projection x f -> parenthesizeIf (p >= 10) (prettyWithConfig c 9 x <> "." <> prettyIdentifier f)
-        RecordLiteral n fs ->
-            prettyIdentifier n
-                <> " { "
-                <> Text.intercalate ", " [prettyIdentifier f <> " = " <> prettyWithConfig c 0 x | (f, x) <- fs]
-                <> " }"
+        RecordLiteral n fs -> prettyIdentifier n <> recordFieldsText c fs
         Case t mMotive bs ->
             parenthesizeIf
                 (p > 2)
@@ -309,6 +306,10 @@ prettyWithConfig c p e
                 parenthesizeIf (p > 3) (prettyWithConfig c 7 d <> " => " <> prettyWithConfig c 3 r)
             | otherwise ->
                 parenthesizeIf (p > 3) ("{{" <> prettyIdentifier n <> " :: " <> prettyWithConfig c 0 d <> "}} -> " <> prettyWithConfig c 3 r)
+        Let n Nothing subject (RecordLiteral r fs)
+            | n == recordUpdateBinder && r == recordUpdateBinder -> case stripLoc subject of
+                Projection _ _ -> parenthesizeIf (p >= 10) (prettyWithConfig c 9 subject <> recordFieldsText c fs)
+                _ -> prettyWithConfig c 11 subject <> recordFieldsText c fs
         Let n mt d b ->
             parenthesizeIf (p > 2) ("let " <> prettyIdentifier n <> maybe "" (\t -> " :: " <> prettyWithConfig c 0 t) mt <> " = " <> prettyWithConfig c 0 d <> " in " <> prettyWithConfig c 0 b)
 lambdaText :: PrettyConfig -> Visibility -> Identifier -> Maybe Expression -> Expression -> Text
@@ -321,6 +322,21 @@ lambdaText c v n mt b = "\\" <> binder <> " -> " <> prettyWithConfig c 0 b
         (Implicit, Just t) -> "{" <> prettyIdentifier n <> " :: " <> prettyWithConfig c 0 t <> "}"
         (Instance, Nothing) -> "{{" <> prettyIdentifier n <> "}}"
         (Instance, Just t) -> "{{" <> prettyIdentifier n <> " :: " <> prettyWithConfig c 0 t <> "}}"
+
+-- | The braces of a record literal or update. A field set to the variable of
+-- the same name is punned, unless it is the only field: a lone @{x}@ would
+-- read back as an implicit argument.
+recordFieldsText :: PrettyConfig -> [(Identifier, Expression)] -> Text
+recordFieldsText _ [] = " {}"
+recordFieldsText c fs = " { " <> Text.intercalate ", " (map field fs) <> " }"
+  where
+    field (f, x)
+        | length fs > 1
+        , Variable v <- stripLoc x
+        , v == f
+        , not (Text.elem '.' (unIdentifier f)) =
+            prettyIdentifier f
+        | otherwise = prettyIdentifier f <> " = " <> prettyWithConfig c 0 x
 
 tupleText :: PrettyConfig -> [Expression] -> Text
 tupleText c xs = "(" <> Text.intercalate ", " (map (prettyWithConfig c 0) xs) <> ")"

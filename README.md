@@ -131,6 +131,30 @@ collatzSteps n
   | otherwise = 1 + collatzSteps (3 * n + 1)
 ```
 
+#### Record literals, punning and updates
+
+Braces after an atomic expression (a name, a parenthesised expression, or a projection such as `r.origin`) are record syntax when they are empty or their first field is followed by `=` or `,`:
+
+```amb
+record Rect :: Type where
+    constructor MkRect
+    origin :: Point
+    width :: Int
+
+at :: Int -> Int -> Point
+at px py = Point { px, py }                -- punning: Point { px = px, py = py }
+
+widen :: Int -> Rect -> Rect
+widen n r = r { width = r.width + n }      -- functional update copies the other fields
+
+nudge :: Rect -> Rect
+nudge r = r { origin.px = r.origin.px + 1 } -- nested: r { origin = r.origin { px = ... } }
+```
+
+- A capitalised name heads a record **literal** (`Point { ... }`), which must give every field exactly once. Any other expression is **updated**: `e { f = v }` rebuilds `e`'s record with its constructor, copying the fields it does not mention, and has the same type as `e`. `e` is evaluated once (the parser binds it with `let`).
+- Unknown fields, fields given twice, and missing literal fields are type errors. A field whose type depends on an updated field must be updated too: if a record has fields `n :: Nat` and `v :: Vec n Int`, then `s { n = 3 }` is rejected while `s { n = 3, v = xs }` is checked as usual.
+- Braces holding anything else are an implicit argument: `k {Nat}`, `f {x}`, `f {r.x}`. A single punned field `{x}` therefore reads as an implicit argument; write `p { x = x }` instead.
+
 ### 2. Indexed Families & Equational Proofs
 
 GADT-style indexed families refine type indices during pattern matching. Impossible constructors (like `VNil` for `Vec (Succ n) a`) and absurd equality proofs (`Id Nat Zero (Succ Zero)`) are automatically ruled out:
@@ -287,6 +311,7 @@ Fixity declarations travel with their operators across imports, transitively: `i
 | `[x, y, z]` | List literal sugar (`x : y : z : []`) |
 | `(x, y)`, `(x, y, z)` | Tuple value sugar (right-nested `Pair`) and type sugar (`Pair A B`) |
 | `Point { px = 1, py = 2 }`, `p.px` | Record literal construction and postfix field projection |
+| `Point { px, py }`, `p { px = 10 }`, `r { origin.px = 1 }` | Field punning, functional update, and nested update (see [records](#record-literals-punning-and-updates)) |
 | `?goal`, `_` | Named interactive proof hole / anonymous placeholder |
 | `let x = e1 in e2`, `let (x, y) = p in e` | Local definitions and tuple/pattern destructuring |
 | `case e of { P1 -> b1; P2 \| c -> b2 }` | Pattern matching with optional boolean/pattern guards and `{}` for absurd elimination |
