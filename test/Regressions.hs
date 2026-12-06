@@ -330,6 +330,22 @@ testRegressions prelude = do
             , Rejects "badId :: Id Nat Zero (Succ Zero) -> Int\nbadId Refl = 0"
             , Rejects "missingRefl :: Id a x y -> Int\nmissingRefl prf = case prf of {}"
             ]
+        , runGroup prelude "proof automation" proofSetup
+            [ Accepts (chainFixity <> "chainZero :: (n :: Nat) -> Id Nat (addition Zero (addition n Zero)) n\nchainZero n =\n    addition Zero (addition n Zero)\n        ==<> addition n Zero\n        ==< plusZero n\n        >== qed n")
+            , Accepts (chainFixity <> "chainSucc :: (x y :: Nat) -> Id Nat x y -> Id Nat (addition Zero (Succ x)) (Succ (addition y Zero))\nchainSucc x y p =\n    addition Zero (Succ x) ==< Refl\n    >== Succ x ==< cong Succ p\n    >== Succ y ==< cong Succ (symmetry (plusZero y))\n    >== qed (Succ (addition y Zero))")
+            , Rejects (chainFixity <> "chainWrong :: (n :: Nat) -> Id Nat (addition Zero n) n\nchainWrong n = addition Zero n ==< Refl >== Succ n ==< Refl >== qed n")
+            , Accepts "reflectAdd :: Id Nat (addition three four) seven\nreflectAdd = fromYes (decEqNat (addition three four) seven) Unit"
+            , Accepts "reflectMul :: Id Nat (multiplication three four) (addition seven (addition four (Succ Zero)))\nreflectMul = fromYes (decEqNat (multiplication three four) (addition seven (addition four (Succ Zero)))) Unit"
+            , Rejects "reflectFalse :: Id Nat (addition three four) four\nreflectFalse = fromYes (decEqNat (addition three four) four) Unit"
+            , Rejects "reflectFalseMul :: Id Nat (multiplication three three) seven\nreflectFalseMul = fromYes (decEqNat (multiplication three three) seven) Unit"
+            , Evaluates "decided (decEqNat (addition three four) seven)" "True"
+            , Evaluates "decided (decEqNat (addition three four) four)" "False"
+            , Evaluates "decided (decEqNat Zero (Succ Zero))" "False"
+            , Evaluates "decided (decEqNat (Succ Zero) Zero)" "False"
+            , Accepts "reflectBool :: Id Bool (not (not True)) True\nreflectBool = isTrueToId (not (not True)) Unit"
+            , Rejects "reflectBoolFalse :: Id Bool (not True) True\nreflectBoolFalse = isTrueToId (not True) Unit"
+            , Accepts "fromIdBool :: IsTrue (not False)\nfromIdBool = idToIsTrue (Refl Bool True)"
+            ]
         ]
     filterModule <- Module.loadModule "filter.amb"
     selective <- loadFixture "Selective.amb"
@@ -513,6 +529,27 @@ mutualSetup = Text.unlines
     , "forestSize :: Forest a -> Int"
     , "forestSize FNil = 0"
     , "forestSize (FCons t f) = treeSize t + forestSize f"
+    ]
+
+-- Imported fixities do not reach the parser of a later source text, so
+-- equational chains restate the prelude's fixity for (==<), (==<>) and (>==).
+chainFixity :: Text
+chainFixity = "infixr 1 ==< ==<> >==\n"
+
+proofSetup :: Text
+proofSetup = Text.unlines
+    [ "three :: Nat"
+    , "three = Succ (Succ (Succ Zero))"
+    , "four :: Nat"
+    , "four = Succ three"
+    , "seven :: Nat"
+    , "seven = Succ (Succ (Succ four))"
+    , "plusZero :: (n :: Nat) -> Id Nat (addition n Zero) n"
+    , "plusZero Zero = Refl Nat Zero"
+    , "plusZero (Succ k) = cong Succ (plusZero k)"
+    , "decided :: {p :: Type} -> Dec p -> Bool"
+    , "decided (Yes _) = True"
+    , "decided (No _) = False"
     ]
 
 indexedSetup :: Text
