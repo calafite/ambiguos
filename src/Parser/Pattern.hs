@@ -9,7 +9,7 @@ import Control.Applicative (Alternative (..), many, optional)
 import Data.Char (isUpper)
 import qualified Data.Text as Text
 import Lexer (PosToken (..), Token (..))
-import Parser.Monad (Parser (..), consumeToken, expectToken, parseIdentifier, peekPosToken, peekToken, separatedBy)
+import Parser.Monad (Parser, consumeToken, expectToken, parseIdentifier, peekPosToken, peekToken, separatedBy)
 
 parseCasePattern :: Parser Pattern
 parseCasePattern = do
