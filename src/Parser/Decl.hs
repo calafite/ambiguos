@@ -17,15 +17,18 @@ import qualified Parser.Expr as Expr
 import Parser.Monad
     ( FixityEnv
     , ParseError (..)
-    , Parser (..)
+    , Parser
     , braces
     , consumeToken
     , continuesStatement
     , expectToken
+    , expected
     , optionalSemicolon
+    , parseFailure
     , parseIdentifier
     , parseParenOp
     , peekPosToken
+    , peekSecondToken
     , peekToken
     , separatedBy
     )
@@ -331,11 +334,7 @@ parseImportNames = do
             TokenOperator _ -> parseIdentifier
             TokenLeftParen -> parseParenOp
             _ -> importListError description
-    importListError description = do
-        mNext <- peekPosToken
-        Parser $ \_ -> case mNext of
-            Just (PosToken pos token) -> Left (ExpectedToken description token pos)
-            Nothing -> Left (UnexpectedEndOfInput Nothing)
+    importListError = expected
 
 -- | Peek at the next token of an import list, rejecting a token in column 1:
 -- it begins a new statement, so the list was left unterminated.
@@ -345,8 +344,8 @@ importListToken description = do
     case mNext of
         Just (PosToken pos token)
             | posColumn pos > 1 -> pure token
-            | otherwise -> Parser $ \_ -> Left (ExpectedToken (description <> " (an import list continued on a new line must be indented)") token pos)
-        Nothing -> Parser $ \_ -> Left (UnexpectedEndOfInput Nothing)
+            | otherwise -> parseFailure (ExpectedToken (description <> " (an import list continued on a new line must be indented)") token pos)
+        Nothing -> parseFailure (UnexpectedEndOfInput Nothing)
 
 parseDataDeclaration :: FixityEnv -> Parser Statement
 parseDataDeclaration env = do
@@ -449,9 +448,7 @@ parseEquationLhs env = parseLhs [] []
             Just (PosToken _ TokenKeywordRefl) ->
                 consumeToken *> pure (PatCon (Identifier "Refl") [])
             Just (PosToken _ (TokenIdentifier n@(Identifier name))) -> do
-                following <- Parser $ \tokens -> case tokens of
-                    _ : PosToken _ token : _ -> Right (Just token, tokens)
-                    _ -> Right (Nothing, tokens)
+                following <- peekSecondToken
                 case following of
                     Just TokenAt -> parseCasePattern
                     _ -> do
@@ -602,11 +599,6 @@ parseFixityDeclaration _ = do
             pure (FixityDeclaration associativity (fromInteger precedence) (firstOperator : operators))
         _ -> expected "a precedence"
   where
-    expected description = do
-        mToken <- peekPosToken
-        Parser $ \_ -> case mToken of
-            Just (PosToken pos token) -> Left (ExpectedToken description token pos)
-            Nothing -> Left (UnexpectedEndOfInput Nothing)
     parseFixityOperator = parseParenOp <|> do
         mToken <- peekPosToken
         case mToken of
