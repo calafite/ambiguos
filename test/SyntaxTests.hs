@@ -117,6 +117,7 @@ testSyntax = do
         other -> assert False ("fixity declaration without a precedence reports a missing precedence, got " ++ show other)
     testSyntaxErrorLocations
     testValidSyntaxSweep
+    testRecordSyntax
 
 -- | Malformed programs must be rejected with an error at the token that is
 -- actually wrong, not at a later token left over after the parser backtracked
@@ -145,6 +146,10 @@ testSyntaxErrorLocations = do
             , ("let binding missing its value", "f x = let y = in y", (1, 15), "Unexpected token")
             , ("do bind missing its action", "f x = do\n  y <- = x\n  pure y", (2, 8), "Unexpected token '='")
             , ("lambda without parameters", "f x = \\ -> x", (1, 9), "Unexpected token '->'")
+            , ("record update missing a field value", "x = p { px = }", (1, 14), "Unexpected token '}'")
+            , ("record update punning a field path", "x = p { corner.px, py = 1 }", (1, 18), "Expected '='")
+            , ("record update missing a comma", "x = p { px = 1 py = 2 }", (1, 19), "Expected '}'")
+            , ("record update with a trailing comma", "x = p { px = 1, }", (1, 17), "Unexpected token '}'")
             ]
         check (label, source, (expectedLine, expectedColumn), fragment) = case parseProgram source of
             Right statements ->
@@ -165,6 +170,60 @@ testSyntaxErrorLocations = do
         UnexpectedEndOfInput (Just pos) -> Just (posLine pos, posColumn pos)
         _ -> Nothing
 
+-- | Record literals (headed by a capitalised record name) and punning parse
+-- into record literals; a functional update let-binds the updated expression
+-- to `record#` and updates that. Braces holding a single expression stay
+-- implicit arguments.
+testRecordSyntax :: IO ()
+testRecordSyntax = do
+    let name = Identifier
+        var = Variable . Identifier
+        fieldsOf expr = case unwrap expr of
+            RecordLiteral recordName fields -> Just (recordName, [(field, unwrap value) | (field, value) <- fields])
+            _ -> Nothing
+    punned <- parseOrDie "Point { px, py }"
+    assert (fieldsOf punned == Just (name "Point", [(name "px", var "px"), (name "py", var "py")])) "field punning expands to field = field"
+    mixed <- parseOrDie "Point { px = 1, py }"
+    assert (fieldsOf mixed == Just (name "Point", [(name "px", Literal (LitInt 1)), (name "py", var "py")])) "punned and explicit fields mix"
+    let letBound source label = do
+            parsed <- parseOrDie source
+            case unwrap parsed of
+                Let bound Nothing subject body
+                    | Just (recordName, fields) <- fieldsOf body -> do
+                        assert (recordName == bound && bound == name "record#") label
+                        pure (unwrap subject, fields)
+                other -> do
+                    assert False (label ++ ", got " ++ show other)
+                    pure (other, [])
+    (updated, updateFields) <- letBound "p { px = 10 }" "an update of a variable let-binds it"
+    assert (updated == var "p" && updateFields == [(name "px", Literal (LitInt 10))]) "an update rebuilds the variable with the given fields"
+    (_, nestedFields) <- letBound "rect { origin.px = 10 }" "a nested update let-binds the record"
+    assert (nestedFields == [(name "origin.px", Literal (LitInt 10))]) "a nested update keeps its field path"
+    (projected, _) <- letBound "r.origin { px = 1 }" "an update of a projection let-binds the projection"
+    assert (stripSpans projected == Projection (var "r") (name "origin")) "the projection is the updated record"
+    (applied, _) <- letBound "(f x) { px = 1 }" "an update of a parenthesised expression let-binds it once"
+    assert (stripSpans applied == Application Explicit (var "f") (var "x")) "the parenthesised expression is the updated record"
+    implicitType <- parseOrDie "k {Nat}"
+    assert (stripSpans implicitType == Application Implicit (var "k") (var "Nat")) "k {Nat} stays an implicit application"
+    implicitPath <- parseOrDie "k {r.x}"
+    assert (stripSpans implicitPath == Application Implicit (var "k") (Projection (var "r") (name "x"))) "a projection in braces stays an implicit argument"
+    let formats source = do
+            parsed <- parseOrDie source
+            assert (prettyExpression parsed == source) ("formatter prints " ++ Text.unpack source ++ ", got " ++ Text.unpack (prettyExpression parsed))
+    mapM_ formats
+        [ "Point { px, py = 2 }"
+        , "p { px = px }"
+        , "rect { origin.px = 10 }"
+        , "r.origin { px = 1 }"
+        , "(f x) { px = 1 }"
+        ]
+  where
+    stripSpans expr = case expr of
+        Located _ inner -> stripSpans inner
+        Application visibility function argument -> Application visibility (stripSpans function) (stripSpans argument)
+        Projection inner field -> Projection (stripSpans inner) field
+        other -> other
+
 -- | Valid syntax that leans on the parser's intentional ambiguity (an
 -- expression statement that starts like an equation, a constraint in
 -- parentheses that starts like an instance parameter, a record field called
@@ -177,6 +236,8 @@ testValidSyntaxSweep = do
             , ("f (x :: Int)", ["Evaluation"])
             , ("1 +\n2", ["Evaluation"])
             , ("R { x = 1 }\nx {y}", ["Evaluation"])
+            , ("a = p { x, y }\nb = p { x = 1, y }\nc = r { a.b = 1 }\nd = (f x) { a = 1 }\ne = r.a { b = 1 }", ["FunctionDefinition", "FunctionDefinition", "FunctionDefinition", "FunctionDefinition", "FunctionDefinition"])
+            , ("a = k {Nat}\nb = k {x} {r.y} {{d}} {M.x}", ["FunctionDefinition", "FunctionDefinition"])
             , ("instance (Show a) => Show (List a) where\n  show x = x", ["InstanceDeclaration"])
             , ("record R :: Type where\n  constructor MkR\n  x :: Int\n  y :: Int", ["RecordDeclaration"])
             , ("record R :: Type where\n  constructor :: Int", ["RecordDeclaration"])
@@ -476,6 +537,15 @@ testParser = do
             , "f (case 1 < 2 of { True -> 3; False -> 4 })"
             , "(a * b) c"
             , "(1 + 2).x"
+            , "Point { px, py }"
+            , "Point { px = 1, py }"
+            , "p { px = 10 }"
+            , "p { px, py = 2 }"
+            , "rect { origin.px = 10, width = 1 }"
+            , "r.origin { px = 1 }"
+            , "(f x) { px = 1 }"
+            , "f (p { px = 1 }) q { px = 2 }"
+            , "(r.origin { px = 1 }).px"
             ]
     isImportHiding (ImportStmt False [Identifier "X"] (Just (ImportHiding [Identifier "foo"])) Nothing) = True
     isImportHiding _ = False

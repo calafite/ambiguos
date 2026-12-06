@@ -10,20 +10,26 @@ module TypeChecker.Elaboration
 import AST
     ( CaseBranch (..)
     , Expression (..)
+    , GuardedRhs (..)
     , Identifier (..)
     , Literal (..)
+    , Pattern (..)
     , PrimOp (..)
     , PrimType (..)
     , RecordField (..)
     , RecordInfo (..)
     , UniverseLevel (..)
     , Visibility (..)
+    , recordUpdateBinder
     )
 import Control.Monad.State.Strict (gets, modify)
+import Data.Char (isAlpha)
+import Data.List (nub)
 import qualified Data.Map.Strict as Map
+import qualified Data.Set as Set
 import qualified Data.Text as Text
 import Diagnostics (SourceSpan)
-import Substitution (substitute)
+import Substitution (freeVariables, substitute)
 import TypeChecker.Operators (numericBinary)
 import TypeChecker.Meta
     ( freshMeta
@@ -312,24 +318,101 @@ synthesizeProjection context expr field = do
                         Just _ -> throwError (UnknownField field dataTypeName)
                         Nothing -> throwError (ExpectedDataType exprType)
                 _ -> throwError (ExpectedDataType exprType)
+-- | A record literal @R { f = e, ... }@ whose head names a record type builds
+-- the record with its constructor. Any other head is the variable a record
+-- update rebuilds (the parser binds every updated expression to
+-- 'recordUpdateBinder' first, so it is evaluated once).
 synthesizeRecordLiteral :: Context -> Identifier -> [(Identifier, Expression)] -> Elab (Expression, Expression)
-synthesizeRecordLiteral context recName fieldValues = do
-    recInfo <- case Map.lookup (resolveAlias context recName) (contextRecords context) of
-        Just info -> pure info
-        Nothing -> throwError (UnboundVariable recName)
-    let valueMap = Map.fromList fieldValues
-        declaredFields = map recordFieldName (recordFields recInfo)
-        unknownFields = filter (`notElem` declaredFields) (map fst fieldValues)
-    case unknownFields of
+synthesizeRecordLiteral context recName fieldValues =
+    case Map.lookup (resolveAlias context recName) (contextRecords context) of
+        Just recInfo -> synthesizeRecordConstruction context recName recInfo fieldValues
+        Nothing -> synthesizeRecordUpdate context recName fieldValues
+
+synthesizeRecordConstruction :: Context -> Identifier -> RecordInfo -> [(Identifier, Expression)] -> Elab (Expression, Expression)
+synthesizeRecordConstruction context recName recInfo fieldValues = do
+    let declaredFields = map recordFieldName (recordFields recInfo)
+        givenFields = map fst fieldValues
+    case [field | field <- givenFields, length (fieldPath field) > 1] of
+        field : _ -> throwError (NestedFieldInLiteral field recName)
+        [] -> pure ()
+    case filter (`notElem` declaredFields) givenFields of
         field : _ -> throwError (UnknownField field recName)
         [] -> pure ()
+    case duplicates givenFields of
+        field : _ -> throwError (DuplicateField field recName)
+        [] -> pure ()
+    let valueMap = Map.fromList fieldValues
     ordered <- traverse (\field ->
-        case Map.lookup (recordFieldName field) valueMap of
+        case Map.lookup field valueMap of
             Just value -> pure value
-            Nothing -> throwError (UnknownField (recordFieldName field) recName)) (recordFields recInfo)
+            Nothing -> throwError (MissingField field recName)) declaredFields
     let constructor = Variable (recordConName recInfo)
         applied = foldl (Application Explicit) constructor ordered
     synthesizeElab context applied
+
+-- | Functional update @r { f = e, g.h = e' }@ of the record bound to @r@.
+-- It desugars to a match on the record's constructor that rebuilds it,
+-- copying the fields left unchanged and updating nested paths recursively:
+--
+-- > case r of MkR f# g# k# -> MkR e (let record# = g# in record# { h = e' }) k#
+--
+-- The rebuilt record must have the type of @r@. A field whose type depends
+-- on an updated field must be updated too, since its old value no longer
+-- fits; such updates are rejected up front with a dedicated error.
+synthesizeRecordUpdate :: Context -> Identifier -> [(Identifier, Expression)] -> Elab (Expression, Expression)
+synthesizeRecordUpdate context subject updates = do
+    (_, rawSubjectType) <- synthesizeElab context (Variable subject)
+    subjectType <- zonk rawSubjectType
+    recInfo <- case unfoldApp (weakHeadNormalType context subjectType) of
+        (Variable typeName, _)
+            | Just info <- Map.lookup (resolveAlias context typeName) (contextRecords context) -> pure info
+        _ -> throwError (NotARecordValue subject subjectType)
+    let recName = recordName recInfo
+        fields = recordFields recInfo
+        declaredFields = map recordFieldName fields
+        paths = [(fieldPath field, value) | (field, value) <- updates]
+        groups = Map.fromListWith (flip (++)) [(first, [(rest, value)]) | (first : rest, value) <- paths]
+        updatedFields = [field | field <- declaredFields, Map.member field groups]
+    case [first | (first : _, _) <- paths, first `notElem` declaredFields] of
+        field : _ -> throwError (UnknownField field recName)
+        [] -> pure ()
+    case duplicates (map fst updates) ++ [field | (field, group) <- Map.toList groups, length group > 1, any (null . fst) group] of
+        field : _ -> throwError (DuplicateField field recName)
+        [] -> pure ()
+    case [ (updated, recordFieldName field)
+         | field <- fields
+         , not (Map.member (recordFieldName field) groups)
+         , updated <- updatedFields
+         , Set.member updated (freeVariables (recordFieldType field))
+         ] of
+        (updated, dependent) : _ -> throwError (RecordUpdateDependency recName updated dependent)
+        [] -> pure ()
+    let copyName field = Identifier (unIdentifier field <> "#")
+        newValue field = case Map.lookup field groups of
+            Nothing -> Variable (copyName field)
+            Just [([], value)] -> value
+            Just nested ->
+                Let recordUpdateBinder Nothing (Variable (copyName field))
+                    (RecordLiteral recordUpdateBinder [(joinFieldPath rest, value) | (rest, value) <- nested])
+        rebuilt = foldl (Application Explicit) (Variable (recordConName recInfo)) (map newValue declaredFields)
+        branch = CaseBranch (PatCon (recordConName recInfo) (map (PatVar . copyName) declaredFields)) [GuardedRhs [] rebuilt] []
+    elaborated <- checkElab context (Case (Variable subject) Nothing [branch]) subjectType
+    pure (elaborated, subjectType)
+
+-- | The fields of a (possibly nested) field path @a.b.c@. Operator field
+-- names such as @<.>@ are never paths.
+fieldPath :: Identifier -> [Identifier]
+fieldPath (Identifier path) = case Text.uncons path of
+    Just (first, _)
+        | isAlpha first || first == '_' -> map Identifier (Text.splitOn "." path)
+    _ -> [Identifier path]
+
+joinFieldPath :: [Identifier] -> Identifier
+joinFieldPath = Identifier . Text.intercalate "." . map unIdentifier
+
+-- | The names given more than once, each reported once, in order.
+duplicates :: [Identifier] -> [Identifier]
+duplicates names = nub [name | (index, name) <- zip [0 :: Int ..] names, name `elem` take index names]
 synthesizePi :: Context -> Visibility -> Identifier -> Expression -> Expression -> Elab (Expression, Expression)
 synthesizePi context vis parameter domain codomain = do
     (elabDomain, domainUniverse) <- checkIsType context domain

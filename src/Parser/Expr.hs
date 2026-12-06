@@ -9,8 +9,9 @@ module Parser.Expr
     , parseApplication
     ) where
 
-import AST (Associativity (..), CaseBranch (..), Expression (..), Fixity (..), Guard (..), GuardedRhs (..), Identifier (..), Literal (..), Pattern (..), PrimOp (..), PrimType (..), UniverseLevel (..), Visibility (..))
+import AST (Associativity (..), CaseBranch (..), Expression (..), Fixity (..), Guard (..), GuardedRhs (..), Identifier (..), Literal (..), Pattern (..), PrimOp (..), PrimType (..), UniverseLevel (..), Visibility (..), recordUpdateBinder)
 import Control.Applicative (Alternative (..), many, optional)
+import Data.Char (isAlpha, isUpper)
 import qualified Data.Set as Set
 import qualified Data.Text as Text
 import Lexer (PosToken (..), SourcePos (..), Token (..))
@@ -19,7 +20,6 @@ import Parser.Monad
     , ParseError (..)
     , Parser
     , blockItems
-    , braces
     , committed
     , consumeToken
     , expectToken
@@ -55,8 +55,13 @@ parseListLiteral env = do
             expectToken TokenRightBracket "']'"
             pure (desugarList elems)
 
+-- | An atomic expression, followed by any record braces that apply to it
+-- (record literals, punning and functional updates).
 parseAtomicExpression :: FixityEnv -> Parser Expression
-parseAtomicExpression env = do
+parseAtomicExpression env = parseAtom env >>= parseRecordBraces env
+
+parseAtom :: FixityEnv -> Parser Expression
+parseAtom env = do
     mPt <- peekPosToken
     case mPt of
         Just (PosToken _ TokenKeywordType) -> do
@@ -82,8 +87,7 @@ parseAtomicExpression env = do
         Just (PosToken _ (TokenChar c)) -> Literal (LitChar c) <$ consumeToken
         Just (PosToken _ (TokenString s)) -> Literal (LitString s) <$ consumeToken
         Just (PosToken _ (TokenHole mIdent)) -> Hole mIdent <$ consumeToken
-        Just (PosToken _ (TokenIdentifier ident)) ->
-            parseRecordLiteralAtomic env <|> (Variable ident <$ consumeToken)
+        Just (PosToken _ (TokenIdentifier ident)) -> Variable ident <$ consumeToken
         Just (PosToken _ TokenLeftBracket) -> parseListLiteral env
         Just (PosToken _ TokenLeftParen) -> do
             _ <- consumeToken
@@ -151,20 +155,82 @@ parsePrefix env = do
             pure (Application Explicit (PrimOp operation) operand)
         _ -> parseAtomicExpression env
 
-parseRecordLiteralFields :: FixityEnv -> Parser [(Identifier, Expression)]
-parseRecordLiteralFields env = separatedBy parseOne TokenComma "','"
-  where
-    parseOne = do
-        name <- parseIdentifier
-        expectToken TokenEquals "'='"
-        value <- expressionParser env
-        pure (name, value)
+-- | Record braces after an atomic expression: @R { f = e, g }@ builds a
+-- record of type @R@, and @e { f = v, g, h.i = w }@ updates the record @e@.
+-- Braces are record syntax only when they are empty or their first field
+-- (a name or a dotted path) is followed by @=@ or @,@; any other braces, such
+-- as @k {Nat}@ or @f {x}@, are left to be read as an implicit argument. So a
+-- lone punned field @{x}@ is an implicit argument: write @{x = x}@ instead.
+parseRecordBraces :: FixityEnv -> Expression -> Parser Expression
+parseRecordBraces env subject = do
+    mFields <- optional (parseRecordFields env)
+    case mFields of
+        Nothing -> pure subject
+        Just fields -> parseRecordBraces env (recordSyntax subject fields)
 
-parseRecordLiteralAtomic :: FixityEnv -> Parser Expression
-parseRecordLiteralAtomic env = do
-    name <- parseIdentifier
-    fields <- braces (parseRecordLiteralFields env)
-    pure (RecordLiteral name fields)
+-- | A capitalised name (or a qualified name ending in one) heads a record
+-- literal, as record types are capitalised; any other expression is updated,
+-- bound to 'recordUpdateBinder' first so that it is evaluated once.
+recordSyntax :: Expression -> [(Identifier, Expression)] -> Expression
+recordSyntax subject fields = case subject of
+    Variable name@(Identifier text)
+        | Just (initial, _) <- Text.uncons (last (Text.splitOn "." text))
+        , isUpper initial ->
+            RecordLiteral name fields
+    _ -> Let recordUpdateBinder Nothing subject (RecordLiteral recordUpdateBinder fields)
+
+-- | The fields between record braces. A field is @path = expression@ or a
+-- punned @name@, standing for @name = name@; a dotted path @a.b@ names a field
+-- of a nested record. Once the first field shows that the braces are record
+-- syntax the parser commits to them, so a malformed field is reported where
+-- it goes wrong.
+parseRecordFields :: FixityEnv -> Parser [(Identifier, Expression)]
+parseRecordFields env = do
+    expectToken TokenLeftBrace "'{'"
+    next <- peekToken
+    case next of
+        Just TokenRightBrace -> [] <$ consumeToken
+        _ -> do
+            firstPath <- parseFieldPath
+            marker <- peekToken
+            case marker of
+                Just TokenEquals -> committed (fieldsFrom firstPath)
+                Just TokenComma -> committed (fieldsFrom firstPath)
+                _ -> expected "'=' or ','"
+  where
+    fieldsFrom firstPath = do
+        firstField <- fieldValue firstPath
+        remaining <- moreFields
+        expectToken TokenRightBrace "'}'"
+        pure (firstField : remaining)
+    moreFields = do
+        next <- peekToken
+        case next of
+            Just TokenComma -> do
+                _ <- consumeToken
+                field <- parseFieldPath >>= fieldValue
+                (field :) <$> moreFields
+            _ -> pure []
+    fieldValue path = do
+        hasValue <- optional (expectToken TokenEquals "'='")
+        case (hasValue, path) of
+            (Just (), _) -> do
+                value <- expressionParser env
+                pure (joinFieldPath path, value)
+            (Nothing, [name]) -> pure (name, Variable name)
+            (Nothing, _) -> expected "'='"
+    parseFieldPath = do
+        first <- parseFieldName
+        rest <- many (expectToken TokenDot "'.'" *> parseFieldName)
+        pure (concat (first : rest))
+    -- The lexer reads a capitalised @Name.field@ as one qualified name.
+    parseFieldName = do
+        Identifier name <- parseIdentifier
+        pure $ case Text.uncons name of
+            Just (initial, _)
+                | isAlpha initial || initial == '_' -> map Identifier (Text.splitOn "." name)
+            _ -> [Identifier name]
+    joinFieldPath = Identifier . Text.intercalate "." . map unIdentifier
 
 parseApplication :: FixityEnv -> Parser Expression
 parseApplication env = do
@@ -242,7 +308,7 @@ parsePostfix env = do
             Just TokenDot -> do
                 _ <- consumeToken
                 field <- parseIdentifier
-                postfixLoop (Projection left field)
+                parseRecordBraces env (Projection left field) >>= postfixLoop
             _ -> pure left
 
 -- | Precedence-climbing parser for infix operators.
