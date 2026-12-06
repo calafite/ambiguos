@@ -385,7 +385,9 @@ parseDataDeclarationRest env = do
             expectToken TokenDoubleColon "'::'"
             univ <- expressionParser env
             expectToken TokenKeywordWhere "'where'"
-            constrs <- parseBraced <|> many (parseConstructorDecl env)
+            -- Layout always opens a block after 'where', so the constructors
+            -- are braced.
+            constrs <- parseBraced
             pure (DataDeclaration name params univ constrs)
   where
     parseSimpleDataParameter = do

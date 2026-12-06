@@ -502,10 +502,8 @@ parseCaseRest env = do
     target <- expressionParser env
     mMotive <- parseMotive
     expectToken TokenKeywordOf "'of'"
-    nextTok <- peekToken
-    branches <- case nextTok of
-        Just TokenLeftBrace -> parseBraced
-        _ -> parsePiped
+    -- Layout always opens a block after 'of', so the branches are braced.
+    branches <- parseBraced
     pure (Case target mMotive [CaseBranch pat rhss [] | (pat, rhss) <- branches])
   where
     parseMotive :: Parser (Maybe (Identifier, Expression))
@@ -542,17 +540,6 @@ parseCaseRest env = do
             pat <- parseCasePattern
             expectToken TokenLeftArrow "'<-'"
             PatGuard pat <$> committed (parseInfix env 0)
-    parsePiped = do
-        _ <- optional (expectToken TokenPipe "'|'")
-        b1 <- parsePipedBranch
-        bs <- many (expectToken TokenPipe "'|'" *> committed parsePipedBranch)
-        pure (b1 : bs)
-      where
-        parsePipedBranch = do
-            pat <- parseCasePattern
-            expectToken TokenArrow "'->'"
-            body <- expressionParser env
-            pure (pat, [GuardedRhs [] body])
 
 expressionParser :: FixityEnv -> Parser Expression
 expressionParser env = withSpan $ do
