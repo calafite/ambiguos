@@ -18,7 +18,9 @@ import Parser.Monad
     ( FixityEnv
     , ParseError (..)
     , Parser
-    , braces
+    , blockItems
+    , blockItems1
+    , committed
     , consumeToken
     , continuesStatement
     , expectToken
@@ -70,26 +72,30 @@ groupStatements (stmt : rest) = stmt : groupStatements rest
 parseDataParameter :: FixityEnv -> Parser [(Visibility, Identifier, Expression)]
 parseDataParameter env = parseExplicit <|> parseImplicit
   where
+    -- Once @(names ::@ is read the group can only be a typed parameter (a
+    -- parenthesised instance constraint has no @::@), so the rest is committed.
     parseExplicit = do
         expectToken TokenLeftParen "'('"
         names <- some parseIdentifier
         expectToken TokenDoubleColon "'::'"
-        ty <- expressionParser env
-        expectToken TokenRightParen "')'"
-        pure [(Explicit, n, ty) | n <- names]
+        committed $ do
+            ty <- expressionParser env
+            expectToken TokenRightParen "')'"
+            pure [(Explicit, n, ty) | n <- names]
     parseImplicit = do
         expectToken TokenLeftBrace "'{'"
         names <- some parseIdentifier
         expectToken TokenDoubleColon "'::'"
-        ty <- expressionParser env
-        expectToken TokenRightBrace "'}'"
-        pure [(Implicit, n, ty) | n <- names]
+        committed $ do
+            ty <- expressionParser env
+            expectToken TokenRightBrace "'}'"
+            pure [(Implicit, n, ty) | n <- names]
 
 parseConstructorDecl :: FixityEnv -> Parser (Identifier, Expression)
 parseConstructorDecl env = do
     cName <- parseIdentifier <|> parseEmptyListCon
     expectToken TokenDoubleColon "'::'"
-    cType <- expressionParser env
+    cType <- committed (expressionParser env)
     pure (cName, cType)
   where
     parseEmptyListCon =
@@ -101,23 +107,26 @@ parseRecordField :: FixityEnv -> Parser RecordField
 parseRecordField env = do
     name <- parseIdentifier
     expectToken TokenDoubleColon "'::'"
-    ty <- expressionParser env
+    ty <- committed (expressionParser env)
     pure (RecordField name ty)
 
 parseRecordDeclaration :: FixityEnv -> Parser Statement
 parseRecordDeclaration env = do
     expectToken TokenKeywordRecord "'record'"
+    committed (parseRecordDeclarationRest env)
+
+parseRecordDeclarationRest :: FixityEnv -> Parser Statement
+parseRecordDeclarationRest env = do
     name <- parseIdentifier
     paramGroups <- many (parseDataParameter env <|> parseSimpleDataParameter)
     expectToken TokenDoubleColon "'::'"
     univ <- expressionParser env
     expectToken TokenKeywordWhere "'where'"
-    (mExplicitConstructor, fields) <- braces $ do
-        mConstructor <- optional parseConstructorClause
-        parsedFields <- case mConstructor of
-            Just _ -> optionalSemicolon *> parseRecordFields env
-            Nothing -> parseRecordFields env
-        pure (mConstructor, parsedFields)
+    expectToken TokenLeftBrace "'{'"
+    optionalSemicolon
+    mExplicitConstructor <- optional parseConstructorClause
+    fields <- blockItems1 "a record field" (parseRecordField env)
+    expectToken TokenRightBrace "'}'"
     let allParams = concat paramGroups
         conName = maybe (Identifier ("mk" <> unIdentifier name)) id mExplicitConstructor
     pure (RecordDeclaration name allParams univ fields (Just conName))
@@ -132,23 +141,20 @@ parseRecordDeclaration env = do
             then parseIdentifier
             else empty
 
-    parseRecordFields :: FixityEnv -> Parser [RecordField]
-    parseRecordFields e = do
-        f <- parseRecordField e
-        rest <- many (expectToken TokenSemicolon "';'" *> parseRecordField e)
-        pure (f : rest)
-
 parseClassDeclaration :: FixityEnv -> Parser Statement
 parseClassDeclaration env = do
     expectToken TokenKeywordClass "'class'"
+    committed (parseClassDeclarationRest env)
+
+parseClassDeclarationRest :: FixityEnv -> Parser Statement
+parseClassDeclarationRest env = do
     superclasses <- parseSuperclasses
     name <- parseIdentifier
     params <- many (parseClassTypedParameter <|> parseClassSimpleParameter)
     expectToken TokenKeywordWhere "'where'"
-    methods <- braces $ do
-        parsedMethods <- parseMethods
-        optionalSemicolon
-        pure parsedMethods
+    expectToken TokenLeftBrace "'{'"
+    methods <- blockItems1 "a class method" parseMethod
+    expectToken TokenRightBrace "'}'"
     pure (ClassDeclaration name (map normalizeTypeSugar superclasses) (concat params) (Universe (UFixed (-1)))
         [RecordField method (normalizeTypeSugar methodType) | (method, methodType, _) <- methods]
         [(method, [Clause method [] [GuardedRhs [] body] [] | Just body <- [defaultBody]]) | (method, _, defaultBody) <- methods])
@@ -161,15 +167,12 @@ parseClassDeclaration env = do
         constraints <- separatedBy (parseApplication env) TokenComma "','"
         expectToken TokenRightParen "')'"
         pure constraints
-    parseMethods = do
-        method <- do
-            mName <- parseIdentifier
-            expectToken TokenDoubleColon "'::'"
-            mType <- parseLineExpression env
-            defaultBody <- optional (expectToken TokenEquals "'='" *> expressionParser env)
-            pure (mName, mType, defaultBody)
-        rest <- many (optionalSemicolon *> parseMethods)
-        pure (method : concat rest)
+    parseMethod = do
+        mName <- parseIdentifier
+        expectToken TokenDoubleColon "'::'"
+        mType <- parseLineExpression env
+        defaultBody <- optional (expectToken TokenEquals "'='" *> committed (expressionParser env))
+        pure (mName, mType, defaultBody)
     parseClassTypedParameter =
         map (\(vis, p, ty) -> (vis, p, Just ty)) <$> parseDataParameter env
     parseClassSimpleParameter = do
@@ -179,17 +182,20 @@ parseClassDeclaration env = do
 parseInstanceDeclaration :: FixityEnv -> Parser Statement
 parseInstanceDeclaration env = do
     expectToken TokenKeywordInstance "'instance'"
+    committed (parseInstanceDeclarationRest env)
+
+parseInstanceDeclarationRest :: FixityEnv -> Parser Statement
+parseInstanceDeclarationRest env = do
     paramGroups <- many (parseDataParameter env)
     firstType <- parseApplication env
     (rawConstraints, instanceClassType) <- parseConstraints [] firstType
     (className, rawTargetType) <- case splitTypeApplication instanceClassType of
         (Variable name, (_, target) : _) -> pure (name, target)
-        _ -> empty
+        _ -> expected "a class applied to an instance type"
     expectToken TokenKeywordWhere "'where'"
-    methods <- braces $ do
-        parsedMethods <- parseMethods
-        optionalSemicolon
-        pure parsedMethods
+    expectToken TokenLeftBrace "'{'"
+    methods <- blockItems1 "an instance method" parseMethod
+    expectToken TokenRightBrace "'}'"
     let constraints = map normalizeTypeSugar (concatMap unpackConstraints rawConstraints)
         targetType = normalizeTypeSugar rawTargetType
         declaredParams = concat paramGroups
@@ -238,16 +244,11 @@ parseInstanceDeclaration env = do
              in (headExpr, args ++ [(visibility, arg)])
         other -> (other, [])
 
-    parseMethods = do
-        first <- parseMethod
-        rest <- many (optionalSemicolon *> parseMethod)
-        pure (first : rest)
-
     parseMethod = do
         name <- parseIdentifier
         (pats, _) <- parseEquationLhs env
         expectToken TokenEquals "'='"
-        body <- parseLineExpression env
+        body <- committed (parseLineExpression env)
         pure (name, Clause name pats [GuardedRhs [] body] [])
 
     groupMethods [] = []
@@ -272,10 +273,25 @@ parseImportStatement = do
     expectToken TokenKeywordImport "'import'"
     qualifiedImport <- (True <$ expectToken TokenKeywordQualified "'qualified'") <|> pure False
     path <- parseModulePath
-    alias <- optional (continuesStatement *> expectToken TokenKeywordAs "'as'" *> parseIdentifier)
+    alias <- parseImportAlias
     importList <- parseImportSpec
     pure (ImportStmt qualifiedImport path importList alias)
   where
+    -- An indented 'as' commits to an alias, which must be a name on the same
+    -- statement: @import M as@ followed by a new statement is reported at the
+    -- statement instead of taking its first word as the alias.
+    parseImportAlias = do
+        mNext <- peekPosToken
+        case mNext of
+            Just (PosToken pos TokenKeywordAs) | posColumn pos > 1 -> do
+                _ <- consumeToken
+                committed $ do
+                    mAlias <- peekPosToken
+                    case mAlias of
+                        Just (PosToken aliasPos (TokenIdentifier aliasName))
+                            | posColumn aliasPos > 1 -> Just aliasName <$ consumeToken
+                        _ -> expected "a module alias after 'as'"
+            _ -> pure Nothing
     -- Once an indented 'hiding' or '(' follows the module path the import list
     -- is committed: a malformed list is reported where it goes wrong instead of
     -- being backtracked into a spurious top-level expression statement.
@@ -284,11 +300,12 @@ parseImportStatement = do
         case mNext of
             Just (PosToken pos TokenKeywordHiding) | posColumn pos > 1 -> do
                 _ <- consumeToken
-                expectToken TokenLeftParen "'('"
-                Just . ImportHiding <$> parseImportNames
+                committed $ do
+                    expectToken TokenLeftParen "'('"
+                    Just . ImportHiding <$> parseImportNames
             Just (PosToken pos TokenLeftParen) | posColumn pos > 1 -> do
                 _ <- consumeToken
-                Just . ImportSelective <$> parseImportNames
+                committed (Just . ImportSelective <$> parseImportNames)
             _ -> pure Nothing
 
 -- | The names of an import list, after its opening parenthesis. The canonical
@@ -350,6 +367,10 @@ importListToken description = do
 parseDataDeclaration :: FixityEnv -> Parser Statement
 parseDataDeclaration env = do
     expectToken TokenKeywordData "'data'"
+    committed (parseDataDeclarationRest env)
+
+parseDataDeclarationRest :: FixityEnv -> Parser Statement
+parseDataDeclarationRest env = do
     name <- parseIdentifier
     paramGroups <- many (parseDataParameter env <|> parseSimpleDataParameter)
     let params = concat paramGroups
@@ -373,7 +394,7 @@ parseDataDeclaration env = do
 
     parseSimpleConstructors resultType = do
         first <- parseSimpleConstructor resultType
-        rest <- many (expectToken TokenPipe "'|'" *> parseSimpleConstructor resultType)
+        rest <- many (expectToken TokenPipe "'|'" *> committed (parseSimpleConstructor resultType))
         pure (first : rest)
 
     parseSimpleConstructor resultType = do
@@ -412,7 +433,11 @@ parseDataDeclaration env = do
             Just TokenRightBrace -> empty
             _ -> parseAtomicExpression env
 
-    parseBraced = braces (many (parseConstructorDecl env <* optionalSemicolon))
+    parseBraced = do
+        expectToken TokenLeftBrace "'{'"
+        constructors <- blockItems (parseConstructorDecl env)
+        expectToken TokenRightBrace "'}'"
+        pure constructors
 
 parseTypeAlias :: FixityEnv -> Parser Statement
 parseTypeAlias env = do
@@ -436,6 +461,9 @@ parseEquationLhs env = parseLhs [] []
             Just TokenEquals -> pure (pats, typed)
             Just TokenDoubleColon -> pure (pats, typed)
             Just TokenPipe -> pure (pats, typed)
+            Just TokenSemicolon -> expected "'='"
+            Just TokenRightBrace -> expected "'='"
+            Nothing -> expected "'='"
             _ -> do
                 (newPats, newTyped) <- parseTypedGroup <|> do
                     p <- equationPattern
@@ -470,22 +498,22 @@ parseEquationLhs env = parseLhs [] []
 parsePipedClause :: FixityEnv -> Identifier -> Parser Clause
 parsePipedClause env name = do
     expectToken TokenPipe "'|'"
-    (patterns, _) <- parseEquationLhs env
-    expectToken TokenEquals "'='"
-    body <- parseLineExpression env
-    wheres <- parseOptionalWhere env
-    pure (Clause name patterns [GuardedRhs [] body] wheres)
+    committed $ do
+        (patterns, _) <- parseEquationLhs env
+        expectToken TokenEquals "'='"
+        body <- parseLineExpression env
+        wheres <- parseOptionalWhere env
+        pure (Clause name patterns [GuardedRhs [] body] wheres)
 
 parseOptionalWhere :: FixityEnv -> Parser [Statement]
 parseOptionalWhere env = do
     hasWhere <- optional (expectToken TokenKeywordWhere "'where'")
     case hasWhere of
         Nothing -> pure []
-        Just () -> do
-            statements <- braces $ do
-                parsedStatements <- many (optionalSemicolon *> statementParser env)
-                optionalSemicolon
-                pure parsedStatements
+        Just () -> committed $ do
+            expectToken TokenLeftBrace "'{'"
+            statements <- blockItems (localDeclarationParser env)
+            expectToken TokenRightBrace "'}'"
             pure (groupStatements statements)
 
 parseFunctionEquation :: FixityEnv -> Bool -> Parser Statement
@@ -493,58 +521,66 @@ parseFunctionEquation env isPartial = do
     name <- parseIdentifier
     next <- peekToken
     case next of
-        Just TokenDoubleColon -> do
-            _ <- consumeToken
-            signature <- normalizeTypeSugar <$> parseLineExpression env
-            nextAfterSignature <- peekToken
-            case nextAfterSignature of
-                Just TokenPipe -> do
-                    clauses <- some (parsePipedClause env name)
-                    pure (FunctionDefinition isPartial name (Just signature) clauses)
-                _ -> do
-                    hasDefinition <- optional (expectToken TokenEquals "'='")
-                    case hasDefinition of
-                        Nothing
-                            | isPartial -> pure (FunctionDefinition True name (Just signature) [])
-                            | otherwise -> pure (TypeSignature name signature)
-                        Just () -> do
-                            bodyExpr <- parseLineExpression env
-                            wheres <- parseOptionalWhere env
-                            if null wheres
-                                then pure (Definition isPartial name (Just signature) bodyExpr)
-                                else pure (FunctionDefinition isPartial name (Just signature) [Clause name [] [GuardedRhs [] bodyExpr] wheres])
+        -- @name ::@ is always a type signature.
+        Just TokenDoubleColon -> consumeToken *> committed (parseSignatureRest env isPartial name)
+        _ -> parseEquationRest env isPartial name
+
+parseSignatureRest :: FixityEnv -> Bool -> Identifier -> Parser Statement
+parseSignatureRest env isPartial name = do
+    signature <- normalizeTypeSugar <$> parseLineExpression env
+    nextAfterSignature <- peekToken
+    case nextAfterSignature of
+        Just TokenPipe -> do
+            clauses <- some (parsePipedClause env name)
+            pure (FunctionDefinition isPartial name (Just signature) clauses)
         _ -> do
-            (patterns, mTypedTypes) <- parseEquationLhs env
-            mResultType <- optional (expectToken TokenDoubleColon "'::'" *> expressionParser env)
-            guarded <- case mResultType of
-                _ -> do
-                    mPipe <- optional (expectToken TokenPipe "'|'")
-                    case mPipe of
-                        Just () -> do
-                            cond <- expressionParser env
-                            expectToken TokenEquals "'='"
-                            body <- parseLineExpression env
-                            rest <- many (do
-                                expectToken TokenPipe "'|'"
-                                c <- expressionParser env
-                                expectToken TokenEquals "'='"
-                                b <- parseLineExpression env
-                                pure (GuardedRhs [BoolGuard c] b))
-                            pure (GuardedRhs [BoolGuard cond] body : rest)
-                        Nothing -> do
-                            expectToken TokenEquals "'='"
-                            body <- parseLineExpression env
-                            pure [GuardedRhs [] body]
-            let declaredType = case mResultType of
-                    Nothing -> Nothing
-                    Just result -> Just (foldr (\(n, ty) rest -> Pi Explicit n ty rest) result mTypedTypes)
-            wheres <- parseOptionalWhere env
-            let clause = Clause name patterns guarded wheres
-            pure (case declaredType of
-                Just ty -> FunctionDefinition isPartial name (Just ty) [clause]
+            hasDefinition <- optional (expectToken TokenEquals "'='")
+            case hasDefinition of
                 Nothing
-                    | isPartial -> FunctionDefinition True name Nothing [clause]
-                    | otherwise -> FunctionClause clause)
+                    | isPartial -> pure (FunctionDefinition True name (Just signature) [])
+                    | otherwise -> pure (TypeSignature name signature)
+                Just () -> do
+                    bodyExpr <- parseLineExpression env
+                    wheres <- parseOptionalWhere env
+                    if null wheres
+                        then pure (Definition isPartial name (Just signature) bodyExpr)
+                        else pure (FunctionDefinition isPartial name (Just signature) [Clause name [] [GuardedRhs [] bodyExpr] wheres])
+
+-- | The equation after its name. Up to its @=@ or first guard @|@ it may
+-- still be an expression statement (@f x@, @f x :: Int@, @f (x :: T, y)@), so
+-- only the right-hand side is committed.
+parseEquationRest :: FixityEnv -> Bool -> Identifier -> Parser Statement
+parseEquationRest env isPartial name = do
+    (patterns, mTypedTypes) <- parseEquationLhs env
+    mResultType <- optional (expectToken TokenDoubleColon "'::'" *> expressionParser env)
+    mPipe <- optional (expectToken TokenPipe "'|'")
+    guarded <- case mPipe of
+        Just () -> committed $ do
+            cond <- expressionParser env
+            expectToken TokenEquals "'='"
+            body <- parseLineExpression env
+            rest <- many (do
+                expectToken TokenPipe "'|'"
+                committed $ do
+                    c <- expressionParser env
+                    expectToken TokenEquals "'='"
+                    b <- parseLineExpression env
+                    pure (GuardedRhs [BoolGuard c] b))
+            pure (GuardedRhs [BoolGuard cond] body : rest)
+        Nothing -> do
+            expectToken TokenEquals "'='"
+            body <- committed (parseLineExpression env)
+            pure [GuardedRhs [] body]
+    let declaredType = case mResultType of
+            Nothing -> Nothing
+            Just result -> Just (foldr (\(n, ty) rest -> Pi Explicit n ty rest) result mTypedTypes)
+    wheres <- parseOptionalWhere env
+    let clause = Clause name patterns guarded wheres
+    pure (case declaredType of
+        Just ty -> FunctionDefinition isPartial name (Just ty) [clause]
+        Nothing
+            | isPartial -> FunctionDefinition True name Nothing [clause]
+            | otherwise -> FunctionClause clause)
 
 parseLineExpression :: FixityEnv -> Parser Expression
 parseLineExpression = Expr.parseLineExpression expressionParser
@@ -560,7 +596,20 @@ parseOtherwiseDefinition env = do
     pure (Definition False (Identifier "otherwise") Nothing body)
 
 statementParser :: FixityEnv -> Parser Statement
-statementParser env = do
+statementParser env = declarationParser env (Just (parseEvaluation env))
+
+-- | A declaration in a @where@ block. Unlike at top level an expression is not
+-- a statement there, so a malformed equation is reported as such.
+localDeclarationParser :: FixityEnv -> Parser Statement
+localDeclarationParser env = declarationParser env Nothing
+
+-- | A statement, given the fallback for one that does not start with a
+-- keyword and is not an equation (an expression statement at top level).
+-- An equation and an expression statement share their first tokens (@f x@,
+-- @f x :: Int@), so the equation is tried first; it commits once its @=@,
+-- first guard or @name ::@ signature is read.
+declarationParser :: FixityEnv -> Maybe (Parser Statement) -> Parser Statement
+declarationParser env fallback = do
     nextTok <- peekToken
     case nextTok of
         Just TokenKeywordModule -> parseModuleHeader
@@ -579,10 +628,12 @@ statementParser env = do
         Just TokenKeywordInfixL -> parseFixityDeclaration env
         Just TokenKeywordInfixR -> parseFixityDeclaration env
         Just TokenKeywordInfix -> parseFixityDeclaration env
-        Just (TokenIdentifier _) -> parseFunctionEquation env False <|> parseEvaluation env
-        Just (TokenOperator _) -> parseFunctionEquation env False <|> parseEvaluation env
-        Just TokenLeftParen -> parseFunctionEquation env False <|> parseEvaluation env
-        _ -> parseEvaluation env
+        Just (TokenIdentifier _) -> equationOrFallback
+        Just (TokenOperator _) -> equationOrFallback
+        Just TokenLeftParen -> equationOrFallback
+        _ -> maybe (parseFunctionEquation env False) id fallback
+  where
+    equationOrFallback = maybe id (flip (<|>)) fallback (parseFunctionEquation env False)
 
 parseFixityDeclaration :: FixityEnv -> Parser Statement
 parseFixityDeclaration _ = do

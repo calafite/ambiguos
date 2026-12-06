@@ -18,7 +18,9 @@ import Parser.Monad
     ( FixityEnv
     , ParseError (..)
     , Parser
+    , blockItems
     , braces
+    , committed
     , consumeToken
     , expectToken
     , expected
@@ -220,7 +222,7 @@ parseNonDependentArrow env = do
     domain <- parseInfix env 0
     isArrow <- (True <$ expectToken TokenArrow "'->'") <|> pure False
     if isArrow
-        then do
+        then committed $ do
             codomain <- expressionParser env
             pure (Pi Explicit (Identifier "_") domain codomain)
         else pure domain
@@ -286,7 +288,7 @@ parseAnnotation env = do
     nextPos <- peekPosToken
     hasConstraint <- optional (expectToken TokenFatArrow "'=>'")
     case hasConstraint of
-        Just () -> do
+        Just () -> committed $ do
             rest <- expressionParser env
             let baseName = case nextPos of
                     Just (PosToken position _) ->
@@ -305,7 +307,7 @@ parseAnnotationTail :: FixityEnv -> Expression -> Parser Expression
 parseAnnotationTail env termExpr = do
     isAnnotated <- (True <$ expectToken TokenDoubleColon "'::'") <|> pure False
     if isAnnotated
-        then do
+        then committed $ do
             annType <- expressionParser env
             pure (Annotation termExpr annType)
         else pure termExpr
@@ -367,6 +369,10 @@ parseParameterGroup env = parseTypedInstance <|> parseInstanceNames <|> parseTup
 parseLambda :: FixityEnv -> Parser Expression
 parseLambda env = do
     expectToken TokenBackslash "'\\'"
+    committed (parseLambdaRest env)
+
+parseLambdaRest :: FixityEnv -> Parser Expression
+parseLambdaRest env = do
     paramGroups <- some (parseParameterGroup env)
     expectToken TokenArrow "'->'"
     body <- expressionParser env
@@ -384,9 +390,13 @@ parseLambda env = do
 parseLet :: FixityEnv -> Parser Expression
 parseLet env = do
     expectToken TokenKeywordLet "'let'"
+    committed (parseLetRest env)
+
+parseLetRest :: FixityEnv -> Parser Expression
+parseLetRest env = do
     _ <- optional (expectToken TokenLeftBrace "'{'") -- layout-inserted block brace
     pat <- normalizePattern <$> parseCasePattern
-    maybeType <- optional (expectToken TokenDoubleColon "'::'" *> expressionParser env)
+    maybeType <- optional (expectToken TokenDoubleColon "'::'" *> committed (expressionParser env))
     expectToken TokenEquals "'='"
     valExpr <- expressionParser env
     _ <- optional (expectToken TokenRightBrace "'}") -- close layout block before 'in'
@@ -399,6 +409,10 @@ parseLet env = do
 parseIf :: FixityEnv -> Parser Expression
 parseIf env = do
     expectToken TokenKeywordIf "'if'"
+    committed (parseIfRest env)
+
+parseIfRest :: FixityEnv -> Parser Expression
+parseIfRest env = do
     cond <- expressionParser env
     expectToken TokenKeywordThen "'then'"
     yes <- expressionParser env
@@ -415,6 +429,10 @@ parseIf env = do
 parseCase :: FixityEnv -> Parser Expression
 parseCase env = do
     expectToken TokenKeywordCase "'case'"
+    committed (parseCaseRest env)
+
+parseCaseRest :: FixityEnv -> Parser Expression
+parseCaseRest env = do
     target <- expressionParser env
     mMotive <- parseMotive
     expectToken TokenKeywordOf "'of'"
@@ -428,15 +446,19 @@ parseCase env = do
     parseMotive = do
         nextTok <- peekToken
         case nextTok of
-            Just TokenKeywordAs -> do
-                _ <- consumeToken
+            Just TokenKeywordAs -> consumeToken *> committed (do
                 mv <- parseIdentifier
                 expectToken TokenKeywordReturn "'return'"
                 mt <- expressionParser env
-                pure (Just (mv, mt))
+                pure (Just (mv, mt)))
             _ -> pure Nothing
+    -- Every entry of the block must be a branch, so a malformed branch is
+    -- reported where it goes wrong.
     parseBraced = do
-        braces (many (parseBracedBranch <* optionalSemicolon))
+        expectToken TokenLeftBrace "'{'"
+        branches <- blockItems parseBracedBranch
+        expectToken TokenRightBrace "'}'"
+        pure branches
       where
         parseBracedBranch = do
             pat <- parseCasePattern
@@ -445,18 +467,19 @@ parseCase env = do
             pure (pat, first : rest)
         parseCaseGuardedRhs = do
             expectToken TokenPipe "'|'"
-            guard <- parsePatternGuard <|> (BoolGuard <$> parseInfix env 0)
-            expectToken TokenArrow "'->'"
-            body <- expressionParser env
-            pure (GuardedRhs [guard] body)
+            committed $ do
+                guard <- parsePatternGuard <|> (BoolGuard <$> parseInfix env 0)
+                expectToken TokenArrow "'->'"
+                body <- expressionParser env
+                pure (GuardedRhs [guard] body)
         parsePatternGuard = do
             pat <- parseCasePattern
             expectToken TokenLeftArrow "'<-'"
-            PatGuard pat <$> parseInfix env 0
+            PatGuard pat <$> committed (parseInfix env 0)
     parsePiped = do
         _ <- optional (expectToken TokenPipe "'|'")
         b1 <- parsePipedBranch
-        bs <- many (expectToken TokenPipe "'|'" *> parsePipedBranch)
+        bs <- many (expectToken TokenPipe "'|'" *> committed parsePipedBranch)
         pure (b1 : bs)
       where
         parsePipedBranch = do
@@ -479,10 +502,11 @@ expressionParser env = withSpan $ do
 parseDo :: FixityEnv -> Parser Expression
 parseDo env = do
     expectToken TokenKeywordDo "'do'"
-    expectToken TokenLeftBrace "'{'"
-    body <- parseDoBlock env
-    expectToken TokenRightBrace "'}'"
-    pure body
+    committed $ do
+        expectToken TokenLeftBrace "'{'"
+        body <- parseDoBlock env
+        expectToken TokenRightBrace "'}'"
+        pure body
 
 parseDoBlock :: FixityEnv -> Parser Expression
 parseDoBlock env = do
@@ -493,6 +517,9 @@ parseDoBlock env = do
   where
     parseDoLet = do
         expectToken TokenKeywordLet "'let'"
+        committed parseDoLetRest
+
+    parseDoLetRest = do
         mOpen <- optional (expectToken TokenLeftBrace "'{'")
         firstBind <- parseDoLetBinding
         moreBinds <- many (expectToken TokenSemicolon "';'" *> parseDoLetBinding)
@@ -508,9 +535,9 @@ parseDoBlock env = do
 
     parseDoLetBinding = do
         pat <- normalizePattern <$> parseCasePattern
-        mTy <- optional (expectToken TokenDoubleColon "'::'" *> expressionParser env)
+        mTy <- optional (expectToken TokenDoubleColon "'::'" *> committed (expressionParser env))
         expectToken TokenEquals "'='"
-        valExpr <- expressionParser env
+        valExpr <- committed (expressionParser env)
         pure (pat, mTy, valExpr)
 
     buildLet (PatVar name, mTy, valExpr) body = Let name mTy valExpr body
@@ -522,10 +549,11 @@ parseDoBlock env = do
     parseDoBind = do
         pat <- normalizePattern <$> parseCasePattern
         expectToken TokenLeftArrow "'<-'"
-        act <- expressionParser env
-        expectToken TokenSemicolon "';'"
-        rest <- parseDoBlock env
-        pure (desugarBind pat act rest)
+        committed $ do
+            act <- expressionParser env
+            expectToken TokenSemicolon "';'"
+            rest <- parseDoBlock env
+            pure (desugarBind pat act rest)
 
     desugarBind (PatVar name) act rest =
         Application Explicit
