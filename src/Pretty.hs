@@ -38,7 +38,10 @@ import Data.Map.Strict (Map)
 import qualified Data.Map.Strict as Map
 import Data.Text (Text)
 import qualified Data.Text as Text
+import qualified Data.Set as Set
+import Lexer (isConstructorOperator)
 import Parser (FixityEnv, defaultFixityEnv, fixityOf)
+import Substitution (freeVariables)
 
 data PrettyConfig = PrettyConfig
     { prettyShowImplicits :: !Bool
@@ -280,6 +283,8 @@ prettyWithConfig c p e
                     <> " }"
                 )
         Annotation x t -> parenthesizeIf (p > 1) (prettyWithConfig c 3 x <> " :: " <> prettyWithConfig c 0 t)
+        Lambda Explicit n Nothing b
+            | Just section <- sectionText c n b -> section
         Lambda v n mt b -> parenthesizeIf (p > 2) (lambdaText c v n mt b)
         Application Explicit f a
             | Application Explicit h x <- stripLoc f
@@ -312,6 +317,30 @@ prettyWithConfig c p e
                 _ -> prettyWithConfig c 11 subject <> recordFieldsText c fs
         Let n mt d b ->
             parenthesizeIf (p > 2) ("let " <> prettyIdentifier n <> maybe "" (\t -> " :: " <> prettyWithConfig c 0 t) mt <> " = " <> prettyWithConfig c 0 d <> " in " <> prettyWithConfig c 0 b)
+-- | An operator section, from the lambda the parser desugars it to: a binder
+-- named @_section@ (or a fresh variant) applied as one operand of an infix
+-- operator and not used in the other. @\\y -> y - e@ is not printed as
+-- @(- e)@, which is negation.
+sectionText :: PrettyConfig -> Identifier -> Expression -> Maybe Text
+sectionText c binder@(Identifier binderName) body
+    | not (Text.isPrefixOf "_section" binderName) = Nothing
+    | otherwise = case stripLoc body of
+        Application Explicit f right
+            | Application Explicit h left <- stripLoc f
+            , Variable op <- stripLoc h
+            , isSymbolic op ->
+                let env = prettyFixities c
+                    Fixity assoc q = fixityOf env op
+                    Identifier opText = op
+                    isBinder x = stripLoc x == Variable binder
+                    unused x = Set.notMember binder (freeVariables x)
+                 in if isBinder left && unused right && op /= Identifier "-"
+                        then Just ("(" <> opText <> " " <> infixOperand c env q assoc False right <> ")")
+                        else if isBinder right && unused left
+                            then Just ("(" <> infixOperand c env q assoc True left <> " " <> opText <> ")")
+                            else Nothing
+        _ -> Nothing
+
 lambdaText :: PrettyConfig -> Visibility -> Identifier -> Maybe Expression -> Expression -> Text
 lambdaText c v n mt b = "\\" <> binder <> " -> " <> prettyWithConfig c 0 b
   where
@@ -359,12 +388,13 @@ prettyPattern pattern = case pattern of
     PatVar n -> prettyIdentifier n
     PatAs n p -> prettyIdentifier n <> "@" <> prettyPatternAtom p
     PatLit n -> prettyLiteral n
-    PatCon (Identifier ":") [x, xs] -> prettyPatternConsLeft x <> " : " <> prettyPattern xs
+    PatCon op@(Identifier opText) [x, xs]
+        | isConstructorOperator op -> prettyPatternConsLeft x <> " " <> opText <> " " <> prettyPattern xs
     PatCon n xs -> Text.unwords (prettyIdentifier n : map prettyPatternAtom xs)
     PatTuple xs -> tupleTextPattern xs
     PatList xs -> "[" <> Text.intercalate ", " (map prettyPattern xs) <> "]"
   where
-    prettyPatternConsLeft p@(PatCon (Identifier ":") _) = "(" <> prettyPattern p <> ")"
+    prettyPatternConsLeft p@(PatCon op [_, _]) | isConstructorOperator op = "(" <> prettyPattern p <> ")"
     prettyPatternConsLeft p@(PatAs _ _) = "(" <> prettyPattern p <> ")"
     prettyPatternConsLeft p = prettyPattern p
 
@@ -431,7 +461,7 @@ isSymbolic :: Identifier -> Bool
 isSymbolic (Identifier n)
     | n == ":" = True
     | otherwise = case Text.uncons (unqualifiedPart n) of
-        Just (x, _) -> x `elem` ("+-*/<>=!&|$%^~." :: String)
+        Just (x, _) -> x `elem` ("+-*/<>=!&|$%^~.:" :: String)
         Nothing -> False
   where
     -- A qualified operator such as @R.<+>@ is symbolic after its qualifier.

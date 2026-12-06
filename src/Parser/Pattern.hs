@@ -8,8 +8,8 @@ import AST (Identifier (..), Literal (..), Pattern (..))
 import Control.Applicative (Alternative (..), many, optional)
 import Data.Char (isUpper)
 import qualified Data.Text as Text
-import Lexer (PosToken (..), Token (..))
-import Parser.Monad (Parser, consumeToken, expectToken, parseIdentifier, peekPosToken, peekToken, separatedBy)
+import Lexer (PosToken (..), Token (..), isConstructorOperator)
+import Parser.Monad (Parser, consumeToken, expectToken, parseIdentifier, parseParenOp, peekPosToken, peekToken, separatedBy)
 
 parseCasePattern :: Parser Pattern
 parseCasePattern = do
@@ -19,13 +19,19 @@ parseCasePattern = do
         pure name)
     left <- parsePatternAtom
     mNext <- peekToken
-    case mNext of
-        Just TokenColon -> do
+    -- An infix constructor operator (@:@, @:>@, ...). Patterns are parsed
+    -- without fixities, so a chain of them nests to the right, like @:@.
+    case mNext >>= constructorOperator of
+        Just op -> do
             _ <- consumeToken
             right <- parseCasePattern
-            pure (asPattern mAs (PatCon (Identifier ":") [left, right]))
-        _ -> pure (asPattern mAs left)
+            pure (asPattern mAs (PatCon op [left, right]))
+        Nothing -> pure (asPattern mAs left)
   where
+    constructorOperator token = case token of
+        TokenColon -> Just (Identifier ":")
+        TokenOperator op | isConstructorOperator op -> Just op
+        _ -> Nothing
     asPattern Nothing pat = pat
     asPattern (Just name) pat = PatAs name pat
 
@@ -48,8 +54,16 @@ parsePatternAtom =
                     if constructorName name
                         then PatCon name <$> many parsePatternArgument
                         else pure (PatVar name)
-                Just (PosToken _ TokenLeftParen) -> parseTupleOrParenPattern
+                Just (PosToken _ TokenLeftParen) -> parsePrefixOperatorPattern <|> parseTupleOrParenPattern
                 _ -> empty
+
+-- | A constructor operator applied prefix, as in @(:>) x xs@.
+parsePrefixOperatorPattern :: Parser Pattern
+parsePrefixOperatorPattern = do
+    op <- parseParenOp
+    if isConstructorOperator op
+        then PatCon op <$> many parsePatternArgument
+        else empty
 
 parseNegativePattern :: Parser Pattern
 parseNegativePattern = do

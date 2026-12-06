@@ -30,8 +30,10 @@ import Parser.Monad
     , parseIdentifier
     , parseParenOp
     , peekPosToken
+    , peekSecondToken
     , peekToken
     , separatedBy
+    , unexpectedToken
     , withSpan
     , withTokenPrefix
     )
@@ -89,39 +91,108 @@ parseAtom env = do
         Just (PosToken _ (TokenHole mIdent)) -> Hole mIdent <$ consumeToken
         Just (PosToken _ (TokenIdentifier ident)) -> Variable ident <$ consumeToken
         Just (PosToken _ TokenLeftBracket) -> parseListLiteral env
-        Just (PosToken _ TokenLeftParen) -> do
-            _ <- consumeToken
-            nextTok <- peekToken
-            case nextTok of
-                Just (TokenOperator op) -> do
-                    _ <- consumeToken
-                    afterOp <- peekToken
-                    case afterOp of
-                        Just TokenRightParen -> do
-                            _ <- consumeToken
-                            pure (Variable op)
-                        _ | op == Identifier "-" -> do
-                            operand <- parsePrefix env
-                            expectToken TokenRightParen "')'"
-                            let operation = case operand of
-                                    Literal (LitFloat _) -> FloatNeg
-                                    _ -> IntNeg
-                            pure (Application Explicit (PrimOp operation) operand)
-                        _ -> expected "')'"
-                _ -> case nextTok of
-                    Just TokenRightParen -> consumeToken *> pure (Tuple [])
-                    _ -> do
-                        expr <- expressionParser env
-                        next <- peekToken
-                        case next of
-                            Just TokenComma -> do
-                                _ <- consumeToken
-                                remaining <- separatedBy (expressionParser env) TokenComma "','"
-                                expectToken TokenRightParen "')'"
-                                pure (Tuple (expr : remaining))
-                            _ -> expectToken TokenRightParen "')'" *> pure expr
-        Just (PosToken pos other) -> parseFailure (UnexpectedToken other pos)
+        Just (PosToken _ TokenLeftParen) -> consumeToken *> parseParenthesised env
+        Just pt -> parseFailure (unexpectedToken pt)
         Nothing -> parseFailure (UnexpectedEndOfInput Nothing)
+
+-- | The rest of a parenthesised form after its @(@: the unit value @()@, a
+-- prefix operator @(op)@, a negation @(- e)@, a right section @(op e)@, a
+-- left section @(e op)@, a tuple, or a parenthesised expression.
+--
+-- Sections follow Haskell: @(op e)@ means @\\y -> y op e@ and @(e op)@ means
+-- @\\y -> e op y@ (with a fresh @y@), and the operand must bind at least as
+-- tightly as the operator, so that the section means the same as the infix
+-- expression it abbreviates. @(- e)@ is negation, not a section.
+parseParenthesised :: FixityEnv -> Parser Expression
+parseParenthesised env = do
+    next <- peekToken
+    case next >>= operatorOf of
+        Just op -> do
+            _ <- consumeToken
+            afterOp <- peekToken
+            case afterOp of
+                Just TokenRightParen -> Variable op <$ consumeToken
+                _ | op == Identifier "-" -> do
+                    operand <- parsePrefix env
+                    expectToken TokenRightParen "')'"
+                    let operation = case operand of
+                            Literal (LitFloat _) -> FloatNeg
+                            _ -> IntNeg
+                    pure (Application Explicit (PrimOp operation) operand)
+                _ -> committed $ do
+                    let Fixity assoc precedence = fixityOf env op
+                    operand <- parseInfixOperand env (Just op) (rightOperandPrecedence assoc precedence)
+                    expectToken TokenRightParen
+                        ("')' (the operand of a right section must bind at least as tightly as '" <> unIdentifier op <> "')")
+                    pure (rightSection op operand)
+        Nothing -> case next of
+            Just TokenRightParen -> Tuple [] <$ consumeToken
+            _ -> do
+                expr <- expressionParser env
+                afterExpr <- peekToken
+                afterThat <- peekSecondToken
+                case (afterExpr, afterExpr >>= operatorOf, afterThat) of
+                    (Just TokenComma, _, _) -> do
+                        _ <- consumeToken
+                        remaining <- separatedBy (expressionParser env) TokenComma "','"
+                        expectToken TokenRightParen "')'"
+                        pure (Tuple (expr : remaining))
+                    (_, Just op, Just TokenRightParen)
+                        | infixOperand next expr -> do
+                            _ <- consumeToken
+                            _ <- consumeToken
+                            pure (leftSection expr op)
+                        | otherwise ->
+                            committed (expected ("')' (the operand of a left section must be an infix expression; parenthesise it to apply '" <> unIdentifier op <> "' to it)"))
+                    _ -> expectToken TokenRightParen "')'" *> pure expr
+  where
+    -- A lambda, @let@, @case@ or @if@ extends as far right as possible, and
+    -- so does an arrow, constraint or annotation, so it would have swallowed
+    -- the operator: it cannot be the operand. The keyword forms are known by
+    -- their first token; the others by the expression 'expressionParser'
+    -- wraps in one 'Located' (an operand in parentheses is wrapped again).
+    infixOperand firstToken expr
+        | firstToken `elem` map Just [TokenBackslash, TokenKeywordLet, TokenKeywordCase, TokenKeywordIf] = False
+        | otherwise = case expr of
+            Located _ inner -> case inner of
+                Pi {} -> False
+                Annotation {} -> False
+                _ -> True
+            _ -> True
+
+-- | The operator a token names in infix position, if any.
+operatorOf :: Token -> Maybe Identifier
+operatorOf token = case token of
+    TokenOperator op -> Just op
+    TokenColon -> Just (Identifier ":")
+    _ -> Nothing
+
+-- | The binder of a desugared section. The pretty-printer recognises it to
+-- print the lambda back as a section.
+sectionBinder :: Identifier
+sectionBinder = Identifier "_section"
+
+-- | @(op e)@ as @\\y -> y op e@.
+rightSection :: Identifier -> Expression -> Expression
+rightSection op operand =
+    let binder = freshIdentifier sectionBinder (Set.insert op (freeVariables operand))
+     in Lambda Explicit binder Nothing (infixApplication op (Variable binder) operand)
+
+-- | @(e op)@ as @\\y -> e op y@.
+leftSection :: Expression -> Identifier -> Expression
+leftSection operand op =
+    let binder = freshIdentifier sectionBinder (Set.insert op (freeVariables operand))
+     in Lambda Explicit binder Nothing (infixApplication op operand (Variable binder))
+
+infixApplication :: Identifier -> Expression -> Expression -> Expression
+infixApplication op left right = Application Explicit (Application Explicit (Variable op) left) right
+
+-- | The least precedence of the operators allowed in the right operand of an
+-- operator with the given fixity.
+rightOperandPrecedence :: Associativity -> Int -> Int
+rightOperandPrecedence assoc precedence = case assoc of
+    AssocRight -> precedence
+    _ -> precedence + 1
 
 parseAppArgument :: FixityEnv -> Parser (Visibility, Expression)
 parseAppArgument env = parseInstanceOverride <|> parseImplicitOverride <|> parseExplicitArg env
@@ -314,26 +385,45 @@ parsePostfix env = do
 -- | Precedence-climbing parser for infix operators.
 -- `minPrec` is the minimum precedence an operator must have to be consumed.
 parseInfix :: FixityEnv -> Int -> Parser Expression
-parseInfix env minPrec = do
+parseInfix env = parseInfixOperand env Nothing
+
+-- | 'parseInfix' for the right operand of the given operator, if any.
+--
+-- An operator directly followed by @)@ ends a left section @(e op)@ and is
+-- left for 'parseParenthesised'. The section is valid only if the operator
+-- applies to everything before it in the parentheses, so it is rejected here
+-- when it would bind more tightly than an enclosing operator (@(a + b *)@)
+-- or chain a non-associative one (@(a == b ==)@).
+parseInfixOperand :: FixityEnv -> Maybe Identifier -> Int -> Parser Expression
+parseInfixOperand env outer minPrec = do
     left <- parsePostfix env
     precLoop left minPrec
   where
     precLoop left curMin = do
         mOp <- peekOperatorFixity env
+        afterOp <- peekSecondToken
         case mOp of
+            Just (op, p, _)
+                | afterOp == Just TokenRightParen -> case outer of
+                    Just outerOp
+                        | p >= curMin ->
+                            sectionError ("'" <> unIdentifier op <> "' binds more tightly than '" <> unIdentifier outerOp <> "'")
+                    Nothing
+                        | p < curMin ->
+                            sectionError ("'" <> unIdentifier op <> "' cannot follow a non-associative operator of the same precedence")
+                    _ -> pure left
             Just (op, p, assoc) | p >= curMin -> do
                 _ <- consumeToken
-                let nextMin = case assoc of
-                        AssocLeft -> p + 1
-                        AssocRight -> p
-                        AssocNone -> p + 1
-                right <- parseInfix env nextMin
+                right <- parseInfixOperand env (Just op) (rightOperandPrecedence assoc p)
                 -- For non-associative operators, reject chaining at the same level.
                 let contMin = case assoc of
                         AssocNone -> p + 1
                         _ -> curMin
-                precLoop (Application Explicit (Application Explicit (Variable op) left) right) contMin
+                precLoop (infixApplication op left right) contMin
             _ -> pure left
+
+    sectionError reason =
+        committed (expected ("a left section whose operator binds no more tightly than the operators of its operand (" <> reason <> "; parenthesise the operand)"))
 
     peekOperatorFixity :: FixityEnv -> Parser (Maybe (Identifier, Int, Associativity))
     peekOperatorFixity e = do
@@ -502,10 +592,8 @@ parseCaseRest env = do
     target <- expressionParser env
     mMotive <- parseMotive
     expectToken TokenKeywordOf "'of'"
-    nextTok <- peekToken
-    branches <- case nextTok of
-        Just TokenLeftBrace -> parseBraced
-        _ -> parsePiped
+    -- Layout always opens a block after 'of', so the branches are braced.
+    branches <- parseBraced
     pure (Case target mMotive [CaseBranch pat rhss [] | (pat, rhss) <- branches])
   where
     parseMotive :: Parser (Maybe (Identifier, Expression))
@@ -542,17 +630,6 @@ parseCaseRest env = do
             pat <- parseCasePattern
             expectToken TokenLeftArrow "'<-'"
             PatGuard pat <$> committed (parseInfix env 0)
-    parsePiped = do
-        _ <- optional (expectToken TokenPipe "'|'")
-        b1 <- parsePipedBranch
-        bs <- many (expectToken TokenPipe "'|'" *> committed parsePipedBranch)
-        pure (b1 : bs)
-      where
-        parsePipedBranch = do
-            pat <- parseCasePattern
-            expectToken TokenArrow "'->'"
-            body <- expressionParser env
-            pure (pat, [GuardedRhs [] body])
 
 expressionParser :: FixityEnv -> Parser Expression
 expressionParser env = withSpan $ do

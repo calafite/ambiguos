@@ -13,9 +13,9 @@ import Control.Monad (void)
 import qualified Data.Map.Strict as Map
 import qualified Data.Text as Text
 import Evaluation (Value (..), areDefinitionallyEqual, emptyEnvironment, evaluate)
-import Lexer (LexError (..), PosToken (..), SourcePos (..), Token (..), tokenize)
+import Lexer (LexError (..), PosToken (..), SourcePos (..), Token (..), TokenOrigin (..), tokenize, tokenizeWithEnd)
 import Layout (insertLayout)
-import Parser (ParseError (..), parseProgram, renderParseError)
+import Parser (ParseError (..), parseExpression, parseProgram, renderParseError)
 import Pretty (PrettyConfig (..), defaultPrettyConfig, prettyExpression, prettyExpressionWith, prettyProgramWith)
 import Repl.Completion (completionCandidates, isFilenameCompletion)
 import Repl.State (emptyReplState)
@@ -116,8 +116,11 @@ testSyntax = do
         Left (ExpectedToken "a precedence" (TokenIdentifier (Identifier "qed")) _) -> pure ()
         other -> assert False ("fixity declaration without a precedence reports a missing precedence, got " ++ show other)
     testSyntaxErrorLocations
+    testLayoutErrorMessages
     testValidSyntaxSweep
     testRecordSyntax
+    testOperatorSections
+    testOperatorConstructors
 
 -- | Malformed programs must be rejected with an error at the token that is
 -- actually wrong, not at a later token left over after the parser backtracked
@@ -142,8 +145,14 @@ testSyntaxErrorLocations = do
             , ("function body left unfinished at the end of its line", "f x = x +\ng = 1", (2, 1), "Unexpected token 'g'")
             , ("type signature left unfinished at the end of its line", "f :: Int ->\nf x = x", (2, 1), "Unexpected token 'f'")
             , ("case branch with the wrong arrow", "f x = case x of\n  A -> 1\n  B => 2", (3, 5), "Expected '->'")
-            , ("case branch missing its body", "f x = case x of\n  A -> \n  B -> 2", (3, 3), "Unexpected token")
-            , ("let binding missing its value", "f x = let y = in y", (1, 15), "Unexpected token")
+            , ("case branch missing its body", "f x = case x of\n  A -> \n  B -> 2", (3, 3), "'B' at column 3 starts a new item of the indented block")
+            , ("case branch missing its arrow before the next branch", "f x = case x of\n  A\n  B -> 2", (3, 3), "Expected '->', but 'B' at column 3 starts a new item")
+            , ("let binding missing its value", "f x = let y = in y", (1, 15), "Unexpected end of the indented block before 'in'")
+            , ("where binding cut off by a less indented line", "f x = y\n  where\n    y = 1\n    z\ng = 2", (5, 1), "Expected '=', but the indented block ends before 'g'")
+            , ("case branch cut off by the end of input", "f x = case x of\n  A ->", (2, 7), "Unexpected end of input")
+            , ("where block cut off by the end of input", "f x = y\n  where\n    y", (3, 6), "Expected '=', but reached the end of input")
+            , ("right section operand that binds too loosely", "f = (* 1 + 2)", (1, 10), "Expected ')'")
+            , ("left section operand that binds too loosely", "f = (1 + 2 *)", (1, 12), "section")
             , ("do bind missing its action", "f x = do\n  y <- = x\n  pure y", (2, 8), "Unexpected token '='")
             , ("lambda without parameters", "f x = \\ -> x", (1, 9), "Unexpected token '->'")
             , ("record update missing a field value", "x = p { px = }", (1, 14), "Unexpected token '}'")
@@ -168,6 +177,8 @@ testSyntaxErrorLocations = do
         ExpectedToken _ _ pos -> Just (posLine pos, posColumn pos)
         UnexpectedToken _ pos -> Just (posLine pos, posColumn pos)
         UnexpectedEndOfInput (Just pos) -> Just (posLine pos, posColumn pos)
+        ExpectedAtLayout _ _ _ pos -> Just (posLine pos, posColumn pos)
+        UnexpectedLayout _ _ pos -> Just (posLine pos, posColumn pos)
         _ -> Nothing
 
 -- | Record literals (headed by a capitalised record name) and punning parse
@@ -223,6 +234,165 @@ testRecordSyntax = do
         Application visibility function argument -> Application visibility (stripSpans function) (stripSpans argument)
         Projection inner field -> Projection (stripSpans inner) field
         other -> other
+
+-- | Errors at a token that layout inserted (a virtual '{', ';' or '}') must
+-- describe what the user wrote there instead of the invisible token.
+testLayoutErrorMessages :: IO ()
+testLayoutErrorMessages = do
+    let sources =
+            [ "f x = case x of\n  A -> \n  B -> 2"
+            , "f x = case x of\n  A\n  B -> 2"
+            , "f x = let y = in y"
+            , "f x = y\n  where\n    y = 1\n    z\ng = 2"
+            , "f x = case x of\n  A ->"
+            , "f x = y\n  where\n    y"
+            , "main = do\n  x <-\n  pure x"
+            ]
+        check source = case parseProgram source of
+            Right _ -> Just (show source ++ " was accepted")
+            Left err ->
+                let rendered = renderParseError err
+                 in if any (`Text.isInfixOf` rendered) ["';'", "'}'", "'{'"]
+                        then Just (show source ++ " blames a layout token: " ++ Text.unpack rendered)
+                        else Nothing
+        failures = [failure | Just failure <- map check sources]
+    mapM_ (putStrLn . ("FAIL: " ++)) failures
+    assert (null failures) "syntax errors never mention tokens inserted by layout"
+    (tokens, tokensEnd) <- either (const exitFailure) pure (tokenizeWithEnd "f x = case x of\n  A -> y  ")
+    case reverse (insertLayout tokensEnd tokens) of
+        closing : _ ->
+            assert
+                (tokenValue closing == TokenRightBrace && tokenPos closing == SourcePos 2 9)
+                ("a block closed by the end of input closes after its last token, got " ++ show closing)
+        [] -> assert False "layout produced no tokens"
+    (explicitTokens, explicitEnd) <- either (const exitFailure) pure (tokenizeWithEnd "f = case x of { A -> 1 }")
+    assert (not (any isInserted (insertLayout explicitEnd explicitTokens))) "tokens the user wrote are not marked as inserted"
+    assert (any isInserted (insertLayout tokensEnd tokens)) "layout marks the tokens it inserts"
+  where
+    isInserted token = tokenOrigin token /= Written
+
+-- | Operator sections desugar to lambdas over a fresh variable, follow
+-- Haskell's precedence rule, and print back as sections.
+testOperatorSections :: IO ()
+testOperatorSections = do
+    let sectionCase source desugared = do
+            section <- parseOrDie source
+            expected <- parseOrDie desugared
+            assert (alphaEquivalent section expected) (Text.unpack source ++ " desugars to " ++ Text.unpack desugared ++ ", got " ++ show section)
+        rejected source = case parseExpression source of
+            Left _ -> pure ()
+            Right parsed -> assert False (Text.unpack source ++ " should be rejected, parsed as " ++ show parsed)
+    sectionCase "(+ 1)" "\\y -> y + 1"
+    sectionCase "(1 +)" "\\y -> 1 + y"
+    sectionCase "(10 -)" "\\y -> 10 - y"
+    sectionCase "(R.<+> x)" "\\y -> y R.<+> x"
+    sectionCase "(x R.<+>)" "\\y -> x R.<+> y"
+    sectionCase "(x ==< p)" "x ==< p"
+    sectionCase "(x ==<)" "\\y -> x ==< y"
+    sectionCase "(==< p)" "\\y -> y ==< p"
+    sectionCase "(: [])" "\\y -> y : []"
+    sectionCase "(1 :)" "\\y -> 1 : y"
+    sectionCase "(a * b +)" "\\y -> a * b + y"
+    sectionCase "(a + b +)" "\\y -> a + b + y"
+    sectionCase "(+ a * b)" "\\y -> y + a * b"
+    sectionCase "(++ a ++ b)" "\\y -> y ++ (a ++ b)"
+    sectionCase "(f x $)" "\\y -> f x $ y"
+    sectionCase "(+ f x)" "\\y -> y + f x"
+    sectionCase "(+ _section)" "\\y -> y + _section"
+    sectionCase "(_section +)" "\\y -> _section + y"
+    sectionCase "map (2 *) xs" "map (\\y -> 2 * y) xs"
+    sectionCase "(p { px = 1 } +)" "\\y -> p { px = 1 } + y"
+    sectionCase "(+ p { px = 1 })" "\\y -> y + p { px = 1 }"
+    minusOne <- parseOrDie "(- 1)"
+    assert (unwrap minusOne == Application Explicit (PrimOp IntNeg) (Literal (LitInt 1))) "(- 1) stays negation, not a section"
+    plus <- parseOrDie "(+)"
+    assert (unwrap plus == Variable (Identifier "+")) "(+) stays the prefix operator"
+    cons <- parseOrDie "(:)"
+    assert (unwrap cons == Variable (Identifier ":")) "(:) is the prefix cons operator"
+    mapM_ rejected
+        [ "(* 1 + 2)"
+        , "(1 + 2 *)"
+        , "(a == b ==)"
+        , "(== a == b)"
+        , "(a ++ b ++)"
+        , "(\\x -> x +)"
+        , "(x :: Int +)"
+        , "(a -> b +)"
+        , "(+ 1 *)"
+        , "(let x = 1 in x +)"
+        , "(if c then a else b +)"
+        , "(case x of { A -> a } +)"
+        ]
+    let printed source expected = do
+            parsed <- parseOrDie source
+            let text = prettyExpression parsed
+            assert (text == expected) (Text.unpack source ++ " prints as " ++ Text.unpack text ++ ", expected " ++ Text.unpack expected)
+            reparsed <- parseOrDie text
+            assert (alphaEquivalent parsed reparsed) (Text.unpack source ++ " round-trips through the printer")
+    printed "(+ 1)" "(+ 1)"
+    printed "(1 +)" "(1 +)"
+    printed "(10 -)" "(10 -)"
+    printed "(a * b +)" "(a * b +)"
+    printed "(+ (a + b))" "(+ (a + b))"
+    printed "(R.<+> x)" "(R.<+> x)"
+    printed "(: [])" "(: [])"
+    printed "map (+ 1) xs" "map (+ 1) xs"
+    printed "(p { px = 1 } +)" "(p { px = 1 } +)"
+    printed "\\y -> y - 1" "\\y -> y - 1"
+    formatted <- orFail "section program parse" (parseProgram "f = map (2 *) xs\ng = filter (/= 0) xs")
+    let formattedText = prettyProgramWith defaultPrettyConfig formatted
+    assert (formattedText == "f = map (2 *) xs\n\ng = filter (/= 0) xs") ("the formatter prints sections as sections, got " ++ Text.unpack formattedText)
+
+-- | Constructors named by operators: @(op)@ in simple data declarations and
+-- infix @a :> L a@, matched in patterns both ways.
+testOperatorConstructors :: IO ()
+testOperatorConstructors = do
+    opToks <- either (const exitFailure) pure (tokenize "x :> y : z :: T")
+    assert
+        (map tokenValue opToks
+            == [ TokenIdentifier (Identifier "x")
+               , TokenOperator (Identifier ":>")
+               , TokenIdentifier (Identifier "y")
+               , TokenColon
+               , TokenIdentifier (Identifier "z")
+               , TokenDoubleColon
+               , TokenIdentifier (Identifier "T")
+               ])
+        "operators may start with ':' while ':' and '::' keep their tokens"
+    let constructorsOf source = case parseProgram source of
+            Right [DataDeclaration _ _ _ constructors] -> Right [name | (name, _) <- constructors]
+            other -> Left (show other)
+    assert (constructorsOf "data L a = Nil | (:>) a (L a)" == Right [Identifier "Nil", Identifier ":>"]) "prefix operator constructors parse in simple data declarations"
+    assert (constructorsOf "data L a = Nil | a :> L a" == Right [Identifier "Nil", Identifier ":>"]) "infix operator constructors parse in simple data declarations"
+    assert (constructorsOf "data P = Int :* Int" == Right [Identifier ":*"]) "infix constructors take applied operand types"
+    assert (constructorsOf "data L a :: Type where\n  Nil :: L a\n  (:>) :: a -> L a -> L a" == Right [Identifier "Nil", Identifier ":>"]) "operator constructors parse in GADT-style declarations"
+    case (parseProgram "data L a = Nil | (:>) a (L a)", parseProgram "data L a = Nil | a :> L a") of
+        (Right prefixForm, Right infixForm) ->
+            assert
+                (prettyProgramWith defaultPrettyConfig prefixForm == prettyProgramWith defaultPrettyConfig infixForm)
+                "infix and prefix constructor declarations agree"
+        other -> assert False ("operator constructor declarations parse, got " ++ show other)
+    case parseProgram "data L a = Nil | (<>) a (L a)" of
+        Left _ -> pure ()
+        Right parsed -> assert False ("a constructor operator must start with ':', parsed " ++ show parsed)
+    patterns <- orFail "operator constructor patterns parse"
+        (parseProgram "f (x :> xs) = x\ng ((:>) x xs) = xs\nh (x :> y :> rest) = rest")
+    assert
+        (concatMap clausePatterns patterns
+            == [ PatCon (Identifier ":>") [PatVar (Identifier "x"), PatVar (Identifier "xs")]
+               , PatCon (Identifier ":>") [PatVar (Identifier "x"), PatVar (Identifier "xs")]
+               , PatCon (Identifier ":>") [PatVar (Identifier "x"), PatCon (Identifier ":>") [PatVar (Identifier "y"), PatVar (Identifier "rest")]]
+               ])
+        ("operator constructor patterns parse infix and prefix, got " ++ show (concatMap clausePatterns patterns))
+    parsedProgram <- orFail "operator constructor program parse" (parseProgram "data L a = Nil | a :> L a\nf (x :> xs) = x :> xs")
+    let text = prettyProgramWith defaultPrettyConfig parsedProgram
+    reparsedProgram <- orFail ("reparse " ++ Text.unpack text) (parseProgram text)
+    assert (prettyProgramWith defaultPrettyConfig reparsedProgram == text) ("operator constructors round-trip through the formatter: " ++ Text.unpack text)
+  where
+    clausePatterns statement = case statement of
+        FunctionClause clause -> clausePats clause
+        FunctionDefinition _ _ _ clauses -> concatMap clausePats clauses
+        _ -> []
 
 -- | Valid syntax that leans on the parser's intentional ambiguity (an
 -- expression statement that starts like an equation, a constraint in
@@ -318,14 +488,14 @@ testParser = do
     reflUpper <- parseOrDie "Refl"
     assert (unwrap reflUpper == Reflexivity) "Refl parses as reflexivity"
     let layoutInput = "case True of\n  True -> 1\n  False -> 0"
-    rawLayout <- either (const exitFailure) pure (tokenize layoutInput)
-    let layoutValues = map tokenValue (insertLayout rawLayout)
+    (rawLayout, rawLayoutEnd) <- either (const exitFailure) pure (tokenizeWithEnd layoutInput)
+    let layoutValues = map tokenValue (insertLayout rawLayoutEnd rawLayout)
         afterOf = dropWhile (/= TokenKeywordOf) layoutValues
     assert (case afterOf of TokenKeywordOf : TokenLeftBrace : TokenSemicolon : _ -> False; TokenKeywordOf : TokenLeftBrace : _ -> True; _ -> False) "layout blocks do not start with a semicolon"
     assert (last layoutValues == TokenRightBrace) "virtual layout blocks close at EOF"
     let doLetLayoutInput = "main = do\n    let x = 1\n    let y = 2\n    do\n        z\n    w"
-    rawDoLetLayout <- either (const exitFailure) pure (tokenize doLetLayoutInput)
-    let doLetLayoutValues = map tokenValue (insertLayout rawDoLetLayout)
+    (rawDoLetLayout, rawDoLetLayoutEnd) <- either (const exitFailure) pure (tokenizeWithEnd doLetLayoutInput)
+    let doLetLayoutValues = map tokenValue (insertLayout rawDoLetLayoutEnd rawDoLetLayout)
     assert
         ( doLetLayoutValues
             == [ TokenIdentifier (Identifier "main")
