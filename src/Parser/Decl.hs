@@ -25,6 +25,7 @@ import Parser.Monad
     , continuesStatement
     , expectToken
     , expected
+    , expectedAt
     , optionalSemicolon
     , parseFailure
     , parseIdentifier
@@ -359,9 +360,9 @@ importListToken :: Text -> Parser Token
 importListToken description = do
     mNext <- peekPosToken
     case mNext of
-        Just (PosToken pos token)
-            | posColumn pos > 1 -> pure token
-            | otherwise -> parseFailure (ExpectedToken (description <> " (an import list continued on a new line must be indented)") token pos)
+        Just pt
+            | posColumn (tokenPos pt) > 1 -> pure (tokenValue pt)
+            | otherwise -> parseFailure (expectedAt (description <> " (an import list continued on a new line must be indented)") pt)
         Nothing -> parseFailure (UnexpectedEndOfInput Nothing)
 
 parseDataDeclaration :: FixityEnv -> Parser Statement
