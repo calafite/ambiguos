@@ -231,7 +231,7 @@ module Geometry.Point
 
 import prelude
 import qualified Data.List as L
-import Helpers (helperA helperB)
+import Helpers (helperA, helperB, (<&>))
 import Utils hiding (internalFn)
 
 infixl 6 <+>
@@ -242,6 +242,8 @@ addInt x y = x + y
 (<+>) :: Int -> Int -> Int
 (<+>) = addInt
 ```
+
+Import lists use Haskell's syntax: names separated by commas, operators in parentheses, an optional trailing comma, and `()` to import no names (`hiding ()` hides nothing). A list may span several lines as long as every continuation line is indented. The older space-separated form `(helperA helperB)` is still accepted but deprecated, and `ambiguos format` rewrites it with commas; a single list cannot mix the two separators.
 
 Fixity declarations travel with their operators across imports, transitively: `import prelude` is enough to parse the prelude's `infixr 1 ==< ==<> >==` chains. A selective import keeps the fixities of the operators it lists, a `hiding` list drops the fixities of the operators it hides, and a `qualified` import keeps them only under the qualified name, so a bare operator of the same name keeps the importer's own (or default) fixity. `ambiguos check`, `run`, `format` and the REPL all parse with these imported fixities.
 

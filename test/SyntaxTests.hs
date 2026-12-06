@@ -69,6 +69,46 @@ testSyntax = do
     assert
         (continuedImport == [ImportStmt False [Identifier "prelude"] (Just (ImportSelective [Identifier "map", Identifier "filter"])) Nothing])
         "an indented import list continues the import statement"
+    let importOf source = case parseProgram source of
+            Right [ImportStmt False [Identifier "M"] spec Nothing] -> Right spec
+            Right other -> Left ("unexpected statements " ++ show other)
+            Left err -> Left (show err)
+        selective names = Right (Just (ImportSelective (map Identifier names)))
+        hidingSpec names = Right (Just (ImportHiding (map Identifier names)))
+        importCase source expected label =
+            let actual = importOf source
+             in assert (actual == expected) (label ++ ", got " ++ show actual)
+        rejectsImport source label = case parseProgram source of
+            Left (ExpectedToken _ _ _) -> pure ()
+            other -> assert False (label ++ ", got " ++ show other)
+    importCase "import M (a, b, c)" (selective ["a", "b", "c"]) "comma-separated import list parses"
+    importCase "import M (a, b,)" (selective ["a", "b"]) "import list accepts a trailing comma"
+    importCase "import M ((<+>), map)" (selective ["<+>", "map"]) "comma import list accepts parenthesised operators"
+    importCase "import M hiding (a, b)" (hidingSpec ["a", "b"]) "comma-separated hiding list parses"
+    importCase "import M (a b)" (selective ["a", "b"]) "space-separated import list still parses"
+    importCase "import M ((<+>) map)" (selective ["<+>", "map"]) "space-separated import list accepts parenthesised operators"
+    importCase "import M ()" (selective []) "empty import list imports nothing"
+    importCase "import M hiding ()" (hidingSpec []) "empty hiding list hides nothing"
+    importCase "import M (a)" (selective ["a"]) "single-name import list parses"
+    importCase "import M\n    ( a\n    , b\n    )" (selective ["a", "b"]) "indented multi-line comma import list parses"
+    case parseProgram "import M (a,\n    b)\nb :: Int\nb = 1" of
+        Right (ImportStmt False [Identifier "M"] (Just (ImportSelective [Identifier "a", Identifier "b"])) Nothing : rest) ->
+            assert (length rest == 1) "statements after a multi-line import list stay separate"
+        other -> assert False ("statements after a multi-line import list stay separate, got " ++ show other)
+    rejectsImport "import M (a,, b)" "doubled comma in an import list is rejected"
+    rejectsImport "import M (a b, c)" "mixing spaces and commas in an import list is rejected"
+    rejectsImport "import M (a, b c)" "mixing commas and spaces in an import list is rejected"
+    rejectsImport "import M (,)" "a lone comma import list is rejected"
+    rejectsImport "import M (, a)" "a leading comma in an import list is rejected"
+    rejectsImport "import M (a,\nb)" "a column-1 token inside an import list is rejected"
+    case parseProgram "import M (a b, c)" of
+        Left (ExpectedToken description TokenComma _) ->
+            assert ("comma" `Text.isInfixOf` description) ("mixed-form error mentions commas, got " ++ show description)
+        other -> assert False ("mixed-form import list reports the comma, got " ++ show other)
+    assert
+        (fmap (prettyProgramWith defaultPrettyConfig) (parseProgram "import M (a b)\nimport M hiding ((<+>) c)")
+            == Right "import M (a, b)\n\nimport M hiding ((<+>), c)")
+        "formatter prints import lists in comma form"
     case parseProgram "infix 3 qed" of
         Left (ExpectedToken "an operator" (TokenIdentifier (Identifier "qed")) _) -> pure ()
         other -> assert False ("fixity declaration without an operator reports a missing operator, got " ++ show other)

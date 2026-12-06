@@ -8,6 +8,7 @@ module Parser.Decl
 import AST (Associativity (..), Clause (..), Expression (..), Guard (..), GuardedRhs (..), Identifier (..), ImportSpec (..), Pattern (..), RecordField (..), Statement (..), UniverseLevel (..), Visibility (..))
 import Control.Applicative (Alternative (..), many, optional)
 import Data.Char (isLower, isUpper)
+import Data.Text (Text)
 import qualified Data.Text as Text
 import qualified Data.Set as Set
 import Lexer (PosToken (..), SourcePos (..), Token (..))
@@ -268,15 +269,83 @@ parseImportStatement = do
     qualifiedImport <- (True <$ expectToken TokenKeywordQualified "'qualified'") <|> pure False
     path <- parseModulePath
     alias <- optional (continuesStatement *> expectToken TokenKeywordAs "'as'" *> parseIdentifier)
-    importList <- optional (continuesStatement *> parseImportSpec)
+    importList <- parseImportSpec
     pure (ImportStmt qualifiedImport path importList alias)
   where
+    -- Once an indented 'hiding' or '(' follows the module path the import list
+    -- is committed: a malformed list is reported where it goes wrong instead of
+    -- being backtracked into a spurious top-level expression statement.
     parseImportSpec = do
-        hiding <- (True <$ expectToken TokenKeywordHiding "'hiding'") <|> pure False
-        expectToken TokenLeftParen "'('"
-        names <- some parseIdentifier
-        expectToken TokenRightParen "')'"
-        pure (if hiding then ImportHiding names else ImportSelective names)
+        mNext <- peekPosToken
+        case mNext of
+            Just (PosToken pos TokenKeywordHiding) | posColumn pos > 1 -> do
+                _ <- consumeToken
+                expectToken TokenLeftParen "'('"
+                Just . ImportHiding <$> parseImportNames
+            Just (PosToken pos TokenLeftParen) | posColumn pos > 1 -> do
+                _ <- consumeToken
+                Just . ImportSelective <$> parseImportNames
+            _ -> pure Nothing
+
+-- | The names of an import list, after its opening parenthesis. The canonical
+-- form is Haskell's: @()@, or comma-separated names with an optional trailing
+-- comma. The older space-separated form @(a b)@ is still accepted, but a list
+-- must use one separator throughout. Every token of the list must be indented,
+-- so a column-1 token still always begins a new statement.
+parseImportNames :: Parser [Identifier]
+parseImportNames = do
+    next <- importListToken "an imported name or ')'"
+    case next of
+        TokenRightParen -> [] <$ consumeToken
+        _ -> do
+            first <- importName "an imported name or ')'"
+            separator <- importListToken "',' or ')'"
+            case separator of
+                TokenComma -> consumeToken *> commaSeparated [first]
+                _ -> spaceSeparated [first]
+  where
+    commaSeparated accumulated = do
+        next <- importListToken "an imported name or ')'"
+        case next of
+            TokenRightParen -> reverse accumulated <$ consumeToken
+            _ -> do
+                name <- importName "an imported name or ')' after ','"
+                separator <- importListToken "',' or ')'"
+                case separator of
+                    TokenComma -> consumeToken *> commaSeparated (name : accumulated)
+                    TokenRightParen -> reverse (name : accumulated) <$ consumeToken
+                    _ -> importListError "',' or ')' (an import list separated by commas must use commas throughout)"
+    spaceSeparated accumulated = do
+        next <- importListToken "an imported name or ')'"
+        case next of
+            TokenRightParen -> reverse accumulated <$ consumeToken
+            TokenComma -> importListError "an imported name or ')' (an import list separated by spaces cannot also use commas; use commas throughout)"
+            _ -> do
+                name <- importName "an imported name or ')'"
+                spaceSeparated (name : accumulated)
+    importName description = do
+        next <- importListToken description
+        case next of
+            TokenIdentifier _ -> parseIdentifier
+            TokenOperator _ -> parseIdentifier
+            TokenLeftParen -> parseParenOp
+            _ -> importListError description
+    importListError description = do
+        mNext <- peekPosToken
+        Parser $ \_ -> case mNext of
+            Just (PosToken pos token) -> Left (ExpectedToken description token pos)
+            Nothing -> Left (UnexpectedEndOfInput Nothing)
+
+-- | Peek at the next token of an import list, rejecting a token in column 1:
+-- it begins a new statement, so the list was left unterminated.
+importListToken :: Text -> Parser Token
+importListToken description = do
+    mNext <- peekPosToken
+    case mNext of
+        Just (PosToken pos token)
+            | posColumn pos > 1 -> pure token
+            | otherwise -> Parser $ \_ -> Left (ExpectedToken (description <> " (an import list continued on a new line must be indented)") token pos)
+        Nothing -> Parser $ \_ -> Left (UnexpectedEndOfInput Nothing)
 
 parseDataDeclaration :: FixityEnv -> Parser Statement
 parseDataDeclaration env = do
