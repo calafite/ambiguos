@@ -1,5 +1,4 @@
 {-# LANGUAGE OverloadedStrings #-}
-{-# LANGUAGE RankNTypes #-}
 
 module Module
     ( ModuleError (..)
@@ -13,9 +12,11 @@ import AST (Identifier (..), ImportSpec (..), Statement (..))
 import Control.Monad (filterM, foldM)
 import qualified Data.List as List
 import qualified Data.Map.Strict as Map
+import qualified Data.Set as Set
 import Data.Text (Text)
 import qualified Data.Text as Text
 import qualified Data.Text.IO as TextIO
+import Evaluation (Neutral (..), Value (..))
 import Parser (FixityEnv, ParseError, defaultFixityEnv, parseImportsWith, parseProgramWith)
 import System.Directory (doesFileExist)
 import System.FilePath ((<.>), (</>), takeDirectory, takeExtension)
@@ -118,10 +119,9 @@ loadImport searchPaths stack (Right (base, accGoals), c) (ImportStmt isQualified
     case result of
         Left err -> pure (Left err, c')
         Right (importedCtx, importGoals) ->
-            let filteredCtx = filterImport mSpec importedCtx
-                modPrefix = pathModuleIdentifier path mAlias
-                qualifiedCtx = qualifyImport isQualified modPrefix filteredCtx
-                merged = mergeContexts base qualifiedCtx
+            let modPrefix = pathModuleIdentifier path mAlias
+                contribution = importContribution isQualified modPrefix mSpec importedCtx
+                merged = mergeContexts base contribution
              in pure (Right (merged, accGoals ++ importGoals), c')
   where
     modulePath = foldl (</>) "" . map (Text.unpack . unIdentifier)
@@ -134,69 +134,109 @@ pathModuleIdentifier path Nothing =
         [] -> ""
         _ -> unIdentifier (last path)
 
--- | Selective and hiding imports restrict operator fixities exactly like the
--- names themselves: an operator brought in keeps its fixity, a hidden or
--- unlisted operator loses it.
-filterImport :: Maybe ImportSpec -> Context -> Context
-filterImport Nothing ctx = ctx
-filterImport (Just (ImportSelective names)) ctx = restrictContext (`elem` names) ctx
-filterImport (Just (ImportHiding names)) ctx = restrictContext (`notElem` names) ctx
-
-restrictContext :: (Identifier -> Bool) -> Context -> Context
-restrictContext wanted ctx =
-    let keep k _ = wanted k
-     in ctx
-        { contextTypes = Map.filterWithKey keep (contextTypes ctx)
-        , contextValues = Map.filterWithKey keep (contextValues ctx)
-        , contextEnv = Map.filterWithKey keep (contextEnv ctx)
-        , contextRuntimeEnv = Map.filterWithKey keep (contextRuntimeEnv ctx)
-        , contextData = Map.filterWithKey keep (contextData ctx)
-        , contextRecords = Map.filterWithKey keep (contextRecords ctx)
-        , contextFixities = Map.filterWithKey keep (contextFixities ctx)
+-- | What an import adds to the importer's context.
+--
+-- Every entity of the imported module is kept under its canonical,
+-- module-internal name, because that is how the module's own signatures,
+-- constructor types and definitions (already evaluated) refer to it, and how
+-- data types and constructors are identified during evaluation. Names the
+-- import does not bring into scope unqualified (all of them for a qualified
+-- import; the unlisted or hidden ones for a selective or hiding import) are
+-- recorded in 'contextHidden': they back the imported entities but source
+-- code cannot name them.
+--
+-- A qualified name @Prefix.name@ is a pointer to the canonical entity: it
+-- shares the entity's type and value (a definition's own closure, a
+-- constructor, or a neutral reference to the canonical data type), and
+-- 'contextAliases' maps it to the canonical name for name-level lookups.
+-- Operator fixities follow the scoping of the names: a qualified import
+-- keys them by the qualified name only.
+importContribution :: Bool -> Text -> Maybe ImportSpec -> Context -> Context
+importContribution isQualified modPrefix mSpec imported =
+    imported
+        { contextTypes = withQualified (contextTypes imported) (const (`Map.lookup` contextTypes imported))
+        , contextValues = withQualified (contextValues imported) (const (`Map.lookup` contextValues imported))
+        , contextEnv = withQualified (contextEnv imported) (pointerValue (contextEnv imported))
+        , contextRuntimeEnv = withQualified (contextRuntimeEnv imported) (pointerValue (contextRuntimeEnv imported))
+        , contextFixities = scopedFixities
+        , contextAliases = Map.union qualifiedAliases (contextAliases imported)
+        , contextHidden = Set.union (contextHidden imported) newlyHidden
         }
-
--- | Qualified imports key fixities by the qualified name only, so the bare
--- operator keeps the importer's own (or default) fixity; unqualified imports
--- keep the bare fixities and add qualified copies.
-qualifyImport :: Bool -> Text -> Context -> Context
-qualifyImport isQualified modPrefix ctx
-    | Text.null modPrefix = ctx
-    | isQualified = mapContext prefixMap
-    | otherwise = mapContext (\m -> Map.union m (prefixMap m))
   where
-    prefixMap :: Map.Map Identifier v -> Map.Map Identifier v
-    prefixMap = Map.mapKeys (\(Identifier k) -> Identifier (modPrefix <> "." <> k))
-    mapContext :: (forall v. Map.Map Identifier v -> Map.Map Identifier v) -> Context
-    mapContext f =
-        ctx
-            { contextTypes = f (contextTypes ctx)
-            , contextValues = f (contextValues ctx)
-            , contextEnv = f (contextEnv ctx)
-            , contextRuntimeEnv = f (contextRuntimeEnv ctx)
-            , contextData = f (contextData ctx)
-            , contextRecords = f (contextRecords ctx)
-            , contextFixities = f (contextFixities ctx)
-            }
+    exported = Set.difference (contextNames imported) (contextHidden imported)
+    selected = Set.filter (importSpecAllows mSpec) exported
+    unqualifiedNames
+        | isQualified = Set.empty
+        | otherwise = selected
+    newlyHidden = Set.difference (contextNames imported) unqualifiedNames
+    qualifiedNames
+        | Text.null modPrefix = []
+        | otherwise = [(qualify name, name) | name <- Set.toList selected]
+    qualify (Identifier name) = Identifier (modPrefix <> "." <> name)
+    canonical name = Map.findWithDefault name name (contextAliases imported)
+    qualifiedAliases = Map.fromList [(qualified, canonical name) | (qualified, name) <- qualifiedNames]
+    withQualified :: Map.Map Identifier v -> (Identifier -> Identifier -> Maybe v) -> Map.Map Identifier v
+    withQualified entries entryFor =
+        Map.union entries (Map.fromList [(qualified, entry) | (qualified, name) <- qualifiedNames, Just entry <- [entryFor qualified name]])
+    -- Data types and postulates have no value of their own: their qualified
+    -- name evaluates to a neutral reference to the canonical name.
+    pointerValue env _ name = case Map.lookup name env of
+        Just value -> Just value
+        Nothing
+            | Map.member name (contextTypes imported) -> Just (VNeutral (NVar (canonical name)))
+            | otherwise -> Nothing
+    visibleFixities = Map.filterWithKey (\name _ -> Set.member name selected) (contextFixities imported)
+    prefixedFixities
+        | Text.null modPrefix = Map.empty
+        | otherwise = Map.mapKeys qualify visibleFixities
+    scopedFixities
+        | isQualified && not (Text.null modPrefix) = prefixedFixities
+        | otherwise = Map.union visibleFixities prefixedFixities
 
--- | Names merge first-binding-wins. Fixities an imported module declared
--- (those differing from the built-in defaults) take precedence over the
--- importer's current fixities, so that e.g. a library redeclaring a default
--- operator's fixity is honoured; built-in defaults never override anything.
+importSpecAllows :: Maybe ImportSpec -> Identifier -> Bool
+importSpecAllows Nothing _ = True
+importSpecAllows (Just (ImportSelective names)) name = name `elem` names
+importSpecAllows (Just (ImportHiding names)) name = name `notElem` names
+
+-- | Every name a context defines: terms, data types and records.
+contextNames :: Context -> Set.Set Identifier
+contextNames ctx =
+    Set.unions
+        [ Map.keysSet (contextTypes ctx)
+        , Map.keysSet (contextData ctx)
+        , Map.keysSet (contextRecords ctx)
+        ]
+
+-- | Names merge first-binding-wins, except that a name in scope on either
+-- side wins over a name that only backs imported entities, so a qualified
+-- import never shadows a later unqualified one. Fixities an imported module
+-- declared (those differing from the built-in defaults) take precedence over
+-- the importer's current fixities, so that e.g. a library redeclaring a
+-- default operator's fixity is honoured; built-in defaults never override
+-- anything.
 mergeContexts :: Context -> Context -> Context
 mergeContexts a b = Context
-    { contextTypes = Map.union (contextTypes a) (contextTypes b)
-    , contextValues = Map.union (contextValues a) (contextValues b)
-    , contextEnv = Map.union (contextEnv a) (contextEnv b)
-    , contextRuntimeEnv = Map.union (contextRuntimeEnv a) (contextRuntimeEnv b)
+    { contextTypes = mergeScoped contextTypes
+    , contextValues = mergeScoped contextValues
+    , contextEnv = mergeScoped contextEnv
+    , contextRuntimeEnv = mergeScoped contextRuntimeEnv
     , contextLocals = contextLocals a ++ contextLocals b
-    , contextData = Map.union (contextData a) (contextData b)
+    , contextData = mergeScoped contextData
     , contextFixities = Map.unions [declaredFixities, contextFixities a, contextFixities b]
-    , contextRecords = Map.union (contextRecords a) (contextRecords b)
+    , contextRecords = mergeScoped contextRecords
     , contextInstances = Map.unionWith (\xs ys -> List.nub (xs ++ ys)) (contextInstances a) (contextInstances b)
     , contextClassDefaults = Map.union (contextClassDefaults a) (contextClassDefaults b)
     , contextClassSuperclasses = Map.union (contextClassSuperclasses a) (contextClassSuperclasses b)
+    , contextAliases = Map.union (contextAliases a) (contextAliases b)
+    , contextHidden = Set.difference (Set.union (contextHidden a) (contextHidden b)) (Set.union (visible a) (visible b))
     }
   where
+    visible ctx = Set.difference (contextNames ctx) (contextHidden ctx)
+    mergeScoped :: (Context -> Map.Map Identifier v) -> Map.Map Identifier v
+    mergeScoped field =
+        let (hiddenA, visibleA) = Map.partitionWithKey (\name _ -> Set.member name (contextHidden a)) (field a)
+            (hiddenB, visibleB) = Map.partitionWithKey (\name _ -> Set.member name (contextHidden b)) (field b)
+         in Map.unions [visibleA, visibleB, hiddenA, hiddenB]
     declaredFixities =
         Map.differenceWith
             (\imported builtin -> if imported == builtin then Nothing else Just imported)

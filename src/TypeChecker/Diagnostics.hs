@@ -163,6 +163,11 @@ renderTypeError rawMetaNames typeError =
      in case typeError of
             UnboundVariable (Identifier name) ->
                 "Unbound variable: '" <> name <> "'"
+            QualifiedImportClash (Identifier name) qualifiedNames ->
+                "Definition of '" <> name <> "' clashes with the imported "
+                    <> Text.intercalate ", " ["'" <> qualified <> "'" | Identifier qualified <- qualifiedNames]
+                    <> ", whose module also calls it '" <> name <> "'; types and constructors are identified by"
+                    <> " their module-internal name, so rename the local definition"
             TypeMismatch expected actual ->
                 renderMismatch cfg expected actual
             ExpectedFunctionType actual ->
