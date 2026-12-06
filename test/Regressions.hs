@@ -388,6 +388,8 @@ testRegressions prelude = do
     filterModule <- Module.loadModule "filter.amb"
     selective <- loadFixture "Selective.amb"
     selectiveBad <- loadFixture "SelectiveBad.amb"
+    selectiveComma <- loadFixture "SelectiveComma.amb"
+    selectiveEmpty <- loadFixture "SelectiveEmpty.amb"
     hiding <- loadFixture "Hiding.amb"
     hidingBad <- loadFixture "HidingBad.amb"
     qualified <- loadFixture "Qualified.amb"
@@ -395,6 +397,7 @@ testRegressions prelude = do
     badSyntax <- loadFixture "BadSyntax.amb"
     rightOpsUser <- loadFixture "RightOpsUser.amb"
     rightOpsSelective <- loadFixture "RightOpsSelective.amb"
+    rightOpsSelectiveComma <- loadFixture "RightOpsSelectiveComma.amb"
     rightOpsHiding <- loadFixture "RightOpsHiding.amb"
     rightOpsQualified <- loadFixture "RightOpsQualified.amb"
     preludeChain <- loadFixture "PreludeChain.amb"
@@ -413,6 +416,8 @@ testRegressions prelude = do
     fixityFailures <- concat <$> sequence
         [ fixtureGroup "imported infixr fixity" rightOpsUser [Evaluates "depth three" "3", Evaluates "depth (4 <+> 5 <+> Empty)" "2"]
         , fixtureGroup "selective import keeps listed fixity" rightOpsSelective [Evaluates "depth two" "2"]
+        , fixtureGroup "multi-line comma import list keeps listed fixity" rightOpsSelectiveComma [Evaluates "depth two" "2"]
+        , fixtureGroup "comma-separated selective import" selectiveComma [Evaluates "useBoth" "3"]
         , fixtureGroup "hiding import drops hidden fixity" rightOpsHiding [Evaluates "depth three" "3"]
         , fixtureGroup "qualified import keeps fixity qualified" rightOpsQualified [Evaluates "leftNested" "5"]
         , fixtureGroup "prelude chain without restated fixity" preludeChain [Accepts "chainOne :: Id Nat (addition Zero (Succ Zero)) (Succ Zero)\nchainOne = addition Zero (Succ Zero) ==<> Succ Zero ==< Refl >== qed (Succ Zero)"]
@@ -423,6 +428,8 @@ testRegressions prelude = do
         direct =
             [ "selective import loads: " ++ show selective | isLeft selective ]
                 ++ [ "selective import hides unlisted names" | isRight selectiveBad ]
+                ++ [ "comma-separated selective import loads: " ++ show selectiveComma | isLeft selectiveComma ]
+                ++ [ "empty selective import list imports nothing" | isRight selectiveEmpty ]
                 ++ [ "hiding import loads: " ++ show hiding | isLeft hiding ]
                 ++ [ "hiding import hides listed names" | isRight hidingBad ]
                 ++ [ "qualified import with alias loads: " ++ show qualified | isLeft qualified ]
