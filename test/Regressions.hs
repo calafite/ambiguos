@@ -415,6 +415,22 @@ testRegressions prelude = do
             , Accepts "streamTail :: Stream a -> Stream a\nstreamTail Done = Done\nstreamTail ((:>) _ rest) = rest"
             , Rejects "badStream :: Stream Int\nbadStream = True :> Done"
             ]
+        , runGroup prelude "operator sections" operatorSetup
+            [ Evaluates "map (+ 1) [1, 2]" "([2, 3] :: List Int)"
+            , Evaluates "map (2 *) [1, 2]" "([2, 4] :: List Int)"
+            , Evaluates "map (10 -) [1, 2]" "([9, 8] :: List Int)"
+            , Evaluates "map (/ 2) [10, 20]" "([5, 10] :: List Int)"
+            , Evaluates "map (100 /) [10, 20]" "([10, 5] :: List Int)"
+            , Evaluates "filter (/= 2) [1, 2, 3]" "([1, 3] :: List Int)"
+            , Evaluates "map (: []) [1, 2]" "([[1], [2]] :: List (List Int))"
+            , Evaluates "map (0 :) [[1], []]" "([[0, 1], [0]] :: List (List Int))"
+            , Evaluates "(+ 1) 41" "42"
+            , Evaluates "(- 1) + 3" "2"
+            , RejectsExpression "map (- 1) [1, 2]"
+            , Accepts "incAll :: [Int] -> [Int]\nincAll = map (+ 1)"
+            , Accepts "halveAll :: [Int] -> [Int]\nhalveAll xs = map (/ 2) xs"
+            , Evaluates "streamSum ((5 :>) ((:> Done) 6))" "11"
+            ]
         , runGroup prelude "explicit implicit application" implicitSetup
             [ Accepts "kExplicit :: Type\nkExplicit = kImp {Nat} Zero"
             , Accepts "kInserted :: Type\nkInserted = kImp Zero"
