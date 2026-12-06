@@ -109,6 +109,11 @@ data TypeError
     | CannotMatchOnNonDataType Expression
     | ExpectedDataType Expression
     | UnknownField Identifier Identifier
+    | MissingField Identifier Identifier
+    | DuplicateField Identifier Identifier
+    | NestedFieldInLiteral Identifier Identifier
+    | NotARecordValue Identifier Expression
+    | RecordUpdateDependency Identifier Identifier Identifier
     | NoInstanceFound Expression
     | AmbiguousInstance Expression [Identifier]
     | NonExhaustivePatternMatch Identifier [Identifier]
@@ -381,6 +386,7 @@ zonkTypeError substMap err = case err of
     CannotSynthesizeType term -> CannotSynthesizeType (zonkExpr substMap term)
     CannotMatchOnNonDataType term -> CannotMatchOnNonDataType (zonkExpr substMap term)
     ExpectedDataType term -> ExpectedDataType (zonkExpr substMap term)
+    NotARecordValue subject term -> NotARecordValue subject (zonkExpr substMap term)
     NoInstanceFound domain -> NoInstanceFound (zonkExpr substMap domain)
     AmbiguousInstance domain names -> AmbiguousInstance (zonkExpr substMap domain) names
     OccursCheckFailed i term -> OccursCheckFailed i (zonkExpr substMap term)

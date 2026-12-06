@@ -14,6 +14,7 @@ import AST
     , GuardedRhs (..)
     , Identifier (..)
     , Visibility (..)
+    , recordUpdateBinder
     )
 import Data.Map.Strict (Map)
 import qualified Data.Map.Strict as Map
@@ -102,6 +103,7 @@ errorMetaIds typeError = case typeError of
     CannotSynthesizeType term -> exprMetaIds term
     CannotMatchOnNonDataType term -> exprMetaIds term
     ExpectedDataType term -> exprMetaIds term
+    NotARecordValue _ term -> exprMetaIds term
     NoInstanceFound domain -> exprMetaIds domain
     AmbiguousInstance domain _ -> exprMetaIds domain
     OccursCheckFailed i term -> Set.insert i (exprMetaIds term)
@@ -193,6 +195,21 @@ renderTypeError rawMetaNames typeError =
                 "Expected a record/data value, but encountered: " <> exprText term
             UnknownField (Identifier field) (Identifier recName) ->
                 "Unknown field '" <> field <> "' on record '" <> recName <> "'"
+            MissingField (Identifier field) (Identifier recName) ->
+                "Missing field '" <> field <> "' in a literal of record '" <> recName <> "'"
+            DuplicateField (Identifier field) (Identifier recName) ->
+                "Field '" <> field <> "' of record '" <> recName <> "' is given more than once"
+            NestedFieldInLiteral (Identifier field) (Identifier recName) ->
+                "Field path '" <> field <> "' in a literal of record '" <> recName
+                    <> "': nested field paths are only allowed in record updates"
+            NotARecordValue subject term ->
+                let subjectText
+                        | subject == recordUpdateBinder = "the updated expression"
+                        | otherwise = "'" <> prettyIdentifier subject <> "'"
+                 in "Record update syntax needs a record, but " <> subjectText <> " has type:\n  " <> exprText term
+            RecordUpdateDependency (Identifier recName) (Identifier updated) (Identifier dependent) ->
+                "Cannot update field '" <> updated <> "' of record '" <> recName <> "' without also updating field '"
+                    <> dependent <> "', whose type depends on it"
             NoInstanceFound domain ->
                 "No instance found for " <> exprText domain
             AmbiguousInstance domain names ->
