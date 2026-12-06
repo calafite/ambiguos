@@ -13,6 +13,7 @@ import AST
     , Guard (..)
     , GuardedRhs (..)
     , Identifier (..)
+    , Visibility (..)
     )
 import Data.Map.Strict (Map)
 import qualified Data.Map.Strict as Map
@@ -96,6 +97,7 @@ errorMetaIds :: TypeError -> Set Int
 errorMetaIds typeError = case typeError of
     TypeMismatch expected actual -> Set.union (exprMetaIds expected) (exprMetaIds actual)
     ExpectedFunctionType actual -> exprMetaIds actual
+    UnexpectedNonExplicitArgument _ actual -> exprMetaIds actual
     ExpectedUniverse actual -> exprMetaIds actual
     CannotSynthesizeType term -> exprMetaIds term
     CannotMatchOnNonDataType term -> exprMetaIds term
@@ -166,6 +168,13 @@ renderTypeError rawMetaNames typeError =
             ExpectedFunctionType actual ->
                 "Expected a function (Pi) type, but encountered:\n  "
                     <> exprText actual
+            UnexpectedNonExplicitArgument visibility actual ->
+                let (kind, syntax) = case visibility of
+                        Instance -> ("instance", "{{...}}")
+                        _ -> ("implicit", "{...}")
+                 in "Unexpected " <> kind <> " argument " <> syntax <> ": the function has no "
+                        <> kind <> " parameter here; its type is:\n  "
+                        <> exprText actual
             ExpectedUniverse actual ->
                 "Expected a Type universe, but encountered:\n  "
                     <> exprText actual
