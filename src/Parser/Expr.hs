@@ -17,18 +17,21 @@ import Lexer (PosToken (..), SourcePos (..), Token (..))
 import Parser.Monad
     ( FixityEnv
     , ParseError (..)
-    , Parser (..)
+    , Parser
     , braces
     , consumeToken
     , expectToken
+    , expected
     , fixityOf
     , optionalSemicolon
+    , parseFailure
     , parseIdentifier
     , parseParenOp
     , peekPosToken
     , peekToken
     , separatedBy
     , withSpan
+    , withTokenPrefix
     )
 import Parser.Normalize (normalizePattern)
 import Parser.Pattern (parseCasePattern)
@@ -98,7 +101,7 @@ parseAtomicExpression env = do
                                     Literal (LitFloat _) -> FloatNeg
                                     _ -> IntNeg
                             pure (Application Explicit (PrimOp operation) operand)
-                        _ -> Parser $ \_ -> Left (UnexpectedToken (maybe TokenRightParen id afterOp) (SourcePos 0 0))
+                        _ -> expected "')'"
                 _ -> case nextTok of
                     Just TokenRightParen -> consumeToken *> pure (Tuple [])
                     _ -> do
@@ -111,8 +114,8 @@ parseAtomicExpression env = do
                                 expectToken TokenRightParen "')'"
                                 pure (Tuple (expr : remaining))
                             _ -> expectToken TokenRightParen "')'" *> pure expr
-        Just (PosToken pos other) -> Parser $ \_ -> Left (UnexpectedToken other pos)
-        Nothing -> Parser $ \_ -> Left (UnexpectedEndOfInput Nothing)
+        Just (PosToken pos other) -> parseFailure (UnexpectedToken other pos)
+        Nothing -> parseFailure (UnexpectedEndOfInput Nothing)
 
 parseAppArgument :: FixityEnv -> Parser (Visibility, Expression)
 parseAppArgument env = parseInstanceOverride <|> parseImplicitOverride <|> parseExplicitArg env
@@ -563,18 +566,14 @@ desugarList (x : xs) =
 -- The expression parser is supplied by the grammar coordinator because the
 -- full expression grammar is mutually recursive with declarations.
 parseLineExpression :: (FixityEnv -> Parser Expression) -> FixityEnv -> Parser Expression
-parseLineExpression expressionParserFunction env = Parser $ \tokens -> case tokens of
-    [] -> runParser (expressionParserFunction env) []
-    PosToken start _ : _ ->
-        let lineTokens = takeLogicalLine start tokens
-         in case runParser (expressionParserFunction env) lineTokens of
-                Left err -> Left err
-                Right (expr, restLine) ->
-                    Right (expr, drop (length lineTokens - length restLine) tokens)
+parseLineExpression expressionParserFunction env =
+    withTokenPrefix logicalLine (expressionParserFunction env)
   where
-    takeLogicalLine start tokens =
-        let (firstLine, rest) = span (sameLine (posLine start)) tokens
-         in firstLine ++ continuations rest
+    logicalLine tokens = case tokens of
+        [] -> []
+        PosToken start _ : _ ->
+            let (firstLine, rest) = span (sameLine (posLine start)) tokens
+             in firstLine ++ continuations rest
 
     continuations [] = []
     continuations tokens@(PosToken pos token : rest)

@@ -25,7 +25,7 @@ import Layout (insertLayout)
 import Parser.Decl (groupStatements, statementParser)
 import Parser.Error (renderParseError, renderParseErrorWithSource)
 import Parser.Expr (expressionParser)
-import Parser.Monad (FixityEnv, ParseError (..), Parser (..), defaultFixityEnv, fixityOf)
+import Parser.Monad (FixityEnv, ParseError (..), Parser, defaultFixityEnv, fixityOf, runParser)
 import Parser.Normalize (normalizePatterns, normalizeStatement)
 
 runCompleteParser :: Parser a -> [PosToken] -> Either ParseError a
@@ -33,7 +33,14 @@ runCompleteParser parser tokens =
     case runParser parser tokens of
         Right (result, []) -> Right result
         Right (_, PosToken pos unconsumed : _) -> Left (UnexpectedToken unconsumed pos)
-        Left err -> Left err
+        Left err -> Left (locateEndOfInput tokens err)
+
+-- | Give a running-out-of-input error the position of the last token, so it
+-- is reported on the line where the input ends.
+locateEndOfInput :: [PosToken] -> ParseError -> ParseError
+locateEndOfInput tokens err = case (err, tokens) of
+    (UnexpectedEndOfInput Nothing, _ : _) -> UnexpectedEndOfInput (Just (tokenPos (last tokens)))
+    _ -> err
 
 parseExpression :: Text -> Either ParseError Expression
 parseExpression = parseExpressionWith defaultFixityEnv
@@ -64,7 +71,7 @@ parseProgramWith env input = do
     tokens <- tokenizeProgram input
     case parseStatements env tokens of
         (stmts, Nothing) -> Right (map normalizeStatement (groupStatements stmts))
-        (_, Just err) -> Left err
+        (_, Just err) -> Left (locateEndOfInput tokens err)
 
 -- | The import statements of a program, in source order. Import syntax does
 -- not depend on operator fixities, so a module loader can read its imports
