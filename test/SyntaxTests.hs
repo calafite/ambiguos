@@ -15,7 +15,7 @@ import qualified Data.Text as Text
 import Evaluation (Value (..), areDefinitionallyEqual, emptyEnvironment, evaluate)
 import Lexer (LexError (..), PosToken (..), SourcePos (..), Token (..), TokenOrigin (..), tokenize, tokenizeWithEnd)
 import Layout (insertLayout)
-import Parser (ParseError (..), parseProgram, renderParseError)
+import Parser (ParseError (..), parseExpression, parseProgram, renderParseError)
 import Pretty (PrettyConfig (..), defaultPrettyConfig, prettyExpression, prettyExpressionWith, prettyProgramWith)
 import Repl.Completion (completionCandidates, isFilenameCompletion)
 import Repl.State (emptyReplState)
@@ -119,6 +119,7 @@ testSyntax = do
     testLayoutErrorMessages
     testValidSyntaxSweep
     testRecordSyntax
+    testOperatorSections
     testOperatorConstructors
 
 -- | Malformed programs must be rejected with an error at the token that is
@@ -150,6 +151,8 @@ testSyntaxErrorLocations = do
             , ("where binding cut off by a less indented line", "f x = y\n  where\n    y = 1\n    z\ng = 2", (5, 1), "Expected '=', but the indented block ends before 'g'")
             , ("case branch cut off by the end of input", "f x = case x of\n  A ->", (2, 7), "Unexpected end of input")
             , ("where block cut off by the end of input", "f x = y\n  where\n    y", (3, 6), "Expected '=', but reached the end of input")
+            , ("right section operand that binds too loosely", "f = (* 1 + 2)", (1, 10), "Expected ')'")
+            , ("left section operand that binds too loosely", "f = (1 + 2 *)", (1, 12), "section")
             , ("do bind missing its action", "f x = do\n  y <- = x\n  pure y", (2, 8), "Unexpected token '='")
             , ("lambda without parameters", "f x = \\ -> x", (1, 9), "Unexpected token '->'")
             , ("record update missing a field value", "x = p { px = }", (1, 14), "Unexpected token '}'")
@@ -267,6 +270,78 @@ testLayoutErrorMessages = do
     assert (any isInserted (insertLayout tokensEnd tokens)) "layout marks the tokens it inserts"
   where
     isInserted token = tokenOrigin token /= Written
+
+-- | Operator sections desugar to lambdas over a fresh variable, follow
+-- Haskell's precedence rule, and print back as sections.
+testOperatorSections :: IO ()
+testOperatorSections = do
+    let sectionCase source desugared = do
+            section <- parseOrDie source
+            expected <- parseOrDie desugared
+            assert (alphaEquivalent section expected) (Text.unpack source ++ " desugars to " ++ Text.unpack desugared ++ ", got " ++ show section)
+        rejected source = case parseExpression source of
+            Left _ -> pure ()
+            Right parsed -> assert False (Text.unpack source ++ " should be rejected, parsed as " ++ show parsed)
+    sectionCase "(+ 1)" "\\y -> y + 1"
+    sectionCase "(1 +)" "\\y -> 1 + y"
+    sectionCase "(10 -)" "\\y -> 10 - y"
+    sectionCase "(R.<+> x)" "\\y -> y R.<+> x"
+    sectionCase "(x R.<+>)" "\\y -> x R.<+> y"
+    sectionCase "(x ==< p)" "x ==< p"
+    sectionCase "(x ==<)" "\\y -> x ==< y"
+    sectionCase "(==< p)" "\\y -> y ==< p"
+    sectionCase "(: [])" "\\y -> y : []"
+    sectionCase "(1 :)" "\\y -> 1 : y"
+    sectionCase "(a * b +)" "\\y -> a * b + y"
+    sectionCase "(a + b +)" "\\y -> a + b + y"
+    sectionCase "(+ a * b)" "\\y -> y + a * b"
+    sectionCase "(++ a ++ b)" "\\y -> y ++ (a ++ b)"
+    sectionCase "(f x $)" "\\y -> f x $ y"
+    sectionCase "(+ f x)" "\\y -> y + f x"
+    sectionCase "(+ _section)" "\\y -> y + _section"
+    sectionCase "(_section +)" "\\y -> _section + y"
+    sectionCase "map (2 *) xs" "map (\\y -> 2 * y) xs"
+    sectionCase "(p { px = 1 } +)" "\\y -> p { px = 1 } + y"
+    sectionCase "(+ p { px = 1 })" "\\y -> y + p { px = 1 }"
+    minusOne <- parseOrDie "(- 1)"
+    assert (unwrap minusOne == Application Explicit (PrimOp IntNeg) (Literal (LitInt 1))) "(- 1) stays negation, not a section"
+    plus <- parseOrDie "(+)"
+    assert (unwrap plus == Variable (Identifier "+")) "(+) stays the prefix operator"
+    cons <- parseOrDie "(:)"
+    assert (unwrap cons == Variable (Identifier ":")) "(:) is the prefix cons operator"
+    mapM_ rejected
+        [ "(* 1 + 2)"
+        , "(1 + 2 *)"
+        , "(a == b ==)"
+        , "(== a == b)"
+        , "(a ++ b ++)"
+        , "(\\x -> x +)"
+        , "(x :: Int +)"
+        , "(a -> b +)"
+        , "(+ 1 *)"
+        , "(let x = 1 in x +)"
+        , "(if c then a else b +)"
+        , "(case x of { A -> a } +)"
+        ]
+    let printed source expected = do
+            parsed <- parseOrDie source
+            let text = prettyExpression parsed
+            assert (text == expected) (Text.unpack source ++ " prints as " ++ Text.unpack text ++ ", expected " ++ Text.unpack expected)
+            reparsed <- parseOrDie text
+            assert (alphaEquivalent parsed reparsed) (Text.unpack source ++ " round-trips through the printer")
+    printed "(+ 1)" "(+ 1)"
+    printed "(1 +)" "(1 +)"
+    printed "(10 -)" "(10 -)"
+    printed "(a * b +)" "(a * b +)"
+    printed "(+ (a + b))" "(+ (a + b))"
+    printed "(R.<+> x)" "(R.<+> x)"
+    printed "(: [])" "(: [])"
+    printed "map (+ 1) xs" "map (+ 1) xs"
+    printed "(p { px = 1 } +)" "(p { px = 1 } +)"
+    printed "\\y -> y - 1" "\\y -> y - 1"
+    formatted <- orFail "section program parse" (parseProgram "f = map (2 *) xs\ng = filter (/= 0) xs")
+    let formattedText = prettyProgramWith defaultPrettyConfig formatted
+    assert (formattedText == "f = map (2 *) xs\n\ng = filter (/= 0) xs") ("the formatter prints sections as sections, got " ++ Text.unpack formattedText)
 
 -- | Constructors named by operators: @(op)@ in simple data declarations and
 -- infix @a :> L a@, matched in patterns both ways.
