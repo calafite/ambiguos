@@ -10,6 +10,7 @@ module Parser.Monad
     , peekToken
     , peekPosToken
     , consumeToken
+    , continuesStatement
     , expectToken
     , parseIdentifier
     , parseParenOp
@@ -114,6 +115,16 @@ consumeToken :: Parser PosToken
 consumeToken = Parser $ \tokens -> case tokens of
     [] -> Left (UnexpectedEndOfInput Nothing)
     (pt : ts) -> Right (pt, ts)
+
+-- | Succeed, consuming nothing, when the next token continues the current
+-- top-level statement. Top level is not a layout block, so a token in column 1
+-- always begins a new statement (the Haskell offside rule at top level).
+continuesStatement :: Parser ()
+continuesStatement = do
+    mNext <- peekPosToken
+    case mNext of
+        Just (PosToken pos _) | posColumn pos > 1 -> pure ()
+        _ -> empty
 
 expectToken :: Token -> Text -> Parser ()
 expectToken expected description = do

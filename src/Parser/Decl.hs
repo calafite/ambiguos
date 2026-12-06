@@ -19,6 +19,7 @@ import Parser.Monad
     , Parser (..)
     , braces
     , consumeToken
+    , continuesStatement
     , expectToken
     , optionalSemicolon
     , parseIdentifier
@@ -266,8 +267,8 @@ parseImportStatement = do
     expectToken TokenKeywordImport "'import'"
     qualifiedImport <- (True <$ expectToken TokenKeywordQualified "'qualified'") <|> pure False
     path <- parseModulePath
-    alias <- optional (expectToken TokenKeywordAs "'as'" *> parseIdentifier)
-    importList <- optional parseImportSpec
+    alias <- optional (continuesStatement *> expectToken TokenKeywordAs "'as'" *> parseIdentifier)
+    importList <- optional (continuesStatement *> parseImportSpec)
     pure (ImportStmt qualifiedImport path importList alias)
   where
     parseImportSpec = do
@@ -526,10 +527,16 @@ parseFixityDeclaration _ = do
     case mToken of
         Just (PosToken _ (TokenNatural precedence)) -> do
             _ <- consumeToken
-            operators <- many parseFixityOperator
-            pure (FixityDeclaration associativity (fromInteger precedence) operators)
-        _ -> Parser $ \_ -> Left (UnexpectedEndOfInput Nothing)
+            firstOperator <- (continuesStatement *> parseFixityOperator) <|> expected "an operator"
+            operators <- many (continuesStatement *> parseFixityOperator)
+            pure (FixityDeclaration associativity (fromInteger precedence) (firstOperator : operators))
+        _ -> expected "a precedence"
   where
+    expected description = do
+        mToken <- peekPosToken
+        Parser $ \_ -> case mToken of
+            Just (PosToken pos token) -> Left (ExpectedToken description token pos)
+            Nothing -> Left (UnexpectedEndOfInput Nothing)
     parseFixityOperator = parseParenOp <|> do
         mToken <- peekPosToken
         case mToken of
