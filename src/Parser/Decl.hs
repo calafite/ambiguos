@@ -256,7 +256,8 @@ parseModulePath :: Parser [Identifier]
 parseModulePath = do
     first <- parseIdentifier
     rest <- many (expectToken TokenDot "'.'" *> parseIdentifier)
-    pure (first : rest)
+    -- The lexer reads a dotted module path as one qualified identifier.
+    pure (concatMap (map Identifier . Text.splitOn "." . unIdentifier) (first : rest))
 
 parseModuleHeader :: Parser Statement
 parseModuleHeader = do

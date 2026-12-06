@@ -21,6 +21,7 @@ import AST
     )
 import Control.Monad.State.Strict (gets, modify)
 import qualified Data.Map.Strict as Map
+import qualified Data.Text as Text
 import Diagnostics (SourceSpan)
 import Substitution (substitute)
 import TypeChecker.Operators (numericBinary)
@@ -47,9 +48,9 @@ import TypeChecker.Types
     , UnivConstraint (..)
     , extendContextDefinition
     , extendContextType
-    , liftEither
     , localSpan
-    , lookupContext
+    , lookupVisible
+    , resolveAlias
     , throwError
     , typeConstructorContext
     , weakHeadNormalType
@@ -190,9 +191,24 @@ synthesizeElab context expression = case expression of
     Lambda vis parameter Nothing body -> synthesizeLambda context vis parameter Nothing body
 
 synthesizeVariable :: Context -> Identifier -> Elab (Expression, Expression)
-synthesizeVariable context identifier = do
-    rawType <- liftEither (lookupContext identifier context)
-    instantiateLeadingImplicits context (Variable identifier) rawType
+synthesizeVariable context identifier =
+    case lookupVisible identifier context of
+        Right rawType -> instantiateLeadingImplicits context (Variable identifier) rawType
+        Left err -> case qualifiedProjection context identifier of
+            Just (record, field) -> synthesizeProjection context (Variable record) field
+            Nothing -> throwError err
+
+-- | The lexer reads @Name.field@ as one qualified name. When no import
+-- provides it but @Name@ is in scope, it is a record projection instead.
+qualifiedProjection :: Context -> Identifier -> Maybe (Identifier, Identifier)
+qualifiedProjection context (Identifier name) =
+    let (qualifier, field) = Text.breakOnEnd "." name
+        record = Identifier (Text.dropEnd 1 qualifier)
+     in if Text.null qualifier || Text.null field || Text.null (unIdentifier record)
+            then Nothing
+            else case lookupVisible record context of
+                Right _ -> Just (record, Identifier field)
+                Left _ -> Nothing
 
 -- | Synthesize the head of an implicit or instance application without
 -- inserting metas for its leading implicit parameters, so that `f {x}` binds
@@ -202,9 +218,9 @@ synthesizeVariable context identifier = do
 synthesizeApplicationHead :: Context -> Expression -> Elab (Expression, Expression)
 synthesizeApplicationHead context expression = case expression of
     Located sp inner -> localSpan sp (synthesizeApplicationHead context inner)
-    Variable identifier -> do
-        rawType <- liftEither (lookupContext identifier context)
-        pure (Variable identifier, rawType)
+    Variable identifier
+        | Right rawType <- lookupVisible identifier context ->
+            pure (Variable identifier, rawType)
     _ -> synthesizeElab context expression
 synthesizeUniverse :: UniverseLevel -> Elab (Expression, Expression)
 synthesizeUniverse lvl = do
@@ -289,7 +305,7 @@ synthesizeProjection context expr field = do
             let (headExpr, _) = unfoldApp exprType
             case headExpr of
                 Variable dataTypeName ->
-                    case Map.lookup dataTypeName (contextRecords context) of
+                    case Map.lookup (resolveAlias context dataTypeName) (contextRecords context) of
                         Just recordInfo
                             | any ((== field) . recordFieldName) (recordFields recordInfo) ->
                                 synthesizeElab context (Application Explicit (Variable field) elabExpr)
@@ -298,7 +314,7 @@ synthesizeProjection context expr field = do
                 _ -> throwError (ExpectedDataType exprType)
 synthesizeRecordLiteral :: Context -> Identifier -> [(Identifier, Expression)] -> Elab (Expression, Expression)
 synthesizeRecordLiteral context recName fieldValues = do
-    recInfo <- case Map.lookup recName (contextRecords context) of
+    recInfo <- case Map.lookup (resolveAlias context recName) (contextRecords context) of
         Just info -> pure info
         Nothing -> throwError (UnboundVariable recName)
     let valueMap = Map.fromList fieldValues

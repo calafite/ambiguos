@@ -400,6 +400,8 @@ testRegressions prelude = do
     rightOpsSelectiveComma <- loadFixture "RightOpsSelectiveComma.amb"
     rightOpsHiding <- loadFixture "RightOpsHiding.amb"
     rightOpsQualified <- loadFixture "RightOpsQualified.amb"
+    rightOpsQualifiedUse <- loadFixture "RightOpsQualifiedUse.amb"
+    rightOpsQualifiedClash <- loadFixture "RightOpsQualifiedClash.amb"
     preludeChain <- loadFixture "PreludeChain.amb"
     preservedContext <- case tryDefine prelude "kept :: Int\nkept = 7" of
         Left _ -> pure Nothing
@@ -419,7 +421,31 @@ testRegressions prelude = do
         , fixtureGroup "multi-line comma import list keeps listed fixity" rightOpsSelectiveComma [Evaluates "depth two" "2"]
         , fixtureGroup "comma-separated selective import" selectiveComma [Evaluates "useBoth" "3"]
         , fixtureGroup "hiding import drops hidden fixity" rightOpsHiding [Evaluates "depth three" "3"]
-        , fixtureGroup "qualified import keeps fixity qualified" rightOpsQualified [Evaluates "leftNested" "5"]
+        , fixtureGroup "qualified import keeps fixity qualified" rightOpsQualified
+            [ Evaluates "leftNested" "5"
+            , Evaluates "R.depth (1 R.<+> 2 R.<+> R.Empty)" "2"
+            , Evaluates "(R.<+>) 1 R.Empty" "R.Push 1 R.Empty"
+            , Evaluates "3 <+> 1" "2"
+            ]
+        , fixtureGroup "qualified data type, constructors and operators" rightOpsQualifiedUse
+            [ Evaluates "pushed" "R.Push 1 R.Empty"
+            , Evaluates "R.depth pushed" "1"
+            , Evaluates "nestedDepth" "2"
+            , Evaluates "infixDepth" "3"
+            , Evaluates "prefixDepth" "1"
+            , Evaluates "top (R.Push 7 R.Empty)" "7"
+            , Evaluates "top pushed" "1"
+            , Evaluates "R.depth (pushTwice 4 pushed)" "3"
+            , Evaluates "top (5 R.<+> 6 R.<+> R.Empty)" "5"
+            , Evaluates "(case pushed of { R.Empty -> 0; R.Push x _ -> x + 10 })" "11"
+            , Accepts "typed :: R.Stack -> R.Stack\ntyped s = R.Push 0 s"
+            , Accepts "viaLocal :: Int -> Int\nviaLocal depth = R.depth (R.Push depth R.Empty)"
+            , RejectsExpression "depth pushed"
+            , RejectsExpression "(Empty :: R.Stack)"
+            , RejectsExpression "Push 1 R.Empty"
+            , Rejects "bare :: Stack\nbare = R.Empty"
+            , RejectsExpression "1 <+> R.Empty"
+            ]
         , fixtureGroup "prelude chain without restated fixity" preludeChain [Accepts "chainOne :: Id Nat (addition Zero (Succ Zero)) (Succ Zero)\nchainOne = addition Zero (Succ Zero) ==<> Succ Zero ==< Refl >== qed (Succ Zero)"]
         ]
     let star = parseRegex "a**"
@@ -433,6 +459,7 @@ testRegressions prelude = do
                 ++ [ "hiding import loads: " ++ show hiding | isLeft hiding ]
                 ++ [ "hiding import hides listed names" | isRight hidingBad ]
                 ++ [ "qualified import with alias loads: " ++ show qualified | isLeft qualified ]
+                ++ [ "redefining a qualified-only data type is rejected as a clash" | not (isModuleTypeError rightOpsQualifiedClash) ]
                 ++ [ "module type errors keep their diagnostic" | not (isModuleTypeError broken) ]
                 ++ [ "syntax errors are reported as ModuleParseError" | not (isModuleParseError badSyntax) ]
                 ++ [ "loadModuleWithContext retains existing definitions" | not (maybe False (Map.member (Identifier "kept") . contextTypes) preservedContext) ]

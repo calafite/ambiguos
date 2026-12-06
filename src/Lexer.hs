@@ -14,7 +14,7 @@ import AST (Identifier (..))
 import Automata.DFA (compileNFAToDFA, matchPrefixDFA)
 import Automata.NFA (compileRegexToNFA)
 import Automata.Types (DFA, Regex (..), literalString, matchAny)
-import Data.Char (chr, digitToInt, isAlphaNum, isHexDigit, isSpace)
+import Data.Char (chr, digitToInt, isAlpha, isAlphaNum, isHexDigit, isSpace, isUpper)
 import Data.Maybe (listToMaybe, mapMaybe)
 import Data.Text (Text)
 import qualified Data.Text as Text
@@ -333,11 +333,17 @@ tokenize sourceText = scanLoop initialPos (Text.unpack sourceText) ' '
             case value of
                 [c] -> (PosToken pos (TokenChar c) :) <$> scanLoop pos' restAfter '\''
                 _ -> Left (InvalidCharLiteral pos)
-        | Just (token, matched, restAfter) <- matchTokenRules prevNonSpace remaining =
+        | Just (token, matched, restAfter) <- qualify (matchTokenRules prevNonSpace remaining) =
             let pos' = advancePosString pos matched
              in (PosToken pos token :) <$> scanLoop pos' restAfter (last matched)
         | otherwise =
             Left (UnexpectedCharacter pos headChar)
+
+    qualify (Just (TokenIdentifier _, matched@(c : _), restAfter))
+        | isUpper c
+        , Just qualified <- extendQualified matched restAfter =
+            Just qualified
+    qualify matchResult = matchResult
 
     skipBlockComment pos 0 text = Right (pos, text)
     skipBlockComment pos _ [] = Left (UnterminatedBlockComment pos)
@@ -377,6 +383,23 @@ tokenize sourceText = scanLoop initialPos (Text.unpack sourceText) ' '
          in if length digits == count && all isHexDigit digits
                 then Right (chr (foldl (\n c -> n * base + digitToInt c) 0 digits), advancePosString pos ('\\' : take 1 chars <> digits), rest)
                 else Left (InvalidEscape pos (case chars of (c : _) -> c; [] -> '\\'))
+
+-- | Extends a module qualifier (an identifier starting with an upper-case
+-- letter) over a directly following @.name@ or @.operator@, as in Haskell:
+-- @R.Stack@, @Data.List.map@ and @R.<+>@ are single qualified tokens.
+extendQualified :: String -> String -> Maybe (Token, String, String)
+extendQualified qualifier ('.' : rest@(c : _))
+    | isAlpha c || c == '_'
+    , Just (segment, afterSegment) <- matchPrefixDFA dfaIdentifier rest =
+        let qualified = qualifier ++ "." ++ segment
+         in case extendQualified qualified afterSegment of
+                Just longer | isUpper c -> Just longer
+                _ -> Just (TokenIdentifier (Identifier (Text.pack qualified)), qualified, afterSegment)
+    | c `elem` opSymbols
+    , Just (operator, afterOperator) <- matchPrefixDFA dfaOperator rest =
+        let qualified = qualifier ++ "." ++ operator
+         in Just (TokenOperator (Identifier (Text.pack qualified)), qualified, afterOperator)
+extendQualified _ _ = Nothing
 
 renderLexError :: LexError -> Text
 renderLexError err = case err of

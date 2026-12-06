@@ -1,0 +1,3 @@
+import qualified RightOps as R
+
+data Stack = Empty | Push Int Stack

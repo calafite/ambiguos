@@ -10,6 +10,9 @@ module TypeChecker.Declarations
 import AST (Clause (..), Fixity (..), Identifier (..), RecordField (..), Statement (..), Visibility (..))
 import Control.Monad (foldM)
 import qualified Data.Map.Strict as Map
+import Data.Maybe (fromMaybe)
+import qualified Data.Set as Set
+import Evaluation (Value (..))
 import PatternMatch (compileClauses)
 import TypeChecker.Declarations.Data (checkDataDeclaration, checkMutualDataDeclarations)
 import TypeChecker.Declarations.Definition
@@ -21,13 +24,16 @@ import TypeChecker.Declarations.Definition
     )
 import TypeChecker.Declarations.Record (checkClassDeclaration, checkInstanceDeclaration, checkRecordDeclaration)
 import TypeChecker.Mutual (StatementGroup (..), groupMutualStatements)
-import TypeChecker.Types (Context (..), Goal, TypeDiagnostic)
+import TypeChecker.Types (Context (..), Goal, TypeDiagnostic, TypeError (..), plainDiagnostic)
 
 checkStatements :: Context -> [Statement] -> Either TypeDiagnostic (Context, [Identifier], [Goal])
 checkStatements initialCtx statements =
     foldM step (initialCtx, [], []) (groupMutualStatements statements)
   where
-    step (ctx, accNames, accGoals) group = case group of
+    step (ctx, accNames, accGoals) group = do
+        claimed <- claimNames (groupNames group) ctx
+        checkGroup (claimed, accNames, accGoals) group
+    checkGroup (ctx, accNames, accGoals) group = case group of
         DataGroup [(name, params, univ, constructors)] -> do
             updated <- checkDataDeclaration ctx name params univ constructors
             pure (updated, accNames ++ (name : map fst constructors), accGoals)
@@ -88,6 +94,43 @@ checkStatement context statement = case statement of
         (updated, _, goals) <- result
         pure (updated, [name], goals)
 
+
+-- | Names a statement group (re)defines at top level.
+groupNames :: StatementGroup -> [Identifier]
+groupNames group = case group of
+    DataGroup decls -> concat [name : map fst constructors | (name, _, _, constructors) <- decls]
+    DefinitionGroup items -> [name | (_, name, _, _) <- items]
+    SingleStatement statement -> case statement of
+        DataDeclaration name _ _ constructors -> name : map fst constructors
+        RecordDeclaration name _ _ fields constructor ->
+            name : fromMaybe (Identifier ("mk" <> unIdentifier name)) constructor : map recordFieldName fields
+        TypeAlias name _ _ -> [name]
+        ClassDeclaration name _ _ _ fields _ -> name : map recordFieldName fields
+        TypeSignature name _ -> [name]
+        Definition _ name _ _ -> [name]
+        FunctionDefinition _ name _ _ -> [name]
+        FunctionClause (Clause name _ _ _) -> [name]
+        _ -> []
+
+-- | A top-level definition takes over a name that was only backing an
+-- imported entity ('contextHidden'), making it visible. Definitions
+-- (functions and values) may do so: qualified names keep the imported
+-- definition's own type and value. Data types, constructors and postulates
+-- are identified by name during evaluation, so redefining one that a
+-- qualified name still denotes would silently conflate the two; that is
+-- reported as a clash.
+claimNames :: [Identifier] -> Context -> Either TypeDiagnostic Context
+claimNames names ctx =
+    case [(name, aliasesOf name) | name <- claimed, identifiedByName name, not (null (aliasesOf name))] of
+        (name, qualifiedNames) : _ -> Left (plainDiagnostic (QualifiedImportClash name qualifiedNames))
+        [] -> Right ctx{contextHidden = foldr Set.delete (contextHidden ctx) claimed}
+  where
+    claimed = filter (`Set.member` contextHidden ctx) names
+    aliasesOf name = [alias | (alias, target) <- Map.toList (contextAliases ctx), target == name]
+    identifiedByName name = case Map.lookup name (contextEnv ctx) of
+        Nothing -> True
+        Just (VCon _ _) -> True
+        Just _ -> False
 
 statementNames :: Statement -> [Identifier]
 statementNames statement = case statement of
