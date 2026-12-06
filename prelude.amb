@@ -399,8 +399,7 @@ transport p proof px = J a x (\z _ -> p x -> p z) (\px2 -> px2) y proof px
 
 -- Equational reasoning: x ==< p >== y ==< q >== qed z proves Id a x z.
 -- (==<>) marks a step that holds by computation alone: x ==<> y ==< q >== qed z.
--- Fixities are not imported into a module's parser, so a file using chains
--- must restate this infixr line (the REPL picks it up from the prelude).
+-- The fixity below travels with the prelude, so importers can write chains directly.
 infixr 1 ==< ==<> >==
 
 (==<) :: {a :: Type} -> (x :: a) -> {y :: a} -> Id a x y -> Id a x y

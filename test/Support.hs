@@ -14,7 +14,7 @@ import Data.Text (Text)
 import qualified Data.Text as Text
 import Evaluation (Value, evaluate)
 import qualified Module
-import Parser (parseExpression, parseProgram)
+import Parser (parseExpression, parseExpressionWith, parseProgramWith)
 import Pretty (prettyExpression)
 import System.Exit (exitFailure)
 import TypeChecker (Context (..), checkStatements, lookupContext, synthesize)
@@ -42,13 +42,13 @@ loadOrDie path = do
 
 evalOrDie :: Context -> Text -> IO Value
 evalOrDie context source = do
-    expression <- parseOrDie source
+    expression <- orFail ("parse error in " ++ Text.unpack source) (parseExpressionWith (contextFixities context) source)
     (elaborated, _, _) <- orFail ("type error in " ++ Text.unpack source) (synthesize context expression)
     pure (evaluate (contextRuntimeEnv context) elaborated)
 
 defineOrDie :: Context -> Text -> IO Context
 defineOrDie context source = do
-    statements <- orFail "definition parse" (parseProgram source)
+    statements <- orFail "definition parse" (parseProgramWith (contextFixities context) source)
     (updated, _, goals) <- orFail "definition typecheck" (checkStatements context statements)
     assert (null goals) ("inference left goals for " ++ Text.unpack source)
     pure updated

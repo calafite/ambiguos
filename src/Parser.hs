@@ -11,6 +11,7 @@ module Parser
     , parseStatementWith
     , parseProgram
     , parseProgramWith
+    , parseImportsWith
     , groupStatements
     , renderParseError
     , renderParseErrorWithSource
@@ -60,20 +61,39 @@ parseProgram = parseProgramWith defaultFixityEnv
 
 parseProgramWith :: FixityEnv -> Text -> Either ParseError [Statement]
 parseProgramWith env input = do
-    tokens <- case tokenize input of
-        Left lexErr -> Left (ErrorLexical lexErr)
-        Right toks -> Right (insertLayout toks)
-    stmts <- groupStatements <$> parseAll env tokens
-    pure (map normalizeStatement stmts)
-  where
-    parseAll :: FixityEnv -> [PosToken] -> Either ParseError [Statement]
-    parseAll _ [] = Right []
-    parseAll e toks@(PosToken pos t : _) = do
-        (stmt, rest) <- runParser (statementParser e) toks
-        if length rest == length toks
-            then Left (UnexpectedToken t pos)
-            else case stmt of
-                FixityDeclaration assoc prec ops ->
-                    let e' = foldr (\op ex -> Map.insert op (Fixity assoc prec) ex) e ops
-                     in (stmt :) <$> parseAll e' rest
-                _ -> (stmt :) <$> parseAll e rest
+    tokens <- tokenizeProgram input
+    case parseStatements env tokens of
+        (stmts, Nothing) -> Right (map normalizeStatement (groupStatements stmts))
+        (_, Just err) -> Left err
+
+-- | The import statements of a program, in source order. Import syntax does
+-- not depend on operator fixities, so a module loader can read its imports
+-- (and so learn their fixities) before parsing the whole program. Statements
+-- after the first syntax error are not inspected.
+parseImportsWith :: FixityEnv -> Text -> [Statement]
+parseImportsWith env input = case tokenizeProgram input of
+    Left _ -> []
+    Right tokens -> [stmt | stmt@ImportStmt{} <- fst (parseStatements env tokens)]
+
+tokenizeProgram :: Text -> Either ParseError [PosToken]
+tokenizeProgram input = case tokenize input of
+    Left lexErr -> Left (ErrorLexical lexErr)
+    Right toks -> Right (insertLayout toks)
+
+-- | Parses statements one at a time, extending the fixity environment with
+-- each fixity declaration, and returns the statements read before the
+-- first error (if any).
+parseStatements :: FixityEnv -> [PosToken] -> ([Statement], Maybe ParseError)
+parseStatements _ [] = ([], Nothing)
+parseStatements env toks@(PosToken pos t : _) =
+    case runParser (statementParser env) toks of
+        Left err -> ([], Just err)
+        Right (stmt, rest)
+            | length rest == length toks -> ([], Just (UnexpectedToken t pos))
+            | otherwise ->
+                let env' = case stmt of
+                        FixityDeclaration assoc prec ops ->
+                            foldr (\op ex -> Map.insert op (Fixity assoc prec) ex) env ops
+                        _ -> env
+                    (stmts, err) = parseStatements env' rest
+                 in (stmt : stmts, err)
