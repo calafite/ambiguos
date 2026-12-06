@@ -1,11 +1,14 @@
 {-# LANGUAGE OverloadedStrings #-}
+{-# LANGUAGE PatternSynonyms #-}
 
 module Lexer (
     SourcePos (..),
-    PosToken (..),
+    PosToken (PosTokenFrom, PosToken, tokenPos, tokenValue, tokenOrigin),
+    TokenOrigin (..),
     Token (..),
     LexError (..),
     tokenize,
+    tokenizeWithEnd,
     renderLexError,
     prettyToken,
 ) where
@@ -133,11 +136,33 @@ keywordTable =
     , (TokenKeywordString, "String", ["String"])
     ]
 
-data PosToken = PosToken
+-- | A token with its source position and origin.
+data PosToken = PosTokenFrom
     { tokenPos :: !SourcePos
     , tokenValue :: !Token
+    , tokenOrigin :: !TokenOrigin
     }
     deriving (Eq, Ord, Show)
+
+-- | Whether the user wrote a token or the layout algorithm inserted it, so
+-- that errors at an inserted (virtual) @{@, @;@ or @}@ can describe what the
+-- user actually wrote there instead of an invisible token.
+data TokenOrigin
+    = Written
+    -- | Inserted by layout just before this token, which the user wrote.
+    | InsertedBefore !Token
+    -- | Inserted by layout at the end of the input.
+    | InsertedAtEnd
+    deriving (Eq, Ord, Show)
+
+-- | A token the user wrote. Matching ignores the origin, so the parser treats
+-- written and layout-inserted tokens alike.
+pattern PosToken :: SourcePos -> Token -> PosToken
+pattern PosToken pos token <- PosTokenFrom pos token _
+    where
+        PosToken pos token = PosTokenFrom pos token Written
+
+{-# COMPLETE PosToken #-}
 
 data LexError
     = UnexpectedCharacter !SourcePos !Char
@@ -311,8 +336,19 @@ matchTokenRules prevNonSpace input = listToMaybe (mapMaybe tryRule tokenRules)
             pure (ruleBuildToken rule matched, matched, restAfter)
 
 tokenize :: Text -> Either LexError [PosToken]
-tokenize sourceText = scanLoop initialPos (Text.unpack sourceText) ' '
+tokenize = fmap fst . tokenizeWithEnd
+
+-- | The tokens of a source text and the position just after its last token
+-- (the start of the text when it has none).
+tokenizeWithEnd :: Text -> Either LexError ([PosToken], SourcePos)
+tokenizeWithEnd sourceText = do
+    scanned <- scanLoop initialPos (Text.unpack sourceText) ' '
+    let end = case scanned of
+            [] -> initialPos
+            _ -> snd (last scanned)
+    pure (map fst scanned, end)
   where
+    -- Each token is paired with the position just after it.
     scanLoop _ [] _ = Right []
     scanLoop pos remaining@(headChar : rest) prevNonSpace
         | isSpace headChar =
@@ -327,15 +363,15 @@ tokenize sourceText = scanLoop initialPos (Text.unpack sourceText) ' '
                 Right (pos', afterBlock) -> scanLoop pos' afterBlock prevNonSpace
         | headChar == '"' = do
             (value, pos', restAfter) <- scanQuoted pos '"' rest
-            (PosToken pos (TokenString (Text.pack value)) :) <$> scanLoop pos' restAfter '"'
+            ((PosToken pos (TokenString (Text.pack value)), pos') :) <$> scanLoop pos' restAfter '"'
         | headChar == '\'' = do
             (value, pos', restAfter) <- scanQuoted pos '\'' rest
             case value of
-                [c] -> (PosToken pos (TokenChar c) :) <$> scanLoop pos' restAfter '\''
+                [c] -> ((PosToken pos (TokenChar c), pos') :) <$> scanLoop pos' restAfter '\''
                 _ -> Left (InvalidCharLiteral pos)
         | Just (token, matched, restAfter) <- qualify (matchTokenRules prevNonSpace remaining) =
             let pos' = advancePosString pos matched
-             in (PosToken pos token :) <$> scanLoop pos' restAfter (last matched)
+             in ((PosToken pos token, pos') :) <$> scanLoop pos' restAfter (last matched)
         | otherwise =
             Left (UnexpectedCharacter pos headChar)
 

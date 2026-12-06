@@ -32,6 +32,7 @@ import Parser.Monad
     , peekPosToken
     , peekToken
     , separatedBy
+    , unexpectedToken
     , withSpan
     , withTokenPrefix
     )
@@ -120,7 +121,7 @@ parseAtom env = do
                                 expectToken TokenRightParen "')'"
                                 pure (Tuple (expr : remaining))
                             _ -> expectToken TokenRightParen "')'" *> pure expr
-        Just (PosToken pos other) -> parseFailure (UnexpectedToken other pos)
+        Just pt -> parseFailure (unexpectedToken pt)
         Nothing -> parseFailure (UnexpectedEndOfInput Nothing)
 
 parseAppArgument :: FixityEnv -> Parser (Visibility, Expression)

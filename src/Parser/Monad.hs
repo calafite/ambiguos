@@ -10,6 +10,8 @@ module Parser.Monad
     , committed
     , parseFailure
     , expected
+    , unexpectedToken
+    , expectedAt
     , withTokenPrefix
     , withSpan
     , peekToken
@@ -32,7 +34,7 @@ import Control.Applicative (Alternative (..), many, optional)
 import qualified Data.Map.Strict as Map
 import Data.Text (Text)
 import Diagnostics (SourceSpan (..))
-import Lexer (LexError (..), PosToken (..), SourcePos (..), Token (..))
+import Lexer (LexError (..), PosToken (..), SourcePos (..), Token (..), TokenOrigin (..))
 
 type FixityEnv = Map.Map Identifier Fixity
 
@@ -63,7 +65,23 @@ data ParseError
     | UnexpectedEndOfInput !(Maybe SourcePos)
     | ExpectedToken !Text !Token !SourcePos
     | UnexpectedToken !Token !SourcePos
+    -- | Like 'ExpectedToken', at a @{@, @;@ or @}@ that layout inserted.
+    | ExpectedAtLayout !Text !Token !TokenOrigin !SourcePos
+    -- | Like 'UnexpectedToken', at a @{@, @;@ or @}@ that layout inserted.
+    | UnexpectedLayout !Token !TokenOrigin !SourcePos
     deriving (Eq, Show)
+
+-- | The error for a token the parser cannot use here.
+unexpectedToken :: PosToken -> ParseError
+unexpectedToken (PosTokenFrom pos token origin) = case origin of
+    Written -> UnexpectedToken token pos
+    _ -> UnexpectedLayout token origin pos
+
+-- | The error for a token found where the described construct was expected.
+expectedAt :: Text -> PosToken -> ParseError
+expectedAt description (PosTokenFrom pos token origin) = case origin of
+    Written -> ExpectedToken description token pos
+    _ -> ExpectedAtLayout description token origin pos
 
 -- | The outcome of running a parser. A failure is either recoverable
 -- ('Committed' 'False'): the alternatives of '<|>', 'optional' and 'many' may
@@ -119,7 +137,7 @@ instance Monad Parser where
 -- | The error for a token the parser cannot use here.
 unexpectedAt :: [PosToken] -> ParseError
 unexpectedAt tokens = case tokens of
-    (PosToken pos token : _) -> UnexpectedToken token pos
+    (pt : _) -> unexpectedToken pt
     [] -> UnexpectedEndOfInput Nothing
 
 -- | Longest-match error merging: of two failed alternatives, report the one
@@ -136,6 +154,8 @@ furthestError firstErr secondErr
         UnexpectedEndOfInput (Just pos) -> Just pos
         ExpectedToken _ _ pos -> Just pos
         UnexpectedToken _ pos -> Just pos
+        ExpectedAtLayout _ _ _ pos -> Just pos
+        UnexpectedLayout _ _ pos -> Just pos
 
 -- | Commit to a construct: a failure inside the given parser is no longer
 -- recoverable, so enclosing '<|>', 'optional' and 'many' report it instead of
@@ -153,7 +173,7 @@ parseFailure err = Parser $ \_ -> Failed False err
 -- | Fail with an 'ExpectedToken' error describing the current token.
 expected :: Text -> Parser a
 expected description = Parser $ \tokens -> Failed False $ case tokens of
-    (PosToken pos token : _) -> ExpectedToken description token pos
+    (pt : _) -> expectedAt description pt
     [] -> UnexpectedEndOfInput Nothing
 
 -- | Run a parser on the prefix of the input chosen by the given function
@@ -167,7 +187,7 @@ withTokenPrefix restrict (Parser p) = Parser $ \tokens ->
      in case p prefix of
             Parsed result restPrefix -> Parsed result (drop (prefixLength - length restPrefix) tokens)
             Failed isCommitted (UnexpectedEndOfInput Nothing) -> case drop prefixLength tokens of
-                (PosToken pos token : _) -> Failed isCommitted (UnexpectedToken token pos)
+                (pt : _) -> Failed isCommitted (unexpectedToken pt)
                 [] -> Failed isCommitted (UnexpectedEndOfInput Nothing)
             Failed isCommitted err -> Failed isCommitted err
 
@@ -218,11 +238,11 @@ expectToken :: Token -> Text -> Parser ()
 expectToken wanted description = do
     mNext <- peekPosToken
     case mNext of
-        Just (PosToken pos t)
-            | t == wanted -> do
+        Just pt
+            | tokenValue pt == wanted -> do
                 _ <- consumeToken
                 pure ()
-            | otherwise -> parseFailure (ExpectedToken description t pos)
+            | otherwise -> parseFailure (expectedAt description pt)
         Nothing -> parseFailure (UnexpectedEndOfInput Nothing)
 
 parseIdentifier :: Parser Identifier
@@ -248,7 +268,7 @@ parseParenOp = do
             case tokenValue pt of
                 TokenOperator ident -> expectToken TokenRightParen "')'" *> pure ident
                 TokenColon -> expectToken TokenRightParen "')'" *> pure (Identifier ":")
-                other -> parseFailure (ExpectedToken "operator" other (tokenPos pt))
+                _ -> parseFailure (expectedAt "operator" pt)
         _ -> empty
 
 braces :: Parser a -> Parser a

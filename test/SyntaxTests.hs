@@ -13,7 +13,7 @@ import Control.Monad (void)
 import qualified Data.Map.Strict as Map
 import qualified Data.Text as Text
 import Evaluation (Value (..), areDefinitionallyEqual, emptyEnvironment, evaluate)
-import Lexer (LexError (..), PosToken (..), SourcePos (..), Token (..), tokenize)
+import Lexer (LexError (..), PosToken (..), SourcePos (..), Token (..), TokenOrigin (..), tokenize, tokenizeWithEnd)
 import Layout (insertLayout)
 import Parser (ParseError (..), parseProgram, renderParseError)
 import Pretty (PrettyConfig (..), defaultPrettyConfig, prettyExpression, prettyExpressionWith, prettyProgramWith)
@@ -116,6 +116,7 @@ testSyntax = do
         Left (ExpectedToken "a precedence" (TokenIdentifier (Identifier "qed")) _) -> pure ()
         other -> assert False ("fixity declaration without a precedence reports a missing precedence, got " ++ show other)
     testSyntaxErrorLocations
+    testLayoutErrorMessages
     testValidSyntaxSweep
     testRecordSyntax
 
@@ -142,8 +143,12 @@ testSyntaxErrorLocations = do
             , ("function body left unfinished at the end of its line", "f x = x +\ng = 1", (2, 1), "Unexpected token 'g'")
             , ("type signature left unfinished at the end of its line", "f :: Int ->\nf x = x", (2, 1), "Unexpected token 'f'")
             , ("case branch with the wrong arrow", "f x = case x of\n  A -> 1\n  B => 2", (3, 5), "Expected '->'")
-            , ("case branch missing its body", "f x = case x of\n  A -> \n  B -> 2", (3, 3), "Unexpected token")
-            , ("let binding missing its value", "f x = let y = in y", (1, 15), "Unexpected token")
+            , ("case branch missing its body", "f x = case x of\n  A -> \n  B -> 2", (3, 3), "'B' at column 3 starts a new item of the indented block")
+            , ("case branch missing its arrow before the next branch", "f x = case x of\n  A\n  B -> 2", (3, 3), "Expected '->', but 'B' at column 3 starts a new item")
+            , ("let binding missing its value", "f x = let y = in y", (1, 15), "Unexpected end of the indented block before 'in'")
+            , ("where binding cut off by a less indented line", "f x = y\n  where\n    y = 1\n    z\ng = 2", (5, 1), "Expected '=', but the indented block ends before 'g'")
+            , ("case branch cut off by the end of input", "f x = case x of\n  A ->", (2, 7), "Unexpected end of input")
+            , ("where block cut off by the end of input", "f x = y\n  where\n    y", (3, 6), "Expected '=', but reached the end of input")
             , ("do bind missing its action", "f x = do\n  y <- = x\n  pure y", (2, 8), "Unexpected token '='")
             , ("lambda without parameters", "f x = \\ -> x", (1, 9), "Unexpected token '->'")
             , ("record update missing a field value", "x = p { px = }", (1, 14), "Unexpected token '}'")
@@ -168,6 +173,8 @@ testSyntaxErrorLocations = do
         ExpectedToken _ _ pos -> Just (posLine pos, posColumn pos)
         UnexpectedToken _ pos -> Just (posLine pos, posColumn pos)
         UnexpectedEndOfInput (Just pos) -> Just (posLine pos, posColumn pos)
+        ExpectedAtLayout _ _ _ pos -> Just (posLine pos, posColumn pos)
+        UnexpectedLayout _ _ pos -> Just (posLine pos, posColumn pos)
         _ -> Nothing
 
 -- | Record literals (headed by a capitalised record name) and punning parse
@@ -223,6 +230,42 @@ testRecordSyntax = do
         Application visibility function argument -> Application visibility (stripSpans function) (stripSpans argument)
         Projection inner field -> Projection (stripSpans inner) field
         other -> other
+
+-- | Errors at a token that layout inserted (a virtual '{', ';' or '}') must
+-- describe what the user wrote there instead of the invisible token.
+testLayoutErrorMessages :: IO ()
+testLayoutErrorMessages = do
+    let sources =
+            [ "f x = case x of\n  A -> \n  B -> 2"
+            , "f x = case x of\n  A\n  B -> 2"
+            , "f x = let y = in y"
+            , "f x = y\n  where\n    y = 1\n    z\ng = 2"
+            , "f x = case x of\n  A ->"
+            , "f x = y\n  where\n    y"
+            , "main = do\n  x <-\n  pure x"
+            ]
+        check source = case parseProgram source of
+            Right _ -> Just (show source ++ " was accepted")
+            Left err ->
+                let rendered = renderParseError err
+                 in if any (`Text.isInfixOf` rendered) ["';'", "'}'", "'{'"]
+                        then Just (show source ++ " blames a layout token: " ++ Text.unpack rendered)
+                        else Nothing
+        failures = [failure | Just failure <- map check sources]
+    mapM_ (putStrLn . ("FAIL: " ++)) failures
+    assert (null failures) "syntax errors never mention tokens inserted by layout"
+    (tokens, tokensEnd) <- either (const exitFailure) pure (tokenizeWithEnd "f x = case x of\n  A -> y  ")
+    case reverse (insertLayout tokensEnd tokens) of
+        closing : _ ->
+            assert
+                (tokenValue closing == TokenRightBrace && tokenPos closing == SourcePos 2 9)
+                ("a block closed by the end of input closes after its last token, got " ++ show closing)
+        [] -> assert False "layout produced no tokens"
+    (explicitTokens, explicitEnd) <- either (const exitFailure) pure (tokenizeWithEnd "f = case x of { A -> 1 }")
+    assert (not (any isInserted (insertLayout explicitEnd explicitTokens))) "tokens the user wrote are not marked as inserted"
+    assert (any isInserted (insertLayout tokensEnd tokens)) "layout marks the tokens it inserts"
+  where
+    isInserted token = tokenOrigin token /= Written
 
 -- | Valid syntax that leans on the parser's intentional ambiguity (an
 -- expression statement that starts like an equation, a constraint in
@@ -318,14 +361,14 @@ testParser = do
     reflUpper <- parseOrDie "Refl"
     assert (unwrap reflUpper == Reflexivity) "Refl parses as reflexivity"
     let layoutInput = "case True of\n  True -> 1\n  False -> 0"
-    rawLayout <- either (const exitFailure) pure (tokenize layoutInput)
-    let layoutValues = map tokenValue (insertLayout rawLayout)
+    (rawLayout, rawLayoutEnd) <- either (const exitFailure) pure (tokenizeWithEnd layoutInput)
+    let layoutValues = map tokenValue (insertLayout rawLayoutEnd rawLayout)
         afterOf = dropWhile (/= TokenKeywordOf) layoutValues
     assert (case afterOf of TokenKeywordOf : TokenLeftBrace : TokenSemicolon : _ -> False; TokenKeywordOf : TokenLeftBrace : _ -> True; _ -> False) "layout blocks do not start with a semicolon"
     assert (last layoutValues == TokenRightBrace) "virtual layout blocks close at EOF"
     let doLetLayoutInput = "main = do\n    let x = 1\n    let y = 2\n    do\n        z\n    w"
-    rawDoLetLayout <- either (const exitFailure) pure (tokenize doLetLayoutInput)
-    let doLetLayoutValues = map tokenValue (insertLayout rawDoLetLayout)
+    (rawDoLetLayout, rawDoLetLayoutEnd) <- either (const exitFailure) pure (tokenizeWithEnd doLetLayoutInput)
+    let doLetLayoutValues = map tokenValue (insertLayout rawDoLetLayoutEnd rawDoLetLayout)
     assert
         ( doLetLayoutValues
             == [ TokenIdentifier (Identifier "main")
