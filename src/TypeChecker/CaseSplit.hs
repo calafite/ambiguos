@@ -30,6 +30,7 @@ import TypeChecker.Types
     , Goal (..)
     , extendContextDefinition
     , extendContextType
+    , resolveAlias
     , runElab
     , weakHeadNormalType
     )
@@ -95,7 +96,7 @@ splitDataType ::
     [(Visibility, Expression)] ->
     Either Text [Text]
 splitDataType goalCtx usedNames targetVar varType dataTypeName typeArgs =
-    case Map.lookup dataTypeName (contextData goalCtx) of
+    case Map.lookup (resolveAlias goalCtx dataTypeName) (contextData goalCtx) of
         Nothing ->
             Left
                 ( "Cannot case-split on '"

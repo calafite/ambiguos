@@ -1,0 +1,20 @@
+import qualified RightOps as R
+
+pushed :: R.Stack
+pushed = R.Push 1 R.Empty
+
+nestedDepth :: Int
+nestedDepth = R.depth (R.Push 1 (R.Push 2 R.Empty))
+
+infixDepth :: Int
+infixDepth = R.depth (1 R.<+> 2 R.<+> 3 R.<+> R.Empty)
+
+prefixDepth :: Int
+prefixDepth = R.depth ((R.<+>) 1 R.Empty)
+
+top :: R.Stack -> Int
+top R.Empty = 0
+top (R.Push x _) = x
+
+pushTwice :: Int -> R.Stack -> R.Stack
+pushTwice x s = x R.<+> x R.<+> s

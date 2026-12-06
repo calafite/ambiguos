@@ -16,6 +16,8 @@ module TypeChecker.Types
     , extendContextPartialDefinition
     , extendContextMutualDefinitions
     , lookupContext
+    , lookupVisible
+    , resolveAlias
     , ElabState (..)
     , Elab
     , runElab
@@ -48,6 +50,8 @@ import Data.Map.Strict (Map)
 import qualified Data.Map.Lazy as LazyMap
 import qualified Data.Map.Strict as Map
 import qualified Data.Maybe as Maybe
+import Data.Set (Set)
+import qualified Data.Set as Set
 import Data.Text (Text)
 import Diagnostics (SourceSpan (..))
 import Evaluation
@@ -89,6 +93,7 @@ data DataInfo = DataInfo
 
 data TypeError
     = UnboundVariable Identifier
+    | QualifiedImportClash Identifier [Identifier]
     | TypeMismatch
         { expectedType :: Expression
         , actualType :: Expression
@@ -145,6 +150,17 @@ data Context = Context
     , contextInstances :: Map Identifier [Identifier]
     , contextClassDefaults :: Map Identifier [(Identifier, Expression)]
     , contextClassSuperclasses :: Map Identifier [Identifier]
+    , contextAliases :: Map Identifier Identifier
+    -- ^ Qualified names brought in by imports (@R.Stack@), mapped to the
+    -- canonical, module-internal name of the entity they denote (@Stack@).
+    -- The qualified name's own entries are shared with the canonical
+    -- entity's; this map serves name-level lookups (patterns, records, data
+    -- type heads) that have no value to follow.
+    , contextHidden :: Set Identifier
+    -- ^ Canonical names that are present only to back imported entities
+    -- (qualified imports, names left out by selective or hiding imports):
+    -- imported types and qualified names may refer to them, source code
+    -- may not name them unqualified.
     }
     deriving (Eq, Show)
 
@@ -176,6 +192,8 @@ emptyContext =
         , contextInstances = Map.empty
         , contextClassDefaults = Map.empty
         , contextClassSuperclasses = Map.empty
+        , contextAliases = Map.empty
+        , contextHidden = Set.empty
         }
 
 typeConstructorContext :: Context -> Context
@@ -208,6 +226,7 @@ extendContextType identifier expressionType context =
         , contextEnv = Map.delete identifier (contextEnv context)
         , contextRuntimeEnv = Map.delete identifier (contextRuntimeEnv context)
         , contextLocals = identifier : contextLocals context
+        , contextHidden = Set.delete identifier (contextHidden context)
         }
 
 extendContextDefinition :: Identifier -> Expression -> Expression -> Context -> Context
@@ -230,6 +249,7 @@ extendContextDefinition identifier expressionType expressionValue context =
             , contextValues = Map.insert identifier expressionValue (contextValues context)
             , contextEnv = Map.insert identifier gluedValue oldEnv
             , contextRuntimeEnv = Map.insert identifier runtimeValue oldRuntimeEnv
+            , contextHidden = Set.delete identifier (contextHidden context)
             }
 
 extendContextPartialDefinition :: Identifier -> Expression -> Expression -> Context -> Context
@@ -244,6 +264,7 @@ extendContextPartialDefinition identifier expressionType expressionValue context
             , contextValues = Map.insert identifier expressionValue (contextValues context)
             , contextEnv = Map.insert identifier (VNeutral (NVar identifier)) (contextEnv context)
             , contextRuntimeEnv = Map.insert identifier runtimeValue oldRuntimeEnv
+            , contextHidden = Set.delete identifier (contextHidden context)
             }
 
 extendContextMutualDefinitions :: [(Bool, Identifier, Expression, Expression)] -> Context -> Context
@@ -279,6 +300,7 @@ extendContextMutualDefinitions defs context =
             , contextValues = values'
             , contextEnv = compileEnv'
             , contextRuntimeEnv = runtimeEnv'
+            , contextHidden = foldr (\(_, name, _, _) acc -> Set.delete name acc) (contextHidden context) defs
             }
 
 -- Recursive definitions are represented by closures whose environment contains
@@ -297,6 +319,19 @@ lookupContext identifier context =
     case Map.lookup identifier (contextTypes context) of
         Just expressionType -> pure expressionType
         Nothing -> Left (UnboundVariable identifier)
+
+-- | Looks up a name written in source: like 'lookupContext', but names kept
+-- only to back imported entities ('contextHidden') are out of scope.
+lookupVisible :: Identifier -> Context -> Either TypeError Expression
+lookupVisible identifier context
+    | Set.member identifier (contextHidden context) = Left (UnboundVariable identifier)
+    | otherwise = lookupContext identifier context
+
+-- | The canonical name of a qualified import name; other names are their own
+-- canonical name.
+resolveAlias :: Context -> Identifier -> Identifier
+resolveAlias context identifier =
+    Map.findWithDefault identifier identifier (contextAliases context)
 
 data ElabState = ElabState
     { nextMetaId :: !Int

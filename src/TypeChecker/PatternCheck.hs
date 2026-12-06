@@ -37,6 +37,7 @@ import TypeChecker.Types
     , TypeError (..)
     , catchElab
     , extendContextDefinition
+    , resolveAlias
     , extendContextType
     , throwError
     , typeConstructorContext
@@ -55,7 +56,8 @@ checkCaseBranches ::
     Maybe (Identifier, Expression) ->
     [CaseBranch] ->
     Elab [CaseBranch]
-checkCaseBranches synthesizeElab' checkElab' checkWheres' context elabTarget whnfTargetType expType mMotive branches = do
+checkCaseBranches synthesizeElab' checkElab' checkWheres' context elabTarget whnfTargetType expType mMotive sourceBranches = do
+    let branches = map (resolveBranchAliases context) sourceBranches
     zonkedTargetType <- zonk whnfTargetType
     inferredTargetType <- inferMetaTargetType context zonkedTargetType branches
     let targetType = weakHeadNormalType context inferredTargetType
@@ -66,6 +68,27 @@ checkCaseBranches synthesizeElab' checkElab' checkWheres' context elabTarget whn
                 checkIdentityCaseBranches synthesizeElab' checkElab' checkWheres' context elabTarget targetType typeA lhs rhs expType mMotive branches
             | otherwise ->
                 checkDataCaseBranches synthesizeElab' checkElab' checkWheres' context elabTarget targetType expType mMotive branches
+
+-- | Constructors are matched by their canonical name at run time, so a
+-- qualified constructor in a pattern (@R.Push x s@) is replaced by the
+-- canonical name it denotes before the branches are checked.
+resolveBranchAliases :: Context -> CaseBranch -> CaseBranch
+resolveBranchAliases context (CaseBranch pattern rhss wheres) =
+    CaseBranch (resolvePatternAliases context pattern) (map resolveRhs rhss) wheres
+  where
+    resolveRhs (GuardedRhs guards body) = GuardedRhs (map resolveGuard guards) body
+    resolveGuard (PatGuard guardPattern bound) = PatGuard (resolvePatternAliases context guardPattern) bound
+    resolveGuard other = other
+
+resolvePatternAliases :: Context -> Pattern -> Pattern
+resolvePatternAliases context pattern = case pattern of
+    PatCon constructor arguments -> PatCon (resolveAlias context constructor) (map recurse arguments)
+    PatAs name inner -> PatAs name (recurse inner)
+    PatTuple elements -> PatTuple (map recurse elements)
+    PatList elements -> PatList (map recurse elements)
+    _ -> pattern
+  where
+    recurse = resolvePatternAliases context
 
 inferMetaTargetType :: Context -> Expression -> [CaseBranch] -> Elab Expression
 inferMetaTargetType context targetType branches = case targetType of
@@ -292,12 +315,14 @@ constructorFullType dataInfo localConType =
         | otherwise = (needed, acc)
 
 isDataConstructor :: Context -> Identifier -> Bool
-isDataConstructor ctx ident =
-    any (any ((== ident) . fst) . dataConstructors) (Map.elems (contextData ctx))
+isDataConstructor ctx alias =
+    let ident = resolveAlias ctx alias
+     in any (any ((== ident) . fst) . dataConstructors) (Map.elems (contextData ctx))
 
 isDataTypeName :: Context -> Identifier -> Bool
-isDataTypeName ctx ident =
-    ident == Identifier "Void" || Map.member ident (contextData ctx)
+isDataTypeName ctx alias =
+    let ident = resolveAlias ctx alias
+     in ident == Identifier "Void" || Map.member ident (contextData ctx)
 
 isCanonicalHead :: Context -> Expression -> Bool
 isCanonicalHead ctx expr = case stripLocated expr of
