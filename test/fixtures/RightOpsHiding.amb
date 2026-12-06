@@ -1,0 +1,7 @@
+import RightOps hiding ((<+>))
+
+(<+>) :: Stack -> Int -> Stack
+(<+>) s x = Push x s
+
+three :: Stack
+three = Empty <+> 1 <+> 2 <+> 3
