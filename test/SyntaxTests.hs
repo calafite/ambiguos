@@ -15,7 +15,7 @@ import qualified Data.Text as Text
 import Evaluation (Value (..), areDefinitionallyEqual, emptyEnvironment, evaluate)
 import Lexer (LexError (..), PosToken (..), Token (..), tokenize)
 import Layout (insertLayout)
-import Parser (parseProgram)
+import Parser (ParseError (..), parseProgram)
 import Pretty (PrettyConfig (..), defaultPrettyConfig, prettyExpression, prettyExpressionWith, prettyProgramWith)
 import Repl.Completion (completionCandidates, isFilenameCompletion)
 import Repl.State (emptyReplState)
@@ -52,6 +52,29 @@ testSyntax = do
     prelude <- readFile "prelude.amb"
     void (orFail "identity parses" (parseProgram "identity :: a -> a\nidentity x = x"))
     void (orFail "prelude parses" (parseProgram (Text.pack prelude)))
+    importThenOperator <- orFail "operator definition after import parses"
+        (parseProgram "import prelude\n(~~) :: Nat -> Nat -> Nat\n(~~) _ y = y")
+    case importThenOperator of
+        ImportStmt False [Identifier "prelude"] Nothing Nothing : _ ->
+            assert (length importThenOperator == 2) "import does not absorb a column-1 operator definition"
+        _ -> assert False "import does not absorb a column-1 operator definition"
+    fixityThenOperator <- orFail "operator definition after fixity parses"
+        (parseProgram "infixr 2 ~~\n(~~) :: Nat -> Nat -> Nat\n(~~) _ y = y")
+    case fixityThenOperator of
+        FixityDeclaration AssocRight 2 [Identifier "~~"] : _ ->
+            assert (length fixityThenOperator == 2) "fixity declaration does not absorb a column-1 operator definition"
+        _ -> assert False "fixity declaration does not absorb a column-1 operator definition"
+    continuedImport <- orFail "indented import list continues the import"
+        (parseProgram "import prelude\n    (map filter)")
+    assert
+        (continuedImport == [ImportStmt False [Identifier "prelude"] (Just (ImportSelective [Identifier "map", Identifier "filter"])) Nothing])
+        "an indented import list continues the import statement"
+    case parseProgram "infix 3 qed" of
+        Left (ExpectedToken "an operator" (TokenIdentifier (Identifier "qed")) _) -> pure ()
+        other -> assert False ("fixity declaration without an operator reports a missing operator, got " ++ show other)
+    case parseProgram "infix qed" of
+        Left (ExpectedToken "a precedence" (TokenIdentifier (Identifier "qed")) _) -> pure ()
+        other -> assert False ("fixity declaration without a precedence reports a missing precedence, got " ++ show other)
 
 testParser :: IO ()
 testParser = do
