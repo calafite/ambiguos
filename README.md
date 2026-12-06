@@ -243,6 +243,8 @@ addInt x y = x + y
 (<+>) = addInt
 ```
 
+Fixity declarations travel with their operators across imports, transitively: `import prelude` is enough to parse the prelude's `infixr 1 ==< ==<> >==` chains. A selective import keeps the fixities of the operators it lists, a `hiding` list drops the fixities of the operators it hides, and a `qualified` import keeps them only under the qualified name, so a bare operator of the same name keeps the importer's own (or default) fixity. `ambiguos check`, `run`, `format` and the REPL all parse with these imported fixities.
+
 ---
 
 ## Syntax Reference
