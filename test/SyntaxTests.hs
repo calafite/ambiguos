@@ -13,9 +13,9 @@ import Control.Monad (void)
 import qualified Data.Map.Strict as Map
 import qualified Data.Text as Text
 import Evaluation (Value (..), areDefinitionallyEqual, emptyEnvironment, evaluate)
-import Lexer (LexError (..), PosToken (..), Token (..), tokenize)
+import Lexer (LexError (..), PosToken (..), SourcePos (..), Token (..), tokenize)
 import Layout (insertLayout)
-import Parser (ParseError (..), parseProgram)
+import Parser (ParseError (..), parseProgram, renderParseError)
 import Pretty (PrettyConfig (..), defaultPrettyConfig, prettyExpression, prettyExpressionWith, prettyProgramWith)
 import Repl.Completion (completionCandidates, isFilenameCompletion)
 import Repl.State (emptyReplState)
@@ -115,6 +115,104 @@ testSyntax = do
     case parseProgram "infix qed" of
         Left (ExpectedToken "a precedence" (TokenIdentifier (Identifier "qed")) _) -> pure ()
         other -> assert False ("fixity declaration without a precedence reports a missing precedence, got " ++ show other)
+    testSyntaxErrorLocations
+    testValidSyntaxSweep
+
+-- | Malformed programs must be rejected with an error at the token that is
+-- actually wrong, not at a later token left over after the parser backtracked
+-- out of the construct (or after it split the construct into extra statements).
+-- Every probe runs before the battery fails, so one run lists every miss.
+testSyntaxErrorLocations :: IO ()
+testSyntaxErrorLocations = do
+    let probes =
+            [ ("import alias that is not a name", "import M as 3", (1, 13), "alias")
+            , ("import alias missing before a new statement", "import M as\nx = 1", (2, 1), "alias")
+            , ("malformed where block", "f x = y\n  where\n    y = = 2", (3, 9), "Unexpected token '='")
+            , ("expression statement in a where block", "f x = y where { y = 1; z w }", (1, 28), "Expected '='")
+            , ("guard without a condition", "f x\n  | x = 1\n  | = 2", (3, 5), "Unexpected token '='")
+            , ("guard with a broken condition", "f x\n  | x == = 1", (2, 10), "Unexpected token '='")
+            , ("empty alternative between data constructors", "data T = A | | B", (1, 14), "Unexpected token '|'")
+            , ("data constructor missing its type", "data T :: Type where\n  A :: T\n  B T", (3, 5), "Expected '::'")
+            , ("data parameter with a broken kind", "data T (a :: = Type) = A", (1, 14), "Unexpected token '='")
+            , ("record field missing its type", "record R :: Type where\n  x :: Int\n  y Int", (3, 5), "Expected '::'")
+            , ("class method missing its type", "class C a where\n  m :: a -> a\n  n a", (3, 5), "Expected '::'")
+            , ("instance method missing its equals sign", "instance C Int where\n  m x\n  n = 1", (3, 3), "Expected '='")
+            , ("function body broken in the middle", "f x = 1 + * 2", (1, 11), "Unexpected token '*'")
+            , ("function body left unfinished at the end of its line", "f x = x +\ng = 1", (2, 1), "Unexpected token 'g'")
+            , ("type signature left unfinished at the end of its line", "f :: Int ->\nf x = x", (2, 1), "Unexpected token 'f'")
+            , ("case branch with the wrong arrow", "f x = case x of\n  A -> 1\n  B => 2", (3, 5), "Expected '->'")
+            , ("case branch missing its body", "f x = case x of\n  A -> \n  B -> 2", (3, 3), "Unexpected token")
+            , ("let binding missing its value", "f x = let y = in y", (1, 15), "Unexpected token")
+            , ("do bind missing its action", "f x = do\n  y <- = x\n  pure y", (2, 8), "Unexpected token '='")
+            , ("lambda without parameters", "f x = \\ -> x", (1, 9), "Unexpected token '->'")
+            ]
+        check (label, source, (expectedLine, expectedColumn), fragment) = case parseProgram source of
+            Right statements ->
+                Just (label ++ ": accepted as " ++ show (length statements) ++ " statement(s)")
+            Left err ->
+                let rendered = renderParseError err
+                    location = errorLocation err
+                 in if location == Just (expectedLine, expectedColumn) && fragment `Text.isInfixOf` rendered
+                        then Nothing
+                        else Just (label ++ ": expected " ++ Text.unpack fragment ++ " at " ++ show (expectedLine, expectedColumn) ++ ", got " ++ Text.unpack rendered)
+        failures = [failure | Just failure <- map check probes]
+    mapM_ (putStrLn . ("FAIL: " ++)) failures
+    assert (null failures) "syntax errors are reported where the construct goes wrong"
+  where
+    errorLocation err = case err of
+        ExpectedToken _ _ pos -> Just (posLine pos, posColumn pos)
+        UnexpectedToken _ pos -> Just (posLine pos, posColumn pos)
+        UnexpectedEndOfInput (Just pos) -> Just (posLine pos, posColumn pos)
+        _ -> Nothing
+
+-- | Valid syntax that leans on the parser's intentional ambiguity (an
+-- expression statement that starts like an equation, a constraint in
+-- parentheses that starts like an instance parameter, a record field called
+-- @constructor@, ...) must keep parsing into the same statements.
+testValidSyntaxSweep :: IO ()
+testValidSyntaxSweep = do
+    let samples =
+            [ ("f x :: Int", ["Evaluation"])
+            , ("f (x :: T, y)", ["Evaluation"])
+            , ("f (x :: Int)", ["Evaluation"])
+            , ("1 +\n2", ["Evaluation"])
+            , ("R { x = 1 }\nx {y}", ["Evaluation"])
+            , ("instance (Show a) => Show (List a) where\n  show x = x", ["InstanceDeclaration"])
+            , ("record R :: Type where\n  constructor MkR\n  x :: Int\n  y :: Int", ["RecordDeclaration"])
+            , ("record R :: Type where\n  constructor :: Int", ["RecordDeclaration"])
+            , ("data T (a :: Type) :: Type where\n  A :: T a\n  B :: a -> T a", ["DataDeclaration"])
+            , ("data T :: Type where {}", ["DataDeclaration"])
+            , ("data L a = Nil | Cons a (L a) | []", ["DataDeclaration"])
+            , ("class C (f :: Type -> Type) where\n  m :: f a -> f a\n  n :: f a = m", ["ClassDeclaration"])
+            , ("class Eq a => Ord a where\n  cmp :: a -> a -> Int\ninstance Eq a, Ord a => Eq (L a) where { (==) = f; (/=) x y = g }", ["ClassDeclaration", "InstanceDeclaration"])
+            , ("g = \\(x, y) -> x\nh = \\{{d}} (x :: Int) {a :: Type} -> x", ["FunctionDefinition", "FunctionDefinition"])
+            , ("h = \\x y -> case x of\n  A -> y", ["FunctionDefinition"])
+            , ("f x = case x of { A -> 1; B | c -> 2; C | Just y <- z -> 3 }", ["FunctionDefinition"])
+            , ("f :: Int\n  -> Int\nf x = case x of\n  0 -> 1\n  n\n    | n > 3 -> 2\n    | otherwise -> 3", ["FunctionDefinition"])
+            , ("f :: Int -> Int\n  | 0 = 1\n  | n = n", ["FunctionDefinition"])
+            , ("f x = y where { y = 1; z = 2 }", ["FunctionDefinition"])
+            , ("f x = x\n  where\n", ["FunctionDefinition"])
+            , ("f x\n  | x = 1\n  | otherwise = 2\n  where\n    y = 1", ["FunctionDefinition"])
+            , ("f x | x = 1\n    | y = 2\nf _ = 3", ["FunctionDefinition"])
+            , ("f x :: Int = x\nf (x :: Int) :: Int = x", ["FunctionDefinition", "FunctionDefinition"])
+            , ("main = do\n  x <- getLine\n  let y = x\n      z = y\n  (a, b) <- pure (1, 2)\n  putStrLn y", ["FunctionDefinition"])
+            , ("f x = if x then do\n    a\n    b\n  else c", ["FunctionDefinition"])
+            , ("f x = let { y = 1 } in y\ng = let (a, b) = p in a", ["FunctionDefinition", "FunctionDefinition"])
+            , ("import M as N (a, b)\nimport qualified M as N\nimport M as N hiding (c)", ["ImportStmt", "ImportStmt", "ImportStmt"])
+            , ("module A.B\nx = (\\y -> y) 1", ["ModuleHeader", "FunctionDefinition"])
+            , ("partial f :: Int -> Int\notherwise = True", ["FunctionDefinition", "Definition"])
+            , ("type T a = a -> a\ninfixr 5 +++ <+>", ["TypeAlias", "FixityDeclaration"])
+            ]
+        check (source, expectedKinds) = case parseProgram source of
+            Right statements
+                | map statementKind statements == expectedKinds -> Nothing
+                | otherwise -> Just (show source ++ " parsed as " ++ show (map statementKind statements))
+            Left err -> Just (show source ++ " was rejected: " ++ Text.unpack (renderParseError err))
+        failures = [failure | Just failure <- map check samples]
+    mapM_ (putStrLn . ("FAIL: " ++)) failures
+    assert (null failures) "valid syntax still parses into the same statements"
+  where
+    statementKind = takeWhile (/= ' ') . show
 
 testParser :: IO ()
 testParser = do

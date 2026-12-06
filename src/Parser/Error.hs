@@ -28,8 +28,10 @@ renderParseErrorWithSource mFile mSource err = case err of
              in formatSourceSnippet mFile src (SourceSpan pos pos) msg
         Nothing -> renderLexError lexErr
     UnexpectedEndOfInput mPos ->
-        let loc = formatLoc mFile mPos
-         in loc <> "Syntax error: Unexpected end of input."
+        let msg = "Syntax error: Unexpected end of input."
+         in case (mSource, mPos) of
+                (Just src, Just pos) -> formatSourceSnippet mFile src (SourceSpan pos pos) msg
+                _ -> formatLoc mFile mPos <> msg
     ExpectedToken expected found pos ->
         let msg = "Syntax error: Expected " <> expected <> ", but found " <> prettyToken found
          in case mSource of
