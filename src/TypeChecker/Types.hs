@@ -43,6 +43,7 @@ import AST
     , Statement (..)
     , UniverseLevel (..)
     , Visibility (..)
+    , isInternalName
     )
 import Control.Monad.State.Strict (StateT (..), evalStateT, gets, modify)
 import Control.Monad.Trans (lift)
@@ -326,10 +327,12 @@ lookupContext identifier context =
         Nothing -> Left (UnboundVariable identifier)
 
 -- | Looks up a name written in source: like 'lookupContext', but names kept
--- only to back imported entities ('contextHidden') are out of scope.
+-- only to back imported entities ('contextHidden') are out of scope. Internal
+-- names (field functions) stay in scope: source code cannot write them, but
+-- elaborated terms, which are elaborated again, refer to them.
 lookupVisible :: Identifier -> Context -> Either TypeError Expression
 lookupVisible identifier context
-    | Set.member identifier (contextHidden context) = Left (UnboundVariable identifier)
+    | Set.member identifier (contextHidden context) && not (isInternalName identifier) = Left (UnboundVariable identifier)
     | otherwise = lookupContext identifier context
 
 -- | The canonical name of a qualified import name; other names are their own

@@ -155,6 +155,7 @@ nudge r = r { origin.px = r.origin.px + 1 } -- nested: r { origin = r.origin { p
 - Unknown fields, fields given twice, and missing literal fields are type errors. A field whose type depends on an updated field must be updated too: if a record has fields `n :: Nat` and `v :: Vec n Int`, then `s { n = 3 }` is rejected while `s { n = 3, v = xs }` is checked as usual.
 - Braces holding anything else are an implicit argument: `k {Nat}`, `f {x}`, `f {r.x}`. A single punned field `{x}` therefore reads as an implicit argument; write `p { x = x }` instead.
 - Projections and record braces bind more tightly than function application, as with Haskell's `OverloadedRecordDot` and record update: `f p.px` is `f (p.px)`, `a.b.c` is `(a.b).c`, and `f r.origin { px = 1 }` is `f (r.origin { px = 1 })`. A projection's `.` touches both sides (`f . g` is composition), and a capitalised `R.x` is one qualified name, not a projection.
+- A projection `e.f` finds the field `f` through the type of `e`, not through the names in scope, so a local variable named like the field does not capture it (`\px p -> p.px` is `p`'s field), and two record types may declare fields of the same name: `e.f` picks the field of `e`'s record type. When the type of `e` is not known yet (an unannotated lambda parameter), the field must belong to exactly one record type. The plain field function `f` names the field of the most recently declared record.
 
 ### 2. Indexed Families & Equational Proofs
 

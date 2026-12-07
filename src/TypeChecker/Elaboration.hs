@@ -20,6 +20,7 @@ import AST
     , RecordInfo (..)
     , UniverseLevel (..)
     , Visibility (..)
+    , fieldFunctionName
     , recordUpdateBinder
     )
 import Control.Monad.State.Strict (gets, modify)
@@ -307,17 +308,43 @@ synthesizeProjection context expr field = do
             , Map.member qualifiedName (contextTypes context) ->
                 synthesizeElab context (Variable qualifiedName)
         _ -> do
-            (elabExpr, exprType) <- synthesizeElab context expr
-            let (headExpr, _) = unfoldApp exprType
-            case headExpr of
-                Variable dataTypeName ->
-                    case Map.lookup (resolveAlias context dataTypeName) (contextRecords context) of
-                        Just recordInfo
-                            | any ((== field) . recordFieldName) (recordFields recordInfo) ->
-                                synthesizeElab context (Application Explicit (Variable field) elabExpr)
-                        Just _ -> throwError (UnknownField field dataTypeName)
-                        Nothing -> throwError (ExpectedDataType exprType)
-                _ -> throwError (ExpectedDataType exprType)
+            (elabExpr, rawType) <- synthesizeElab context expr
+            exprType <- zonk rawType
+            recordInfo <- projectedRecord context field exprType
+            let fieldFunction = fieldFunctionName (recordName recordInfo) field
+            fieldFunctionType <- case Map.lookup fieldFunction (contextTypes context) of
+                Just ty -> pure ty
+                Nothing -> throwError (UnboundVariable fieldFunction)
+            (instantiated, instantiatedType) <- instantiateLeadingImplicits context (Variable fieldFunction) fieldFunctionType
+            zonkedType <- zonk instantiatedType
+            case weakHeadNormalType context zonkedType of
+                Pi visibility parameter domain codomain -> do
+                    elabRecord <- checkElab context elabExpr domain >>= zonk
+                    pure (Application visibility instantiated elabRecord, substitute parameter elabRecord codomain)
+                other -> throwError (ExpectedFunctionType other)
+
+-- | The record type a projection @e.f@ projects from, found from the type of
+-- @e@, never from the variables in scope: @f@ names a field of that record
+-- (whatever a local @f@ may be). When the type of @e@ is not known yet (as
+-- for an unannotated lambda parameter), it is the record type declaring a
+-- field @f@, if exactly one does.
+projectedRecord :: Context -> Identifier -> Expression -> Elab RecordInfo
+projectedRecord context field exprType =
+    case unfoldApp (weakHeadNormalType context exprType) of
+        (Variable typeName, _) -> case Map.lookup (resolveAlias context typeName) (contextRecords context) of
+            Just recordInfo
+                | hasField recordInfo -> pure recordInfo
+                | otherwise -> throwError (UnknownField field typeName)
+            Nothing -> throwError (ExpectedDataType exprType)
+        (MetaVar meta, [])
+            | [recordInfo] <- filter hasField (Map.elems (contextRecords context)) -> do
+                parameters <- mapM (\(_, _, parameterType) -> freshMeta context parameterType) (recordParams recordInfo)
+                let recordType = foldl (Application Explicit) (Variable (recordName recordInfo)) parameters
+                solvePattern context meta [] recordType
+                pure recordInfo
+        _ -> throwError (ExpectedDataType exprType)
+  where
+    hasField recordInfo = any ((== field) . recordFieldName) (recordFields recordInfo)
 -- | A record literal @R { f = e, ... }@ whose head names a record type builds
 -- the record with its constructor. Any other head is the variable a record
 -- update rebuilds (the parser binds every updated expression to

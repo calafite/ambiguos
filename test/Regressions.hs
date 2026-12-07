@@ -269,6 +269,27 @@ testRegressions prelude = do
             , Evaluates "(natBox { item = Succ Zero }).item" "Succ Zero"
             , RejectsExpression "origin.width"
             , RejectsExpression "three.px"
+            -- A local variable named like the field does not capture it.
+            , Evaluates "(\\px p -> p.px) 0 origin" "1"
+            , Evaluates "(\\py p -> p.py + py) 10 origin" "12"
+            , Evaluates "let px = 5 in origin.px" "1"
+            , Evaluates "(\\corner r -> r.corner.px) 0 box" "1"
+            , Evaluates "(\\item b -> b.item) Zero natBox" "Zero"
+            , Accepts "shadowed :: Int -> Point -> Int\nshadowed px p = p.px + px"
+            , Accepts "whereShadowed :: Point -> Int\nwhereShadowed p = p.px\n  where\n    px = 0"
+            , Accepts "projSame :: (p :: Point) -> Id Int p.px (px p)\nprojSame p = Refl Int (px p)"
+            , Rejects "projDiffer :: (p :: Point) -> Id Int p.px p.py\nprojDiffer p = Refl Int p.px"
+            ]
+        , runGroup prelude "shared field names" sharedFieldSetup
+            [ Evaluates "first.val" "3"
+            , Evaluates "second.val" "True"
+            , Evaluates "(\\(val :: Int) (r :: First) -> r.val + val) 1 first" "4"
+            , Evaluates "(first { val = 5 }).val" "5"
+            , Evaluates "(second { val = False }).val" "False"
+            , Accepts "useBoth :: First -> Second -> Int\nuseBoth f s = if s.val then f.val else 0"
+            -- With two records declaring the field, an unknown record type
+            -- cannot be resolved from the field name alone.
+            , RejectsExpression "(\\r -> r.val) first"
             ]
         , runGroup prelude "classes" classSetup
             [ Evaluates "area (Sq 3)" "9"
@@ -768,6 +789,18 @@ operatorSetup = Text.unlines
     , "treeSize :: Tree -> Int"
     , "treeSize Leaf = 0"
     , "treeSize (l :^: r) = 1 + treeSize l + treeSize r"
+    ]
+
+-- | Two record types with a field of the same name: projections find the
+-- field through the record's type.
+sharedFieldSetup :: Text
+sharedFieldSetup = Text.unlines
+    [ "record First :: Type where { constructor MkFirst; val :: Int }"
+    , "record Second :: Type where { constructor MkSecond; val :: Bool }"
+    , "first :: First"
+    , "first = MkFirst 3"
+    , "second :: Second"
+    , "second = MkSecond True"
     ]
 
 -- | Operators that start with a reserved symbol (@<-@, @->@, @::@, @--@).
