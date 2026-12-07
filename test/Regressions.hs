@@ -614,6 +614,11 @@ testRegressions prelude = do
             , Evaluates "case Just 3 of { Just v -> w where { w = v + 1 }; Nothing -> 0 }" "4"
             , Rejects "badWhere :: Maybe Int -> Int\nbadWhere m = case m of\n    Just v -> w\n      where w = True\n    Nothing -> 0"
             , Rejects "leaky :: Maybe Int -> Int\nleaky m = case m of\n    Just v -> w\n      where w = v\n    Nothing -> w"
+            , Evaluates "equationWhere (Just 2)" "3"
+            , Evaluates "equationWhere Nothing" "1"
+            , Evaluates "nestedEquationWhere (Just (Just 4))" "14"
+            , Evaluates "nestedEquationWhere (Just Nothing)" "10"
+            , Rejects "branchOnly :: Maybe Int -> Int\nbranchOnly m = case m of\n    Just v -> v\n    Nothing -> 0\n    where k = v"
             ]
         , runGroup prelude "untyped implicit lambda binders" implicitLambdaSetup
             [ Evaluates "applyImplicit (\\{a} x -> x)" "3"
@@ -1144,6 +1149,19 @@ caseWhereSetup = Text.unlines
     , "        double :: Int -> Int"
     , "        double n = n * 2"
     , "    Nothing -> 0"
+    , "equationWhere :: Maybe Int -> Int"
+    , "equationWhere m = case m of"
+    , "    Just v -> v + k"
+    , "    Nothing -> k"
+    , "    where k = 1"
+    , "nestedEquationWhere :: Maybe (Maybe Int) -> Int"
+    , "nestedEquationWhere m = case m of"
+    , "    Just inner -> case inner of"
+    , "        Just v -> v + base"
+    , "        Nothing -> base"
+    , "    Nothing -> 0"
+    , "  where"
+    , "    base = 10"
     ]
 
 -- | Higher-rank arguments that untyped implicit and instance lambdas are

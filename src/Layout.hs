@@ -48,6 +48,16 @@ insertLayout endPos tokens = go [] 1 tokens
             result = case tokenValue t of
                 -- Layout trigger: if not followed by explicit '{', open layout block
                 TokenKeywordLet | not (nextIsBrace ts) -> semiPrefix ++ openLayout t
+                -- No layout block has an item that starts with `where`, so a
+                -- `where` on a new line at the column of the enclosing
+                -- virtual block closes that block (Haskell's parse-error(t)
+                -- rule): after case branches at its column, it belongs to
+                -- the equation around the `case`.
+                TokenKeywordWhere
+                    | isNewLine
+                    , (blockColumn, True) : outer <- stack'
+                    , blockColumn == col ->
+                        virtual TokenRightBrace : go outer prevLine (t : ts)
                 TokenKeywordWhere | not (nextIsBrace ts) -> openLayout t
                 TokenKeywordDo | not (nextIsBrace ts) -> semiPrefix ++ openLayout t
                 TokenKeywordOf | not (nextIsBrace ts) -> openLayout t
