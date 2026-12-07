@@ -126,6 +126,8 @@ data TypeError
     | NonTerminatingDefinition Identifier
     | UnsolvedMetavariable Int
     | UniverseInconsistency Text
+    | CannotDerive Identifier Identifier Text
+    -- ^ A class that cannot be derived for a type, and why.
     deriving (Eq, Show)
 
 -- | Universe level constraints.
