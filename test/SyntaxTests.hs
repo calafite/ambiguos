@@ -132,6 +132,7 @@ testSyntax = do
     testNegation
     testFixityDeclarationLists
     testInfixDefinitions
+    testDerivingSyntax
     testClausePatternGuards
     testCaseBranchWhere
     testUntypedImplicitBinders
@@ -397,6 +398,38 @@ testConsFixity = do
                 ("a cons pattern chain nests to the right like the expression, got " ++ show pattern)
         other -> assert False ("cons pattern chain parses, got " ++ show other)
 
+-- | A @deriving@ clause after the constructors of a data declaration (simple
+-- or GADT-style, on the same or a continuation line) or the fields of a
+-- record lists the classes to derive; @deriving@ stays an ordinary name
+-- elsewhere.
+testDerivingSyntax :: IO ()
+testDerivingSyntax = do
+    let derivedBy source = case parseProgram source of
+            Right [DataDeclaration _ _ _ constructors derived] -> Right (map fst constructors, derived)
+            Right [RecordDeclaration _ _ _ _ _ derived] -> Right ([], derived)
+            other -> Left (show other)
+        ids = map Identifier
+        parsesTo source constructors derived =
+            assert (derivedBy source == Right (ids constructors, ids derived))
+                (Text.unpack source ++ " derives " ++ show derived ++ ", got " ++ show (derivedBy source))
+    parsesTo "data C = R | G deriving (Eq, Show)" ["R", "G"] ["Eq", "Show"]
+    parsesTo "data C = R | G deriving Eq" ["R", "G"] ["Eq"]
+    parsesTo "data C = R | G deriving ()" ["R", "G"] []
+    parsesTo "data L a = N | C a (L a)\n  deriving (Eq, Ord)" ["N", "C"] ["Eq", "Ord"]
+    parsesTo "data P = Int :* Int deriving (Show)" [":*"] ["Show"]
+    parsesTo "data T (a :: Type) :: Type where\n    A :: T a\n    B :: a -> T a\n  deriving (DecEq)" ["A", "B"] ["DecEq"]
+    parsesTo "record R :: Type where\n    constructor MkR\n    x :: Int\n  deriving (Eq)" [] ["Eq"]
+    parsesTo "data C = R | G" ["R", "G"] []
+    case parseProgram "data C = R | G\nderiving = 1" of
+        Right [DataDeclaration _ _ _ _ [], FunctionDefinition _ (Identifier "deriving") _ _] -> pure ()
+        other -> assert False ("a top-level definition may be named deriving, got " ++ show other)
+    case parseProgram "data C = R deriving" of
+        Left _ -> pure ()
+        Right parsed -> assert False ("a deriving clause needs a class, parsed " ++ show parsed)
+    case parseProgram "data C = R deriving (Eq" of
+        Left _ -> pure ()
+        Right parsed -> assert False ("an unclosed deriving list is an error, parsed " ++ show parsed)
+
 -- | Projection binds tighter than application, as with Haskell's
 -- @OverloadedRecordDot@, and so does record update: @f p.px@ is
 -- @f (p.px)@ and @f r.origin { px = 1 }@ is @f (r.origin { px = 1 })@. A
@@ -470,6 +503,8 @@ testFormatterRoundTrip = do
                         , "data V (n :: Nat) :: Type where"
                         , "    VNil :: V Zero"
                         , "    VCons :: {k :: Nat} -> Int -> V k -> V (Succ k)"
+                        , "data D a = A | B a (D a) deriving (Eq, Ord, Show, DecEq)"
+                        , "data E = E Int\n  deriving Show"
                         , "record R (a :: Type) :: Type where"
                         , "    constructor MkR"
                         , "    field :: a"
@@ -800,7 +835,7 @@ testOperatorConstructors = do
                ])
         "operators may start with ':' while ':' and '::' keep their tokens"
     let constructorsOf source = case parseProgram source of
-            Right [DataDeclaration _ _ _ constructors] -> Right [name | (name, _) <- constructors]
+            Right [DataDeclaration _ _ _ constructors _] -> Right [name | (name, _) <- constructors]
             other -> Left (show other)
     assert (constructorsOf "data L a = Nil | (:>) a (L a)" == Right [Identifier "Nil", Identifier ":>"]) "prefix operator constructors parse in simple data declarations"
     assert (constructorsOf "data L a = Nil | a :> L a" == Right [Identifier "Nil", Identifier ":>"]) "infix operator constructors parse in simple data declarations"
@@ -867,6 +902,9 @@ validSyntaxSamples =
     , ("data T (a :: Type) :: Type where\n  A :: T a\n  B :: a -> T a", ["DataDeclaration"])
     , ("data T :: Type where {}", ["DataDeclaration"])
     , ("data L a = Nil | Cons a (L a) | []", ["DataDeclaration"])
+    , ("data C = R | G deriving (Eq, Ord, Show, DecEq)\ndata L a = N | C a (L a)\n  deriving Eq", ["DataDeclaration", "DataDeclaration"])
+    , ("data T (a :: Type) :: Type where\n    A :: T a\n    B :: a -> T a\n  deriving (Eq, Show)", ["DataDeclaration"])
+    , ("record R (a :: Type) :: Type where\n    constructor MkR\n    x :: a\n    y :: Int\n  deriving (Eq, DecEq)", ["RecordDeclaration"])
     , ("class C (f :: Type -> Type) where\n  m :: f a -> f a\n  n :: f a = m", ["ClassDeclaration"])
     , ("class Eq a => Ord a where\n  cmp :: a -> a -> Int\ninstance Eq a, Ord a => Eq (L a) where { (==) = f; (/=) x y = g }", ["ClassDeclaration", "InstanceDeclaration"])
     , ("g = \\(x, y) -> x\nh = \\{{d}} (x :: Int) {a :: Type} -> x", ["FunctionDefinition", "FunctionDefinition"])

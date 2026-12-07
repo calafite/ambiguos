@@ -58,6 +58,7 @@ library
                     , TypeChecker.Operators
                     , TypeChecker.Declarations
                     , TypeChecker.Declarations.Data
+                    , TypeChecker.Deriving
                     , TypeChecker.Declarations.Record
                     , TypeChecker.Declarations.Definition
                     , Module

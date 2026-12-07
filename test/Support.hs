@@ -102,11 +102,11 @@ stripStatementLocations statement = case statement of
     FunctionClause clause -> FunctionClause (stripClause clause)
     FunctionDefinition partial name ty clauses -> FunctionDefinition partial name (fmap strip ty) (map stripClause clauses)
     Evaluation expression -> Evaluation (strip expression)
-    DataDeclaration name params universe constructors ->
-        DataDeclaration name (map stripParameter params) (strip universe) [(constructor, strip ty) | (constructor, ty) <- constructors]
+    DataDeclaration name params universe constructors derived ->
+        DataDeclaration name (map stripParameter params) (strip universe) [(constructor, strip ty) | (constructor, ty) <- constructors] derived
     TypeAlias name params body -> TypeAlias name (map stripParameter params) (strip body)
-    RecordDeclaration name params universe fields constructor ->
-        RecordDeclaration name (map stripParameter params) (strip universe) (map stripField fields) constructor
+    RecordDeclaration name params universe fields constructor derived ->
+        RecordDeclaration name (map stripParameter params) (strip universe) (map stripField fields) constructor derived
     ClassDeclaration name superclasses params universe fields methods ->
         ClassDeclaration name (map strip superclasses) [(visibility, param, fmap strip ty) | (visibility, param, ty) <- params]
             (strip universe) (map stripField fields) [(method, map stripClause clauses) | (method, clauses) <- methods]
