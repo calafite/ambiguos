@@ -694,6 +694,19 @@ testRegressions prelude = do
             , RejectsExpression "-'a'"
             , Rejects "negBad :: Bool -> Bool\nnegBad b = -b"
             ]
+        , runGroup prelude "string alias operators" stringAliasSetup
+            [ Evaluates "suffixed \"ab\"" "\"abx\""
+            , Evaluates "prefixed \"ab\"" "\"xab\""
+            , Evaluates "joined \"a\" \"b\"" "\"ab\""
+            , Evaluates "sameString \"a\" \"a\"" "True"
+            , Evaluates "sameString \"a\" \"b\"" "False"
+            , Evaluates "scaled 2.0" "3.0"
+            , Evaluates "show (Just 1)" "\"Just 1\""
+            , Evaluates "show 'c'" "\"'c'\""
+            , Evaluates "show [Just (Succ Zero)]" "\"[Just (Succ Zero)]\""
+            , Evaluates "show (Pair 1 (Left True :: Either Bool Int))" "\"Pair 1 (Left True)\""
+            , Rejects "badAppend :: String -> String\nbadAppend s = s ++ [1]"
+            ]
         , runGroup prelude "instance self-reference" selfInstanceSetup
             [ Evaluates "Red /= Green" "True"
             , Evaluates "Red /= Red" "False"
@@ -1233,6 +1246,21 @@ negationSetup = Text.unlines
     , "vecY (Vec _ y) = y"
     , "instance Neg Vec where"
     , "    negate (Vec x y) = Vec (-x) (-y)"
+    ]
+
+stringAliasSetup :: Text
+stringAliasSetup = Text.unlines
+    [ "suffixed :: String -> String"
+    , "suffixed s = s ++ \"x\""
+    , "prefixed :: String -> String"
+    , "prefixed s = \"x\" ++ s"
+    , "joined :: String -> String -> String"
+    , "joined a b = a ++ b"
+    , "sameString :: String -> String -> Bool"
+    , "sameString a b = a == b"
+    , "type Real = Float"
+    , "scaled :: Real -> Real"
+    , "scaled x = x * 1.5"
     ]
 
 selfInstanceSetup :: Text
