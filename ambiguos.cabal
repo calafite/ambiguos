@@ -24,6 +24,7 @@ library
                     , Automata.Types
                     , Compiler.Driver
                     , Compiler.LIR
+                    , Compiler.LIR.Eval
                     , Compiler.LIR.Lint
                     , Diagnostics
                     , Evaluation
