@@ -1,5 +1,6 @@
 module Main (main) where
 
+import CompilerErasureTests (testCompilerErasure)
 import CompilerLIRTests (testCompilerLIR)
 import CompilerTests (testCompiler)
 import CoreLowerTests (testCoreLowering)
@@ -18,6 +19,7 @@ main = do
     testCoreLowering
     testSyntax
     preludeContext <- testInference
+    testCompilerErasure preludeContext
     testEvaluation
     testParser
     testRegressions preludeContext
