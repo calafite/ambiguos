@@ -39,6 +39,25 @@ allPrimOps =
     , IOPure, IOBind, IOPutStr, IOPutStrLn, IOGetLine, IOReadFile, IOWriteFile
     ]
 
+signatureEnv :: GlobalEnv
+signatureEnv =
+    emptyGlobalEnv
+        { globalTypes =
+            Map.fromList
+                [ (Identifier "Nat", Sort (-1))
+                , (Identifier "Bool", Sort (-1))
+                , (Identifier "Unit", Sort (-1))
+                , (Identifier "List", Pi Explicit (Sort (-1)) (Sort (-1)))
+                , (Identifier "Maybe", Pi Explicit (Sort (-1)) (Sort (-1)))
+                ]
+        }
+
+wellFormedSignature :: GlobalEnv -> Term -> Bool
+wellFormedSignature kernelEnv constant =
+    case infer kernelEnv [] constant >>= infer kernelEnv [] of
+        Right (Sort level) -> level >= -1
+        _ -> False
+
 testCore :: IO ()
 testCore = do
     let env = emptyGlobalEnv
@@ -81,5 +100,6 @@ testCore = do
     assert (check env [] reflexivityProof (equalityAt 1 1) == Right ()) "Refl checks at Id Int 1 1"
     assert (check env [] reflexivityProof (equalityAt 1 2) == Left (TypeMismatch (equalityAt 1 2) (equalityAt 1 1))) "Refl rejected at Id Int 1 2"
 
-    assert (all (either (const False) (const True) . infers . PrimitiveOp) allPrimOps) "every primitive operation has a type"
-    assert (infers J `seq` all (either (const False) (const True)) [infers J, infers Abort, infers Void, infers Identity]) "built-in constants are typable"
+    assert (all (wellFormedSignature signatureEnv . PrimitiveOp) allPrimOps) "every primitive operation has a well-formed type"
+    assert (all (wellFormedSignature signatureEnv) [Identity, Reflexivity, J, Abort]) "built-in constants have well-formed types"
+    assert (infers Void == Right (Sort (-1))) "Void is a type"
