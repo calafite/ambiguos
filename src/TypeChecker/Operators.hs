@@ -2,13 +2,42 @@
 
 module TypeChecker.Operators
     ( numericBinary
+    , numericNegation
     ) where
 
 import AST (Expression (..), Identifier (..), PrimOp (..), PrimType (..), Visibility (..))
 import TypeChecker.Meta (unfoldApp, zonk)
 import TypeChecker.Primitives (coerceNumeric, numericKind, numericPrimitive)
-import TypeChecker.Types (Context, Elab, TypeError (..), throwError)
+import qualified Data.Map.Strict as Map
+import TypeChecker.Types (Context (..), Elab, TypeError (..), throwError, weakHeadNormalType)
 import TypeChecker.Unify (resolveOrDeferInstance, unify)
+
+-- | Prefix negation @-e@. The parser cannot know the operand's type, so it
+-- reads every negation as 'IntNeg' unless the operand starts with a float
+-- literal; the operand's type decides here, as it does for the binary
+-- operators. Int and Float operands use the primitive negations, an operand
+-- of unknown type defaults to Int (so @\x -> -x@ is @Int -> Int@), and any
+-- other type goes through the 'Neg' class when it is in scope.
+numericNegation :: (Context -> Expression -> Elab (Expression, Expression)) -> Context -> Expression -> Elab (Expression, Expression)
+numericNegation synthesizeTerm context operand = do
+    (elabOperand, operandType0) <- synthesizeTerm context operand
+    operandType <- weakHeadNormalType context <$> zonk operandType0
+    let primitiveNegation primitive target = do
+            unify context operandType (PrimType target)
+            pure (Application Explicit (PrimOp primitive) elabOperand, PrimType target)
+    case numericKind operandType of
+        Just PTFloat -> primitiveNegation FloatNeg PTFloat
+        Just PTInt -> primitiveNegation IntNeg PTInt
+        _ -> case fst (unfoldApp operandType) of
+            MetaVar _ -> primitiveNegation IntNeg PTInt
+            _
+                | Map.member negClass (contextRecords context) -> do
+                    dict <- resolveOrDeferInstance context (Application Explicit (Variable negClass) operandType)
+                    let method = Application Instance (Application Implicit (Variable (Identifier "negate")) operandType) dict
+                    pure (Application Explicit method elabOperand, operandType)
+                | otherwise -> primitiveNegation IntNeg PTInt
+  where
+    negClass = Identifier "Neg"
 
 numericBinary :: (Context -> Expression -> Elab (Expression, Expression)) -> Context -> Identifier -> Expression -> Expression -> Elab (Expression, Expression)
 numericBinary synthesizeTerm context op left right = do

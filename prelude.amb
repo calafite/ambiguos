@@ -159,6 +159,12 @@ instance Div Int where
 instance Div Float where
     (/) = primFloatDiv
 
+instance Neg Int where
+    negate = primIntNeg
+
+instance Neg Float where
+    negate = primFloatNeg
+
 listEq :: Eq a => List a -> List a -> Bool
 listEq xs ys = case xs of { [] -> case ys of { [] -> True ; _ -> False } ; x : xt -> case ys of { [] -> False ; y : yt -> if x == y then listEq xt yt else False } }
 

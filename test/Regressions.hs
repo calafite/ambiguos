@@ -675,6 +675,25 @@ testRegressions prelude = do
             , Rejects "data Universe = MkUniverse Type"
             , Rejects "typeInType :: Type\ntypeInType = Type"
             ]
+        , runGroup prelude "type-directed negation" negationSetup
+            [ Accepts "negF :: Float -> Float\nnegF x = -x"
+            , Evaluates "(\\(x :: Float) -> -x) 2.5" "0.0 - 2.5"
+            , Evaluates "-(identity 2.5)" "0.0 - 2.5"
+            , Evaluates "-identity 2.5 + 1.0" "0.0 - 1.5"
+            , Evaluates "(-1 :: Float)" "0.0 - 1.0"
+            , Evaluates "-1" "0 - 1"
+            , Evaluates "(- 1)" "0 - 1"
+            , Evaluates "-1.5 * 2.0" "0.0 - 3.0"
+            , Evaluates "negate 3" "0 - 3"
+            , Evaluates "negate 2.5" "0.0 - 2.5"
+            , Evaluates "vecX (-(Vec 3 4))" "0 - 3"
+            , Evaluates "vecY (negate (Vec 3 4))" "0 - 4"
+            , Accepts "negV :: Vec -> Vec\nnegV v = -v"
+            , Accepts "negAny :: Neg a => a -> a\nnegAny x = -x"
+            , RejectsExpression "-True"
+            , RejectsExpression "-'a'"
+            , Rejects "negBad :: Bool -> Bool\nnegBad b = -b"
+            ]
         , runGroup prelude "instance self-reference" selfInstanceSetup
             [ Evaluates "Red /= Green" "True"
             , Evaluates "Red /= Red" "False"
@@ -1203,6 +1222,17 @@ indexedSetup = Text.unlines
     , "symExplicit (Refl _ _) = Refl"
     , "reflVal :: Id Int x y -> Int"
     , "reflVal prf = case prf of { Refl _ v -> v }"
+    ]
+
+negationSetup :: Text
+negationSetup = Text.unlines
+    [ "data Vec = Vec Int Int"
+    , "vecX :: Vec -> Int"
+    , "vecX (Vec x _) = x"
+    , "vecY :: Vec -> Int"
+    , "vecY (Vec _ y) = y"
+    , "instance Neg Vec where"
+    , "    negate (Vec x y) = Vec (-x) (-y)"
     ]
 
 selfInstanceSetup :: Text

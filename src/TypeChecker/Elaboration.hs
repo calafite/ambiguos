@@ -31,7 +31,7 @@ import qualified Data.Set as Set
 import qualified Data.Text as Text
 import Diagnostics (SourceSpan)
 import Substitution (freeVariables, substitute)
-import TypeChecker.Operators (numericBinary)
+import TypeChecker.Operators (numericBinary, numericNegation)
 import TypeChecker.Meta
     ( freshMeta
     , freshMetaId
@@ -191,6 +191,8 @@ synthesizeElab context expression = case expression of
     RecordLiteral recName fieldValues -> synthesizeRecordLiteral context recName fieldValues
     Application Explicit (Application Explicit (Variable op) left) right
         | numericOperator op -> numericBinary synthesizeElab context op left right
+    Application Explicit (PrimOp negation) operand
+        | negation `elem` [IntNeg, FloatNeg] -> numericNegation synthesizeElab context operand
     Pi vis parameter domain codomain -> synthesizePi context vis parameter domain codomain
     Application Explicit function argument -> synthesizeApplication context function argument
     Application Implicit function argument -> synthesizeImplicitApplication context function argument
