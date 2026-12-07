@@ -127,7 +127,7 @@ primitiveOpType operation = case operation of
 
 numericOperator :: Identifier -> Bool
 numericOperator name = name `elem`
-    map Identifier ["+", "-", "*", "/", "^", "==", "/=", "<", "<=", ">", ">=", "++"]
+    map Identifier ["+", "-", "*", "/", "%", "^", "==", "/=", "<", "<=", ">", ">=", "++"]
 
 numericKind :: Expression -> Maybe PrimType
 numericKind ty = case ty of
@@ -140,6 +140,7 @@ numericPrimitive name kind = case (name, kind) of
     (Identifier "-", PTInt) -> Just IntSub
     (Identifier "*", PTInt) -> Just IntMul
     (Identifier "/", PTInt) -> Just IntDiv
+    (Identifier "%", PTInt) -> Just IntMod
     (Identifier "^", PTInt) -> Just IntPow
     (Identifier "==", PTInt) -> Just IntEq
     (Identifier "<", PTInt) -> Just IntLt

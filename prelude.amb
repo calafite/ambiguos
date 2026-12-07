@@ -2,7 +2,7 @@
 
 infixr 9 .
 infixr 8 ^
-infixl 7 * /
+infixl 7 * / %
 infixl 6 + -
 infixr 5 ++ <>
 infix 4 == /= < <= > >=
@@ -102,6 +102,9 @@ class Mul a where
 class Div a where
     (/) :: a -> a -> a
 
+class Mod a where
+    (%) :: a -> a -> a
+
 class Neg a where
     negate :: a -> a
 
@@ -158,6 +161,9 @@ instance Div Int where
 
 instance Div Float where
     (/) = primFloatDiv
+
+instance Mod Int where
+    (%) = primIntMod
 
 instance Neg Int where
     negate = primIntNeg
@@ -306,6 +312,33 @@ intMul = primIntMul
 intDiv :: Int -> Int -> Int
 intDiv = primIntDiv
 
+intMod :: Int -> Int -> Int
+intMod = primIntMod
+
+div :: Int -> Int -> Int
+div = primIntDiv
+
+mod :: Int -> Int -> Int
+mod = primIntMod
+
+divMod :: Int -> Int -> Pair Int Int
+divMod x y = Pair (div x y) (mod x y)
+
+quot :: Int -> Int -> Int
+quot x y = let r = mod x y in if r == 0 || (x < 0) == (y < 0) then div x y else div x y + 1
+
+rem :: Int -> Int -> Int
+rem x y = let r = mod x y in if r == 0 || (x < 0) == (y < 0) then r else r - y
+
+quotRem :: Int -> Int -> Pair Int Int
+quotRem x y = Pair (quot x y) (rem x y)
+
+even :: Int -> Bool
+even n = mod n 2 == 0
+
+odd :: Int -> Bool
+odd n = mod n 2 /= 0
+
 min :: Int -> Int -> Int
 min x y = if x <= y then x else y
 
@@ -332,6 +365,15 @@ natPredecessor (Succ x) = x
 subtraction :: Nat -> Nat -> Nat
 subtraction x Zero = x
 subtraction x (Succ y) = natPredecessor (subtraction x y)
+
+natEven :: Nat -> Bool
+natOdd :: Nat -> Bool
+
+natEven Zero = True
+natEven (Succ n) = natOdd n
+
+natOdd Zero = False
+natOdd (Succ n) = natEven n
 
 fst :: Pair a b -> a
 fst (Pair x _) = x

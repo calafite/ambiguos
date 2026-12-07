@@ -47,6 +47,8 @@ defaultFixityEnv = Map.fromList
     [ (Identifier ".", Fixity AssocRight 9)
     , (Identifier "^", Fixity AssocRight 8)
     , (Identifier "*", Fixity AssocLeft 7)
+    , (Identifier "/", Fixity AssocLeft 7)
+    , (Identifier "%", Fixity AssocLeft 7)
     , (Identifier "+", Fixity AssocLeft 6)
     , (Identifier "-", Fixity AssocLeft 6)
     , (Identifier "++", Fixity AssocRight 5)

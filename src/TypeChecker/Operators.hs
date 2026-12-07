@@ -120,6 +120,7 @@ numericBinary synthesizeTerm context op left right = do
                     Identifier "-" -> pure "Sub"
                     Identifier "*" -> pure "Mul"
                     Identifier "/" -> pure "Div"
+                    Identifier "%" -> pure "Mod"
                     Identifier "++" -> pure "Concat"
                     Identifier ">" -> pure "Ord"
                     Identifier "<" -> pure "Ord"
