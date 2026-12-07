@@ -1,5 +1,6 @@
 module Main (main) where
 
+import CoreLowerTests (testCoreLowering)
 import CoreTests (testCore)
 import EvaluationTests (testEvaluation)
 import InferenceTests (testInference)
@@ -10,6 +11,7 @@ import SyntaxTests (testParser, testSyntax)
 main :: IO ()
 main = do
     testCore
+    testCoreLowering
     testSyntax
     preludeContext <- testInference
     testEvaluation
