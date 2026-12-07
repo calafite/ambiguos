@@ -125,13 +125,14 @@ assignExplicit ::
     [(Visibility, Identifier, Expression)] ->
     [(Visibility, Identifier, Maybe Expression)]
 assignExplicit remaining [] = [(Explicit, arg, Nothing) | arg <- remaining]
-assignExplicit remaining ((visibility, name, domain) : rest)
+-- Binders after the last pattern are left to the body: it may bind them
+-- itself (@idT = \{a} x -> x@), and the checker inserts the implicit
+-- lambdas it does not bind, under the signature's names.
+assignExplicit [] _ = []
+assignExplicit remaining@(arg : more) ((visibility, name, domain) : rest)
     | visibility == Explicit =
-        case remaining of
-            arg : more ->
-                let rest' = if arg == name then rest else substTelescope name arg rest
-                 in (Explicit, arg, Just domain) : assignExplicit more rest'
-            [] -> []
+        let rest' = if arg == name then rest else substTelescope name arg rest
+         in (Explicit, arg, Just domain) : assignExplicit more rest'
     | otherwise = (visibility, name, Just domain) : assignExplicit remaining rest
 
 substTelescope ::

@@ -650,6 +650,18 @@ testRegressions prelude = do
             , RejectsExpression "Zero {Nat}"
             , RejectsExpression "Refl {Nat} Zero"
             ]
+        , runGroup prelude "implicit lambda bodies" ""
+            [ Accepts "idT :: {a :: Type} -> a -> a\nidT = \\{a :: Type} x -> x"
+            , Accepts "idU :: {a :: Type} -> a -> a\nidU = \\{b} x -> x"
+            , Accepts "idV :: {a :: Type} -> a -> a\nidV = \\x -> x"
+            , Accepts "idW :: {a :: Type} -> a -> a\nidW = \\x -> (x :: a)"
+            , Accepts "constT :: {a :: Type} -> a -> {b :: Type} -> b -> a\nconstT x = \\{b} y -> x"
+            , Accepts "constU :: {a :: Type} -> a -> {b :: Type} -> b -> a\nconstU x = \\y -> x"
+            , Accepts "eqT :: {a :: Type} -> Eq a => a -> a -> Bool\neqT = (==)"
+            , Accepts "useIdT :: Int\nuseIdT = idLocal 3\n  where\n    idLocal :: {a :: Type} -> a -> a\n    idLocal = \\{a} x -> x"
+            , Rejects "idBad :: {a :: Type} -> a -> a\nidBad = \\{a} {b} x -> x"
+            , Rejects "idWrong :: {a :: Type} -> a -> a\nidWrong = \\{a} (x :: Int) -> x"
+            ]
         , runGroup prelude "instance self-reference" selfInstanceSetup
             [ Evaluates "Red /= Green" "True"
             , Evaluates "Red /= Red" "False"
