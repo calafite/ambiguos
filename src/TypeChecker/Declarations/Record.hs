@@ -17,11 +17,11 @@ import qualified Data.Text as Text
 import Evaluation (Value (..))
 import PatternMatch (compileClauses)
 import Pretty (prettyExpression, prettyIdentifier)
-import Substitution (substitute)
+import Substitution (freeVariables, substitute)
 import TypeChecker.Declarations.Definition (elaborateDeclaredType, finishElaborationStrict)
 import TypeChecker.Elaboration (checkElab, checkIsType, synthesizeElab)
 import TypeChecker.Meta (freshMeta, solvePattern, unfoldApp, zonk)
-import TypeChecker.Termination (checkPositive, checkTerminationElab)
+import TypeChecker.Termination (checkInstanceTerminationElab, checkPositive, checkTerminationElab)
 import TypeChecker.Types
     ( Context (..)
     , DataInfo (..)
@@ -29,6 +29,7 @@ import TypeChecker.Types
     , TypeError (..)
     , catchElab
     , extendContextDefinition
+    , extendContextMutualDefinitions
     , extendContextType
     , localTrace
     , plainDiagnostic
@@ -232,7 +233,15 @@ checkInstanceDeclaration context className headType methods = do
     runElab $ localTrace traceMsg $ do
         elabInstanceType <- elaborateDeclaredType context instanceType
         checkCoherence context className elabInstanceType
-        (binders, targetApp, instCtx) <- peelInstanceBinders context elabInstanceType
+        -- While its methods are checked, the instance itself is available
+        -- for resolution, so a method can use the others (@a /= b = not (a
+        -- == b)@) or recurse at a smaller type argument.
+        let selfContext =
+                context
+                    { contextTypes = Map.insert instanceName elabInstanceType (contextTypes context)
+                    , contextInstances = Map.insertWith (\new old -> old ++ new) className [instanceName] (contextInstances context)
+                    }
+        (binders, targetApp, instCtx) <- peelInstanceBinders selfContext elabInstanceType
         let (_, classArgs) = unfoldApp (weakHeadNormalType instCtx targetApp)
             paramSubst = zip [p | (_, p, _) <- recordParams info] [arg | (_, arg) <- classArgs]
             substParams ty = foldr (\(p, arg) acc -> substitute p arg acc) ty paramSubst
@@ -244,9 +253,23 @@ checkInstanceDeclaration context className headType methods = do
         finishElaborationStrict
         zonkedDict <- zonk fullDict
         zonkedType <- zonk elabInstanceType
-        checkTerminationElab instanceName zonkedDict
+        zonkedFields <- traverse zonk resolvedFields
+        let selfReferential = Set.member instanceName (freeVariables zonkedDict)
+            projections =
+                Map.fromList
+                    ( concat
+                        [ [(fieldName, fieldName), (fieldFunctionName (recordName info) fieldName, fieldName)]
+                        | fieldName <- map recordFieldName (recordFields info)
+                        ]
+                    )
+        if selfReferential
+            then checkInstanceTerminationElab instanceName projections (zip (map recordFieldName (recordFields info)) zonkedFields)
+            else checkTerminationElab instanceName zonkedDict
         solveUnivConstraints
-        let updated = extendContextDefinition instanceName zonkedType zonkedDict context
+        let updated =
+                if selfReferential
+                    then extendContextMutualDefinitions [(False, instanceName, zonkedType, zonkedDict)] context
+                    else extendContextDefinition instanceName zonkedType zonkedDict context
         pure updated
             { contextInstances = Map.insertWith (\new old -> old ++ new) className [instanceName] (contextInstances updated)
             }
