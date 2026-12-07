@@ -2,6 +2,7 @@
 
 module Parser.Pattern
     ( parseCasePattern
+    , parseOperandPattern
     ) where
 
 import AST (Identifier (..), Literal (..), Pattern (..))
@@ -34,6 +35,18 @@ parseCasePattern = do
         _ -> Nothing
     asPattern Nothing pat = pat
     asPattern (Just name) pat = PatAs name pat
+
+-- | An operand of an infix operator in a pattern position: a pattern
+-- without infix constructor operators, such as @x@, @Just x@, @n\@(Succ m)@
+-- or a parenthesised pattern.
+parseOperandPattern :: Parser Pattern
+parseOperandPattern = do
+    mAs <- optional (do
+        name <- parseIdentifier
+        expectToken TokenAt "'@'"
+        pure name)
+    atom <- parsePatternAtom
+    pure (maybe atom (`PatAs` atom) mAs)
 
 parsePatternAtom :: Parser Pattern
 parsePatternAtom =

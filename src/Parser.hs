@@ -5,6 +5,7 @@ module Parser
     , FixityEnv
     , defaultFixityEnv
     , fixityOf
+    , negationOperation
     , parseExpression
     , parseExpressionWith
     , parseStatement
@@ -24,7 +25,7 @@ import Lexer (PosToken (..), tokenizeWithEnd)
 import Layout (insertLayout)
 import Parser.Decl (groupStatements, statementParser)
 import Parser.Error (renderParseError, renderParseErrorWithSource)
-import Parser.Expr (expressionParser)
+import Parser.Expr (expressionParser, negationOperation)
 import Parser.Monad (FixityEnv, ParseError (..), Parser, defaultFixityEnv, fixityOf, runParser, unexpectedToken)
 import Parser.Normalize (normalizePatterns, normalizeStatement)
 
