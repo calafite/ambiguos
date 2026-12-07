@@ -37,6 +37,7 @@ import TypeChecker.Meta
     , freshMetaId
     , recordMeta
     , solvePattern
+    , stripLocated
     , unfoldApp
     , zonk
     )
@@ -151,6 +152,7 @@ checkIsType context expression =
      in case expression of
             Tuple [] -> synthesizeElab typeCtx (Variable (Identifier "Unit"))
             Tuple [x] -> checkIsType typeCtx x
+            _ | Just listType <- listTypeSugar expression -> checkIsType context listType
             Tuple (x : xs) -> do
                 (left, leftUniverse) <- checkIsType typeCtx x
                 (right, rightUniverse) <- checkIsType typeCtx (Tuple xs)
@@ -585,9 +587,22 @@ checkExpression context expression zonkedExpected whnfExpected = case (expressio
     -- constructor (Unit, Pair) denotes the type, as it does in a signature:
     -- the constructor could only be a type error there.
     (otherExpression, Universe _)
+        | Just listType <- listTypeSugar otherExpression -> checkElab context listType zonkedExpected
+    (otherExpression, Universe _)
         | headsConstructorNamedType context otherExpression ->
             checkFallback (typeConstructorContext context) otherExpression zonkedExpected
     (otherExpression, _) -> checkFallback context otherExpression zonkedExpected
+
+-- | A one-element list @[t]@ (parsed as @t : []@) where a type is expected is
+-- the list type @List t@, as in Haskell. Elsewhere it is a list literal.
+listTypeSugar :: Expression -> Maybe Expression
+listTypeSugar expression = case stripLocated expression of
+    Application Explicit function rest
+        | Variable (Identifier "[]") <- stripLocated rest
+        , Application Explicit cons element <- stripLocated function
+        , Variable (Identifier ":") <- stripLocated cons ->
+            Just (Application Explicit (Variable (Identifier "List")) element)
+    _ -> Nothing
 
 headsConstructorNamedType :: Context -> Expression -> Bool
 headsConstructorNamedType context expression = case unfoldApp (stripLocatedExpression expression) of
