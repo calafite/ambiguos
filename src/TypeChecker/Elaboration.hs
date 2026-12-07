@@ -504,7 +504,10 @@ synthesizeLambda context vis parameter (Just parameterType) body = do
     (bodyTypeExpr, _) <- checkIsType extendedContext bodyType
     pure (Lambda vis parameter (Just elabParamType) bodyExpr, Pi vis parameter elabParamType bodyTypeExpr)
 synthesizeLambda context vis parameter Nothing body = do
-    parameterType <- freshMeta context (Universe (UFixed (-1)))
+    -- The binder's type floats in a fresh universe: it may itself be a
+    -- universe, as in @\a (x :: a) -> x@ applied to a type.
+    parameterUniverse <- freshUnivVar
+    parameterType <- freshMeta context (Universe (UVar parameterUniverse))
     let extendedContext = extendContextType parameter parameterType context
     (bodyExpr, bodyType) <- synthesizeElab extendedContext body
     zonkedParameterType <- zonk parameterType

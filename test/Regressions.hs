@@ -662,6 +662,19 @@ testRegressions prelude = do
             , Rejects "idBad :: {a :: Type} -> a -> a\nidBad = \\{a} {b} x -> x"
             , Rejects "idWrong :: {a :: Type} -> a -> a\nidWrong = \\{a} (x :: Int) -> x"
             ]
+        , runGroup prelude "lambda binders over types" ""
+            [ Evaluates "(\\a (x :: a) -> x) Int 3" "3"
+            , Evaluates "(\\{a} (x :: a) -> x) {Int} 3" "3"
+            , Accepts "applyTypeLambda :: Int\napplyTypeLambda = (\\a (x :: a) -> x) Int 3"
+            , Accepts "applyImplicitTypeLambda :: Int\napplyImplicitTypeLambda = (\\{a} (x :: a) -> x) {Int} 3"
+            , Accepts "typeLambda = \\a (x :: a) -> x\nuseTypeLambda :: Nat\nuseTypeLambda = typeLambda Nat Zero"
+            , Rejects "viaLambda :: Type\nviaLambda = (\\a (x :: a) -> x) _ Type"
+            , Rejects "viaImplicitLambda :: Type\nviaImplicitLambda = (\\{a} (x :: a) -> x) Type"
+            , RejectsExpression "(\\a (x :: a) -> x) Type Type"
+            , Rejects "typeInTypeLambda :: Type\ntypeInTypeLambda = (\\a -> a) Type"
+            , Rejects "data Universe = MkUniverse Type"
+            , Rejects "typeInType :: Type\ntypeInType = Type"
+            ]
         , runGroup prelude "instance self-reference" selfInstanceSetup
             [ Evaluates "Red /= Green" "True"
             , Evaluates "Red /= Red" "False"
