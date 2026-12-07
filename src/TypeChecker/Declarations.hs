@@ -23,12 +23,14 @@ import TypeChecker.Declarations.Definition
     , synthesize
     )
 import TypeChecker.Declarations.Record (checkClassDeclaration, checkInstanceDeclaration, checkRecordDeclaration)
+import TypeChecker.Deriving (expandDeriving, hasDerivingClause)
 import TypeChecker.Mutual (StatementGroup (..), groupMutualStatements)
 import TypeChecker.Types (Context (..), Goal, TypeDiagnostic, TypeError (..), plainDiagnostic)
 
 checkStatements :: Context -> [Statement] -> Either TypeDiagnostic (Context, [Identifier], [Goal])
-checkStatements initialCtx statements =
-    foldM step (initialCtx, [], []) (groupMutualStatements statements)
+checkStatements initialCtx statements = do
+    expanded <- expandDeriving statements
+    foldM step (initialCtx, [], []) (groupMutualStatements expanded)
   where
     step (ctx, accNames, accGoals) group = do
         claimed <- claimNames (groupNames group) ctx
@@ -56,6 +58,7 @@ checkStatements initialCtx statements =
 
 checkStatement :: Context -> Statement -> Either TypeDiagnostic (Context, [Identifier], [Goal])
 checkStatement context statement = case statement of
+    _ | hasDerivingClause statement -> checkStatements context [statement]
     DataDeclaration name params universe constructors _ ->
         withNames (name : map fst constructors) (checkDataDeclaration context name params universe constructors)
     RecordDeclaration name params universe fields constructor _ ->

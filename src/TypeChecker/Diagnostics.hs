@@ -241,6 +241,8 @@ renderTypeError rawMetaNames typeError =
                     <> "' in constructor '"
                     <> cName
                     <> "'"
+            CannotDerive (Identifier className) (Identifier typeName) reason ->
+                "Cannot derive " <> className <> " for " <> typeName <> " because " <> reason
             NonTerminatingDefinition (Identifier name) ->
                 "Non-terminating definition: recursive calls to '"
                     <> name

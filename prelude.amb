@@ -10,15 +10,22 @@ infixr 3 &&
 infixr 2 ||
 infixr 0 $
 
-data Unit = Unit
-data Bool = False | True
-data Ordering = LT | EQ | GT
-data Nat = Zero | Succ Nat
-data Pair a b = Pair a b
-data Either a b = Left a | Right b
-data Maybe a = Nothing | Just a
-data List a = [] | (:) a (List a)
+-- A decision: a proof of p, or a refutation.
 data Dec p = Yes p | No (p -> Void)
+
+-- Decidable (propositional) equality. `deriving (DecEq)` generates the
+-- instance, with disjointness and injectivity proofs, for simple data types.
+class DecEq a where
+    decEq :: (x y :: a) -> Dec (Id a x y)
+
+data Unit = Unit deriving (DecEq)
+data Bool = False | True deriving (DecEq)
+data Ordering = LT | EQ | GT deriving (DecEq)
+data Nat = Zero | Succ Nat deriving (DecEq)
+data Pair a b = Pair a b deriving (DecEq)
+data Either a b = Left a | Right b deriving (DecEq)
+data Maybe a = Nothing | Just a deriving (DecEq)
+data List a = [] | (:) a (List a) deriving (DecEq)
 
 pair x y = Pair x y
 unit = Unit
@@ -414,7 +421,7 @@ infixr 1 ==< ==<> >==
 qed :: {a :: Type} -> (x :: a) -> Id a x x
 qed x = Refl a x
 
--- Proof by reflection: fromYes (decEqNat m n) Unit proves Id Nat m n when the
+-- Proof by reflection: fromYes (decEq m n) Unit proves Id Nat m n when the
 -- evaluator decides Yes; for a false claim IsYes reduces to Void and Unit is rejected.
 -- IsYes takes its proposition implicitly; write IsYes {p} d to fix p by hand.
 -- Top names the type Unit in term position, where Unit means the constructor.
@@ -438,13 +445,9 @@ zeroNotSucc proof = transport IsZero proof Unit
 succInjective :: {x y :: Nat} -> Id Nat (Succ x) (Succ y) -> Id Nat x y
 succInjective proof = cong natPredecessor proof
 
+-- The derived DecEq Nat instance, under its historical name.
 decEqNat :: (x y :: Nat) -> Dec (Id Nat x y)
-decEqNat Zero Zero = Yes (Refl Nat Zero)
-decEqNat Zero (Succ _) = No zeroNotSucc
-decEqNat (Succ _) Zero = No (\proof -> zeroNotSucc (symmetry proof))
-decEqNat (Succ m) (Succ n) = case decEqNat m n of
-    Yes proof -> Yes (cong Succ proof)
-    No contra -> No (\proof -> contra (succInjective proof))
+decEqNat x y = decEq x y
 
 IsTrue :: Bool -> Type
 IsTrue True = Top
@@ -495,6 +498,74 @@ instance Monoid (List a) where
 
 instance Concat (List a) where
     (++) = append
+
+-- Show renders a value as Haskell-style source text. `deriving (Show)` shows
+-- each nested constructor argument through showArgument, which parenthesises
+-- a rendering that contains a space (Just (Just 1)) or starts with a minus
+-- sign (Just (-1)).
+class Show a where
+    show :: a -> String
+
+showHasSpace :: String -> Bool
+showHasSpace [] = False
+showHasSpace (c : cs) = if primCharEq c ' ' then True else showHasSpace cs
+
+showNeedsParens :: String -> Bool
+showNeedsParens [] = False
+showNeedsParens (c : cs) =
+    if primCharEq c '-' then True
+    else if primCharEq c '[' || primCharEq c '"' || primCharEq c '\'' then False
+    else showHasSpace cs
+
+showArgument :: String -> String
+showArgument s = if showNeedsParens s then append "(" (append s ")") else s
+
+instance Show Int where
+    show = primIntToString
+
+instance Show Float where
+    show = primFloatToString
+
+instance Show Char where
+    show c = append "'" (append (primCharToString c) "'")
+
+instance Show Unit where
+    show _ = "Unit"
+
+instance Show Bool where
+    show False = "False"
+    show True = "True"
+
+instance Show Ordering where
+    show LT = "LT"
+    show EQ = "EQ"
+    show GT = "GT"
+
+natShow :: Nat -> String
+natShow Zero = "Zero"
+natShow (Succ n) = append "Succ " (showArgument (natShow n))
+
+instance Show Nat where
+    show = natShow
+
+instance Show a => Show (Maybe a) where
+    show Nothing = "Nothing"
+    show (Just x) = append "Just " (showArgument (show x))
+
+instance (Show a, Show b) => Show (Either a b) where
+    show (Left x) = append "Left " (showArgument (show x))
+    show (Right y) = append "Right " (showArgument (show y))
+
+instance (Show a, Show b) => Show (Pair a b) where
+    show (Pair x y) = append "Pair " (append (showArgument (show x)) (append " " (showArgument (show y))))
+
+showElements :: Show a => [a] -> String
+showElements [] = ""
+showElements [x] = show x
+showElements (x : xs) = append (show x) (append ", " (showElements xs))
+
+instance Show a => Show (List a) where
+    show xs = append "[" (append (showElements xs) "]")
 
 length :: [a] -> Int
 length [] = 0
