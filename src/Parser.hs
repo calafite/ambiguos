@@ -26,7 +26,7 @@ import Layout (insertLayout)
 import Parser.Decl (groupStatements, statementParser)
 import Parser.Error (renderParseError, renderParseErrorWithSource)
 import Parser.Expr (expressionParser, negationOperation)
-import Parser.Monad (FixityEnv, ParseError (..), Parser, defaultFixityEnv, fixityOf, runParser, unexpectedToken)
+import Parser.Monad (FixityEnv, ParseError (..), Parser, continuesStatement, defaultFixityEnv, fixityOf, runParser, unexpectedToken)
 import Parser.Normalize (normalizePatterns, normalizeStatement)
 
 runCompleteParser :: Parser a -> [PosToken] -> Either ParseError a
@@ -98,6 +98,12 @@ parseStatements env toks@(firstToken : _) =
         Left err -> ([], Just err)
         Right (stmt, rest)
             | length rest == length toks -> ([], Just (unexpectedToken firstToken))
+            -- A statement ends where its parser stops. A token after it that
+            -- is indented still belongs to it (only a column-1 token starts
+            -- a new statement), so it is an error rather than a statement.
+            | leftover : _ <- rest
+            , Right _ <- runParser continuesStatement rest ->
+                ([stmt], Just (unexpectedToken leftover))
             | otherwise ->
                 let env' = case stmt of
                         FixityDeclaration assoc prec ops ->
