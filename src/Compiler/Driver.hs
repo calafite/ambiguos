@@ -60,7 +60,9 @@ parseCompileOptions = go (ParseState [] Nothing Nothing)
         "-o" : rest -> case (rest, parsedOutput state) of
             (_, Just _) -> Left "duplicate -o; give the output path once"
             ([], _) -> Left "missing path after -o"
-            (path : more, Nothing) -> go state{parsedOutput = Just path} more
+            (path : more, Nothing)
+                | take 1 path == "-" -> Left "missing path after -o"
+                | otherwise -> go state{parsedOutput = Just path} more
         flag : rest
             | Just target <- lookup flag emitFlags -> case parsedTarget state of
                 Just _ -> Left ("conflicting emit flag " <> Text.pack flag <> "; choose one of --emit-lir, --emit-lcnf, --emit-ll")
