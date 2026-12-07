@@ -707,6 +707,17 @@ testRegressions prelude = do
             , Evaluates "show (Pair 1 (Left True :: Either Bool Int))" "\"Pair 1 (Left True)\""
             , Rejects "badAppend :: String -> String\nbadAppend s = s ++ [1]"
             ]
+        , runGroup prelude "constructor-named types in signatures" "data P2 = P2 Nat Nat"
+            [ Accepts "inj :: (x y :: Nat) -> Id P2 (P2 x y) (P2 x y) -> Id Nat x x\ninj x y _ = Refl"
+            , Accepts "pairRefl :: (x y :: Nat) -> Id (Pair Nat Nat) (Pair x y) (Pair x y)\npairRefl x y = Refl"
+            , Accepts "unitRefl :: Id Unit Unit Unit\nunitRefl = Refl"
+            , Accepts "firstOf :: P2 -> Nat\nfirstOf (P2 x _) = x"
+            , Accepts "pairFirst :: Pair Nat Bool -> Nat\npairFirst (Pair n _) = n"
+            , Accepts "maybeP2 :: Maybe P2 -> Id (Maybe P2) (Just (P2 Zero Zero)) (Just (P2 Zero Zero))\nmaybeP2 _ = Refl"
+            , Rejects "partialP2 :: (x :: Nat) -> Id P2 (P2 x) (P2 x x)\npartialP2 x = Refl"
+            , Rejects "typeAsValue :: Id P2 P2 P2\ntypeAsValue = Refl"
+            , Rejects "wrongP2 :: Id P2 (P2 Zero Zero) (P2 Zero (Succ Zero))\nwrongP2 = Refl"
+            ]
         , runGroup prelude "instance self-reference" selfInstanceSetup
             [ Evaluates "Red /= Green" "True"
             , Evaluates "Red /= Red" "False"

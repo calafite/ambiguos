@@ -156,10 +156,21 @@ checkIsType context expression =
                 (right, rightUniverse) <- checkIsType typeCtx (Tuple xs)
                 pure (Application Explicit (Application Explicit (Variable (Identifier "Pair")) left) right, maxUniverse leftUniverse rightUniverse)
             _ -> do
-                (elab, universe) <- synthesizeElab typeCtx expression
-                _ <- extractUniverseLevel typeCtx universe
+                -- Only a type headed by a data name that is also a
+                -- constructor (@Pair a b@) needs the type reading of that
+                -- name. Elsewhere the expected type of each argument decides:
+                -- in @Id P2 (P2 x y) (P2 x y)@ the first @P2@ is checked
+                -- against Type and means the type, the others are terms of
+                -- type @P2@ and mean the constructor.
+                let headContext = if readsAsTypeConstructor expression then typeCtx else context
+                (elab, universe) <- synthesizeElab headContext expression
+                _ <- extractUniverseLevel headContext universe
                 pure (elab, universe)
   where
+    readsAsTypeConstructor candidate = case candidate of
+        Located _ inner -> readsAsTypeConstructor inner
+        Tuple _ -> True
+        _ -> headsConstructorNamedType context candidate
     maxUniverse (Universe (UFixed a)) (Universe (UFixed b)) = Universe (UFixed (max a b))
     maxUniverse _ _ = Universe (UFixed (-1))
 
