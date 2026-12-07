@@ -56,9 +56,9 @@ checkStatements initialCtx statements =
 
 checkStatement :: Context -> Statement -> Either TypeDiagnostic (Context, [Identifier], [Goal])
 checkStatement context statement = case statement of
-    DataDeclaration name params universe constructors ->
+    DataDeclaration name params universe constructors _ ->
         withNames (name : map fst constructors) (checkDataDeclaration context name params universe constructors)
-    RecordDeclaration name params universe fields constructor ->
+    RecordDeclaration name params universe fields constructor _ ->
         withNames (name : map recordFieldName fields) (checkRecordDeclaration context Explicit name params universe fields constructor)
     TypeAlias name params body ->
         withNames [name] (checkTypeAlias context name params body)
@@ -101,8 +101,8 @@ groupNames group = case group of
     DataGroup decls -> concat [name : map fst constructors | (name, _, _, constructors) <- decls]
     DefinitionGroup items -> [name | (_, name, _, _) <- items]
     SingleStatement statement -> case statement of
-        DataDeclaration name _ _ constructors -> name : map fst constructors
-        RecordDeclaration name _ _ fields constructor ->
+        DataDeclaration name _ _ constructors _ -> name : map fst constructors
+        RecordDeclaration name _ _ fields constructor _ ->
             name : fromMaybe (Identifier ("mk" <> unIdentifier name)) constructor : map recordFieldName fields
         TypeAlias name _ _ -> [name]
         ClassDeclaration name _ _ _ fields _ -> name : map recordFieldName fields

@@ -73,12 +73,12 @@ normalizeStatement stmt = case stmt of
         FunctionClause (normalizeClause clause)
     TypeSignature name ty ->
         TypeSignature name (normalizePatterns ty)
-    DataDeclaration name params univ constructors ->
+    DataDeclaration name params univ constructors derived ->
         DataDeclaration name params (normalizePatterns univ)
-            (map normalizeDataConstructor constructors)
-    RecordDeclaration name params univ fields mConName ->
+            (map normalizeDataConstructor constructors) derived
+    RecordDeclaration name params univ fields mConName derived ->
         RecordDeclaration name params (normalizePatterns univ)
-            (map normalizeRecordField fields) mConName
+            (map normalizeRecordField fields) mConName derived
     ClassDeclaration name superclasses params univ fields methods ->
         ClassDeclaration name (map normalizePatterns superclasses) (map normalizeClassParam params) (normalizePatterns univ)
             (map normalizeRecordField fields) (map normalizeClassMethod methods)

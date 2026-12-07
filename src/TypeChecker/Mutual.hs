@@ -87,12 +87,12 @@ groupMutualStatements :: [Statement] -> [StatementGroup]
 groupMutualStatements = groupRuns . groupStatements
   where
     groupRuns [] = []
-    groupRuns (DataDeclaration name params univ cons : rest) =
+    groupRuns (DataDeclaration name params univ cons _ : rest) =
         let (moreData, remaining) = spanData (Set.singleton name) rest
             run = (name, params, univ, cons) : moreData
          in map DataGroup (sccDataRun run) ++ groupRuns remaining
       where
-        spanData names (DataDeclaration d p u cs : xs)
+        spanData names (DataDeclaration d p u cs _ : xs)
             | Set.notMember d names =
                 let (ds, r) = spanData (Set.insert d names) xs
                  in ((d, p, u, cs) : ds, r)
