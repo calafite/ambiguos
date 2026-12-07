@@ -501,6 +501,7 @@ testRegressions prelude = do
             , RejectsWith "data Only :: Type -> Type where\n    OnlyInt :: Int -> Only Int\n  deriving (Show)" "indexed family"
             , RejectsWith "data Fn = Fn (Int -> Int) deriving (Eq)" "function-typed field"
             , RejectsWith "data Fn2 a = Fn2 a (a -> Bool) deriving (DecEq)" "function-typed field"
+            , RejectsWith "data NestedRose a = NestedRose a (List (NestedRose a)) deriving (Eq)" "nested recursive occurrence"
             , RejectsWith "data Odd = Odd deriving (Functor)" "only Eq, Ord, Show and DecEq can be derived"
             , RejectsWith "data Empty :: Type where {}\n  deriving (Eq)" "no constructors"
             , RejectsWith "record Dep :: Type where\n    constructor MkDep\n    size :: Nat\n    same :: Id Nat size size\n  deriving (Eq)" "depends on field size"
