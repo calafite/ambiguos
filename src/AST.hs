@@ -18,6 +18,9 @@ module AST (
     ImportSpec (..),
     Statement (..),
     recordUpdateBinder,
+    fieldFunctionName,
+    fieldOfFieldFunction,
+    isInternalName,
 ) where
 
 import Data.Text (Text)
@@ -163,6 +166,27 @@ data Expression
 -- source code, so it never captures or shadows a user's variable.
 recordUpdateBinder :: Identifier
 recordUpdateBinder = Identifier (Text.pack "record#")
+
+-- | The internal name of the field function of a record: @R#f@ for field
+-- @f@ of record @R@. A projection @e.f@ elaborates to it, found through the
+-- type of @e@ rather than the scope, so that a local variable named @f@ does
+-- not capture the field. The name cannot be written in source code.
+fieldFunctionName :: Identifier -> Identifier -> Identifier
+fieldFunctionName (Identifier record) (Identifier field) = Identifier (record <> Text.pack "#" <> field)
+
+-- | The field a 'fieldFunctionName' projects, if the name is one.
+fieldOfFieldFunction :: Identifier -> Maybe Identifier
+fieldOfFieldFunction (Identifier name) =
+    let (record, rest) = Text.breakOn (Text.pack "#") name
+     in case Text.uncons rest of
+            Just (_, field)
+                | not (Text.null record) && not (Text.null field) -> Just (Identifier field)
+            _ -> Nothing
+
+-- | Whether a name is internal to the implementation (such as
+-- 'recordUpdateBinder' or a 'fieldFunctionName'): no source code can name it.
+isInternalName :: Identifier -> Bool
+isInternalName (Identifier name) = Text.isInfixOf (Text.pack "#") name
 
 -- | A clause: name, patterns, guarded right-hand sides, optional where bindings.
 data Clause = Clause

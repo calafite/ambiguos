@@ -33,6 +33,7 @@ import AST
     , Statement (..)
     , UniverseLevel (..)
     , Visibility (..)
+    , fieldOfFieldFunction
     , recordUpdateBinder
     )
 import Data.Char (isAlphaNum, isUpper, ord)
@@ -319,6 +320,11 @@ prettyWithConfig c p e
         Lambda Explicit n Nothing b
             | Just section <- sectionText c n b -> section
         Lambda v n mt b -> parenthesizeIf (p > 2) (lambdaText c v n mt b)
+        -- An elaborated projection applies the internal field function.
+        Application _ f a
+            | Variable name <- stripImplicit f
+            , Just field <- fieldOfFieldFunction name ->
+                postfixSubject c a <> "." <> prettyIdentifier field
         Application Explicit f a
             | Application Explicit h x <- stripLoc f
             , Variable op <- stripLoc h
