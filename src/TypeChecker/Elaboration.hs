@@ -31,12 +31,13 @@ import qualified Data.Set as Set
 import qualified Data.Text as Text
 import Diagnostics (SourceSpan)
 import Substitution (freeVariables, substitute)
-import TypeChecker.Operators (numericBinary)
+import TypeChecker.Operators (numericBinary, numericNegation)
 import TypeChecker.Meta
     ( freshMeta
     , freshMetaId
     , recordMeta
     , solvePattern
+    , stripLocated
     , unfoldApp
     , zonk
     )
@@ -151,15 +152,27 @@ checkIsType context expression =
      in case expression of
             Tuple [] -> synthesizeElab typeCtx (Variable (Identifier "Unit"))
             Tuple [x] -> checkIsType typeCtx x
+            _ | Just listType <- listTypeSugar expression -> checkIsType context listType
             Tuple (x : xs) -> do
                 (left, leftUniverse) <- checkIsType typeCtx x
                 (right, rightUniverse) <- checkIsType typeCtx (Tuple xs)
                 pure (Application Explicit (Application Explicit (Variable (Identifier "Pair")) left) right, maxUniverse leftUniverse rightUniverse)
             _ -> do
-                (elab, universe) <- synthesizeElab typeCtx expression
-                _ <- extractUniverseLevel typeCtx universe
+                -- Only a type headed by a data name that is also a
+                -- constructor (@Pair a b@) needs the type reading of that
+                -- name. Elsewhere the expected type of each argument decides:
+                -- in @Id P2 (P2 x y) (P2 x y)@ the first @P2@ is checked
+                -- against Type and means the type, the others are terms of
+                -- type @P2@ and mean the constructor.
+                let headContext = if readsAsTypeConstructor expression then typeCtx else context
+                (elab, universe) <- synthesizeElab headContext expression
+                _ <- extractUniverseLevel headContext universe
                 pure (elab, universe)
   where
+    readsAsTypeConstructor candidate = case candidate of
+        Located _ inner -> readsAsTypeConstructor inner
+        Tuple _ -> True
+        _ -> headsConstructorNamedType context candidate
     maxUniverse (Universe (UFixed a)) (Universe (UFixed b)) = Universe (UFixed (max a b))
     maxUniverse _ _ = Universe (UFixed (-1))
 
@@ -191,6 +204,8 @@ synthesizeElab context expression = case expression of
     RecordLiteral recName fieldValues -> synthesizeRecordLiteral context recName fieldValues
     Application Explicit (Application Explicit (Variable op) left) right
         | numericOperator op -> numericBinary synthesizeElab context op left right
+    Application Explicit (PrimOp negation) operand
+        | negation `elem` [IntNeg, FloatNeg] -> numericNegation synthesizeElab context operand
     Pi vis parameter domain codomain -> synthesizePi context vis parameter domain codomain
     Application Explicit function argument -> synthesizeApplication context function argument
     Application Implicit function argument -> synthesizeImplicitApplication context function argument
@@ -504,7 +519,10 @@ synthesizeLambda context vis parameter (Just parameterType) body = do
     (bodyTypeExpr, _) <- checkIsType extendedContext bodyType
     pure (Lambda vis parameter (Just elabParamType) bodyExpr, Pi vis parameter elabParamType bodyTypeExpr)
 synthesizeLambda context vis parameter Nothing body = do
-    parameterType <- freshMeta context (Universe (UFixed (-1)))
+    -- The binder's type floats in a fresh universe: it may itself be a
+    -- universe, as in @\a (x :: a) -> x@ applied to a type.
+    parameterUniverse <- freshUnivVar
+    parameterType <- freshMeta context (Universe (UVar parameterUniverse))
     let extendedContext = extendContextType parameter parameterType context
     (bodyExpr, bodyType) <- synthesizeElab extendedContext body
     zonkedParameterType <- zonk parameterType
@@ -569,9 +587,22 @@ checkExpression context expression zonkedExpected whnfExpected = case (expressio
     -- constructor (Unit, Pair) denotes the type, as it does in a signature:
     -- the constructor could only be a type error there.
     (otherExpression, Universe _)
+        | Just listType <- listTypeSugar otherExpression -> checkElab context listType zonkedExpected
+    (otherExpression, Universe _)
         | headsConstructorNamedType context otherExpression ->
             checkFallback (typeConstructorContext context) otherExpression zonkedExpected
     (otherExpression, _) -> checkFallback context otherExpression zonkedExpected
+
+-- | A one-element list @[t]@ (parsed as @t : []@) where a type is expected is
+-- the list type @List t@, as in Haskell. Elsewhere it is a list literal.
+listTypeSugar :: Expression -> Maybe Expression
+listTypeSugar expression = case stripLocated expression of
+    Application Explicit function rest
+        | Variable (Identifier "[]") <- stripLocated rest
+        , Application Explicit cons element <- stripLocated function
+        , Variable (Identifier ":") <- stripLocated cons ->
+            Just (Application Explicit (Variable (Identifier "List")) element)
+    _ -> Nothing
 
 headsConstructorNamedType :: Context -> Expression -> Bool
 headsConstructorNamedType context expression = case unfoldApp (stripLocatedExpression expression) of

@@ -13,6 +13,7 @@ module TypeChecker.Meta
     , isLinear
     , solvePattern
     , generalizeInference
+    , generalizedKind
     , orderedMetaIds
     ) where
 
@@ -41,6 +42,7 @@ import TypeChecker.Types
     , Goal (..)
     , MetaInfo (..)
     , TypeError (..)
+    , UnivConstraint (..)
     , throwError
     , weakHeadNormalType
     , zonkExpr
@@ -65,6 +67,16 @@ freshNamedMeta mName ctx expType = do
         | ident == Identifier "_" = Nothing
         | Text.isPrefixOf "_instance" name = Nothing
         | otherwise = Just ident
+
+-- | The kind a generalised meta is bound at. A type variable whose universe
+-- still floats, such as the binder type of an unannotated lambda, lives in
+-- Type.
+generalizedKind :: Expression -> Elab Expression
+generalizedKind kind = case kind of
+    Universe level@(UVar _) -> do
+        modify (\state -> state{univConstraints = ULeq level (UFixed (-1)) : univConstraints state})
+        pure (Universe (UFixed (-1)))
+    _ -> pure kind
 
 generalizeInference :: Context -> Expression -> Expression -> Elab (Expression, Expression)
 generalizeInference context body0 expressionType0 = do
@@ -129,7 +141,7 @@ generalizeInference context body0 expressionType0 = do
         generalizedBody = replaceMetas replacements body
     candidateKinds <- traverse
         (\mId -> case Map.lookup mId registry of
-            Just info -> replaceMetas replacements <$> zonk (metaInfoExpected info)
+            Just info -> replaceMetas replacements <$> (zonk (metaInfoExpected info) >>= generalizedKind)
             Nothing -> pure (Universe (UFixed (-1))))
         candidates
     let (constrainedType, constrainedBody) =
