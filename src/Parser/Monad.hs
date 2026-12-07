@@ -38,6 +38,10 @@ import Lexer (LexError (..), PosToken (..), SourcePos (..), Token (..), TokenOri
 
 type FixityEnv = Map.Map Identifier Fixity
 
+-- | The fixities of the built-in operators, as in Haskell. @:@ is built-in
+-- syntax (a fixity declaration cannot name it), so its @infixr 5@ lives here
+-- rather than in the prelude: @1 : 2 : []@ is @1 : (2 : [])@ and
+-- @x : xs ++ ys@ is @x : (xs ++ ys)@ in every module.
 defaultFixityEnv :: FixityEnv
 defaultFixityEnv = Map.fromList
     [ (Identifier ".", Fixity AssocRight 9)
@@ -46,6 +50,7 @@ defaultFixityEnv = Map.fromList
     , (Identifier "+", Fixity AssocLeft 6)
     , (Identifier "-", Fixity AssocLeft 6)
     , (Identifier "++", Fixity AssocRight 5)
+    , (Identifier ":", Fixity AssocRight 5)
     , (Identifier "==", Fixity AssocNone 4)
     , (Identifier "/=", Fixity AssocNone 4)
     , (Identifier "<", Fixity AssocNone 4)
