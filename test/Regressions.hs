@@ -729,6 +729,13 @@ testRegressions prelude = do
             , Rejects "wrongList :: Id (List Nat) [Zero] [Succ Zero]\nwrongList = Refl"
             , Rejects "wrongLength :: Id (List Nat) [Zero, Zero] [Zero]\nwrongLength = Refl"
             ]
+        , runGroup prelude "indented leftover tokens" ""
+            [ RejectsWith "infixr 5 +++ ???" "posColumn = 14"
+            , RejectsWith "infixl 6 <+>\n  ???" "posLine = 2, posColumn = 3"
+            , RejectsWith "leftover :: Int\nleftover = 1\n  ]" "posLine = 3, posColumn = 3"
+            , Accepts "infixr 5 +++, ***\n(+++) :: Int -> Int -> Int\n(+++) a b = a\n(***) :: Int -> Int -> Int\n(***) a b = b"
+            , Accepts "spread :: Int\nspread = identity\n  3"
+            ]
         , runGroup prelude "instance self-reference" selfInstanceSetup
             [ Evaluates "Red /= Green" "True"
             , Evaluates "Red /= Red" "False"
