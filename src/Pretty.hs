@@ -44,7 +44,7 @@ import qualified Data.Text as Text
 import qualified Data.Set as Set
 import Numeric (showHex)
 import Lexer (isConstructorOperator)
-import Parser (FixityEnv, defaultFixityEnv, fixityOf)
+import Parser (FixityEnv, defaultFixityEnv, fixityOf, negationOperation)
 import Substitution (freeVariables)
 
 -- | How to print expressions. Diagnostics hide implicit arguments and show
@@ -130,7 +130,7 @@ prettyStatement config statement = case statement of
             <> " "
             <> Text.pack (show precedence)
             <> " "
-            <> Text.intercalate " " (map prettyIdentifier operators)
+            <> Text.intercalate ", " (map unIdentifier operators)
     RecordDeclaration name params universe fields constructorName ->
         let header = "record " <> prettyIdentifier name <> parametersText config params <> " :: " <> expressionText universe <> " where"
             constructorLine = maybe [] (\constructor -> ["    constructor " <> prettyIdentifier constructor]) constructorName
@@ -214,11 +214,25 @@ prettyClauseGroup config (_, clauses) = map (prettyClause config False) clauses
 prettyClause :: PrettyConfig -> Bool -> Clause -> Text
 prettyClause config partial (Clause name patterns rhss wheres) =
     (if partial then "partial " else "")
-        <> prettyIdentifier name
-        <> (if null patterns then "" else " " <> Text.intercalate " " (map prettyPatternAtom patterns))
+        <> lhsText
         <> rhsText
         <> whereText
   where
+    -- An operator is defined infix, @a <-> b = ...@ or @(a <-> b) c = ...@,
+    -- except @-@: @a - 1 = ...@ would read back as an equation of @a@.
+    lhsText = case patterns of
+        left : right : more
+            | isSymbolic name
+            , not (isConstructorOperator name)
+            , name /= Identifier "-"
+            , name /= Identifier ":" ->
+                let infixText = prettyPatternAtom left <> " " <> unIdentifier name <> " " <> prettyPatternAtom right
+                 in if null more
+                        then infixText
+                        else "(" <> infixText <> ") " <> Text.intercalate " " (map prettyPatternAtom more)
+        _ ->
+            prettyIdentifier name
+                <> (if null patterns then "" else " " <> Text.intercalate " " (map prettyPatternAtom patterns))
     rhsText = case rhss of
         [GuardedRhs [] body] -> " = " <> prettyExpressionWith config body
         [] -> " = ?"
@@ -331,7 +345,7 @@ prettyWithConfig c p e
             , isSymbolic op ->
                 prettyInfixApp c (prettyFixities c) op x a p
         Application Explicit (PrimOp op) a
-            | Just text <- negationText c op a -> parenthesizeIf (p > 10) text
+            | Just text <- negationText c op a -> parenthesizeIf (p > 6) text
         Application Explicit f a ->
             parenthesizeIf (p > 10) (prettyWithConfig c 10 f <> " " <> prettyWithConfig c 11 a)
         Application Implicit f a
@@ -387,16 +401,15 @@ bracedArgument c open close argument =
   where
     text = prettyWithConfig c 0 argument
 
--- | Prefix negation @-e@, which the parser reads as 'IntNeg' applied to an
--- atomic expression, or 'FloatNeg' applied to a float literal.
+-- | Prefix negation @-e@, which the parser reads as a negation primitive
+-- applied to the operators after it that bind more tightly than binary minus
+-- (precedence 6), choosing the primitive with 'negationOperation'.
 negationText :: PrettyConfig -> PrimOp -> Expression -> Maybe Text
-negationText c op operand = case (op, stripLoc operand) of
-    (FloatNeg, Literal (LitFloat _)) -> Just negated
-    (IntNeg, Literal (LitFloat _)) -> Nothing
-    (IntNeg, _) -> Just negated
-    _ -> Nothing
+negationText c op operand
+    | op `elem` [IntNeg, FloatNeg] && negationOperation operand == op = Just negated
+    | otherwise = Nothing
   where
-    negated = "-" <> prettyWithConfig c 11 operand
+    negated = "-" <> prettyWithConfig c 7 operand
 
 -- | An operator section, from the lambda the parser desugars it to: a binder
 -- named @_section@ (or a fresh variant) applied as one operand of an infix
@@ -431,8 +444,6 @@ lambdaText c v n mt b = "\\" <> binder <> " -> " <> prettyWithConfig c 0 b
         (Implicit, Nothing) -> "{" <> prettyIdentifier n <> "}"
         (Implicit, Just t) -> "{" <> prettyIdentifier n <> " :: " <> prettyWithConfig c 0 t <> "}"
         (Instance, Nothing) -> "{{" <> prettyIdentifier n <> "}}"
-        -- The parser reads an untyped @\\{{d}}@ as typed by the name @_@.
-        (Instance, Just t) | stripLoc t == Variable (Identifier "_") -> "{{" <> prettyIdentifier n <> "}}"
         (Instance, Just t) -> "{{" <> prettyIdentifier n <> " :: " <> prettyWithConfig c 0 t <> "}}"
 
 -- | The braces of a record literal or update. A field set to the variable of
@@ -494,10 +505,30 @@ prettyPatternAtom pattern = case pattern of
     _ -> "(" <> prettyPattern pattern <> ")"
 
 prettyCaseBranch :: PrettyConfig -> CaseBranch -> Text
-prettyCaseBranch c (CaseBranch pat rhss _) = case rhss of
-    [GuardedRhs [] body] -> prettyPattern pat <> " -> " <> prettyWithConfig c 0 body
-    _ -> prettyPattern pat <> " " <> Text.intercalate " " [prettyGuardedRhs r | r <- rhss]
+prettyCaseBranch c (CaseBranch pat rhss wheres) = branchText <> whereText
   where
+    branchText = case rhss of
+        [GuardedRhs [] body] -> prettyPattern pat <> " -> " <> prettyWithConfig c 0 body
+        _ -> prettyPattern pat <> " " <> Text.intercalate " " [prettyGuardedRhs r | r <- rhss]
+    -- The branch is printed inside the braces of its case, so its @where@
+    -- block is braced too, its declarations separated by @;@. A declaration
+    -- line printed unindented (a signature, a clause) starts a declaration;
+    -- an indented one (a guard, a nested @where@) continues the previous
+    -- line. When there are continuations every line goes on its own,
+    -- indented line, and each declaration starts with its @;@, which closes
+    -- any block layout opened by the line before.
+    whereText
+        | null wheres = ""
+        | not (any continues declarationLines) = " where { " <> Text.intercalate "; " declarationLines <> " }"
+        | otherwise = case declarationLines of
+            firstLine : rest ->
+                " where { "
+                    <> firstLine
+                    <> Text.concat [if continues line then "\n    " <> line else "\n    ; " <> line | line <- rest]
+                    <> "\n    }"
+            [] -> ""
+    declarationLines = filter (not . Text.null) (concatMap (Text.lines . prettyStatement c) wheres)
+    continues line = Text.isPrefixOf " " line
     prettyGuardedRhs (GuardedRhs [] body) = "-> " <> prettyWithConfig c 0 body
     prettyGuardedRhs (GuardedRhs guards body) =
         "| " <> Text.intercalate ", " [prettyGuard g | g <- guards] <> " -> " <> prettyWithConfig c 0 body

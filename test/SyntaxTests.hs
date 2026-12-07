@@ -5,7 +5,7 @@ module SyntaxTests (
     testParser
   ) where
 
-import AST (Associativity (..), CaseBranch (..), Clause (..), Expression (..), Fixity (..), GuardedRhs (..), Identifier (..), ImportSpec (..), Literal (..), Pattern (..), PrimOp (..), PrimType (..), Statement (..), Visibility (..), recordUpdateBinder)
+import AST (Associativity (..), CaseBranch (..), Clause (..), Expression (..), Fixity (..), Guard (..), GuardedRhs (..), Identifier (..), ImportSpec (..), Literal (..), Pattern (..), PrimOp (..), PrimType (..), Statement (..), UniverseLevel (..), Visibility (..), recordUpdateBinder)
 import Automata.DFA (compileNFAToDFA, matchPrefixDFA)
 import Automata.NFA (compileRegexToNFA)
 import Automata.Types (Regex (Star), matchAny)
@@ -128,6 +128,274 @@ testSyntax = do
     testProjectionSyntax
     testFormatterKeepsImplicits
     testFormatterRoundTrip
+    testConsFixity
+    testNegation
+    testFixityDeclarationLists
+    testInfixDefinitions
+    testClausePatternGuards
+    testCaseBranchWhere
+    testUntypedImplicitBinders
+
+-- | Parse an expression and compare it, without locations, to a wanted tree.
+expressionParsesAs :: Text.Text -> Expression -> IO ()
+expressionParsesAs source wanted = case parseExpression source of
+    Right parsed ->
+        assert (stripExpressionLocations parsed == wanted)
+            (Text.unpack source ++ " parses as " ++ show wanted ++ ", got " ++ show (stripExpressionLocations parsed))
+    Left err -> assert False (Text.unpack source ++ " should parse: " ++ show err)
+
+-- | Format a program with the default fixities and compare the text.
+formatsAs :: Text.Text -> Text.Text -> IO ()
+formatsAs source wanted = do
+    statements <- orFail ("parse " ++ Text.unpack source) (parseProgram source)
+    let formatted = formatProgram defaultFixityEnv statements
+    assert (formatted == wanted) (Text.unpack source ++ " formats as " ++ Text.unpack wanted ++ ", got " ++ Text.unpack formatted)
+
+-- | A lambda binds implicit @\\{a}@ and instance @\\{{d}}@ parameters
+-- without a type, which is inferred like that of an untyped explicit one.
+testUntypedImplicitBinders :: IO ()
+testUntypedImplicitBinders = do
+    let var = Variable . Identifier
+        lam visibility name = Lambda visibility (Identifier name) Nothing
+    expressionParsesAs "\\{a} -> x" (lam Implicit "a" (var "x"))
+    expressionParsesAs "\\{a b} x -> x" (lam Implicit "a" (lam Implicit "b" (lam Explicit "x" (var "x"))))
+    expressionParsesAs "\\{{d}} -> x" (lam Instance "d" (var "x"))
+    expressionParsesAs "\\{{d e}} {a} -> x" (lam Instance "d" (lam Instance "e" (lam Implicit "a" (var "x"))))
+    expressionParsesAs "\\{a :: Type} -> x" (Lambda Implicit (Identifier "a") (Just (Universe (UFixed (-1)))) (var "x"))
+    expressionParsesAs "\\{_} -> x" (lam Implicit "_" (var "x"))
+    assert (prettyExpression (lam Implicit "a" (var "x")) == "\\{a} -> x") "an untyped implicit binder prints without a type"
+    assert (prettyExpression (lam Instance "d" (var "x")) == "\\{{d}} -> x") "an untyped instance binder prints without a type"
+    case parseExpression "\\{} -> x" of
+        Left _ -> pure ()
+        Right parsed -> assert False ("an empty implicit binder is rejected, parsed " ++ show parsed)
+
+-- | A case branch may end with a @where@ block, which scopes over the
+-- branch's guards and bodies, as in Haskell. A @where@ indented less than
+-- the branches still belongs to the enclosing equation.
+testCaseBranchWhere :: IO ()
+testCaseBranchWhere = do
+    let branchWheres expression = case stripExpressionLocations expression of
+            Case _ _ branches -> Just [map statementName wheres | CaseBranch _ _ wheres <- branches]
+            _ -> Nothing
+        statementName statement = case statement of
+            FunctionDefinition _ name _ _ -> unIdentifier name
+            Definition _ name _ _ -> unIdentifier name
+            other -> Text.pack (takeWhile (/= ' ') (show other))
+        bodyOf source = case parseProgram source of
+            Right [FunctionDefinition _ _ _ [Clause _ _ [GuardedRhs _ body] wheres]] -> Right (body, map statementName wheres)
+            Right other -> Left ("unexpected statements " ++ show other)
+            Left err -> Left (show err)
+        branchesHave source wanted outerWheres = case bodyOf source of
+            Right (body, outer) ->
+                assert (branchWheres body == Just wanted && outer == outerWheres)
+                    (show source ++ " has branch where blocks " ++ show wanted ++ " and equation where block " ++ show outerWheres ++ ", got " ++ show (branchWheres body, outer))
+            Left err -> assert False (show source ++ " should parse: " ++ err)
+    branchesHave "f x = case x of\n    Just v -> w\n      where w = v\n    Nothing -> 0" [["w"], []] []
+    branchesHave "f x = case x of\n    Just v\n        | big -> 2\n        | otherwise -> 1\n      where\n        big = v > 10\n        small = 1\n    Nothing -> 0" [["big", "small"], []] []
+    branchesHave "f x = case x of { Just v -> w where { w = v }; Nothing -> 0 }" [["w"], []] []
+    branchesHave "f x = case x of A -> y where y = 1" [["y"]] []
+    branchesHave "f x = case x of\n    A -> y\n  where y = 1" [[]] ["y"]
+    branchesHave "f x = case x of\n    A -> y\n      where y = 1\n  where z = 2" [["y"]] ["z"]
+    case parseProgram "f x = case x of\n    A -> y\n      where y =\n    B -> 2" of
+        Left _ -> pure ()
+        Right parsed -> assert False ("a malformed branch where block is rejected, parsed " ++ show parsed)
+    formatsAs "f x = case x of\n    Just v -> w\n      where w = v\n    Nothing -> 0" "f x = case x of { Just v -> w where { w = v }; Nothing -> 0 }"
+
+-- | Function clauses take pattern guards, @f x | Just y <- g x = ...@, like
+-- case branches, and a guard may be a comma-separated list of conditions and
+-- pattern guards, in clauses and case branches alike.
+testClausePatternGuards :: IO ()
+testClausePatternGuards = do
+    let var = Variable . Identifier
+        app = Application Explicit
+        justY = PatCon (Identifier "Just") [PatVar (Identifier "y")]
+        greater left right = app (app (var ">") left) right
+        guardsOf source = case parseProgram source of
+            Right [FunctionDefinition _ _ _ clauses] -> Right [map stripGuard (guardedRhsGuards rhs) | clause <- clauses, rhs <- clauseRhss clause]
+            Right other -> Left ("unexpected statements " ++ show other)
+            Left err -> Left (show err)
+        stripGuard guard = case guard of
+            BoolGuard condition -> BoolGuard (stripExpressionLocations condition)
+            PatGuard pattern scrutinee -> PatGuard pattern (stripExpressionLocations scrutinee)
+        guards source wanted =
+            let actual = guardsOf source
+             in assert (actual == Right wanted) (show source ++ " has guards " ++ show wanted ++ ", got " ++ show actual)
+    guards "f x | Just y <- g x = y\nf x = 0" [[PatGuard justY (app (var "g") (var "x"))], []]
+    guards "f x\n  | Just y <- g x, y > 0 = y\n  | otherwise = 0"
+        [[PatGuard justY (app (var "g") (var "x")), BoolGuard (greater (var "y") (Literal (LitInt 0)))], [BoolGuard (var "otherwise")]]
+    guards "f xs | y : _ <- xs = y" [[PatGuard (PatCon (Identifier ":") [PatVar (Identifier "y"), PatWild]) (var "xs")]]
+    guards "f x | x > 0, x < 9 = x" [[BoolGuard (greater (var "x") (Literal (LitInt 0))), BoolGuard (app (app (var "<") (var "x")) (Literal (LitInt 9)))]]
+    guards "f :: Int -> Int\nf x | Just y <- g x = y" [[PatGuard justY (app (var "g") (var "x"))]]
+    case parseExpression "case x of { A | Just y <- z, c -> 1; _ -> 0 }" of
+        Right parsed -> case stripExpressionLocations parsed of
+            Case _ _ (CaseBranch _ [GuardedRhs [PatGuard pattern _, BoolGuard _] _] _ : _) ->
+                assert (pattern == justY) ("a case branch takes a list of guards, got " ++ show pattern)
+            other -> assert False ("a case branch takes a list of guards, got " ++ show other)
+        Left err -> assert False ("case branch with a list of guards parses: " ++ show err)
+    case parseProgram "f x | Just y <- = 1" of
+        Left _ -> pure ()
+        Right parsed -> assert False ("a pattern guard without its expression is rejected, parsed " ++ show parsed)
+    formatsAs "f x | Just y <- g x, y > 0 = y" "f x\n    | Just y <- g x, y > 0 = y"
+
+-- | An operator may be defined infix, @a <-> b = ...@, or applied to more
+-- arguments, @(a <-> b) c = ...@, as in Haskell. Without @=@ or a guard the
+-- line stays an expression statement, and a constructor operator (@:@,
+-- @:>@) on the left-hand side is a pattern, not a definition.
+testInfixDefinitions :: IO ()
+testInfixDefinitions = do
+    let var = Variable . Identifier
+        pvar = PatVar . Identifier
+        clausesOf source = case parseProgram source of
+            Right [FunctionDefinition _ name _ clauses] -> Right (name, [(clausePats clause, map stripGuardedBody (clauseRhss clause)) | clause <- clauses])
+            Right other -> Left ("unexpected statements " ++ show other)
+            Left err -> Left (show err)
+        stripGuardedBody (GuardedRhs guards body) = (length guards, stripExpressionLocations body)
+        defines source wanted =
+            let actual = clausesOf source
+             in assert (actual == Right wanted) (show source ++ " defines " ++ show wanted ++ ", got " ++ show actual)
+        rejects source = case parseProgram source of
+            Left _ -> pure ()
+            Right parsed -> assert False (show source ++ " should be rejected, parsed as " ++ show parsed)
+        kinds source wanted = case parseProgram source of
+            Right statements ->
+                let actual = map (takeWhile (/= ' ') . show) statements
+                 in assert (actual == wanted) (show source ++ " parses into " ++ show wanted ++ ", got " ++ show actual)
+            Left err -> assert False (show source ++ " should parse: " ++ show err)
+        minus = Application Explicit (Application Explicit (var "-") (var "a")) (var "b")
+    defines "a <-> b = a - b" (Identifier "<->", [([pvar "a", pvar "b"], [(0, minus)])])
+    defines "(a <-> b) c = a" (Identifier "<->", [([pvar "a", pvar "b", pvar "c"], [(0, var "a")])])
+    defines "Just x <+> _ = x" (Identifier "<+>", [([PatCon (Identifier "Just") [pvar "x"], PatWild], [(0, var "x")])])
+    defines "(x : xs) +++ ys = x" (Identifier "+++", [([PatCon (Identifier ":") [pvar "x", pvar "xs"], pvar "ys"], [(0, var "x")])])
+    defines "[] +++ ys = ys\n(x : xs) +++ ys = x" (Identifier "+++", [([PatCon (Identifier "[]") [], pvar "ys"], [(0, var "ys")]), ([PatCon (Identifier ":") [pvar "x", pvar "xs"], pvar "ys"], [(0, var "x")])])
+    defines "x <=> y\n  | x = 1\n  | otherwise = 2" (Identifier "<=>", [([pvar "x", pvar "y"], [(1, Literal (LitInt 1)), (1, Literal (LitInt 2))])])
+    defines "a - b = a" (Identifier "-", [([pvar "a", pvar "b"], [(0, var "a")])])
+    defines "isMinusOne -1 = True" (Identifier "isMinusOne", [([PatLit (LitInt (-1))], [(0, var "True")])])
+    defines "(<->) :: Int -> Int -> Int\na <-> b = a" (Identifier "<->", [([pvar "a", pvar "b"], [(0, var "a")])])
+    kinds "a <-> b" ["Evaluation"]
+    kinds "a <-> b == c" ["Evaluation"]
+    kinds "Just x <+> y" ["Evaluation"]
+    kinds "f = g\n  where\n    a <-> b = a" ["FunctionDefinition"]
+    kinds "a <-> b = c\n  where\n    c = 1" ["FunctionDefinition"]
+    kinds "partial a <-> b = a <-> b" ["FunctionDefinition"]
+    case parseProgram "instance Eq T where\n  x == y = True\n  x /= y = False" of
+        Right [InstanceDeclaration _ _ _ methods] ->
+            assert (map fst methods == map Identifier ["==", "/="] && all ((== [[pvar "x", pvar "y"]]) . map clausePats . snd) methods)
+                ("instance methods may be defined infix, got " ++ show methods)
+        other -> assert False ("instance with infix methods parses, got " ++ show other)
+    mapM_ rejects ["x :> xs = ys", "x : xs = ys", "a <-> = 1", "a <-> b c = 1"]
+    formatsAs "a <-> b = a" "a <-> b = a"
+    formatsAs "(<->) a b = a" "a <-> b = a"
+    formatsAs "(a <-> b) c = a" "(a <-> b) c = a"
+    formatsAs "Just x <+> (y : ys) = x" "(Just x) <+> (y : ys) = x"
+    formatsAs "(-) a 1 = a" "(-) a 1 = a"
+    formatsAs "(<->) a = a" "(<->) a = a"
+
+-- | A fixity declaration lists its operators separated by commas, as in
+-- Haskell, or by spaces; one separator throughout, like an import list.
+testFixityDeclarationLists :: IO ()
+testFixityDeclarationLists = do
+    let ops = map Identifier
+        declares source wanted = case parseProgram source of
+            Right statements ->
+                assert (take 1 statements == [wanted]) (show source ++ " declares " ++ show wanted ++ ", got " ++ show statements)
+            Left err -> assert False (show source ++ " should parse: " ++ show err)
+        rejects source = case parseProgram source of
+            Left _ -> pure ()
+            Right parsed -> assert False (show source ++ " should be rejected, parsed as " ++ show parsed)
+    declares "infixr 5 +++, <:>" (FixityDeclaration AssocRight 5 (ops ["+++", "<:>"]))
+    declares "infixl 6 <->, (|>), ***" (FixityDeclaration AssocLeft 6 (ops ["<->", "|>", "***"]))
+    declares "infix 4 ===\n    , =/=" (FixityDeclaration AssocNone 4 (ops ["===", "=/="]))
+    declares "infixr 5 +++ <:>" (FixityDeclaration AssocRight 5 (ops ["+++", "<:>"]))
+    declares "infixr 5 +++" (FixityDeclaration AssocRight 5 (ops ["+++"]))
+    mapM_ rejects
+        [ "infixr 5 +++, <:> ***"
+        , "infixr 5 +++ <:>, ***"
+        , "infixr 5 +++,"
+        , "infixr 5 , +++"
+        , "infixr 5 +++,, <:>"
+        , "infixr 5 +++,\n<:> = 1"
+        ]
+    case parseProgram "infixr 5 +++, <:>\nx = a +++ b <:> c" of
+        Right [_, FunctionDefinition _ _ _ [Clause _ [] [GuardedRhs [] body] []]] ->
+            assert
+                (stripExpressionLocations body == Application Explicit (Application Explicit (Variable (Identifier "+++")) (Variable (Identifier "a"))) (Application Explicit (Application Explicit (Variable (Identifier "<:>")) (Variable (Identifier "b"))) (Variable (Identifier "c"))))
+                ("every operator of a comma-separated fixity declaration gets the fixity, got " ++ show body)
+        other -> assert False ("comma-separated fixity program parses, got " ++ show other)
+    formatsAs "infixr 5 +++ <:>" "infixr 5 +++, <:>"
+    formatsAs "infixl 6 (<->)" "infixl 6 <->"
+
+-- | Prefix negation has the precedence of binary minus, as in Haskell: it
+-- applies to a whole application and to the operators that bind more
+-- tightly than @-@, so @-f x@ is @-(f x)@ and @- a * b@ is @-(a * b)@, while
+-- @- a + b@ is @(-a) + b@.
+testNegation :: IO ()
+testNegation = do
+    let var = Variable . Identifier
+        int = Literal . LitInt
+        app = Application Explicit
+        neg = app (PrimOp IntNeg)
+        infixOp op left right = app (app (var op) left) right
+    expressionParsesAs "-f x" (neg (app (var "f") (var "x")))
+    expressionParsesAs "- f x y" (neg (app (app (var "f") (var "x")) (var "y")))
+    expressionParsesAs "(-x y)" (neg (app (var "x") (var "y")))
+    expressionParsesAs "- p.px" (neg (Projection (var "p") (Identifier "px")))
+    expressionParsesAs "-1" (neg (int 1))
+    expressionParsesAs "-1.5" (app (PrimOp FloatNeg) (Literal (LitFloat 1.5)))
+    expressionParsesAs "(- 1)" (neg (int 1))
+    expressionParsesAs "- a * b" (neg (infixOp "*" (var "a") (var "b")))
+    expressionParsesAs "- a + b" (infixOp "+" (neg (var "a")) (var "b"))
+    expressionParsesAs "- a - b" (infixOp "-" (neg (var "a")) (var "b"))
+    expressionParsesAs "-f x == y" (infixOp "==" (neg (app (var "f") (var "x"))) (var "y"))
+    expressionParsesAs "a - -b" (infixOp "-" (var "a") (neg (var "b")))
+    expressionParsesAs "a == -b" (infixOp "==" (var "a") (neg (var "b")))
+    expressionParsesAs "f (-x) y" (app (app (var "f") (neg (var "x"))) (var "y"))
+    expressionParsesAs "(-f) x" (app (neg (var "f")) (var "x"))
+    expressionParsesAs "- - x" (neg (neg (var "x")))
+    expressionParsesAs "-1.5 * x" (app (PrimOp FloatNeg) (infixOp "*" (Literal (LitFloat 1.5)) (var "x")))
+    expressionParsesAs "-f 1.5" (neg (app (var "f") (Literal (LitFloat 1.5))))
+    sectionNegated <- parseOrDie "(-x +)"
+    expectedSection <- parseOrDie "\\y -> (-x) + y"
+    assert (alphaEquivalent sectionNegated expectedSection) ("(-x +) is a left section of a negation, got " ++ show sectionNegated)
+    case parseExpression "(-x *)" of
+        Left _ -> pure ()
+        Right parsed -> assert False ("(-x *) is rejected, as '*' binds more tightly than negation; parsed " ++ show parsed)
+    let printsAs expression wanted =
+            assert (prettyExpression expression == wanted) ("prints as " ++ Text.unpack wanted ++ ", got " ++ Text.unpack (prettyExpression expression))
+    printsAs (neg (app (var "f") (var "x"))) "-f x"
+    printsAs (app (neg (var "f")) (var "x")) "(-f) x"
+    printsAs (neg (infixOp "+" (var "a") (var "b"))) "-(a + b)"
+    printsAs (neg (infixOp "*" (var "a") (var "b"))) "-a * b"
+    printsAs (infixOp "*" (neg (var "a")) (var "b")) "(-a) * b"
+    printsAs (infixOp "+" (neg (var "a")) (var "b")) "-a + b"
+    printsAs (infixOp "-" (var "a") (neg (var "b"))) "a - -b"
+    printsAs (app (var "f") (neg (var "x"))) "f (-x)"
+    printsAs (app (PrimOp FloatNeg) (infixOp "*" (Literal (LitFloat 1.5)) (var "x"))) "-1.5 * x"
+
+-- | @:@ is built-in syntax with Haskell's fixity, @infixr 5@.
+testConsFixity :: IO ()
+testConsFixity = do
+    let var = Variable . Identifier
+        int = Literal . LitInt
+        infixOp op left right = Application Explicit (Application Explicit (var op) left) right
+        cons = infixOp ":"
+        nil = var "[]"
+    expressionParsesAs "1 : 2 : []" (cons (int 1) (cons (int 2) nil))
+    expressionParsesAs "x : y : zs" (cons (var "x") (cons (var "y") (var "zs")))
+    expressionParsesAs "x : xs ++ ys" (cons (var "x") (infixOp "++" (var "xs") (var "ys")))
+    expressionParsesAs "xs ++ y : ys" (infixOp "++" (var "xs") (cons (var "y") (var "ys")))
+    expressionParsesAs "1 + x : xs" (cons (infixOp "+" (int 1) (var "x")) (var "xs"))
+    expressionParsesAs "f x : map f xs" (cons (Application Explicit (var "f") (var "x")) (Application Explicit (Application Explicit (var "map") (var "f")) (var "xs")))
+    expressionParsesAs "x : xs == ys" (infixOp "==" (cons (var "x") (var "xs")) (var "ys"))
+    assert (prettyExpression (cons (var "x") (cons (var "y") (var "zs"))) == "x : y : zs") "a cons chain prints without parentheses"
+    assert (prettyExpression (cons (cons (var "x") (var "y")) (var "zs")) == "(x : y) : zs") "a left-nested cons prints parenthesised"
+    formatsAs "l = 1 : 2 : []" "l = [1, 2]"
+    formatsAs "l = x : y : zs" "l = x : y : zs"
+    formatsAs "l = (x : y) : zs" "l = (x : y) : zs"
+    case parseProgram "f (x : y : rest) = rest" of
+        Right [FunctionDefinition _ _ _ [Clause _ [pattern] _ _]] ->
+            assert (pattern == PatCon (Identifier ":") [PatVar (Identifier "x"), PatCon (Identifier ":") [PatVar (Identifier "y"), PatVar (Identifier "rest")]])
+                ("a cons pattern chain nests to the right like the expression, got " ++ show pattern)
+        other -> assert False ("cons pattern chain parses, got " ++ show other)
 
 -- | Projection binds tighter than application, as with Haskell's
 -- @OverloadedRecordDot@, and so does record update: @f p.px@ is
@@ -180,9 +448,9 @@ testFormatterRoundTrip = do
     let samples =
             map fst validSyntaxSamples
                 ++ [ "kUse = kImp {Nat} Zero\nx = f {{d}} {y} z\ny = (f {a}) {b} c"
-                   , "neg = -1\nnegF = -1.5\nnegVar = - x\nnegApp = -f x\nsub = 1 - -2\narg = f (-x) (- 2)"
+                   , "neg = -1\nnegF = -1.5\nnegVar = - x\nnegApp = -f x\nsub = 1 - -2\narg = f (-x) (- 2)\nnegHead = (-f) x\nnegSum = -(a + b)\nnegProd = -a * b\nnegLeft = (-a) * b\nnegCmp = -f x == y\nnegSec = (-x +)\nnegParen = (-x y)\nnegNeg = - -x\nnegFloat = -1.5 * x\nnegFloatSum = -1.5 + x"
                    , "s = \"quote \\\" backslash \\\\ newline \\n tab \\t nul \\0 bell \\x07 \\u00e9\"\nc = '\\''\nd = '\\\\'\ne = '\\n'\nf = 'é'\ng = \"\\x7f\\x1b\""
-                   , "t = pair 1 2\nu = Pair Int Bool\nv = (1, 2)\nw = [1, 2]\nl = 1 : 2 : []"
+                   , "t = pair 1 2\nu = Pair Int Bool\nv = (1, 2)\nw = [1, 2]\nl = 1 : 2 : []\nm = x : y : zs\nn = (x : y) : zs\no = x : xs ++ ys\np = (x : xs) ++ ys"
                    , "h = (Foo) { x = 1 }\ni = (M.foo) { x = 1 }\nj = M.Foo { x = 1 }"
                    , "p = f p.px\nq = a.b.c\nr = (f x).px\ns = r.origin { px = 1 }\nt = f r.origin { px = 1 }\nu = (r { px = 1 }).py"
                    , "a = map (+ 1) xs\nb = (2 *)\nc = (- 1)\ne = R.x R.<+> y"
@@ -190,6 +458,11 @@ testFormatterRoundTrip = do
                    , "g = \\x -> x :: Int\nh = (\\x -> x) :: Int -> Int\nk = let y :: Nat = 1 in y"
                    ]
                 ++ [ "infixl 6 <->\n(<->) a b = a - b\nx = 1 <-> 2 <-> 3\ndata S a = E | S a ::> a"
+                   , "infixr 5 +++, <:>\ninfix 4 ===\nx = a +++ b <:> c === d"
+                   , "i = \\{a} x -> x\nj = \\{a b} {{d}} -> x\nk = \\{{d}} {a :: Type} -> d"
+                   , "f x = case x of\n    Just v\n        | big -> w\n        | otherwise -> 1\n      where\n        big = v > 10\n        w = g v\n          where\n            g n\n              | n > 2 = n\n              | otherwise = 0\n            h = 1\n        k :: Int\n        k = 2\n    Nothing -> 0\n  where z = 2"
+                   , "f x | Just y <- g x, y > 0 = y\n    | y : _ <- h x = y\n    | otherwise = 0\ng x = case x of\n    A | Just y <- z, c -> 1\n      | otherwise -> 2"
+                   , "a <-> b = a\n(a <-> b) c = c\nJust x <+> (y : ys) = x\n[] +++ ys = ys\nx <=> y\n  | x = 1\n  | otherwise = 2\n  where\n    p <!> q = p\n(-) a 1 = a\n(<->) a = a\ninstance Eq T where\n    x == y = True"
                    , Text.unlines
                         [ "module A.B"
                         , "import qualified M as N (a, (<+>))"

@@ -250,7 +250,7 @@ main = do
 
 ### 5. Modules & Operator Fixities
 
-Files declare hierarchical module names and import modules unqualified, qualified with an alias, selectively, or with `hiding` lists. Custom operators declare associativity and precedence (`0`–`9`) with `infixl`, `infixr`, and `infix`:
+Files declare hierarchical module names and import modules unqualified, qualified with an alias, selectively, or with `hiding` lists. Custom operators declare associativity and precedence (`0`–`9`) with `infixl`, `infixr`, and `infix`, listing the operators separated by commas as in Haskell (`infixr 5 +++, <:>`; a space-separated list is still accepted, and `ambiguos format` prints commas). Built-in operators have Haskell's fixities, including `infixr 5` for `:` (`1 : 2 : []` is `1 : (2 : [])`, and `x : xs ++ ys` is `x : (xs ++ ys)`). An operator may be defined infix (`a <+> b = ...`, or `(a <+> b) c = ...` with more arguments):
 
 ```amb
 module Geometry.Point
@@ -266,7 +266,7 @@ addInt :: Int -> Int -> Int
 addInt x y = x + y
 
 (<+>) :: Int -> Int -> Int
-(<+>) = addInt
+a <+> b = addInt a b
 ```
 
 Import lists use Haskell's syntax: names separated by commas, operators in parentheses, an optional trailing comma, and `()` to import no names (`hiding ()` hides nothing). A list may span several lines as long as every continuation line is indented. The older space-separated form `(helperA helperB)` is still accepted but deprecated, and `ambiguos format` rewrites it with commas; a single list cannot mix the two separators.
@@ -299,7 +299,7 @@ Fixity declarations travel with their operators across imports, transitively: `i
 | `(x :: A) -> B`, `(x y :: A) -> B` | Explicit dependent Pi type (with telescope grouping) |
 | `{x :: A} -> B`, `{x y :: A} -> B` | Implicit dependent Pi type |
 | `{{C}} -> B`, `C => B`, `(C1, C2) => B` | Instance / type class constraint Pi type |
-| `\x -> t`, `\(x :: A) -> t`, `\{x :: A} -> t` | Inferred, explicitly typed, and implicit lambda abstractions |
+| `\x -> t`, `\(x :: A) -> t`, `\{x :: A} -> t`, `\{x} -> t`, `\{{d}} -> t` | Inferred, explicitly typed, and implicit lambda abstractions; an implicit or instance binder may leave its type to be inferred |
 | `\(x, y) -> t` | Pattern-destructuring lambda |
 | `f x` | Explicit function application |
 | `f {x}` | Explicit override for an implicit argument |
@@ -319,7 +319,9 @@ Fixity declarations travel with their operators across imports, transitively: `i
 | `Point { px, py }`, `p { px = 10 }`, `r { origin.px = 1 }` | Field punning, functional update, and nested update (see [records](#record-literals-punning-and-updates)) |
 | `?goal`, `_` | Named interactive proof hole / anonymous placeholder |
 | `let x = e1 in e2`, `let (x, y) = p in e` | Local definitions and tuple/pattern destructuring |
-| `case e of { P1 -> b1; P2 \| c -> b2 }` | Pattern matching with optional boolean/pattern guards and `{}` for absurd elimination |
+| `case e of { P1 -> b1; P2 \| c -> b2 }` | Pattern matching with optional boolean/pattern guards and `{}` for absurd elimination; a branch may end with a `where` block that scopes over its guards |
+| `f x \| Just y <- g x, y > 0 = y` | Function clauses take boolean and pattern guards; one guard may list several, separated by commas (in `case` branches too) |
+| `-f x`, `- a * b` | Prefix negation has the precedence of binary minus, as in Haskell: `-f x` is `-(f x)`, `- a * b` is `-(a * b)` and `- a + b` is `(-a) + b` |
 | `case e as x return T of ...` | Dependent `case` with explicit return motive |
 | `do { x <- ma; let y = f x; pure y }` | Polymorphic `Monad` `do`-notation (braced or layout-indented) |
 | `term :: Type` | Inline type annotation |

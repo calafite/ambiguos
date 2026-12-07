@@ -7,6 +7,8 @@ module Parser.Expr
     , expressionParser
     , parseAtomicExpression
     , parseApplication
+    , negationOperation
+    , parseGuards
     ) where
 
 import AST (Associativity (..), CaseBranch (..), Expression (..), Fixity (..), Guard (..), GuardedRhs (..), Identifier (..), Literal (..), Pattern (..), PrimOp (..), PrimType (..), UniverseLevel (..), Visibility (..), recordUpdateBinder)
@@ -37,6 +39,7 @@ import Parser.Monad
     , withSpan
     , withTokenPrefix
     )
+import {-# SOURCE #-} Parser.Decl (parseOptionalWhere)
 import Parser.Normalize (normalizePattern)
 import Parser.Pattern (parseCasePattern)
 import Substitution (freeVariables, freshIdentifier, patternBindings)
@@ -125,7 +128,7 @@ parseAtom env = do
 -- tightly as the operator, so that the section means the same as the infix
 -- expression it abbreviates. @(- e)@ is negation, not a section: a @-@ after
 -- @(@ starts an ordinary parenthesised expression, read as it would be
--- anywhere else (so @(-x y)@ is @(-x) y@, as at the top level).
+-- anywhere else (so @(-x y)@ is @-(x y)@, as in Haskell).
 parseParenthesised :: FixityEnv -> Parser Expression
 parseParenthesised env = do
     next <- peekToken
@@ -230,18 +233,30 @@ parseAppArgument env = parseInstanceOverride <|> parseImplicitOverride <|> parse
         expr <- parseAtomicExpression e
         pure (Explicit, expr)
 
-parsePrefix :: FixityEnv -> Parser Expression
-parsePrefix env = do
-    mToken <- peekToken
-    case mToken of
-        Just (TokenOperator (Identifier "-")) -> do
-            _ <- consumeToken
-            operand <- parsePrefix env
-            let operation = case operand of
-                    Literal (LitFloat _) -> FloatNeg
-                    _ -> IntNeg
-            pure (Application Explicit (PrimOp operation) operand)
-        _ -> parseAtomicExpression env
+-- | Prefix negation @-e@, as the primitive 'negationOperation' chooses.
+negation :: Expression -> Expression
+negation operand = Application Explicit (PrimOp (negationOperation operand)) operand
+
+-- | The primitive a prefix negation of the given operand applies: 'FloatNeg'
+-- when the operand is a float literal or an infix expression whose leftmost
+-- operand is one (@-1.5@, @-1.5 * x@), and 'IntNeg' otherwise.
+negationOperation :: Expression -> PrimOp
+negationOperation operand = case leftmostOperand operand of
+    Literal (LitFloat _) -> FloatNeg
+    _ -> IntNeg
+  where
+    leftmostOperand expression = case expression of
+        Located _ inner -> leftmostOperand inner
+        Application Explicit (Application Explicit (Variable (Identifier op)) left) _
+            | Just (initial, _) <- Text.uncons op
+            , not (isAlpha initial || initial == '_') ->
+                leftmostOperand left
+        _ -> expression
+
+-- | The precedence of prefix negation, which is that of binary minus
+-- whatever fixity @-@ is given, as in Haskell.
+negationPrecedence :: Int
+negationPrecedence = 6
 
 -- | A capitalised name (or a qualified name ending in one) heads a record
 -- literal, as record types are capitalised; any other expression is updated,
@@ -316,7 +331,7 @@ parseRecordFields env = do
 
 parseApplication :: FixityEnv -> Parser Expression
 parseApplication env = do
-    headExpr <- parsePrefix env
+    headExpr <- parseAtomicExpression env
     argExprs <- many (parseAppArgument env)
     pure (foldl (\acc (vis, arg) -> Application vis acc arg) headExpr argExprs)
 
@@ -385,6 +400,12 @@ parseInfix env = parseInfixOperand env Nothing
 
 -- | 'parseInfix' for the right operand of the given operator, if any.
 --
+-- An operand may start with prefix negation, which applies to the operators
+-- after it that bind more tightly than binary minus, as in Haskell:
+-- @-f x@ is @-(f x)@, @- a * b@ is @-(a * b)@ and @- a + b@ is @(-a) + b@.
+-- Unlike Haskell, a negation may also follow an operator (@a - -b@,
+-- @a * -b@), where it extends only as far as an operand of that operator.
+--
 -- An operator directly followed by @)@ ends a left section @(e op)@ and is
 -- left for 'parseParenthesised'. The section is valid only if the operator
 -- applies to everything before it in the parentheses, so it is rejected here
@@ -392,7 +413,12 @@ parseInfix env = parseInfixOperand env Nothing
 -- or chain a non-associative one (@(a == b ==)@).
 parseInfixOperand :: FixityEnv -> Maybe Identifier -> Int -> Parser Expression
 parseInfixOperand env outer minPrec = do
-    left <- parseApplication env
+    next <- peekToken
+    left <- case next of
+        Just (TokenOperator (Identifier "-")) -> do
+            _ <- consumeToken
+            negation <$> parseInfixOperand env (Just (Identifier "-")) (max (negationPrecedence + 1) minPrec)
+        _ -> parseApplication env
     precLoop left Nothing
   where
     -- After a non-associative operator, the next operator must not have the
@@ -466,13 +492,16 @@ parseAnnotationTail env termExpr = do
             pure (Annotation termExpr annType)
         else pure termExpr
 
+-- | Lambda parameters: untyped explicit names @x y@, typed names
+-- @(x y :: T)@, @{a :: T}@ or @{{d :: C a}}@, untyped implicit or instance
+-- names @{a b}@ or @{{d}}@, whose types are inferred, and a tuple @(x, y)@.
 data ParameterGroup
-    = SimpleParameters [Identifier]
+    = SimpleParameters Visibility [Identifier]
     | TypedParameters Visibility [Identifier] Expression
     | TupleParameters [Identifier]
 
 parseParameterGroup :: FixityEnv -> Parser ParameterGroup
-parseParameterGroup env = parseTypedInstance <|> parseInstanceNames <|> parseTupleParameters <|> parseTypedParen <|> parseTypedBrace <|> parseSimple
+parseParameterGroup env = parseTypedInstance <|> parseInstanceNames <|> parseTupleParameters <|> parseTypedParen <|> parseTypedBrace <|> parseImplicitNames <|> parseSimple
   where
     parseTypedInstance = do
         expectToken TokenLeftBrace "'{{'"
@@ -490,7 +519,13 @@ parseParameterGroup env = parseTypedInstance <|> parseInstanceNames <|> parseTup
         names <- some parseIdentifier
         expectToken TokenRightBrace "'}}'"
         expectToken TokenRightBrace "'}}'"
-        pure (TypedParameters Instance names (Variable (Identifier "_")))
+        pure (SimpleParameters Instance names)
+
+    parseImplicitNames = do
+        expectToken TokenLeftBrace "'{'"
+        names <- some parseIdentifier
+        expectToken TokenRightBrace "'}'"
+        pure (SimpleParameters Implicit names)
 
     parseTypedParen = do
         expectToken TokenLeftParen "'('"
@@ -518,7 +553,7 @@ parseParameterGroup env = parseTypedInstance <|> parseInstanceNames <|> parseTup
 
     parseSimple = do
         names <- some parseIdentifier
-        pure (SimpleParameters names)
+        pure (SimpleParameters Explicit names)
 
 parseLambda :: FixityEnv -> Parser Expression
 parseLambda env = do
@@ -532,8 +567,8 @@ parseLambdaRest env = do
     body <- expressionParser env
     pure (foldr expandGroup body paramGroups)
   where
-    expandGroup (SimpleParameters names) acc =
-        foldr (\name inner -> Lambda Explicit name Nothing inner) acc names
+    expandGroup (SimpleParameters vis names) acc =
+        foldr (\name inner -> Lambda vis name Nothing inner) acc names
     expandGroup (TypedParameters vis names pType) acc =
         foldr (\name inner -> Lambda vis name (Just pType) inner) acc names
     expandGroup (TupleParameters names) acc =
@@ -592,7 +627,7 @@ parseCaseRest env = do
     expectToken TokenKeywordOf "'of'"
     -- Layout always opens a block after 'of', so the branches are braced.
     branches <- parseBraced
-    pure (Case target mMotive [CaseBranch pat rhss [] | (pat, rhss) <- branches])
+    pure (Case target mMotive [CaseBranch pat rhss wheres | (pat, rhss, wheres) <- branches])
   where
     parseMotive :: Parser (Maybe (Identifier, Expression))
     parseMotive = do
@@ -612,22 +647,37 @@ parseCaseRest env = do
         expectToken TokenRightBrace "'}'"
         pure branches
       where
+        -- A branch may end with a @where@ block over its guards and bodies.
         parseBracedBranch = do
             pat <- parseCasePattern
             first <- parseCaseGuardedRhs <|> (GuardedRhs [] <$> (expectToken TokenArrow "'->'" *> expressionParser env))
             rest <- many parseCaseGuardedRhs
-            pure (pat, first : rest)
+            wheres <- parseOptionalWhere env
+            pure (pat, first : rest, wheres)
+        -- A guard's expressions stop before the branch's @->@, which an
+        -- arrow type would swallow.
         parseCaseGuardedRhs = do
             expectToken TokenPipe "'|'"
             committed $ do
-                guard <- parsePatternGuard <|> (BoolGuard <$> parseInfix env 0)
+                guards <- parseGuards (parseInfix env 0)
                 expectToken TokenArrow "'->'"
                 body <- expressionParser env
-                pure (GuardedRhs [guard] body)
-        parsePatternGuard = do
-            pat <- parseCasePattern
-            expectToken TokenLeftArrow "'<-'"
-            PatGuard pat <$> committed (parseInfix env 0)
+                pure (GuardedRhs guards body)
+
+-- | The guards after a @|@, separated by commas: boolean conditions and
+-- pattern guards @pattern <- expression@, each expression read by the given
+-- parser.
+parseGuards :: Parser Expression -> Parser [Guard]
+parseGuards guardExpression = do
+    first <- parseGuard
+    rest <- many (expectToken TokenComma "','" *> committed parseGuard)
+    pure (first : rest)
+  where
+    parseGuard = parsePatternGuard <|> (BoolGuard <$> guardExpression)
+    parsePatternGuard = do
+        pat <- parseCasePattern
+        expectToken TokenLeftArrow "'<-'"
+        PatGuard pat <$> committed guardExpression
 
 expressionParser :: FixityEnv -> Parser Expression
 expressionParser env = withSpan $ do

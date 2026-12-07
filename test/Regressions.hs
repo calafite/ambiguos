@@ -481,6 +481,83 @@ testRegressions prelude = do
             , Evaluates "(->>) 7 2" "5"
             , Evaluates "2 --> 3" "5"
             ]
+        , runGroup prelude "cons fixity" ""
+            [ Evaluates "1 : 2 : []" "[1, 2]"
+            , Evaluates "length (1 : 2 : [3])" "3"
+            , Evaluates "0 : [1] ++ [2]" "[0, 1, 2]"
+            , Evaluates "1 + 1 : []" "[2]"
+            , Evaluates "1 : [] == [1]" "True"
+            , Accepts "consTwo :: Int -> List Int -> List Int\nconsTwo x xs = x : x : xs"
+            , Accepts "firstTwo :: List Int -> Int\nfirstTwo (x : y : _) = x + y\nfirstTwo _ = 0"
+            ]
+        , runGroup prelude "prefix negation" ""
+            [ Evaluates "-identity 3" "0 - 3"
+            , Evaluates "(-identity 3)" "0 - 3"
+            , Evaluates "- 1 + 3" "2"
+            , Evaluates "- 2 * 3 + 1" "0 - 5"
+            , Evaluates "10 - -2" "12"
+            , Evaluates "(- 1)" "0 - 1"
+            , Evaluates "(-1 +) 5" "4"
+            , Accepts "negHead :: Int -> Int\nnegHead x = -identity x"
+            , RejectsExpression "(-identity) 3"
+            , Evaluates "-1.5 * 2.0" "0.0 - 3.0"
+            , Evaluates "- 2.5 + 1.0" "0.0 - 1.5"
+            ]
+        , runGroup prelude "comma-separated fixity declarations" fixityListSetup
+            [ Evaluates "10 +++ 3 +++ 2" "9"
+            , Evaluates "2 *** 3 +++ 1" "4"
+            , Evaluates "1 +++ 2 * 3" "0 - 5"
+            , Accepts "infixl 7 <<<, >>>\n(<<<) :: Int -> Int -> Int\n(<<<) a b = a\n(>>>) :: Int -> Int -> Int\n(>>>) a b = b"
+            , Rejects "infixl 7 <<<, >>> |||"
+            ]
+        , runGroup prelude "infix definitions" infixDefinitionSetup
+            [ Evaluates "10 <-> 3 <-> 2" "5"
+            , Evaluates "[1] +++ [2, 3]" "[1, 2, 3]"
+            , Evaluates "Just 4 |> 0" "4"
+            , Evaluates "Nothing |> 7" "7"
+            , Evaluates "(<**>) 1 2 3" "7"
+            , Evaluates "3 <=> 1" "1"
+            , Evaluates "1 <=> 3" "0 - 1"
+            , Evaluates "2 <=> 2" "0"
+            , Evaluates "Red == Red" "True"
+            , Evaluates "Red == Green" "False"
+            , Evaluates "Red /= Green" "True"
+            , Evaluates "localInfix 5" "4"
+            , Rejects "x :> xs = xs"
+            , Rejects "x : xs = xs"
+            ]
+        , runGroup prelude "clause pattern guards" clauseGuardSetup
+            [ Evaluates "lookupDefault 0 (Just 5)" "5"
+            , Evaluates "lookupDefault 3 Nothing" "3"
+            , Evaluates "positiveJust (Just 4)" "4"
+            , Evaluates "positiveJust (Just (0 - 4))" "0"
+            , Evaluates "positiveJust Nothing" "0"
+            , Evaluates "headOr 9 [1, 2]" "1"
+            , Evaluates "headOr 9 []" "9"
+            , Evaluates "case Just 3 of { Just x | x > 1, Just y <- Just (x * 2) -> y ; _ -> 0 }" "6"
+            , Evaluates "case Just 1 of { Just x | x > 1, Just y <- Just (x * 2) -> y ; _ -> 0 }" "0"
+            , Rejects "badGuard :: Maybe Int -> Int\nbadGuard m | Just v <- 5 = v\nbadGuard _ = 0"
+            ]
+        , runGroup prelude "case branch where" caseWhereSetup
+            [ Evaluates "classify (Just 20)" "2"
+            , Evaluates "classify (Just 3)" "1"
+            , Evaluates "classify Nothing" "0"
+            , Evaluates "doubled (Just 4)" "8"
+            , Evaluates "doubled Nothing" "0"
+            , Evaluates "case Just 3 of { Just v -> w where { w = v + 1 }; Nothing -> 0 }" "4"
+            , Rejects "badWhere :: Maybe Int -> Int\nbadWhere m = case m of\n    Just v -> w\n      where w = True\n    Nothing -> 0"
+            , Rejects "leaky :: Maybe Int -> Int\nleaky m = case m of\n    Just v -> w\n      where w = v\n    Nothing -> w"
+            ]
+        , runGroup prelude "untyped implicit lambda binders" implicitLambdaSetup
+            [ Evaluates "applyImplicit (\\{a} x -> x)" "3"
+            , Evaluates "applyImplicit (\\{b} (x :: b) -> x)" "3"
+            , Evaluates "applyImplicit (\\{_} x -> x)" "3"
+            , Evaluates "((\\{a} x -> x) :: {a :: Type} -> a -> a) 4" "4"
+            , Evaluates "useEq (\\{{d}} x -> x == x)" "True"
+            , Evaluates "(\\{a} (x :: Int) -> x) 5" "5"
+            , Rejects "notId :: Int\nnotId = applyImplicit (\\{a} x -> 3)"
+            , Rejects "wrongVisibility :: Int\nwrongVisibility = applyExplicit (\\{a} x -> x)"
+            ]
         , runGroup prelude "explicit implicit application" implicitSetup
             [ Accepts "kExplicit :: Type\nkExplicit = kImp {Nat} Zero"
             , Accepts "kInserted :: Type\nkInserted = kImp Zero"
@@ -823,6 +900,98 @@ maximalMunchSetup = Text.unlines
     , "snocLast :: Snoc Int -> Int"
     , "snocLast Empty = 0"
     , "snocLast (_ ::> x) = x"
+    ]
+
+-- | Operators declared by one comma-separated fixity declaration.
+fixityListSetup :: Text
+fixityListSetup = Text.unlines
+    [ "infixr 6 +++, ***"
+    , "(+++) :: Int -> Int -> Int"
+    , "(+++) a b = a - b"
+    , "(***) :: Int -> Int -> Int"
+    , "(***) a b = a * b"
+    ]
+
+-- | Operators and instance methods defined infix.
+infixDefinitionSetup :: Text
+infixDefinitionSetup = Text.unlines
+    [ "infixl 6 <->"
+    , "(<->) :: Int -> Int -> Int"
+    , "a <-> b = a - b"
+    , "infixr 5 +++"
+    , "(+++) :: List a -> List a -> List a"
+    , "[] +++ ys = ys"
+    , "(x : xs) +++ ys = x : (xs +++ ys)"
+    , "(|>) :: Maybe Int -> Int -> Int"
+    , "Just x |> _ = x"
+    , "Nothing |> d = d"
+    , "(<**>) :: Int -> Int -> Int -> Int"
+    , "(a <**> b) c = a + b * c"
+    , "(<=>) :: Int -> Int -> Int"
+    , "x <=> y"
+    , "  | x > y = 1"
+    , "  | x < y = 0 - 1"
+    , "  | otherwise = 0"
+    , "data Color = Red | Green"
+    , "instance Eq Color where"
+    , "    Red == Red = True"
+    , "    Green == Green = True"
+    , "    _ == _ = False"
+    , "    Red /= Red = False"
+    , "    Green /= Green = False"
+    , "    _ /= _ = True"
+    , "localInfix :: Int -> Int"
+    , "localInfix n = n <+> 1"
+    , "  where"
+    , "    a <+> b = a - b"
+    ]
+
+-- | Function clauses with pattern guards and lists of guards.
+clauseGuardSetup :: Text
+clauseGuardSetup = Text.unlines
+    [ "lookupDefault :: Int -> Maybe Int -> Int"
+    , "lookupDefault _ m | Just v <- m = v"
+    , "lookupDefault d _ = d"
+    , "positiveJust :: Maybe Int -> Int"
+    , "positiveJust m"
+    , "  | Just v <- m, v > 0 = v"
+    , "  | otherwise = 0"
+    , "headOr :: Int -> List Int -> Int"
+    , "headOr d xs"
+    , "  | y : _ <- xs = y"
+    , "  | otherwise = d"
+    ]
+
+-- | Case branches with @where@ blocks over their guards.
+caseWhereSetup :: Text
+caseWhereSetup = Text.unlines
+    [ "classify :: Maybe Int -> Int"
+    , "classify m = case m of"
+    , "    Just v"
+    , "        | big -> 2"
+    , "        | otherwise -> 1"
+    , "      where"
+    , "        big = v > 10"
+    , "    Nothing -> 0"
+    , "doubled :: Maybe Int -> Int"
+    , "doubled m = case m of"
+    , "    Just v -> double v"
+    , "      where"
+    , "        double :: Int -> Int"
+    , "        double n = n * 2"
+    , "    Nothing -> 0"
+    ]
+
+-- | Higher-rank arguments that untyped implicit and instance lambdas are
+-- checked against.
+implicitLambdaSetup :: Text
+implicitLambdaSetup = Text.unlines
+    [ "applyImplicit :: ({a :: Type} -> a -> a) -> Int"
+    , "applyImplicit f = f {Int} 3"
+    , "applyExplicit :: ((a :: Type) -> a -> a) -> Int"
+    , "applyExplicit f = f Int 3"
+    , "useEq :: ({{d :: Eq Int}} -> Int -> Bool) -> Bool"
+    , "useEq f = f 3"
     ]
 
 implicitSetup :: Text
