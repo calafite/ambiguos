@@ -481,6 +481,15 @@ testRegressions prelude = do
             , Evaluates "(->>) 7 2" "5"
             , Evaluates "2 --> 3" "5"
             ]
+        , runGroup prelude "cons fixity" ""
+            [ Evaluates "1 : 2 : []" "[1, 2]"
+            , Evaluates "length (1 : 2 : [3])" "3"
+            , Evaluates "0 : [1] ++ [2]" "[0, 1, 2]"
+            , Evaluates "1 + 1 : []" "[2]"
+            , Evaluates "1 : [] == [1]" "True"
+            , Accepts "consTwo :: Int -> List Int -> List Int\nconsTwo x xs = x : x : xs"
+            , Accepts "firstTwo :: List Int -> Int\nfirstTwo (x : y : _) = x + y\nfirstTwo _ = 0"
+            ]
         , runGroup prelude "explicit implicit application" implicitSetup
             [ Accepts "kExplicit :: Type\nkExplicit = kImp {Nat} Zero"
             , Accepts "kInserted :: Type\nkInserted = kImp Zero"

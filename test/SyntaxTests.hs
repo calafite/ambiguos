@@ -128,6 +128,48 @@ testSyntax = do
     testProjectionSyntax
     testFormatterKeepsImplicits
     testFormatterRoundTrip
+    testConsFixity
+
+-- | Parse an expression and compare it, without locations, to a wanted tree.
+expressionParsesAs :: Text.Text -> Expression -> IO ()
+expressionParsesAs source wanted = case parseExpression source of
+    Right parsed ->
+        assert (stripExpressionLocations parsed == wanted)
+            (Text.unpack source ++ " parses as " ++ show wanted ++ ", got " ++ show (stripExpressionLocations parsed))
+    Left err -> assert False (Text.unpack source ++ " should parse: " ++ show err)
+
+-- | Format a program with the default fixities and compare the text.
+formatsAs :: Text.Text -> Text.Text -> IO ()
+formatsAs source wanted = do
+    statements <- orFail ("parse " ++ Text.unpack source) (parseProgram source)
+    let formatted = formatProgram defaultFixityEnv statements
+    assert (formatted == wanted) (Text.unpack source ++ " formats as " ++ Text.unpack wanted ++ ", got " ++ Text.unpack formatted)
+
+-- | @:@ is built-in syntax with Haskell's fixity, @infixr 5@.
+testConsFixity :: IO ()
+testConsFixity = do
+    let var = Variable . Identifier
+        int = Literal . LitInt
+        infixOp op left right = Application Explicit (Application Explicit (var op) left) right
+        cons = infixOp ":"
+        nil = var "[]"
+    expressionParsesAs "1 : 2 : []" (cons (int 1) (cons (int 2) nil))
+    expressionParsesAs "x : y : zs" (cons (var "x") (cons (var "y") (var "zs")))
+    expressionParsesAs "x : xs ++ ys" (cons (var "x") (infixOp "++" (var "xs") (var "ys")))
+    expressionParsesAs "xs ++ y : ys" (infixOp "++" (var "xs") (cons (var "y") (var "ys")))
+    expressionParsesAs "1 + x : xs" (cons (infixOp "+" (int 1) (var "x")) (var "xs"))
+    expressionParsesAs "f x : map f xs" (cons (Application Explicit (var "f") (var "x")) (Application Explicit (Application Explicit (var "map") (var "f")) (var "xs")))
+    expressionParsesAs "x : xs == ys" (infixOp "==" (cons (var "x") (var "xs")) (var "ys"))
+    assert (prettyExpression (cons (var "x") (cons (var "y") (var "zs"))) == "x : y : zs") "a cons chain prints without parentheses"
+    assert (prettyExpression (cons (cons (var "x") (var "y")) (var "zs")) == "(x : y) : zs") "a left-nested cons prints parenthesised"
+    formatsAs "l = 1 : 2 : []" "l = [1, 2]"
+    formatsAs "l = x : y : zs" "l = x : y : zs"
+    formatsAs "l = (x : y) : zs" "l = (x : y) : zs"
+    case parseProgram "f (x : y : rest) = rest" of
+        Right [FunctionDefinition _ _ _ [Clause _ [pattern] _ _]] ->
+            assert (pattern == PatCon (Identifier ":") [PatVar (Identifier "x"), PatCon (Identifier ":") [PatVar (Identifier "y"), PatVar (Identifier "rest")]])
+                ("a cons pattern chain nests to the right like the expression, got " ++ show pattern)
+        other -> assert False ("cons pattern chain parses, got " ++ show other)
 
 -- | Projection binds tighter than application, as with Haskell's
 -- @OverloadedRecordDot@, and so does record update: @f p.px@ is
@@ -182,7 +224,7 @@ testFormatterRoundTrip = do
                 ++ [ "kUse = kImp {Nat} Zero\nx = f {{d}} {y} z\ny = (f {a}) {b} c"
                    , "neg = -1\nnegF = -1.5\nnegVar = - x\nnegApp = -f x\nsub = 1 - -2\narg = f (-x) (- 2)"
                    , "s = \"quote \\\" backslash \\\\ newline \\n tab \\t nul \\0 bell \\x07 \\u00e9\"\nc = '\\''\nd = '\\\\'\ne = '\\n'\nf = 'é'\ng = \"\\x7f\\x1b\""
-                   , "t = pair 1 2\nu = Pair Int Bool\nv = (1, 2)\nw = [1, 2]\nl = 1 : 2 : []"
+                   , "t = pair 1 2\nu = Pair Int Bool\nv = (1, 2)\nw = [1, 2]\nl = 1 : 2 : []\nm = x : y : zs\nn = (x : y) : zs\no = x : xs ++ ys\np = (x : xs) ++ ys"
                    , "h = (Foo) { x = 1 }\ni = (M.foo) { x = 1 }\nj = M.Foo { x = 1 }"
                    , "p = f p.px\nq = a.b.c\nr = (f x).px\ns = r.origin { px = 1 }\nt = f r.origin { px = 1 }\nu = (r { px = 1 }).py"
                    , "a = map (+ 1) xs\nb = (2 *)\nc = (- 1)\ne = R.x R.<+> y"
