@@ -503,6 +503,13 @@ testRegressions prelude = do
             , Evaluates "-1.5 * 2.0" "0.0 - 3.0"
             , Evaluates "- 2.5 + 1.0" "0.0 - 1.5"
             ]
+        , runGroup prelude "comma-separated fixity declarations" fixityListSetup
+            [ Evaluates "10 +++ 3 +++ 2" "9"
+            , Evaluates "2 *** 3 +++ 1" "4"
+            , Evaluates "1 +++ 2 * 3" "0 - 5"
+            , Accepts "infixl 7 <<<, >>>\n(<<<) :: Int -> Int -> Int\n(<<<) a b = a\n(>>>) :: Int -> Int -> Int\n(>>>) a b = b"
+            , Rejects "infixl 7 <<<, >>> |||"
+            ]
         , runGroup prelude "explicit implicit application" implicitSetup
             [ Accepts "kExplicit :: Type\nkExplicit = kImp {Nat} Zero"
             , Accepts "kInserted :: Type\nkInserted = kImp Zero"
@@ -845,6 +852,16 @@ maximalMunchSetup = Text.unlines
     , "snocLast :: Snoc Int -> Int"
     , "snocLast Empty = 0"
     , "snocLast (_ ::> x) = x"
+    ]
+
+-- | Operators declared by one comma-separated fixity declaration.
+fixityListSetup :: Text
+fixityListSetup = Text.unlines
+    [ "infixr 6 +++, ***"
+    , "(+++) :: Int -> Int -> Int"
+    , "(+++) a b = a - b"
+    , "(***) :: Int -> Int -> Int"
+    , "(***) a b = a * b"
     ]
 
 implicitSetup :: Text
