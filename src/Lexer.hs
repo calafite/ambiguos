@@ -119,7 +119,7 @@ keywordTable =
     , (TokenKeywordDo, "do", ["do"])
     , (TokenKeywordOtherwise, "otherwise", ["otherwise"])
     , (TokenKeywordId, "Id", ["Id"])
-    , (TokenKeywordRefl, "refl", ["refl", "Refl"])
+    , (TokenKeywordRefl, "Refl", ["Refl", "refl"])
     , (TokenKeywordJ, "J", ["J"])
     , (TokenKeywordVoid, "Void", ["Void"])
     , (TokenKeywordAbort, "abort", ["abort"])

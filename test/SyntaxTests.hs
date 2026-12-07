@@ -478,6 +478,10 @@ testFormatterKeepsImplicits = do
 -- same syntax tree, up to source locations.
 testFormatterRoundTrip :: IO ()
 testFormatterRoundTrip = do
+    -- The built-ins print in the spelling the sources use: @Refl@, not the
+    -- @refl@ alias the lexer also accepts.
+    formatsAs "r = refl\ns = Refl Nat Zero\nsym Refl = Refl" "r = Refl\n\ns = Refl Nat Zero\n\nsym Refl = Refl"
+    formatsAs "j = J p d x y q\nv = abort Void x\ni = Id Nat Zero Zero" "j = J p d x y q\n\nv = abort Void x\n\ni = Id Nat Zero Zero"
     let samples =
             map fst validSyntaxSamples
                 ++ [ "kUse = kImp {Nat} Zero\nx = f {{d}} {y} z\ny = (f {a}) {b} c"
@@ -537,6 +541,7 @@ testFormatterRoundTrip = do
                         , "u = (f . g) x $ y"
                         , "w = f (g x) {h y} {{i}} (j k).l"
                         ]
+                   , "r = Refl\nr2 = Refl Nat Zero\nr3 = refl\nsym :: Id a x y -> Id a y x\nsym Refl = Refl\nsym2 (Refl) = J (\\a b p -> Id Nat b a) (\\x -> Refl) x y q\nv :: Void -> a\nv x = abort a x\ni = Id Nat Zero Zero\nt = (Refl, J, abort, Void, Id)"
                    ]
         sampleFailures = [failure | Just failure <- map (roundTrip defaultFixityEnv) samples]
     programPaths <- do
