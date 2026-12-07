@@ -10,7 +10,7 @@ module PropertyTests (
     knownFailures
   ) where
 
-import AST (CaseBranch (..), Expression (..), Guard (..), GuardedRhs (..), Identifier (..), Literal (..), PrimType (..), Visibility (..))
+import AST (CaseBranch (..), Expression (..), Guard (..), GuardedRhs (..), Identifier (..), Literal (..), PrimOp (..), PrimType (..), Visibility (..), recordUpdateBinder)
 import qualified Control.Exception as Exception
 import Control.Monad (unless, when)
 import Control.Monad.State (State, evalState, state)
@@ -22,8 +22,8 @@ import qualified Data.Text as Text
 import Data.Word (Word64)
 import Evaluation (Value (..), areDefinitionallyEqual, emptyEnvironment, evaluate, normalize)
 import Generator (Generator, Seed (..), chooseInt, elementOf, frequency, listOfLength, resize, runGenerator, sized, smaller)
-import Parser (parseExpression)
-import Pretty (prettyExpression)
+import Parser (defaultFixityEnv, parseExpression)
+import Pretty (formatterConfig, prettyExpression, prettyExpressionWith)
 import Substitution (alphaEquivalent, freeVariables, substitute)
 import System.CPUTime (getCPUTime)
 import System.Exit (exitFailure)
@@ -135,6 +135,53 @@ scopedLambdaTerm free = sized (build [])
             name <- elementOf binderNames
             Lambda Explicit name Nothing <$> build (name : scope) (size - 1)
         application = Application Explicit <$> build scope (size `div` 2) <*> build scope (size `div` 2)
+
+-- | Syntax trees the parser produces, mixing the constructs the formatter has
+-- to print back exactly: explicit, implicit and instance arguments, infix
+-- operators, prefix negation, projections, record updates and escaped
+-- literals.
+surfaceTerm :: Generator Expression
+surfaceTerm = sized build
+  where
+    build size
+        | size <= 0 = atom
+        | otherwise =
+            frequency
+                [ (2, atom)
+                , (3, Application Explicit <$> build half <*> build half)
+                , (2, Application Implicit <$> build half <*> build half)
+                , (1, Application Instance <$> build half <*> build half)
+                , (2, infixApplication <$> elementOf operators <*> build half <*> build half)
+                , (1, negation <$> build (size - 1))
+                , (2, Projection <$> build (size - 1) <*> elementOf fieldNames)
+                , (2, update <$> build half <*> fields half)
+                , (1, Lambda Explicit <$> elementOf binderNames <*> pure Nothing <*> build (size - 1))
+                ]
+      where
+        half = size `div` 2
+    atom =
+        frequency
+            [ (4, Variable <$> elementOf freeNames)
+            , (1, Literal . LitInt . fromIntegral <$> chooseInt 0 99)
+            , (1, Literal . LitString . Text.pack <$> (chooseInt 0 4 >>= \count -> listOfLength count (elementOf awkwardCharacters)))
+            , (1, Literal . LitChar <$> elementOf awkwardCharacters)
+            , (1, pure (Literal (LitFloat 1.5)))
+            ]
+    operators = map Identifier ["+", "-", "*", "==", "&&"]
+    fieldNames = map Identifier ["px", "py", "inner"]
+    awkwardCharacters = "a\"'\\\n\t\r\0\1\DEL\233 "
+    infixApplication op left right = Application Explicit (Application Explicit (Variable op) left) right
+    -- The parser reads @-e@ as integer negation, and as float negation only
+    -- of a float literal.
+    negation operand = case operand of
+        Literal (LitFloat _) -> Application Explicit (PrimOp FloatNeg) operand
+        _ -> Application Explicit (PrimOp IntNeg) operand
+    update subject assignments = Let recordUpdateBinder Nothing subject (RecordLiteral recordUpdateBinder assignments)
+    fields size = do
+        count <- chooseInt 1 2
+        names <- listOfLength count (elementOf fieldNames)
+        values <- listOfLength count (build size)
+        pure (zip (nubBy (\left right -> left == right) names) values)
 
 closedLambdaTerm :: Generator Expression
 closedLambdaTerm = scopedLambdaTerm []
@@ -415,6 +462,10 @@ normalForm = normalize emptyEnvironment
 definitionallyEqual :: Expression -> Expression -> Bool
 definitionallyEqual = areDefinitionallyEqual emptyEnvironment
 
+-- | An expression as `ambiguos format` prints it.
+formatted :: Expression -> Text
+formatted = prettyExpressionWith (formatterConfig defaultFixityEnv [])
+
 pretty :: Expression -> String
 pretty = Text.unpack . prettyExpression
 
@@ -526,6 +577,14 @@ properties preludeContext =
         forAll intExpressionWithTailConditionals (Text.unpack . fst) (sourceRoundTrips stripLocations . fst)
     , Property "parse/pretty round trip of location-free Int expressions" 120 300 14 $
         forAll wellTypedIntExpression (Text.unpack . fst) (sourceRoundTrips stripLocations . fst)
+    , Property "the formatter prints surface syntax trees back exactly" 122 400 12 $
+        forAll surfaceTerm (Text.unpack . formatted) $ \term ->
+            case parseExpression (formatted term) of
+                Left parseError -> Just ("formatted form does not parse: " ++ show parseError)
+                Right reparsed ->
+                    holds
+                        ("formatted form parses back as " ++ show (stripLocations reparsed) ++ " instead of " ++ show term)
+                        (stripLocations reparsed == term)
     , Property "parse/pretty round trip of parsed Int expressions with conditionals in tail position" 121 300 14 $
         forAll intExpressionWithTailConditionals (Text.unpack . fst) (sourceRoundTrips id . fst)
     , Property "evaluation agrees with the reference interpreter" 114 300 14 $
