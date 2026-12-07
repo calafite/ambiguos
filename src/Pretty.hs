@@ -11,6 +11,8 @@ module Pretty
     , prettyStatement
     , prettyProgram
     , prettyProgramWith
+    , formatterConfig
+    , formatProgram
     ) where
 
 import AST
@@ -31,33 +33,65 @@ import AST
     , Statement (..)
     , UniverseLevel (..)
     , Visibility (..)
+    , fieldOfFieldFunction
     , recordUpdateBinder
     )
-import Data.Char (isAlphaNum, isUpper)
+import Data.Char (isAlphaNum, isUpper, ord)
 import Data.Map.Strict (Map)
 import qualified Data.Map.Strict as Map
 import Data.Text (Text)
 import qualified Data.Text as Text
 import qualified Data.Set as Set
+import Numeric (showHex)
 import Lexer (isConstructorOperator)
 import Parser (FixityEnv, defaultFixityEnv, fixityOf)
 import Substitution (freeVariables)
 
+-- | How to print expressions. Diagnostics hide implicit arguments and show
+-- a pair or a list built with implicit arguments as a tuple or a list;
+-- 'prettySourceSyntax' (the formatter) instead prints exactly the syntax tree
+-- the parser would read back, so that formatting never changes a program.
 data PrettyConfig = PrettyConfig
     { prettyShowImplicits :: !Bool
     , prettyFixities      :: !FixityEnv
     , prettyMetaNames     :: !(Map Int Identifier)
+    , prettySourceSyntax  :: !Bool
     }
     deriving (Eq, Show)
 
 defaultPrettyConfig :: PrettyConfig
-defaultPrettyConfig = PrettyConfig False defaultFixityEnv Map.empty
+defaultPrettyConfig = PrettyConfig False defaultFixityEnv Map.empty False
 
 prettyExpression :: Expression -> Text
 prettyExpression = prettyExpressionWith defaultPrettyConfig
 
 prettyExpressionWith :: PrettyConfig -> Expression -> Text
 prettyExpressionWith c = prettyWithConfig c 0
+
+-- | The configuration of `ambiguos format`: the fixities in scope (imported
+-- ones, then the program's own declarations), every implicit @{e}@ and
+-- instance @{{e}}@ argument the program writes, and no sugar the parser
+-- would not read back as the same syntax tree.
+formatterConfig :: FixityEnv -> [Statement] -> PrettyConfig
+formatterConfig importedFixities statements =
+    defaultPrettyConfig
+        { prettyShowImplicits = True
+        , prettySourceSyntax = True
+        , prettyFixities =
+            foldl addFixity (Map.union importedFixities (prettyFixities defaultPrettyConfig)) statements
+        }
+  where
+    addFixity fixities (FixityDeclaration associativity precedence names) =
+        foldr
+            (\name -> Map.insert name (Fixity associativity precedence))
+            fixities
+            names
+    addFixity fixities _ = fixities
+
+-- | A program as `ambiguos format` prints it, given the imported fixities.
+formatProgram :: FixityEnv -> [Statement] -> Text
+formatProgram importedFixities statements =
+    prettyProgramWith (formatterConfig importedFixities statements) statements
 
 prettyProgram :: [Statement] -> Text
 prettyProgram = prettyProgramWith defaultPrettyConfig
@@ -246,9 +280,9 @@ stripLoc expr = expr
 prettyWithConfig :: PrettyConfig -> Int -> Expression -> Text
 prettyWithConfig c p e
     | Just n <- peanoToInteger e = Text.pack (show n)
-    | Just xs <- pairToElements e = tupleText c xs
-    | Just xs <- pairTypeToElements e = tupleText c xs
-    | Just xs <- peanoListToElements e = listText c xs
+    | not source, Just xs <- pairToElements e = tupleText c xs
+    | not source, Just xs <- pairTypeToElements e = tupleText c xs
+    | Just xs <- listToElements (if source then stripLoc else stripImplicit) e = listText c xs
     | otherwise = case e of
         Tuple xs -> tupleText c xs
         Located _ x -> prettyWithConfig c p x
@@ -270,7 +304,7 @@ prettyWithConfig c p e
             case Map.lookup i (prettyMetaNames c) of
                 Just (Identifier name) -> "?" <> name
                 Nothing -> "?" <> Text.pack (show i)
-        Projection x f -> parenthesizeIf (p >= 10) (prettyWithConfig c 9 x <> "." <> prettyIdentifier f)
+        Projection x f -> postfixSubject c x <> "." <> prettyIdentifier f
         RecordLiteral n fs -> prettyIdentifier n <> recordFieldsText c fs
         Case t mMotive bs ->
             parenthesizeIf
@@ -286,20 +320,27 @@ prettyWithConfig c p e
         Lambda Explicit n Nothing b
             | Just section <- sectionText c n b -> section
         Lambda v n mt b -> parenthesizeIf (p > 2) (lambdaText c v n mt b)
+        -- An elaborated projection applies the internal field function.
+        Application _ f a
+            | Variable name <- stripImplicit f
+            , Just field <- fieldOfFieldFunction name ->
+                postfixSubject c a <> "." <> prettyIdentifier field
         Application Explicit f a
             | Application Explicit h x <- stripLoc f
             , Variable op <- stripLoc h
             , isSymbolic op ->
                 prettyInfixApp c (prettyFixities c) op x a p
+        Application Explicit (PrimOp op) a
+            | Just text <- negationText c op a -> parenthesizeIf (p > 10) text
         Application Explicit f a ->
             parenthesizeIf (p > 10) (prettyWithConfig c 10 f <> " " <> prettyWithConfig c 11 a)
         Application Implicit f a
             | prettyShowImplicits c ->
-                parenthesizeIf (p > 7) (prettyWithConfig c 7 f <> " {" <> prettyWithConfig c 0 a <> "}")
+                parenthesizeIf (p > 10) (prettyWithConfig c 10 f <> " " <> bracedArgument c "{" "}" a)
             | otherwise ->
                 prettyWithConfig c p f
         Application Instance f a ->
-            parenthesizeIf (p > 7) (prettyWithConfig c 7 f <> " {{" <> prettyWithConfig c 0 a <> "}}")
+            parenthesizeIf (p > 10) (prettyWithConfig c 10 f <> " " <> bracedArgument c "{{" "}}" a)
         Pi Explicit (Identifier "_") d r ->
             parenthesizeIf (p > 3) (prettyWithConfig c 7 d <> " -> " <> prettyWithConfig c 3 r)
         Pi Explicit n d r ->
@@ -312,11 +353,51 @@ prettyWithConfig c p e
             | otherwise ->
                 parenthesizeIf (p > 3) ("{{" <> prettyIdentifier n <> " :: " <> prettyWithConfig c 0 d <> "}} -> " <> prettyWithConfig c 3 r)
         Let n Nothing subject (RecordLiteral r fs)
-            | n == recordUpdateBinder && r == recordUpdateBinder -> case stripLoc subject of
-                Projection _ _ -> parenthesizeIf (p >= 10) (prettyWithConfig c 9 subject <> recordFieldsText c fs)
-                _ -> prettyWithConfig c 11 subject <> recordFieldsText c fs
+            | n == recordUpdateBinder && r == recordUpdateBinder ->
+                postfixSubject c subject <> recordFieldsText c fs
         Let n mt d b ->
             parenthesizeIf (p > 2) ("let " <> prettyIdentifier n <> maybe "" (\t -> " :: " <> prettyWithConfig c 0 t) mt <> " = " <> prettyWithConfig c 0 d <> " in " <> prettyWithConfig c 0 b)
+  where
+    source = prettySourceSyntax c
+
+-- | The expression a postfix projection @.field@ or record braces apply to.
+-- Both bind more tightly than application, so the expression must be atomic.
+-- A capitalised name is parenthesised, as @R.x@ would read back as one
+-- qualified name and @R { x = 1 }@ as a record literal, and so is anything
+-- not ending in a name or a bracket, as a @.@ right after it would read back
+-- as an operator.
+postfixSubject :: PrettyConfig -> Expression -> Text
+postfixSubject c subject
+    | Variable (Identifier name) <- stripLoc subject
+    , Just (initial, _) <- Text.uncons name
+    , isUpper initial =
+        "(" <> text <> ")"
+    | Just (_, final) <- Text.unsnoc text
+    , isAlphaNum final || final `elem` ("_)]}" :: String) =
+        text
+    | otherwise = "(" <> text <> ")"
+  where
+    text = prettyWithConfig c 12 subject
+
+-- | An implicit @{e}@ or instance @{{e}}@ argument. A space keeps a leading
+-- @-@ from opening a block comment @{-@.
+bracedArgument :: PrettyConfig -> Text -> Text -> Expression -> Text
+bracedArgument c open close argument =
+    open <> (if Text.isPrefixOf "-" text then " " else "") <> text <> close
+  where
+    text = prettyWithConfig c 0 argument
+
+-- | Prefix negation @-e@, which the parser reads as 'IntNeg' applied to an
+-- atomic expression, or 'FloatNeg' applied to a float literal.
+negationText :: PrettyConfig -> PrimOp -> Expression -> Maybe Text
+negationText c op operand = case (op, stripLoc operand) of
+    (FloatNeg, Literal (LitFloat _)) -> Just negated
+    (IntNeg, Literal (LitFloat _)) -> Nothing
+    (IntNeg, _) -> Just negated
+    _ -> Nothing
+  where
+    negated = "-" <> prettyWithConfig c 11 operand
+
 -- | An operator section, from the lambda the parser desugars it to: a binder
 -- named @_section@ (or a fresh variant) applied as one operand of an infix
 -- operator and not used in the other. @\\y -> y - e@ is not printed as
@@ -350,6 +431,8 @@ lambdaText c v n mt b = "\\" <> binder <> " -> " <> prettyWithConfig c 0 b
         (Implicit, Nothing) -> "{" <> prettyIdentifier n <> "}"
         (Implicit, Just t) -> "{" <> prettyIdentifier n <> " :: " <> prettyWithConfig c 0 t <> "}"
         (Instance, Nothing) -> "{{" <> prettyIdentifier n <> "}}"
+        -- The parser reads an untyped @\\{{d}}@ as typed by the name @_@.
+        (Instance, Just t) | stripLoc t == Variable (Identifier "_") -> "{{" <> prettyIdentifier n <> "}}"
         (Instance, Just t) -> "{{" <> prettyIdentifier n <> " :: " <> prettyWithConfig c 0 t <> "}}"
 
 -- | The braces of a record literal or update. A field set to the variable of
@@ -427,8 +510,25 @@ tupleTextPattern xs = "(" <> Text.intercalate ", " (map prettyPattern xs) <> ")"
 prettyLiteral :: Literal -> Text
 prettyLiteral (LitInt n) = Text.pack (show n)
 prettyLiteral (LitFloat n) = Text.pack (show n)
-prettyLiteral (LitChar x) = Text.pack (show x)
-prettyLiteral (LitString x) = "\"" <> x <> "\""
+prettyLiteral (LitChar x) = "'" <> escapeChar '\'' x <> "'"
+prettyLiteral (LitString x) = "\"" <> Text.concatMap (escapeChar '"') x <> "\""
+
+-- | A character inside a literal delimited by the given quote, escaped the
+-- way the lexer reads it back.
+escapeChar :: Char -> Char -> Text
+escapeChar quote x = case x of
+    '\\' -> "\\\\"
+    '\n' -> "\\n"
+    '\t' -> "\\t"
+    '\r' -> "\\r"
+    '\0' -> "\\0"
+    _ | x == quote -> Text.pack ['\\', x]
+      | ord x < 0x20 || ord x == 0x7f -> "\\x" <> hexDigits 2 (ord x)
+      | otherwise -> Text.singleton x
+  where
+    hexDigits width n =
+        let digits = Text.pack (showHex n "")
+         in Text.replicate (width - Text.length digits) "0" <> digits
 
 isNegativeLiteral :: Literal -> Bool
 isNegativeLiteral (LitInt n) = n < 0
@@ -482,13 +582,15 @@ stripImplicit (Application Implicit x _) = stripImplicit x
 stripImplicit (Located _ x) = stripImplicit x
 stripImplicit x = x
 
-peanoListToElements :: Expression -> Maybe [Expression]
-peanoListToElements x = case stripImplicit x of
+-- | The elements of a list built from @:@ and @[]@, looking through what the
+-- given function strips (locations, and for diagnostics implicit arguments).
+listToElements :: (Expression -> Expression) -> Expression -> Maybe [Expression]
+listToElements strip x = case strip x of
     Variable (Identifier "[]") -> Just []
     Application Explicit f r
         | Application Explicit h a <- stripLoc f
-        , stripImplicit h == Variable (Identifier ":") ->
-            (a :) <$> peanoListToElements r
+        , strip h == Variable (Identifier ":") ->
+            (a :) <$> listToElements strip r
     _ -> Nothing
 
 pairToElements :: Expression -> Maybe [Expression]

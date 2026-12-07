@@ -89,7 +89,15 @@ checkRecordDeclaration context dictVisibility recName params univ fields mConNam
                                                  (Pi dictVisibility recVar (foldl (Application Explicit) (Variable recName) conAppArgs) (recordFieldType field))
                                                  allArgs
                                      in (recordFieldName field, ty, value)
-                                projectionBindings = map projectionFor fields
+                                -- Each field function is also bound under its
+                                -- internal 'fieldFunctionName', which projections
+                                -- use and no local variable can shadow.
+                                projectionBindings =
+                                    concat
+                                        [ [binding, (fieldFunctionName recName fieldName, fieldType, fieldValue)]
+                                        | binding@(fieldName, fieldType, fieldValue) <- map projectionFor fields
+                                        ]
+                                internalNames = [fieldFunctionName recName (recordFieldName field) | field <- fields]
                                 ctxWithCon =
                                     paramContext
                                         { contextTypes = Map.insert conName fullConType (contextTypes paramContext)
@@ -114,6 +122,8 @@ checkRecordDeclaration context dictVisibility recName params univ fields mConNam
                                         { contextRecords = Map.insert recName recInfo (contextRecords ctxWithCon)
                                         , contextData =
                                             Map.insert recName (DataInfo params indices elabUniv [(conName, elabConType)]) (contextData ctxWithCon)
+                                        , contextHidden =
+                                            foldr Set.insert (contextHidden ctxWithProjections) internalNames
                                         }
                             solveUnivConstraints
                             pure finalContext

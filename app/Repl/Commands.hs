@@ -8,7 +8,7 @@ module Repl.Commands (
     findCommand
   ) where
 
-import AST (Expression, Identifier (..), Visibility (..))
+import AST (Expression, Identifier (..), Visibility (..), isInternalName)
 import qualified Control.Exception as Exception
 import Control.Monad (unless, void)
 import Control.Monad.IO.Class (liftIO)
@@ -283,7 +283,7 @@ cmdBrowse contextRef = do
         (\(ident, info) -> outputSignature cfg (ident, dataUniverse info))
         (Map.toList (contextData ctx))
     outputText (bold "Symbols:")
-    mapM_ (outputSignature cfg) (Map.toList (contextTypes ctx))
+    mapM_ (outputSignature cfg) (filter (not . isInternalName . fst) (Map.toList (contextTypes ctx)))
 
 outputSignature :: PrettyConfig -> (Identifier, Expression) -> InputT IO ()
 outputSignature cfg (ident, ty) =

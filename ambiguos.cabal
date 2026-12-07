@@ -116,6 +116,7 @@ test-suite ambiguos-test
                     , base ^>=4.20.2.0
                     , text
                     , containers
+                    , directory
                     , mtl
                     , haskeline
                     , process
