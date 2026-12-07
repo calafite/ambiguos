@@ -113,6 +113,7 @@ parseAtom env = do
         Just (PosToken _ (TokenChar c)) -> Literal (LitChar c) <$ consumeToken
         Just (PosToken _ (TokenString s)) -> Literal (LitString s) <$ consumeToken
         Just (PosToken _ (TokenHole mIdent)) -> Hole mIdent <$ consumeToken
+        Just (PosToken _ TokenUnderscore) -> Hole Nothing <$ consumeToken
         Just (PosToken _ (TokenIdentifier ident)) -> Variable ident <$ consumeToken
         Just (PosToken _ TokenLeftBracket) -> parseListLiteral env
         Just (PosToken _ TokenLeftParen) -> consumeToken *> parseParenthesised env
