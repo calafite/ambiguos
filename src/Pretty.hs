@@ -308,7 +308,7 @@ prettyWithConfig c p e
             | otherwise -> prettyIdentifier x
         Universe x -> prettyUniverseLevel x
         Identity -> "Id"
-        Reflexivity -> "refl"
+        Reflexivity -> "Refl"
         J -> "J"
         VoidType -> "Void"
         Abort -> "abort"
