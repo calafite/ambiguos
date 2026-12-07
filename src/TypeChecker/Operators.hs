@@ -43,12 +43,17 @@ numericBinary :: (Context -> Expression -> Elab (Expression, Expression)) -> Con
 numericBinary synthesizeTerm context op left right = do
     (elabLeft, leftType0) <- synthesizeTerm context left
     (elabRight, rightType0) <- synthesizeTerm context right
-    leftType <- zonk leftType0
-    rightType <- zonk rightType0
+    -- Aliases such as @type String = [Char]@ are unfolded, so that the
+    -- operator is chosen by the type they stand for.
+    leftType <- weakHeadNormalType context <$> zonk leftType0
+    rightType <- weakHeadNormalType context <$> zonk rightType0
     case op of
         Identifier "++" -> do
-            case fst (unfoldApp leftType) of
-                Variable (Identifier "List") -> do
+            let listOperand operandType = case fst (unfoldApp operandType) of
+                    Variable (Identifier "List") -> True
+                    _ -> False
+            case () of
+                _ | listOperand leftType || listOperand rightType -> do
                     unify context leftType rightType
                     resultType <- zonk leftType
                     (appendFunction, _) <- synthesizeTerm context (Variable (Identifier "append"))
@@ -115,6 +120,7 @@ numericBinary synthesizeTerm context op left right = do
                     Identifier "-" -> pure "Sub"
                     Identifier "*" -> pure "Mul"
                     Identifier "/" -> pure "Div"
+                    Identifier "++" -> pure "Concat"
                     Identifier ">" -> pure "Ord"
                     Identifier "<" -> pure "Ord"
                     Identifier ">=" -> pure "Ord"
