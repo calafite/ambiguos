@@ -4,9 +4,12 @@ module CoreLowerTests (testCoreLowering) where
 
 import AST (Identifier (..), Literal (..), PrimType (..), UniverseLevel (..), Visibility (..))
 import qualified AST
+import Core.Check (CoreError (..))
 import Core.Lower (LowerError (..), lowerGlobalEnv, lowerTerm)
 import qualified Core.Syntax as Core
+import Core.Validate (ValidationError (..), validateGlobalEnv)
 import Diagnostics (SourcePos (..), SourceSpan (..))
+import qualified Data.Map.Strict as Map
 import Support (assert)
 
 var :: Identifier -> AST.Expression
@@ -75,6 +78,30 @@ testCoreLowering = do
         )
         "unsupported nodes are rejected under other nodes"
 
+    let identityName = Identifier "id"
+        identityType = AST.Pi Explicit a typeUniverse (AST.Pi Explicit x (var a) (var a))
+        lowered types definitions = lowerGlobalEnv (Map.fromList types) (Map.fromList definitions)
+        validation types definitions = case lowered types definitions of
+            Right env -> validateGlobalEnv env
+            Left failure -> error ("unexpected lowering failure: " ++ show failure)
+
     assert
-        (fmap (const ()) (lowerGlobalEnv mempty mempty) == Right ())
-        "empty environment lowers"
+        (validation [(identityName, identityType)] [(identityName, surfaceIdentity)] == Right ())
+        "lowered identity environment validates"
+
+    assert
+        ( case validation [(Identifier "bad", var (Identifier "missing"))] [] of
+            Left (InvalidGlobalType (Identifier "bad") (UnboundGlobal _)) -> True
+            _ -> False
+        )
+        "malformed global type is rejected"
+    assert
+        ( validation [] [(identityName, surfaceIdentity)] == Left (DefinitionWithoutType identityName)
+        )
+        "definition without a type is rejected"
+    assert
+        ( case validation [(identityName, AST.PrimType PTInt)] [(identityName, surfaceIdentity)] of
+            Left (InvalidGlobalDefinition (Identifier "id") (TypeMismatch _ _)) -> True
+            _ -> False
+        )
+        "definition that does not match its type is rejected"
