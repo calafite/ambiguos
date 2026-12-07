@@ -3,6 +3,8 @@ module Main (main) where
 import CompilerErasureTests (testCompilerErasure)
 import CompilerLIRTests (testCompilerLIR)
 import CompilerTests (testCompiler)
+import CoreLowerTests (testCoreLowering)
+import CoreTests (testCore)
 import EvaluationTests (testEvaluation)
 import InferenceTests (testInference)
 import PropertyTests (testProperties)
@@ -13,6 +15,8 @@ main :: IO ()
 main = do
     testCompiler
     testCompilerLIR
+    testCore
+    testCoreLowering
     testSyntax
     preludeContext <- testInference
     testCompilerErasure preludeContext
