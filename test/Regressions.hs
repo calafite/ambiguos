@@ -712,7 +712,7 @@ testRegressions prelude = do
             , Evaluates "show (Pair 1 (Left True :: Either Bool Int))" "\"Pair 1 (Left True)\""
             , Rejects "badAppend :: String -> String\nbadAppend s = s ++ [1]"
             ]
-        , runGroup prelude "constructor-named types in signatures" "data P2 = P2 Nat Nat"
+        , runGroup prelude "constructor-named types in signatures" "data P2 = P2 Nat Nat\ndata Wrap (p :: P2) = Wrap\ndata Tag (a :: Type) (x :: a) = Tag"
             [ Accepts "inj :: (x y :: Nat) -> Id P2 (P2 x y) (P2 x y) -> Id Nat x x\ninj x y _ = Refl"
             , Accepts "pairRefl :: (x y :: Nat) -> Id (Pair Nat Nat) (Pair x y) (Pair x y)\npairRefl x y = Refl"
             , Accepts "unitRefl :: Id Unit Unit Unit\nunitRefl = Refl"
@@ -722,6 +722,16 @@ testRegressions prelude = do
             , Rejects "partialP2 :: (x :: Nat) -> Id P2 (P2 x) (P2 x x)\npartialP2 x = Refl"
             , Rejects "typeAsValue :: Id P2 P2 P2\ntypeAsValue = Refl"
             , Rejects "wrongP2 :: Id P2 (P2 Zero Zero) (P2 Zero (Succ Zero))\nwrongP2 = Refl"
+            -- A constructor-named type constructor reads each argument by its
+            -- parameter's type: the argument of Wrap is a P2 value.
+            , Accepts "wrapP2 :: (x y :: Nat) -> Wrap (P2 x y)\nwrapP2 x y = Wrap"
+            , Accepts "maybeWrap :: (x y :: Nat) -> Maybe (Wrap (P2 x y))\nmaybeWrap x y = Just Wrap"
+            , Accepts "listWrap :: List (Wrap (P2 Zero Zero))\nlistWrap = [Wrap]"
+            , Accepts "pairWrap :: (Wrap (P2 Zero Zero), Pair (Wrap (P2 Zero Zero)) Nat)\npairWrap = (Wrap, Pair Wrap Zero)"
+            , Accepts "tagP2 :: (x y :: Nat) -> Tag P2 (P2 x y)\ntagP2 x y = Tag"
+            , Accepts "tagPair :: Tag (Pair Nat Nat) (Pair Zero Zero)\ntagPair = Tag"
+            , Rejects "wrapType :: Wrap P2\nwrapType = Wrap"
+            , Rejects "tagWrong :: Tag P2 P2\ntagWrong = Tag"
             ]
         , runGroup prelude "list literals in signatures" ""
             [ Accepts "twoMaybes :: Id (List (Maybe Nat)) [Just Zero, Nothing] [Just Zero, Nothing]\ntwoMaybes = Refl"
