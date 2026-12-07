@@ -5,7 +5,7 @@ module SyntaxTests (
     testParser
   ) where
 
-import AST (Associativity (..), CaseBranch (..), Clause (..), Expression (..), Fixity (..), GuardedRhs (..), Identifier (..), ImportSpec (..), Literal (..), Pattern (..), PrimOp (..), PrimType (..), Statement (..), Visibility (..))
+import AST (Associativity (..), CaseBranch (..), Clause (..), Expression (..), Fixity (..), GuardedRhs (..), Identifier (..), ImportSpec (..), Literal (..), Pattern (..), PrimOp (..), PrimType (..), Statement (..), Visibility (..), recordUpdateBinder)
 import Automata.DFA (compileNFAToDFA, matchPrefixDFA)
 import Automata.NFA (compileRegexToNFA)
 import Automata.Types (Regex (Star), matchAny)
@@ -21,7 +21,7 @@ import Repl.Completion (completionCandidates, isFilenameCompletion)
 import Repl.State (emptyReplState)
 import System.Exit (exitFailure)
 import Substitution (alphaEquivalent)
-import Support (assert, orFail, parseOrDie, unwrap)
+import Support (assert, orFail, parseOrDie, stripExpressionLocations, unwrap)
 
 testSyntax :: IO ()
 testSyntax = do
@@ -122,6 +122,39 @@ testSyntax = do
     testOperatorSections
     testOperatorConstructors
     testMaximalMunch
+    testProjectionSyntax
+
+-- | Projection binds tighter than application, as with Haskell's
+-- @OverloadedRecordDot@, and so does record update: @f p.px@ is
+-- @f (p.px)@ and @f r.origin { px = 1 }@ is @f (r.origin { px = 1 })@. A
+-- capitalised @R.x@ is one qualified name, a lower-case @r.x@ a projection.
+testProjectionSyntax :: IO ()
+testProjectionSyntax = do
+    let var = Variable . Identifier
+        app = Application Explicit
+        proj subject field = Projection subject (Identifier field)
+        update subject fields =
+            Let recordUpdateBinder Nothing subject (RecordLiteral recordUpdateBinder [(Identifier field, value) | (field, value) <- fields])
+        parsesAs source wanted = case parseExpression source of
+            Right parsed ->
+                assert (stripExpressionLocations parsed == wanted)
+                    (Text.unpack source ++ " parses as " ++ show wanted ++ ", got " ++ show (stripExpressionLocations parsed))
+            Left err -> assert False (Text.unpack source ++ " should parse: " ++ show err)
+        one = Literal (LitInt 1)
+    parsesAs "f p.px" (app (var "f") (proj (var "p") "px"))
+    parsesAs "f p.px q.py" (app (app (var "f") (proj (var "p") "px")) (proj (var "q") "py"))
+    parsesAs "a.b.c" (proj (proj (var "a") "b") "c")
+    parsesAs "f a.b.c" (app (var "f") (proj (proj (var "a") "b") "c"))
+    parsesAs "(f x).px" (proj (app (var "f") (var "x")) "px")
+    parsesAs "f (g x).px" (app (var "f") (proj (app (var "g") (var "x")) "px"))
+    parsesAs "f R.x r.x" (app (app (var "f") (var "R.x")) (proj (var "r") "x"))
+    parsesAs "R.x.y" (proj (var "R.x") "y")
+    parsesAs "f . g" (app (app (var ".") (var "f")) (var "g"))
+    parsesAs "r.origin { px = 1 }" (update (proj (var "r") "origin") [("px", one)])
+    parsesAs "f r.origin { px = 1 }" (app (var "f") (update (proj (var "r") "origin") [("px", one)]))
+    parsesAs "f r { px = 1 }.origin" (app (var "f") (proj (update (var "r") [("px", one)]) "origin"))
+    parsesAs "f {x.y} z" (Application Implicit (var "f") (proj (var "x") "y") `app` var "z")
+    parsesAs "- p.px" (app (PrimOp IntNeg) (proj (var "p") "px"))
 
 -- | The lexer reads the longest run of operator characters and treats it as a
 -- reserved symbol only if all of it is one, as in Haskell.

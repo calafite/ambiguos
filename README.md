@@ -154,6 +154,7 @@ nudge r = r { origin.px = r.origin.px + 1 } -- nested: r { origin = r.origin { p
 - A capitalised name heads a record **literal** (`Point { ... }`), which must give every field exactly once. Any other expression is **updated**: `e { f = v }` rebuilds `e`'s record with its constructor, copying the fields it does not mention, and has the same type as `e`. `e` is evaluated once (the parser binds it with `let`).
 - Unknown fields, fields given twice, and missing literal fields are type errors. A field whose type depends on an updated field must be updated too: if a record has fields `n :: Nat` and `v :: Vec n Int`, then `s { n = 3 }` is rejected while `s { n = 3, v = xs }` is checked as usual.
 - Braces holding anything else are an implicit argument: `k {Nat}`, `f {x}`, `f {r.x}`. A single punned field `{x}` therefore reads as an implicit argument; write `p { x = x }` instead.
+- Projections and record braces bind more tightly than function application, as with Haskell's `OverloadedRecordDot` and record update: `f p.px` is `f (p.px)`, `a.b.c` is `(a.b).c`, and `f r.origin { px = 1 }` is `f (r.origin { px = 1 })`. A projection's `.` touches both sides (`f . g` is composition), and a capitalised `R.x` is one qualified name, not a projection.
 
 ### 2. Indexed Families & Equational Proofs
 
@@ -312,7 +313,7 @@ Fixity declarations travel with their operators across imports, transitively: `i
 | `(x, y)`, `(x, y, z)` | Tuple value sugar (right-nested `Pair`) and type sugar (`Pair A B`) |
 | `(+ 1)`, `(2 *)`, `(: [])`, `(R.<+> x)` | Operator sections: `(op e)` is `\y -> y op e` and `(e op)` is `\y -> e op y`. As in Haskell, `e` must bind at least as tightly as `op` (`(a * b +)` is fine, `(a + b *)` is rejected), and `(- e)` is negation, not a section. `(op)` alone is the prefix operator. |
 | `data L a = Nil \| a :> L a`, `(:>) x xs` | Operator constructors: an operator starting with `:` names a constructor, declared infix or prefix (`Nil \| (:>) a (L a)`) in simple `data` declarations or as `(:>) :: a -> L a -> L a` in GADT-style ones, and matched infix (`x :> xs`, chains nest to the right regardless of fixity) or prefix (`(:>) x xs`) |
-| `Point { px = 1, py = 2 }`, `p.px` | Record literal construction and postfix field projection |
+| `Point { px = 1, py = 2 }`, `p.px` | Record literal construction and postfix field projection (binds more tightly than application: `f p.px` is `f (p.px)`) |
 | `<->`, `->>`, `::>`, `-->` | Operators are lexed by maximal munch, as in Haskell: a run of operator characters is a reserved symbol (`->`, `<-`, `::`, `=>`, `=`, `\|`, `:`) only if the whole run is one, and `--` starts a comment only when no other operator character follows the dashes |
 | `Point { px, py }`, `p { px = 10 }`, `r { origin.px = 1 }` | Field punning, functional update, and nested update (see [records](#record-literals-punning-and-updates)) |
 | `?goal`, `_` | Named interactive proof hole / anonymous placeholder |

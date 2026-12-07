@@ -250,6 +250,21 @@ testRegressions prelude = do
             , Evaluates "(natBox { item = Succ Zero }).item" "Succ Zero"
             , Rejects "boolBox :: Box Bool\nboolBox = natBox { item = True }"
             ]
+        , runGroup prelude "record projection" recordUpdateSetup
+            [ Evaluates "inc origin.px" "2"
+            , Evaluates "addInts origin.px origin.py" "3"
+            , Evaluates "box.corner.py" "2"
+            , Evaluates "inc box.corner.px" "2"
+            , Evaluates "inc (moveX 4 origin).px" "5"
+            , Evaluates "inc (moveX 4 origin).py" "3"
+            , Evaluates "(moveX 9 box.corner { py = 3 }).px" "9"
+            , Evaluates "(moveX 9 box.corner { py = 3 }).py" "3"
+            , Evaluates "inc origin { px = 6 }.px" "7"
+            , Accepts "cornerX :: Rect -> Int\ncornerX r = inc r.corner.px"
+            , Evaluates "(natBox { item = Succ Zero }).item" "Succ Zero"
+            , RejectsExpression "origin.width"
+            , RejectsExpression "three.px"
+            ]
         , runGroup prelude "classes" classSetup
             [ Evaluates "area (Sq 3)" "9"
             , Evaluates "allEq Red Red" "True"
@@ -645,6 +660,10 @@ recordUpdateSetup = Text.unlines
     , "record Box (a :: Type) :: Type where { constructor MkBox; item :: a; count :: Int }"
     , "natBox :: Box Nat"
     , "natBox = Box { item = Zero, count = 1 }"
+    , "inc :: Int -> Int"
+    , "inc n = n + 1"
+    , "addInts :: Int -> Int -> Int"
+    , "addInts a b = a + b"
     ]
 
 classSetup :: Text
