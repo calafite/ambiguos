@@ -444,8 +444,6 @@ lambdaText c v n mt b = "\\" <> binder <> " -> " <> prettyWithConfig c 0 b
         (Implicit, Nothing) -> "{" <> prettyIdentifier n <> "}"
         (Implicit, Just t) -> "{" <> prettyIdentifier n <> " :: " <> prettyWithConfig c 0 t <> "}"
         (Instance, Nothing) -> "{{" <> prettyIdentifier n <> "}}"
-        -- The parser reads an untyped @\\{{d}}@ as typed by the name @_@.
-        (Instance, Just t) | stripLoc t == Variable (Identifier "_") -> "{{" <> prettyIdentifier n <> "}}"
         (Instance, Just t) -> "{{" <> prettyIdentifier n <> " :: " <> prettyWithConfig c 0 t <> "}}"
 
 -- | The braces of a record literal or update. A field set to the variable of

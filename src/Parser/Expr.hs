@@ -492,13 +492,16 @@ parseAnnotationTail env termExpr = do
             pure (Annotation termExpr annType)
         else pure termExpr
 
+-- | Lambda parameters: untyped explicit names @x y@, typed names
+-- @(x y :: T)@, @{a :: T}@ or @{{d :: C a}}@, untyped implicit or instance
+-- names @{a b}@ or @{{d}}@, whose types are inferred, and a tuple @(x, y)@.
 data ParameterGroup
-    = SimpleParameters [Identifier]
+    = SimpleParameters Visibility [Identifier]
     | TypedParameters Visibility [Identifier] Expression
     | TupleParameters [Identifier]
 
 parseParameterGroup :: FixityEnv -> Parser ParameterGroup
-parseParameterGroup env = parseTypedInstance <|> parseInstanceNames <|> parseTupleParameters <|> parseTypedParen <|> parseTypedBrace <|> parseSimple
+parseParameterGroup env = parseTypedInstance <|> parseInstanceNames <|> parseTupleParameters <|> parseTypedParen <|> parseTypedBrace <|> parseImplicitNames <|> parseSimple
   where
     parseTypedInstance = do
         expectToken TokenLeftBrace "'{{'"
@@ -516,7 +519,13 @@ parseParameterGroup env = parseTypedInstance <|> parseInstanceNames <|> parseTup
         names <- some parseIdentifier
         expectToken TokenRightBrace "'}}'"
         expectToken TokenRightBrace "'}}'"
-        pure (TypedParameters Instance names (Variable (Identifier "_")))
+        pure (SimpleParameters Instance names)
+
+    parseImplicitNames = do
+        expectToken TokenLeftBrace "'{'"
+        names <- some parseIdentifier
+        expectToken TokenRightBrace "'}'"
+        pure (SimpleParameters Implicit names)
 
     parseTypedParen = do
         expectToken TokenLeftParen "'('"
@@ -544,7 +553,7 @@ parseParameterGroup env = parseTypedInstance <|> parseInstanceNames <|> parseTup
 
     parseSimple = do
         names <- some parseIdentifier
-        pure (SimpleParameters names)
+        pure (SimpleParameters Explicit names)
 
 parseLambda :: FixityEnv -> Parser Expression
 parseLambda env = do
@@ -558,8 +567,8 @@ parseLambdaRest env = do
     body <- expressionParser env
     pure (foldr expandGroup body paramGroups)
   where
-    expandGroup (SimpleParameters names) acc =
-        foldr (\name inner -> Lambda Explicit name Nothing inner) acc names
+    expandGroup (SimpleParameters vis names) acc =
+        foldr (\name inner -> Lambda vis name Nothing inner) acc names
     expandGroup (TypedParameters vis names pType) acc =
         foldr (\name inner -> Lambda vis name (Just pType) inner) acc names
     expandGroup (TupleParameters names) acc =

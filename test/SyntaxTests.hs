@@ -5,7 +5,7 @@ module SyntaxTests (
     testParser
   ) where
 
-import AST (Associativity (..), CaseBranch (..), Clause (..), Expression (..), Fixity (..), Guard (..), GuardedRhs (..), Identifier (..), ImportSpec (..), Literal (..), Pattern (..), PrimOp (..), PrimType (..), Statement (..), Visibility (..), recordUpdateBinder)
+import AST (Associativity (..), CaseBranch (..), Clause (..), Expression (..), Fixity (..), Guard (..), GuardedRhs (..), Identifier (..), ImportSpec (..), Literal (..), Pattern (..), PrimOp (..), PrimType (..), Statement (..), UniverseLevel (..), Visibility (..), recordUpdateBinder)
 import Automata.DFA (compileNFAToDFA, matchPrefixDFA)
 import Automata.NFA (compileRegexToNFA)
 import Automata.Types (Regex (Star), matchAny)
@@ -134,6 +134,7 @@ testSyntax = do
     testInfixDefinitions
     testClausePatternGuards
     testCaseBranchWhere
+    testUntypedImplicitBinders
 
 -- | Parse an expression and compare it, without locations, to a wanted tree.
 expressionParsesAs :: Text.Text -> Expression -> IO ()
@@ -149,6 +150,24 @@ formatsAs source wanted = do
     statements <- orFail ("parse " ++ Text.unpack source) (parseProgram source)
     let formatted = formatProgram defaultFixityEnv statements
     assert (formatted == wanted) (Text.unpack source ++ " formats as " ++ Text.unpack wanted ++ ", got " ++ Text.unpack formatted)
+
+-- | A lambda binds implicit @\\{a}@ and instance @\\{{d}}@ parameters
+-- without a type, which is inferred like that of an untyped explicit one.
+testUntypedImplicitBinders :: IO ()
+testUntypedImplicitBinders = do
+    let var = Variable . Identifier
+        lam visibility name = Lambda visibility (Identifier name) Nothing
+    expressionParsesAs "\\{a} -> x" (lam Implicit "a" (var "x"))
+    expressionParsesAs "\\{a b} x -> x" (lam Implicit "a" (lam Implicit "b" (lam Explicit "x" (var "x"))))
+    expressionParsesAs "\\{{d}} -> x" (lam Instance "d" (var "x"))
+    expressionParsesAs "\\{{d e}} {a} -> x" (lam Instance "d" (lam Instance "e" (lam Implicit "a" (var "x"))))
+    expressionParsesAs "\\{a :: Type} -> x" (Lambda Implicit (Identifier "a") (Just (Universe (UFixed (-1)))) (var "x"))
+    expressionParsesAs "\\{_} -> x" (lam Implicit "_" (var "x"))
+    assert (prettyExpression (lam Implicit "a" (var "x")) == "\\{a} -> x") "an untyped implicit binder prints without a type"
+    assert (prettyExpression (lam Instance "d" (var "x")) == "\\{{d}} -> x") "an untyped instance binder prints without a type"
+    case parseExpression "\\{} -> x" of
+        Left _ -> pure ()
+        Right parsed -> assert False ("an empty implicit binder is rejected, parsed " ++ show parsed)
 
 -- | A case branch may end with a @where@ block, which scopes over the
 -- branch's guards and bodies, as in Haskell. A @where@ indented less than
@@ -440,6 +459,7 @@ testFormatterRoundTrip = do
                    ]
                 ++ [ "infixl 6 <->\n(<->) a b = a - b\nx = 1 <-> 2 <-> 3\ndata S a = E | S a ::> a"
                    , "infixr 5 +++, <:>\ninfix 4 ===\nx = a +++ b <:> c === d"
+                   , "i = \\{a} x -> x\nj = \\{a b} {{d}} -> x\nk = \\{{d}} {a :: Type} -> d"
                    , "f x = case x of\n    Just v\n        | big -> w\n        | otherwise -> 1\n      where\n        big = v > 10\n        w = g v\n          where\n            g n\n              | n > 2 = n\n              | otherwise = 0\n            h = 1\n        k :: Int\n        k = 2\n    Nothing -> 0\n  where z = 2"
                    , "f x | Just y <- g x, y > 0 = y\n    | y : _ <- h x = y\n    | otherwise = 0\ng x = case x of\n    A | Just y <- z, c -> 1\n      | otherwise -> 2"
                    , "a <-> b = a\n(a <-> b) c = c\nJust x <+> (y : ys) = x\n[] +++ ys = ys\nx <=> y\n  | x = 1\n  | otherwise = 2\n  where\n    p <!> q = p\n(-) a 1 = a\n(<->) a = a\ninstance Eq T where\n    x == y = True"
