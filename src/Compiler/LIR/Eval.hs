@@ -1,0 +1,245 @@
+{-# LANGUAGE OverloadedStrings #-}
+
+-- | A pure call-by-value reference evaluator for 'Compiler.LIR'. It is
+-- independent of "Evaluation": primitives are implemented here with the same
+-- total semantics. IO primitives are rejected; executing them is a later layer.
+module Compiler.LIR.Eval
+    ( LValue (..)
+    , EvalError (..)
+    , evalModule
+    , evalExpression
+    ) where
+
+import AST (Identifier (..), Literal (..), PrimOp (..))
+import Compiler.LIR
+    ( LAlt (..)
+    , LConTag (..)
+    , LDecl (..)
+    , LExpr (..)
+    , LModule (..)
+    , LPrimOp (..)
+    , LVar (..)
+    )
+import Data.Char (chr)
+import qualified Data.Map.Lazy as Lazy
+import qualified Data.Map.Strict as Map
+import Data.Text (Text)
+import qualified Data.Text as Text
+
+type Env = Lazy.Map LVar LValue
+
+type Globals = Lazy.Map Identifier (Either EvalError LValue)
+
+data LValue
+    = LValLit !Literal
+    | LValCon !LConTag ![LValue]
+    | LValClosure !LVar !LExpr !Env
+    | LValErased
+
+-- | Closure environments may be cyclic, so closures are compared and shown
+-- by parameter and body only.
+instance Eq LValue where
+    LValLit a == LValLit b = a == b
+    LValCon t as == LValCon u bs = t == u && as == bs
+    LValClosure v b _ == LValClosure w c _ = v == w && b == c
+    LValErased == LValErased = True
+    _ == _ = False
+
+instance Show LValue where
+    showsPrec precedence value = case value of
+        LValLit literal -> showParen (precedence > 10) (showString "LValLit " . showsPrec 11 literal)
+        LValCon tag fields -> showParen (precedence > 10) (showString "LValCon " . showsPrec 11 tag . showChar ' ' . showsPrec 11 fields)
+        LValClosure v _ _ -> showParen (precedence > 10) (showString "LValClosure " . showsPrec 11 v . showString " <body> <env>")
+        LValErased -> showString "LValErased"
+
+data EvalError
+    = UnboundLocal !LVar
+    | UnboundGlobal !Identifier
+    | NotAFunction !LValue
+    | UnreachableReached
+    | NoMatchingAlternative !LValue
+    | MalformedConstructorAlternative !LConTag !Int
+    | UnsupportedPrimitive !LPrimOp
+    | InvalidPrimitive !LPrimOp
+    | PrimitiveArityMismatch !LPrimOp !Int !Int
+    | PrimitiveTypeMismatch !LPrimOp ![LValue]
+    | MissingConstructor !Identifier
+    deriving (Eq, Show)
+
+evalModule :: LModule -> Identifier -> Either EvalError LValue
+evalModule lmodule name = case Lazy.lookup name (buildGlobals lmodule) of
+    Nothing -> Left (UnboundGlobal name)
+    Just result -> result
+
+evalExpression :: LModule -> LExpr -> Either EvalError LValue
+evalExpression lmodule = eval lmodule (buildGlobals lmodule) Lazy.empty
+
+-- | Declarations form a lazy recursive knot, so mutually recursive lambdas work.
+buildGlobals :: LModule -> Globals
+buildGlobals lmodule = globals
+  where
+    globals = Lazy.union declarations constructors
+    declarations =
+        Lazy.fromList
+            [ (name, eval lmodule globals Lazy.empty (ldeclBody declaration))
+            | (name, declaration) <- Map.toList (lmoduleDeclarations lmodule)
+            ]
+    constructors = Lazy.fromList [(name, Right (constructorValue tag)) | (name, tag) <- Map.toList (lmoduleConstructors lmodule)]
+
+constructorValue :: LConTag -> LValue
+constructorValue tag = case map LVar [0 .. conArity tag - 1] of
+    [] -> LValCon tag []
+    parameters@(first : rest) -> LValClosure first (foldr LLam (LCon tag (map LVarRef parameters)) rest) Lazy.empty
+
+eval :: LModule -> Globals -> Env -> LExpr -> Either EvalError LValue
+eval lmodule globals = go
+  where
+    go env expression = case expression of
+        LVarRef v -> maybe (Left (UnboundLocal v)) Right (Lazy.lookup v env)
+        LGlobal name -> maybe (Left (UnboundGlobal name)) id (Lazy.lookup name globals)
+        LLit literal -> Right (LValLit literal)
+        LUnitErased -> Right LValErased
+        LUnreachable -> Left UnreachableReached
+        LCon tag arguments -> LValCon tag <$> traverse (go env) arguments
+        LLam v body -> Right (LValClosure v body env)
+        LApp function argument -> do
+            functionValue <- go env function
+            argumentValue <- go env argument
+            case functionValue of
+                LValClosure v body closureEnv -> go (Lazy.insert v argumentValue closureEnv) body
+                other -> Left (NotAFunction other)
+        LPrim primitive arguments -> traverse (go env) arguments >>= applyPrimitive lmodule primitive
+        LLet v value body -> do
+            valueResult <- go env value
+            go (Lazy.insert v valueResult env) body
+        LLetRec bindings body -> do
+            let results = [(v, go env' rhs) | (v, rhs) <- bindings]
+                env' = foldr (\(v, result) acc -> Lazy.insert v (either (const LValErased) id result) acc) env results
+            mapM_ snd results
+            go env' body
+        LCase scrutinee alternatives -> do
+            value <- go env scrutinee
+            select env value alternatives
+    select env value alternatives = case alternatives of
+        [] -> Left (NoMatchingAlternative value)
+        LAltCon tag binders body : rest -> case value of
+            LValCon valueTag fields
+                | valueTag == tag ->
+                    if length binders == length fields
+                        then go (foldr (\(v, field) acc -> Lazy.insert v field acc) env (zip binders fields)) body
+                        else Left (MalformedConstructorAlternative tag (length binders))
+            _ -> select env value rest
+        LAltLit literal body : rest -> case value of
+            LValLit actual | actual == literal -> go env body
+            _ -> select env value rest
+        LAltDefault body : _ -> go env body
+
+lookupConstructor :: LModule -> Identifier -> Either EvalError LConTag
+lookupConstructor lmodule name = maybe (Left (MissingConstructor name)) Right (Map.lookup name (lmoduleConstructors lmodule))
+
+applyPrimitive :: LModule -> LPrimOp -> [LValue] -> Either EvalError LValue
+applyPrimitive lmodule primitive values = case primitive of
+    LPrimIO _ -> Left (UnsupportedPrimitive primitive)
+    LPrimPure operation
+        | operation `elem` [IntFold, IOPure, IOBind, IOPutStr, IOPutStrLn, IOGetLine, IOReadFile, IOWriteFile] ->
+            Left (InvalidPrimitive primitive)
+        | length values /= arity operation -> Left (PrimitiveArityMismatch primitive (arity operation) (length values))
+        | otherwise -> pureOperation operation
+  where
+    mismatch = Left (PrimitiveTypeMismatch primitive values)
+    arity operation = if operation `elem` unaryOperations then 1 else 2
+    unaryOperations =
+        [ NatToInt, IntNeg, FloatNeg, CharToInt, IntToChar, StringLength
+        , IntToFloat, FloatToInt, FloatTruncate, IntToString, FloatToString, CharToString
+        , StringToList, ListToString, FloatSqrt, FloatSin, FloatCos, FloatExp, FloatLog
+        ]
+
+    literal = Right . LValLit
+    text = literal . LitString
+    boolean flag = (\tag -> LValCon tag []) <$> lookupConstructor lmodule (Identifier (if flag then "True" else "False"))
+
+    pureOperation operation = case (operation, values) of
+        (NatToInt, [natural]) -> maybe mismatch (literal . LitInt) (naturalValue 0 natural)
+        (IntNeg, [LValLit (LitInt a)]) -> literal (LitInt (negate a))
+        (IntAdd, [LValLit (LitInt a), LValLit (LitInt b)]) -> literal (LitInt (a + b))
+        (IntSub, [LValLit (LitInt a), LValLit (LitInt b)]) -> literal (LitInt (a - b))
+        (IntMul, [LValLit (LitInt a), LValLit (LitInt b)]) -> literal (LitInt (a * b))
+        (IntDiv, [LValLit (LitInt a), LValLit (LitInt b)]) -> literal (LitInt (if b == 0 then 0 else a `div` b))
+        (IntMod, [LValLit (LitInt a), LValLit (LitInt b)]) -> literal (LitInt (if b == 0 then 0 else a `mod` b))
+        (IntPow, [LValLit (LitInt a), LValLit (LitInt b)]) -> literal (LitInt (power a b))
+        (IntEq, [LValLit (LitInt a), LValLit (LitInt b)]) -> boolean (a == b)
+        (IntNeq, [LValLit (LitInt a), LValLit (LitInt b)]) -> boolean (a /= b)
+        (IntLt, [LValLit (LitInt a), LValLit (LitInt b)]) -> boolean (a < b)
+        (IntLe, [LValLit (LitInt a), LValLit (LitInt b)]) -> boolean (a <= b)
+        (IntGt, [LValLit (LitInt a), LValLit (LitInt b)]) -> boolean (a > b)
+        (IntGe, [LValLit (LitInt a), LValLit (LitInt b)]) -> boolean (a >= b)
+        (BoolEq, [LValCon a [], LValCon b []])
+            | all (`elem` [Identifier "True", Identifier "False"]) [conName a, conName b] -> boolean (conName a == conName b)
+        (FloatNeg, [LValLit (LitFloat a)]) -> literal (LitFloat (negate a))
+        (FloatAdd, [LValLit (LitFloat a), LValLit (LitFloat b)]) -> literal (LitFloat (a + b))
+        (FloatSub, [LValLit (LitFloat a), LValLit (LitFloat b)]) -> literal (LitFloat (a - b))
+        (FloatMul, [LValLit (LitFloat a), LValLit (LitFloat b)]) -> literal (LitFloat (a * b))
+        (FloatDiv, [LValLit (LitFloat a), LValLit (LitFloat b)]) -> literal (LitFloat (a / b))
+        (FloatEq, [LValLit (LitFloat a), LValLit (LitFloat b)]) -> boolean (a == b)
+        (FloatLt, [LValLit (LitFloat a), LValLit (LitFloat b)]) -> boolean (a < b)
+        (FloatLe, [LValLit (LitFloat a), LValLit (LitFloat b)]) -> boolean (a <= b)
+        (FloatGt, [LValLit (LitFloat a), LValLit (LitFloat b)]) -> boolean (a > b)
+        (FloatGe, [LValLit (LitFloat a), LValLit (LitFloat b)]) -> boolean (a >= b)
+        (FloatSqrt, [LValLit (LitFloat a)]) -> literal (LitFloat (sqrt a))
+        (FloatSin, [LValLit (LitFloat a)]) -> literal (LitFloat (sin a))
+        (FloatCos, [LValLit (LitFloat a)]) -> literal (LitFloat (cos a))
+        (FloatExp, [LValLit (LitFloat a)]) -> literal (LitFloat (exp a))
+        (FloatLog, [LValLit (LitFloat a)]) -> literal (LitFloat (log a))
+        (IntToFloat, [LValLit (LitInt a)]) -> literal (LitFloat (fromInteger a))
+        (FloatToInt, [LValLit (LitFloat a)]) -> literal (LitInt (if finite a then round a else 0))
+        (FloatTruncate, [LValLit (LitFloat a)]) -> literal (LitInt (if finite a then truncate a else 0))
+        (CharEq, [LValLit (LitChar a), LValLit (LitChar b)]) -> boolean (a == b)
+        (CharToInt, [LValLit (LitChar c)]) -> literal (LitInt (fromIntegral (fromEnum c)))
+        (IntToChar, [LValLit (LitInt n)]) -> literal (LitChar (if n >= 0 && n <= 0x10FFFF then chr (fromInteger n) else '\0'))
+        (IntToString, [LValLit (LitInt n)]) -> text (Text.pack (show n))
+        (FloatToString, [LValLit (LitFloat n)]) -> text (Text.pack (show n))
+        (CharToString, [LValLit (LitChar c)]) -> text (Text.singleton c)
+        (StringLength, [LValLit (LitString s)]) -> literal (LitInt (fromIntegral (Text.length s)))
+        (StringAppend, [LValLit (LitString a), LValLit (LitString b)]) -> text (a <> b)
+        (StringEq, [LValLit (LitString a), LValLit (LitString b)]) -> boolean (a == b)
+        (StringIndex, [str, LValLit (LitInt index)]) -> case stringText str of
+            Nothing -> mismatch
+            Just s
+                | index >= 0 && index < fromIntegral (Text.length s) -> do
+                    justTag <- lookupConstructor lmodule (Identifier "Just")
+                    pure (LValCon justTag [LValLit (LitChar (Text.index s (fromInteger index)))])
+                | otherwise -> (\tag -> LValCon tag []) <$> lookupConstructor lmodule (Identifier "Nothing")
+        (StringSlice, [str, LValLit (LitInt start)]) -> case stringText str of
+            Nothing -> mismatch
+            Just s -> text (Text.drop (fromInteger (min (max 0 start) (fromIntegral (Text.length s)))) s)
+        (StringToList, [LValLit (LitString s)]) -> do
+            nilTag <- lookupConstructor lmodule (Identifier "[]")
+            consTag <- lookupConstructor lmodule (Identifier ":")
+            pure (Text.foldr (\c rest -> LValCon consTag [LValLit (LitChar c), rest]) (LValCon nilTag []) s)
+        (ListToString, [str]) -> maybe mismatch text (stringText str)
+        _ -> mismatch
+
+    finite a = not (isNaN a || isInfinite a)
+    power a b
+        | b < 0 = 0
+        | a == 0 = if b == 0 then 1 else 0
+        | a == 1 = 1
+        | a == -1 = if even b then 1 else -1
+        | otherwise = a ^ b
+
+    naturalValue :: Integer -> LValue -> Maybe Integer
+    naturalValue count natural = case natural of
+        LValCon tag []
+            | conName tag == Identifier "Zero" -> Just count
+        LValCon tag [predecessor]
+            | conName tag == Identifier "Succ" -> naturalValue (count + 1) predecessor
+        _ -> Nothing
+
+    stringText :: LValue -> Maybe Text
+    stringText value = case value of
+        LValLit (LitString s) -> Just s
+        LValCon tag []
+            | conName tag == Identifier "[]" -> Just Text.empty
+        LValCon tag [LValLit (LitChar c), rest]
+            | conName tag == Identifier ":" -> Text.cons c <$> stringText rest
+        _ -> Nothing
