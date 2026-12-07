@@ -180,7 +180,8 @@ fieldOfFieldFunction (Identifier name) =
     let (record, rest) = Text.breakOn (Text.pack "#") name
      in case Text.uncons rest of
             Just (_, field)
-                | not (Text.null record) && not (Text.null field) -> Just (Identifier field)
+                | not (Text.null record) && not (Text.null field) && not (Text.isInfixOf (Text.pack "#") field) ->
+                    Just (Identifier field)
             _ -> Nothing
 
 -- | Whether a name is internal to the implementation (such as
@@ -202,17 +203,18 @@ data ImportSpec
     | ImportHiding ![Identifier]
     deriving (Eq, Show)
 
--- | Top-level statements.
+-- | Top-level statements. The trailing @[Identifier]@ of a data or record
+-- declaration lists the classes of its @deriving@ clause.
 data Statement
     = TypeSignature !Identifier !Expression
     | Definition !Bool Identifier (Maybe Expression) Expression
     | FunctionClause !Clause
     | FunctionDefinition !Bool !Identifier !(Maybe Expression) ![Clause]
     | Evaluation Expression
-    | DataDeclaration Identifier [(Visibility, Identifier, Expression)] Expression [(Identifier, Expression)]
+    | DataDeclaration Identifier [(Visibility, Identifier, Expression)] Expression [(Identifier, Expression)] [Identifier]
     | TypeAlias Identifier [(Visibility, Identifier, Expression)] Expression
     | FixityDeclaration !Associativity !Int ![Identifier]
-    | RecordDeclaration Identifier [(Visibility, Identifier, Expression)] Expression [RecordField] (Maybe Identifier)
+    | RecordDeclaration Identifier [(Visibility, Identifier, Expression)] Expression [RecordField] (Maybe Identifier) [Identifier]
     | ModuleHeader [Identifier]
     | ImportStmt !Bool ![Identifier] !(Maybe ImportSpec) !(Maybe Identifier)
     | ClassDeclaration Identifier [Expression] [(Visibility, Identifier, Maybe Expression)] Expression [RecordField] [(Identifier, [Clause])]
