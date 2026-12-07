@@ -260,6 +260,7 @@ parseIdentifier = parseNamed <|> parseParenOp
         case mPt of
             Just (PosToken _ (TokenIdentifier ident)) -> consumeToken *> pure ident
             Just (PosToken _ (TokenOperator ident)) -> consumeToken *> pure ident
+            Just (PosToken _ TokenUnderscore) -> consumeToken *> pure (Identifier "_")
             Just (PosToken _ (TokenHole Nothing)) -> consumeToken *> pure (Identifier "_")
             Just (PosToken _ (TokenHole (Just (Identifier name)))) ->
                 consumeToken *> pure (Identifier ("_" <> name))
