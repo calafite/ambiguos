@@ -214,11 +214,25 @@ prettyClauseGroup config (_, clauses) = map (prettyClause config False) clauses
 prettyClause :: PrettyConfig -> Bool -> Clause -> Text
 prettyClause config partial (Clause name patterns rhss wheres) =
     (if partial then "partial " else "")
-        <> prettyIdentifier name
-        <> (if null patterns then "" else " " <> Text.intercalate " " (map prettyPatternAtom patterns))
+        <> lhsText
         <> rhsText
         <> whereText
   where
+    -- An operator is defined infix, @a <-> b = ...@ or @(a <-> b) c = ...@,
+    -- except @-@: @a - 1 = ...@ would read back as an equation of @a@.
+    lhsText = case patterns of
+        left : right : more
+            | isSymbolic name
+            , not (isConstructorOperator name)
+            , name /= Identifier "-"
+            , name /= Identifier ":" ->
+                let infixText = prettyPatternAtom left <> " " <> unIdentifier name <> " " <> prettyPatternAtom right
+                 in if null more
+                        then infixText
+                        else "(" <> infixText <> ") " <> Text.intercalate " " (map prettyPatternAtom more)
+        _ ->
+            prettyIdentifier name
+                <> (if null patterns then "" else " " <> Text.intercalate " " (map prettyPatternAtom patterns))
     rhsText = case rhss of
         [GuardedRhs [] body] -> " = " <> prettyExpressionWith config body
         [] -> " = ?"

@@ -510,6 +510,22 @@ testRegressions prelude = do
             , Accepts "infixl 7 <<<, >>>\n(<<<) :: Int -> Int -> Int\n(<<<) a b = a\n(>>>) :: Int -> Int -> Int\n(>>>) a b = b"
             , Rejects "infixl 7 <<<, >>> |||"
             ]
+        , runGroup prelude "infix definitions" infixDefinitionSetup
+            [ Evaluates "10 <-> 3 <-> 2" "5"
+            , Evaluates "[1] +++ [2, 3]" "[1, 2, 3]"
+            , Evaluates "Just 4 |> 0" "4"
+            , Evaluates "Nothing |> 7" "7"
+            , Evaluates "(<**>) 1 2 3" "7"
+            , Evaluates "3 <=> 1" "1"
+            , Evaluates "1 <=> 3" "0 - 1"
+            , Evaluates "2 <=> 2" "0"
+            , Evaluates "Red == Red" "True"
+            , Evaluates "Red == Green" "False"
+            , Evaluates "Red /= Green" "True"
+            , Evaluates "localInfix 5" "4"
+            , Rejects "x :> xs = xs"
+            , Rejects "x : xs = xs"
+            ]
         , runGroup prelude "explicit implicit application" implicitSetup
             [ Accepts "kExplicit :: Type\nkExplicit = kImp {Nat} Zero"
             , Accepts "kInserted :: Type\nkInserted = kImp Zero"
@@ -862,6 +878,40 @@ fixityListSetup = Text.unlines
     , "(+++) a b = a - b"
     , "(***) :: Int -> Int -> Int"
     , "(***) a b = a * b"
+    ]
+
+-- | Operators and instance methods defined infix.
+infixDefinitionSetup :: Text
+infixDefinitionSetup = Text.unlines
+    [ "infixl 6 <->"
+    , "(<->) :: Int -> Int -> Int"
+    , "a <-> b = a - b"
+    , "infixr 5 +++"
+    , "(+++) :: List a -> List a -> List a"
+    , "[] +++ ys = ys"
+    , "(x : xs) +++ ys = x : (xs +++ ys)"
+    , "(|>) :: Maybe Int -> Int -> Int"
+    , "Just x |> _ = x"
+    , "Nothing |> d = d"
+    , "(<**>) :: Int -> Int -> Int -> Int"
+    , "(a <**> b) c = a + b * c"
+    , "(<=>) :: Int -> Int -> Int"
+    , "x <=> y"
+    , "  | x > y = 1"
+    , "  | x < y = 0 - 1"
+    , "  | otherwise = 0"
+    , "data Color = Red | Green"
+    , "instance Eq Color where"
+    , "    Red == Red = True"
+    , "    Green == Green = True"
+    , "    _ == _ = False"
+    , "    Red /= Red = False"
+    , "    Green /= Green = False"
+    , "    _ /= _ = True"
+    , "localInfix :: Int -> Int"
+    , "localInfix n = n <+> 1"
+    , "  where"
+    , "    a <+> b = a - b"
     ]
 
 implicitSetup :: Text
