@@ -131,6 +131,7 @@ testSyntax = do
     testConsFixity
     testNegation
     testFixityDeclarationLists
+    testInfixDefinitions
 
 -- | Parse an expression and compare it, without locations, to a wanted tree.
 expressionParsesAs :: Text.Text -> Expression -> IO ()
@@ -146,6 +147,59 @@ formatsAs source wanted = do
     statements <- orFail ("parse " ++ Text.unpack source) (parseProgram source)
     let formatted = formatProgram defaultFixityEnv statements
     assert (formatted == wanted) (Text.unpack source ++ " formats as " ++ Text.unpack wanted ++ ", got " ++ Text.unpack formatted)
+
+-- | An operator may be defined infix, @a <-> b = ...@, or applied to more
+-- arguments, @(a <-> b) c = ...@, as in Haskell. Without @=@ or a guard the
+-- line stays an expression statement, and a constructor operator (@:@,
+-- @:>@) on the left-hand side is a pattern, not a definition.
+testInfixDefinitions :: IO ()
+testInfixDefinitions = do
+    let var = Variable . Identifier
+        pvar = PatVar . Identifier
+        clausesOf source = case parseProgram source of
+            Right [FunctionDefinition _ name _ clauses] -> Right (name, [(clausePats clause, map stripGuardedBody (clauseRhss clause)) | clause <- clauses])
+            Right other -> Left ("unexpected statements " ++ show other)
+            Left err -> Left (show err)
+        stripGuardedBody (GuardedRhs guards body) = (length guards, stripExpressionLocations body)
+        defines source wanted =
+            let actual = clausesOf source
+             in assert (actual == Right wanted) (show source ++ " defines " ++ show wanted ++ ", got " ++ show actual)
+        rejects source = case parseProgram source of
+            Left _ -> pure ()
+            Right parsed -> assert False (show source ++ " should be rejected, parsed as " ++ show parsed)
+        kinds source wanted = case parseProgram source of
+            Right statements ->
+                let actual = map (takeWhile (/= ' ') . show) statements
+                 in assert (actual == wanted) (show source ++ " parses into " ++ show wanted ++ ", got " ++ show actual)
+            Left err -> assert False (show source ++ " should parse: " ++ show err)
+        minus = Application Explicit (Application Explicit (var "-") (var "a")) (var "b")
+    defines "a <-> b = a - b" (Identifier "<->", [([pvar "a", pvar "b"], [(0, minus)])])
+    defines "(a <-> b) c = a" (Identifier "<->", [([pvar "a", pvar "b", pvar "c"], [(0, var "a")])])
+    defines "Just x <+> _ = x" (Identifier "<+>", [([PatCon (Identifier "Just") [pvar "x"], PatWild], [(0, var "x")])])
+    defines "(x : xs) +++ ys = x" (Identifier "+++", [([PatCon (Identifier ":") [pvar "x", pvar "xs"], pvar "ys"], [(0, var "x")])])
+    defines "[] +++ ys = ys\n(x : xs) +++ ys = x" (Identifier "+++", [([PatCon (Identifier "[]") [], pvar "ys"], [(0, var "ys")]), ([PatCon (Identifier ":") [pvar "x", pvar "xs"], pvar "ys"], [(0, var "x")])])
+    defines "x <=> y\n  | x = 1\n  | otherwise = 2" (Identifier "<=>", [([pvar "x", pvar "y"], [(1, Literal (LitInt 1)), (1, Literal (LitInt 2))])])
+    defines "a - b = a" (Identifier "-", [([pvar "a", pvar "b"], [(0, var "a")])])
+    defines "isMinusOne -1 = True" (Identifier "isMinusOne", [([PatLit (LitInt (-1))], [(0, var "True")])])
+    defines "(<->) :: Int -> Int -> Int\na <-> b = a" (Identifier "<->", [([pvar "a", pvar "b"], [(0, var "a")])])
+    kinds "a <-> b" ["Evaluation"]
+    kinds "a <-> b == c" ["Evaluation"]
+    kinds "Just x <+> y" ["Evaluation"]
+    kinds "f = g\n  where\n    a <-> b = a" ["FunctionDefinition"]
+    kinds "a <-> b = c\n  where\n    c = 1" ["FunctionDefinition"]
+    kinds "partial a <-> b = a <-> b" ["FunctionDefinition"]
+    case parseProgram "instance Eq T where\n  x == y = True\n  x /= y = False" of
+        Right [InstanceDeclaration _ _ _ methods] ->
+            assert (map fst methods == map Identifier ["==", "/="] && all ((== [[pvar "x", pvar "y"]]) . map clausePats . snd) methods)
+                ("instance methods may be defined infix, got " ++ show methods)
+        other -> assert False ("instance with infix methods parses, got " ++ show other)
+    mapM_ rejects ["x :> xs = ys", "x : xs = ys", "a <-> = 1", "a <-> b c = 1"]
+    formatsAs "a <-> b = a" "a <-> b = a"
+    formatsAs "(<->) a b = a" "a <-> b = a"
+    formatsAs "(a <-> b) c = a" "(a <-> b) c = a"
+    formatsAs "Just x <+> (y : ys) = x" "(Just x) <+> (y : ys) = x"
+    formatsAs "(-) a 1 = a" "(-) a 1 = a"
+    formatsAs "(<->) a = a" "(<->) a = a"
 
 -- | A fixity declaration lists its operators separated by commas, as in
 -- Haskell, or by spaces; one separator throughout, like an import list.
@@ -316,6 +370,7 @@ testFormatterRoundTrip = do
                    ]
                 ++ [ "infixl 6 <->\n(<->) a b = a - b\nx = 1 <-> 2 <-> 3\ndata S a = E | S a ::> a"
                    , "infixr 5 +++, <:>\ninfix 4 ===\nx = a +++ b <:> c === d"
+                   , "a <-> b = a\n(a <-> b) c = c\nJust x <+> (y : ys) = x\n[] +++ ys = ys\nx <=> y\n  | x = 1\n  | otherwise = 2\n  where\n    p <!> q = p\n(-) a 1 = a\n(<->) a = a\ninstance Eq T where\n    x == y = True"
                    , Text.unlines
                         [ "module A.B"
                         , "import qualified M as N (a, (<+>))"

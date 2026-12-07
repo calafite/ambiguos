@@ -36,7 +36,7 @@ import Parser.Monad
     , separatedBy
     )
 import Parser.Normalize (normalizeTypeSugar)
-import Parser.Pattern (parseCasePattern)
+import Parser.Pattern (parseCasePattern, parseOperandPattern)
 import Substitution (freeVariables)
 
 groupStatements :: [Statement] -> [Statement]
@@ -246,11 +246,14 @@ parseInstanceDeclarationRest env = do
         other -> (other, [])
 
     parseMethod = do
-        name <- parseIdentifier
-        (pats, _) <- parseEquationLhs env
+        (name, pats) <- parsePrefixMethodLhs <|> parseInfixLhs env
         expectToken TokenEquals "'='"
         body <- committed (parseLineExpression env)
         pure (name, Clause name pats [GuardedRhs [] body] [])
+    parsePrefixMethodLhs = do
+        name <- parseIdentifier
+        (pats, _) <- parseEquationLhs env
+        pure (name, pats)
 
     groupMethods [] = []
     groupMethods ((name, clause) : rest) =
@@ -589,6 +592,49 @@ parseEquationRest :: FixityEnv -> Bool -> Identifier -> Parser Statement
 parseEquationRest env isPartial name = do
     (patterns, mTypedTypes) <- parseEquationLhs env
     mResultType <- optional (expectToken TokenDoubleColon "'::'" *> expressionParser env)
+    parseEquationRhs env isPartial name patterns mTypedTypes mResultType
+
+-- | An equation defining an operator infix: @a <-> b = ...@, or applied to
+-- more arguments, @(a <-> b) c = ...@. Like a prefix equation it may still be
+-- an expression statement (@a <-> b@) up to its @=@ or first guard @|@.
+parseInfixEquation :: FixityEnv -> Bool -> Parser Statement
+parseInfixEquation env isPartial = do
+    (name, patterns) <- parseInfixLhs env
+    parseEquationRhs env isPartial name patterns [] Nothing
+
+-- | The left-hand side of an infix definition: the operator and its argument
+-- patterns. The operator is any operator but a constructor operator (@:@,
+-- @:>@): @x : xs = ...@ would be a pattern binding, not a definition of @:@.
+-- Operands are patterns without infix constructor operators, so
+-- @(x : xs) +++ ys@ needs its parentheses. A prefix equation is tried first,
+-- so @f -1 = ...@ stays an equation of @f@ with a negative literal pattern.
+parseInfixLhs :: FixityEnv -> Parser (Identifier, [Pattern])
+parseInfixLhs env = parseParenthesisedLhs <|> parseBareLhs
+  where
+    parseBareLhs = do
+        left <- parseOperandPattern
+        operator <- parseDefinedOperator
+        right <- parseOperandPattern
+        pure (operator, [left, right])
+    parseParenthesisedLhs = do
+        expectToken TokenLeftParen "'('"
+        (operator, operands) <- parseBareLhs
+        expectToken TokenRightParen "')'"
+        (more, _) <- parseEquationLhs env
+        pure (operator, operands ++ more)
+    parseDefinedOperator = do
+        mToken <- peekToken
+        case mToken of
+            Just (TokenOperator operator)
+                | not (isConstructorOperator operator) -> operator <$ consumeToken
+            -- Where no operator follows the first pattern, a prefix equation
+            -- would have expected its '=' (and reports the same position).
+            _ -> expected "'='"
+
+-- | The right-hand side of an equation after its left-hand side: a body after
+-- @=@ or guarded bodies after @|@, then an optional @where@ block.
+parseEquationRhs :: FixityEnv -> Bool -> Identifier -> [Pattern] -> [(Identifier, Expression)] -> Maybe Expression -> Parser Statement
+parseEquationRhs env isPartial name patterns mTypedTypes mResultType = do
     mPipe <- optional (expectToken TokenPipe "'|'")
     guarded <- case mPipe of
         Just () -> committed $ do
@@ -658,18 +704,24 @@ declarationParser env fallback = do
         Just TokenKeywordRecord -> parseRecordDeclaration env
         Just TokenKeywordPartial -> do
             _ <- consumeToken
-            next <- peekToken
-            case next of
-                _ -> parseFunctionEquation env True
+            parseFunctionEquation env True <|> parseInfixEquation env True
         Just TokenKeywordInfixL -> parseFixityDeclaration env
         Just TokenKeywordInfixR -> parseFixityDeclaration env
         Just TokenKeywordInfix -> parseFixityDeclaration env
         Just (TokenIdentifier _) -> equationOrFallback
         Just (TokenOperator _) -> equationOrFallback
         Just TokenLeftParen -> equationOrFallback
+        Just TokenLeftBracket -> infixEquationOrFallback
+        Just (TokenHole _) -> infixEquationOrFallback
+        Just (TokenNatural _) -> infixEquationOrFallback
+        Just (TokenFloat _) -> infixEquationOrFallback
+        Just (TokenChar _) -> infixEquationOrFallback
+        Just (TokenString _) -> infixEquationOrFallback
+        Just TokenKeywordRefl -> infixEquationOrFallback
         _ -> maybe (parseFunctionEquation env False) id fallback
   where
-    equationOrFallback = maybe id (flip (<|>)) fallback (parseFunctionEquation env False)
+    equationOrFallback = maybe id (flip (<|>)) fallback (parseFunctionEquation env False <|> parseInfixEquation env False)
+    infixEquationOrFallback = maybe id (flip (<|>)) fallback (parseInfixEquation env False)
 
 -- | @infixl 6 +, -@: an associativity, a precedence and the operators, bare
 -- or parenthesised. As in an import list, the operators are separated by
