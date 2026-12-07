@@ -22,6 +22,7 @@ library
                     , Automata.NFA
                     , Automata.Parser
                     , Automata.Types
+                    , Compiler.Driver
                     , Core.Check
                     , Core.Syntax
                     , Diagnostics
@@ -100,7 +101,8 @@ test-suite ambiguos-test
     ghc-options:      -rtsopts
     type:             exitcode-stdio-1.0
     main-is:          Main.hs
-    other-modules:    CoreTests
+    other-modules:    CompilerTests
+                    , CoreTests
                     , EvaluationTests
                     , Generator
                     , InferenceTests
