@@ -44,6 +44,7 @@ import Substitution (alphaEquivalent, freeVariables, freshIdentifier, patternBin
 import Substitution.FreeVariables (freeVariablesStmt)
 import TypeChecker.Meta
     ( freshMeta
+    , generalizedKind
     , orderedMetaIds
     , solvePattern
     , zonk
@@ -55,6 +56,7 @@ import TypeChecker.Types
     , ElabState (..)
     , MetaInfo (..)
     , TypeError (..)
+    , UnivConstraint (..)
     , catchElab
     , extendContextDefinition
     , extendContextMutualDefinitions
@@ -65,7 +67,7 @@ import TypeChecker.Types
     , weakHeadNormalType
     )
 import TypeChecker.Unify (requireNoPendingInstances, solvePendingInstances, unify)
-import TypeChecker.Universe (extractUniverseLevel, universeLevelToInt)
+import TypeChecker.Universe (addUnivConstraint, extractUniverseLevel, freshUnivVar, universeLevelToInt)
 
 data ElabOps = ElabOps
     { opSynthesize :: Context -> Expression -> Elab (Expression, Expression)
@@ -336,7 +338,9 @@ checkMutualCore ops isTopLevel excludedMetas context items = do
             elabDecl <- traverse (elaborateDeclaredTypeWith ops context) mDecl
             prepType <- case elabDecl of
                 Just ty -> pure ty
-                Nothing -> freshMeta context (Universe (UFixed (-1)))
+                Nothing -> do
+                    inferredUniverse <- freshUnivVar
+                    freshMeta context (Universe (UVar inferredUniverse))
             let bodyExpr = case bodyOrClauses of
                     Left expr -> expr
                     Right clauses -> compileClauses elabDecl clauses
@@ -473,7 +477,7 @@ generalizeGroup isTopLevel excludedMetas context defs = do
                                 genBody = replaceMetas replacements rewrittenBody
                             candKinds <- traverse
                                 (\mId -> case Map.lookup mId registry of
-                                    Just info -> replaceMetas replacements <$> zonk (metaInfoExpected info)
+                                    Just info -> replaceMetas replacements <$> (zonk (metaInfoExpected info) >>= generalizedKind)
                                     Nothing -> pure (Universe (UFixed (-1))))
                                 cands
                             let (constrainedType, constrainedBody) =
@@ -687,16 +691,24 @@ checkMetaUniversesWith ops = do
                     zonkedSolution <- zonk solution
                     actual <- solutionUniverse context zonkedSolution
                     forM_ actual $ \actualLevel ->
-                        when (universeLevelToInt actualLevel > universeLevelToInt expectedLevel) $
-                            throwError
-                                ( UniverseInconsistency
-                                    ( "inferred type '"
-                                        <> prettyExpression zonkedSolution
-                                        <> "' lives in a larger universe than the one it is used at"
+                        if hasUniverseVariable actualLevel || hasUniverseVariable expectedLevel
+                            then addUnivConstraint (ULeq actualLevel expectedLevel)
+                            else when (universeLevelToInt actualLevel > universeLevelToInt expectedLevel) $
+                                throwError
+                                    ( UniverseInconsistency
+                                        ( "inferred type '"
+                                            <> prettyExpression zonkedSolution
+                                            <> "' lives in a larger universe than the one it is used at"
+                                        )
                                     )
-                                )
                 _ -> pure ()
   where
+    hasUniverseVariable level = case level of
+        UFixed _ -> False
+        UVar _ -> True
+        UMax left right -> hasUniverseVariable left || hasUniverseVariable right
+        USucc inner -> hasUniverseVariable inner
+
     solutionUniverse context solution = do
         saved <- get
         result <-

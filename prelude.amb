@@ -159,6 +159,12 @@ instance Div Int where
 instance Div Float where
     (/) = primFloatDiv
 
+instance Neg Int where
+    negate = primIntNeg
+
+instance Neg Float where
+    negate = primFloatNeg
+
 listEq :: Eq a => List a -> List a -> Bool
 listEq xs ys = case xs of { [] -> case ys of { [] -> True ; _ -> False } ; x : xt -> case ys of { [] -> False ; y : yt -> if x == y then listEq xt yt else False } }
 
@@ -518,7 +524,7 @@ showNeedsParens (c : cs) =
     else showHasSpace cs
 
 showArgument :: String -> String
-showArgument s = if showNeedsParens s then append "(" (append s ")") else s
+showArgument s = if showNeedsParens s then "(" ++ s ++ ")" else s
 
 instance Show Int where
     show = primIntToString
@@ -527,7 +533,7 @@ instance Show Float where
     show = primFloatToString
 
 instance Show Char where
-    show c = append "'" (append (primCharToString c) "'")
+    show c = "'" ++ primCharToString c ++ "'"
 
 instance Show Unit where
     show _ = "Unit"
@@ -543,29 +549,29 @@ instance Show Ordering where
 
 natShow :: Nat -> String
 natShow Zero = "Zero"
-natShow (Succ n) = append "Succ " (showArgument (natShow n))
+natShow (Succ n) = "Succ " ++ showArgument (natShow n)
 
 instance Show Nat where
     show = natShow
 
 instance Show a => Show (Maybe a) where
     show Nothing = "Nothing"
-    show (Just x) = append "Just " (showArgument (show x))
+    show (Just x) = "Just " ++ showArgument (show x)
 
 instance (Show a, Show b) => Show (Either a b) where
-    show (Left x) = append "Left " (showArgument (show x))
-    show (Right y) = append "Right " (showArgument (show y))
+    show (Left x) = "Left " ++ showArgument (show x)
+    show (Right y) = "Right " ++ showArgument (show y)
 
 instance (Show a, Show b) => Show (Pair a b) where
-    show (Pair x y) = append "Pair " (append (showArgument (show x)) (append " " (showArgument (show y))))
+    show (Pair x y) = "Pair " ++ showArgument (show x) ++ " " ++ showArgument (show y)
 
 showElements :: Show a => [a] -> String
 showElements [] = ""
 showElements [x] = show x
-showElements (x : xs) = append (show x) (append ", " (showElements xs))
+showElements (x : xs) = show x ++ ", " ++ showElements xs
 
 instance Show a => Show (List a) where
-    show xs = append "[" (append (showElements xs) "]")
+    show xs = "[" ++ showElements xs ++ "]"
 
 length :: [a] -> Int
 length [] = 0

@@ -45,7 +45,7 @@ import TypeChecker.Types
     , plainDiagnostic
     , runElab
     )
-import TypeChecker.Universe (extractUniverseLevel, solveUnivConstraints)
+import TypeChecker.Universe (extractUniverseLevel, freshUnivVar, solveUnivConstraints)
 import TypeChecker.Unify (unify)
 
 elabOps :: ElabOps
@@ -133,7 +133,11 @@ checkDefinitionWith generalizeDecl isPartial context name maybeDeclaredType body
                                 zonkedFinalType <- zonk elabDeclType
                                 pure (zonkedBodyTerm, zonkedFinalType)
                             Nothing -> do
-                                inferredType <- freshMeta context (Universe (UFixed (-1)))
+                                -- An unannotated definition may be a
+                                -- type-polymorphic function, whose type lives
+                                -- above Type: its universe floats.
+                                inferredUniverse <- freshUnivVar
+                                inferredType <- freshMeta context (Universe (UVar inferredUniverse))
                                 let recursiveContext = extendContextType name inferredType context
                                 (elabBody, rawType) <- synthesizeElab recursiveContext bodyTerm
                                 unify recursiveContext inferredType rawType

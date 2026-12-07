@@ -110,14 +110,17 @@ normalizeClause (Clause name pats rhss wheres) =
     Clause name (map normalizePattern pats) (map normalizeRhs rhss) wheres
 
 
--- | Normalize the surface list type spelling `a : []` used by older
--- declarations into the canonical `List a` application.
+-- | Normalize the surface list type spelling `[a]` (parsed as `a : []`) in
+-- the positions that always hold a type into the canonical `List a`
+-- application. The arguments of an application are left alone: they may be
+-- terms (`Id (List Nat) [Zero] [Zero]`), and the elaborator reads a
+-- one-element list as the list type only where a type is expected.
 normalizeTypeSugar :: Expression -> Expression
 normalizeTypeSugar (Located spanInfo expression) = Located spanInfo (normalizeTypeSugar expression)
 normalizeTypeSugar (Application Explicit (Application Explicit (Variable (Identifier ":")) element) (Variable (Identifier "[]"))) =
     Application Explicit (Variable (Identifier "List")) (normalizeTypeSugar element)
 normalizeTypeSugar (Application visibility function argument) =
-    Application visibility (normalizeTypeSugar function) (normalizeTypeSugar argument)
+    Application visibility (normalizeTypeSugar function) argument
 normalizeTypeSugar (Pi visibility name domain codomain) =
     Pi visibility name (normalizeTypeSugar domain) (normalizeTypeSugar codomain)
 normalizeTypeSugar (Annotation expression expressionType) =

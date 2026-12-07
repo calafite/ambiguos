@@ -4,6 +4,7 @@ module TypeChecker.Termination
     ( checkPositive
     , checkPositiveGroup
     , checkTerminationElab
+    , checkInstanceTerminationElab
     , checkMutualTermination
     , checkMutualTerminationElab
     ) where
@@ -508,6 +509,60 @@ guardedEdges arities caller callerArity scope (GuardedRhs guards body) = go arit
         let patVars = patternBindings pattern
          in callEdges currArities caller callerArity current bound
                 ++ go (foldr Map.delete currArities patVars) (unbind patVars current) rest
+
+-- | Termination of an instance whose methods use the instance itself.
+--
+-- The methods are checked as a mutually recursive clique: a projection of a
+-- field out of the instance being defined (@(==) {{self}} x y@) becomes a call
+-- to that field's method, so @a /= b = not (a == b)@ calls @==@ and
+-- @xs == ys@ on smaller lists is a decreasing call. Any other use of the
+-- instance, such as passing the whole dictionary to a function, counts as a
+-- call to every method with no size information, which rejects it whenever it
+-- can lead back to the method it occurs in.
+checkInstanceTerminationElab ::
+    Identifier ->
+    Map.Map Identifier Identifier ->
+    [(Identifier, Expression)] ->
+    Elab ()
+checkInstanceTerminationElab instanceName projections methods =
+    checkMutualTerminationElab (dictionaryDefinition : methodDefinitions)
+  where
+    methodName (Identifier field) = Identifier (unIdentifier instanceName <> "#" <> field)
+    dictionaryDefinition =
+        (False, instanceName, Tuple [Variable (methodName field) | (field, _) <- methods])
+    methodDefinitions =
+        [(False, methodName field, selfCalls body) | (field, body) <- methods]
+
+    selfCalls expression = case expression of
+        Application {}
+            | (Variable projection, spine) <- unfoldApp expression
+            , Just field <- Map.lookup projection projections
+            , (_, (Instance, dictionary) : rest) <- break ((== Instance) . fst) spine
+            , (Variable dictionaryHead, _) <- unfoldApp (stripLocated dictionary)
+            , dictionaryHead == instanceName ->
+                foldl
+                    (\function (visibility, argument) -> Application visibility function (selfCalls argument))
+                    (Variable (methodName field))
+                    rest
+        Application visibility function argument -> Application visibility (selfCalls function) (selfCalls argument)
+        Located location inner -> Located location (selfCalls inner)
+        Lambda visibility parameter parameterType inner -> Lambda visibility parameter (fmap selfCalls parameterType) (selfCalls inner)
+        Pi visibility parameter domain codomain -> Pi visibility parameter (selfCalls domain) (selfCalls codomain)
+        Let binder binderType bound inner -> Let binder (fmap selfCalls binderType) (selfCalls bound) (selfCalls inner)
+        Case target motive branches ->
+            Case (selfCalls target) (fmap (fmap selfCalls) motive) (map selfCallsBranch branches)
+        Annotation term annotation -> Annotation (selfCalls term) (selfCalls annotation)
+        Projection record field -> Projection (selfCalls record) field
+        RecordLiteral name fields -> RecordLiteral name [(field, selfCalls value) | (field, value) <- fields]
+        Tuple elements -> Tuple (map selfCalls elements)
+        other -> other
+
+    selfCallsBranch (CaseBranch pattern rhss wheres) =
+        CaseBranch pattern [GuardedRhs (map selfCallsGuard guards) (selfCalls body) | GuardedRhs guards body <- rhss] wheres
+
+    selfCallsGuard guard = case guard of
+        BoolGuard condition -> BoolGuard (selfCalls condition)
+        PatGuard pattern bound -> PatGuard pattern (selfCalls bound)
 
 checkMutualTerminationElab :: [(Bool, Identifier, Expression)] -> Elab ()
 checkMutualTerminationElab defs = case checkMutualTermination defs of
