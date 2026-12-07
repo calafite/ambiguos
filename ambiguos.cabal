@@ -24,6 +24,7 @@ library
                     , Automata.Types
                     , Compiler.Driver
                     , Compiler.LIR
+                    , Compiler.LIR.Erase
                     , Compiler.LIR.Eval
                     , Compiler.LIR.Lint
                     , Diagnostics
@@ -103,6 +104,7 @@ test-suite ambiguos-test
     type:             exitcode-stdio-1.0
     main-is:          Main.hs
     other-modules:    CompilerLIRTests
+                    , CompilerErasureTests
                     , CompilerTests
                     , EvaluationTests
                     , Generator
