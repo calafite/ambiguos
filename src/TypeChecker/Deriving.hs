@@ -128,20 +128,35 @@ deriveAll siblings name classes target = traverse deriveOne (sortOn classRank (S
         (Nothing, _) ->
             cannot className ("only Eq, Ord, Show and DecEq can be derived")
         (Just _, Left reason) -> cannot className reason
-        (Just derive, Right t) -> case functionField t of
-            Just (constructor, fieldType) ->
-                cannot className
-                    ( "constructor "
-                        <> unIdentifier constructor
-                        <> " has a function-typed field ("
-                        <> prettyExpression fieldType
-                        <> "), and functions have no "
-                        <> unIdentifier className
-                        <> " instance"
-                    )
-            Nothing ->
-                let (helpers, instanceDeclaration) = derive className t{targetSiblings = siblings className}
-                 in Right (Derived (classRank className) helpers instanceDeclaration)
+        (Just derive, Right t) ->
+            let derivableTarget = t{targetSiblings = siblings className}
+             in case functionField derivableTarget of
+                    Just (constructor, fieldType) ->
+                        cannot
+                            className
+                            ( "constructor "
+                                <> unIdentifier constructor
+                                <> " has a function-typed field ("
+                                <> prettyExpression fieldType
+                                <> "), and functions have no "
+                                <> unIdentifier className
+                                <> " instance"
+                            )
+                    Nothing -> case nestedRecursiveField derivableTarget of
+                        Just (constructor, fieldType, recursiveType) ->
+                            cannot
+                                className
+                                ( "constructor "
+                                    <> unIdentifier constructor
+                                    <> " has a nested recursive occurrence of "
+                                    <> unIdentifier recursiveType
+                                    <> " in field "
+                                    <> prettyExpression fieldType
+                                    <> "; termination of the generated helper cannot be proved"
+                                )
+                        Nothing ->
+                            let (helpers, instanceDeclaration) = derive className derivableTarget
+                             in Right (Derived (classRank className) helpers instanceDeclaration)
     cannot className reason = Left (plainDiagnostic (CannotDerive className name reason))
     classRank className = fromMaybe (length derivers) (lookup className (zip (map fst derivers) [0 :: Int ..]))
 
@@ -162,6 +177,22 @@ functionField target =
     isFunctionType field = case stripLocated field of
         Pi {} -> True
         _ -> False
+
+-- | A recursive sibling below another type constructor, such as
+-- @List (Rose a)@, cannot call a generated helper directly. Going through the
+-- outer type's class instance would hide the recursive call from termination
+-- checking, so reject it until deriving can produce an explicit traversal.
+nestedRecursiveField :: Target -> Maybe (Identifier, Expression, Identifier)
+nestedRecursiveField target =
+    case
+        [ (constructor, field, recursiveType)
+        | (constructor, fields) <- targetConstructors target
+        , field <- fields
+        , siblingField target field == Nothing
+        , recursiveType <- Set.toList (Set.intersection (targetSiblings target) (freeVariables field))
+        ] of
+        found : _ -> Just found
+        [] -> Nothing
 
 dataTarget :: Identifier -> [(Visibility, Identifier, Expression)] -> Expression -> [(Identifier, Expression)] -> Either Text Target
 dataTarget name params universe constructors = do

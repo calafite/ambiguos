@@ -27,6 +27,10 @@ library
                     , Compiler.LIR.Erase
                     , Compiler.LIR.Eval
                     , Compiler.LIR.Lint
+                    , Core.Check
+                    , Core.Lower
+                    , Core.Syntax
+                    , Core.Validate
                     , Diagnostics
                     , Evaluation
                     , Evaluation.Value
@@ -106,6 +110,8 @@ test-suite ambiguos-test
     other-modules:    CompilerLIRTests
                     , CompilerErasureTests
                     , CompilerTests
+                    , CoreLowerTests
+                    , CoreTests
                     , EvaluationTests
                     , Generator
                     , InferenceTests
