@@ -671,6 +671,11 @@ declarationParser env fallback = do
   where
     equationOrFallback = maybe id (flip (<|>)) fallback (parseFunctionEquation env False)
 
+-- | @infixl 6 +, -@: an associativity, a precedence and the operators, bare
+-- or parenthesised. As in an import list, the operators are separated by
+-- commas (Haskell's form) or by spaces, one separator throughout. Every token
+-- after the keyword must be indented, so a column-1 token always begins a
+-- new statement.
 parseFixityDeclaration :: FixityEnv -> Parser Statement
 parseFixityDeclaration _ = do
     associativity <-
@@ -681,11 +686,36 @@ parseFixityDeclaration _ = do
     case mToken of
         Just (PosToken _ (TokenNatural precedence)) -> do
             _ <- consumeToken
-            firstOperator <- (continuesStatement *> parseFixityOperator) <|> expected "an operator"
-            operators <- many (continuesStatement *> parseFixityOperator)
+            firstOperator <- fixityOperator "an operator"
+            separator <- optional (continuesStatement *> expectToken TokenComma "','")
+            operators <- committed $ case separator of
+                Just () -> commaSeparated
+                Nothing -> spaceSeparated
             pure (FixityDeclaration associativity (fromInteger precedence) (firstOperator : operators))
         _ -> expected "a precedence"
   where
+    commaSeparated = do
+        operator <- fixityOperator "an operator after ','"
+        next <- nextInStatement
+        case next of
+            Just TokenComma -> consumeToken *> ((operator :) <$> commaSeparated)
+            Just token
+                | startsFixityOperator token ->
+                    expected "',' (a fixity declaration separated by commas must use commas throughout)"
+            _ -> pure [operator]
+    spaceSeparated = do
+        operators <- many (continuesStatement *> parseFixityOperator)
+        next <- nextInStatement
+        case next of
+            Just TokenComma ->
+                expected "an operator (a fixity declaration separated by spaces cannot also use commas; use commas throughout)"
+            _ -> pure operators
+    nextInStatement = (continuesStatement *> peekToken) <|> pure Nothing
+    startsFixityOperator token = case token of
+        TokenOperator _ -> True
+        TokenLeftParen -> True
+        _ -> False
+    fixityOperator description = (continuesStatement *> parseFixityOperator) <|> expected description
     parseFixityOperator = parseParenOp <|> do
         mToken <- peekPosToken
         case mToken of

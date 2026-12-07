@@ -130,6 +130,7 @@ testSyntax = do
     testFormatterRoundTrip
     testConsFixity
     testNegation
+    testFixityDeclarationLists
 
 -- | Parse an expression and compare it, without locations, to a wanted tree.
 expressionParsesAs :: Text.Text -> Expression -> IO ()
@@ -145,6 +146,40 @@ formatsAs source wanted = do
     statements <- orFail ("parse " ++ Text.unpack source) (parseProgram source)
     let formatted = formatProgram defaultFixityEnv statements
     assert (formatted == wanted) (Text.unpack source ++ " formats as " ++ Text.unpack wanted ++ ", got " ++ Text.unpack formatted)
+
+-- | A fixity declaration lists its operators separated by commas, as in
+-- Haskell, or by spaces; one separator throughout, like an import list.
+testFixityDeclarationLists :: IO ()
+testFixityDeclarationLists = do
+    let ops = map Identifier
+        declares source wanted = case parseProgram source of
+            Right statements ->
+                assert (take 1 statements == [wanted]) (show source ++ " declares " ++ show wanted ++ ", got " ++ show statements)
+            Left err -> assert False (show source ++ " should parse: " ++ show err)
+        rejects source = case parseProgram source of
+            Left _ -> pure ()
+            Right parsed -> assert False (show source ++ " should be rejected, parsed as " ++ show parsed)
+    declares "infixr 5 +++, <:>" (FixityDeclaration AssocRight 5 (ops ["+++", "<:>"]))
+    declares "infixl 6 <->, (|>), ***" (FixityDeclaration AssocLeft 6 (ops ["<->", "|>", "***"]))
+    declares "infix 4 ===\n    , =/=" (FixityDeclaration AssocNone 4 (ops ["===", "=/="]))
+    declares "infixr 5 +++ <:>" (FixityDeclaration AssocRight 5 (ops ["+++", "<:>"]))
+    declares "infixr 5 +++" (FixityDeclaration AssocRight 5 (ops ["+++"]))
+    mapM_ rejects
+        [ "infixr 5 +++, <:> ***"
+        , "infixr 5 +++ <:>, ***"
+        , "infixr 5 +++,"
+        , "infixr 5 , +++"
+        , "infixr 5 +++,, <:>"
+        , "infixr 5 +++,\n<:> = 1"
+        ]
+    case parseProgram "infixr 5 +++, <:>\nx = a +++ b <:> c" of
+        Right [_, FunctionDefinition _ _ _ [Clause _ [] [GuardedRhs [] body] []]] ->
+            assert
+                (stripExpressionLocations body == Application Explicit (Application Explicit (Variable (Identifier "+++")) (Variable (Identifier "a"))) (Application Explicit (Application Explicit (Variable (Identifier "<:>")) (Variable (Identifier "b"))) (Variable (Identifier "c"))))
+                ("every operator of a comma-separated fixity declaration gets the fixity, got " ++ show body)
+        other -> assert False ("comma-separated fixity program parses, got " ++ show other)
+    formatsAs "infixr 5 +++ <:>" "infixr 5 +++, <:>"
+    formatsAs "infixl 6 (<->)" "infixl 6 <->"
 
 -- | Prefix negation has the precedence of binary minus, as in Haskell: it
 -- applies to a whole application and to the operators that bind more
@@ -280,6 +315,7 @@ testFormatterRoundTrip = do
                    , "g = \\x -> x :: Int\nh = (\\x -> x) :: Int -> Int\nk = let y :: Nat = 1 in y"
                    ]
                 ++ [ "infixl 6 <->\n(<->) a b = a - b\nx = 1 <-> 2 <-> 3\ndata S a = E | S a ::> a"
+                   , "infixr 5 +++, <:>\ninfix 4 ===\nx = a +++ b <:> c === d"
                    , Text.unlines
                         [ "module A.B"
                         , "import qualified M as N (a, (<+>))"

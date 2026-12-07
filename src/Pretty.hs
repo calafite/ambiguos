@@ -130,7 +130,7 @@ prettyStatement config statement = case statement of
             <> " "
             <> Text.pack (show precedence)
             <> " "
-            <> Text.intercalate " " (map prettyIdentifier operators)
+            <> Text.intercalate ", " (map unIdentifier operators)
     RecordDeclaration name params universe fields constructorName ->
         let header = "record " <> prettyIdentifier name <> parametersText config params <> " :: " <> expressionText universe <> " where"
             constructorLine = maybe [] (\constructor -> ["    constructor " <> prettyIdentifier constructor]) constructorName
