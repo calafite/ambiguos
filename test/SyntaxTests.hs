@@ -5,7 +5,7 @@ module SyntaxTests (
     testParser
   ) where
 
-import AST (Associativity (..), CaseBranch (..), Clause (..), Expression (..), Fixity (..), GuardedRhs (..), Identifier (..), ImportSpec (..), Literal (..), Pattern (..), PrimOp (..), PrimType (..), Statement (..), Visibility (..), recordUpdateBinder)
+import AST (Associativity (..), CaseBranch (..), Clause (..), Expression (..), Fixity (..), Guard (..), GuardedRhs (..), Identifier (..), ImportSpec (..), Literal (..), Pattern (..), PrimOp (..), PrimType (..), Statement (..), Visibility (..), recordUpdateBinder)
 import Automata.DFA (compileNFAToDFA, matchPrefixDFA)
 import Automata.NFA (compileRegexToNFA)
 import Automata.Types (Regex (Star), matchAny)
@@ -132,6 +132,7 @@ testSyntax = do
     testNegation
     testFixityDeclarationLists
     testInfixDefinitions
+    testClausePatternGuards
 
 -- | Parse an expression and compare it, without locations, to a wanted tree.
 expressionParsesAs :: Text.Text -> Expression -> IO ()
@@ -147,6 +148,42 @@ formatsAs source wanted = do
     statements <- orFail ("parse " ++ Text.unpack source) (parseProgram source)
     let formatted = formatProgram defaultFixityEnv statements
     assert (formatted == wanted) (Text.unpack source ++ " formats as " ++ Text.unpack wanted ++ ", got " ++ Text.unpack formatted)
+
+-- | Function clauses take pattern guards, @f x | Just y <- g x = ...@, like
+-- case branches, and a guard may be a comma-separated list of conditions and
+-- pattern guards, in clauses and case branches alike.
+testClausePatternGuards :: IO ()
+testClausePatternGuards = do
+    let var = Variable . Identifier
+        app = Application Explicit
+        justY = PatCon (Identifier "Just") [PatVar (Identifier "y")]
+        greater left right = app (app (var ">") left) right
+        guardsOf source = case parseProgram source of
+            Right [FunctionDefinition _ _ _ clauses] -> Right [map stripGuard (guardedRhsGuards rhs) | clause <- clauses, rhs <- clauseRhss clause]
+            Right other -> Left ("unexpected statements " ++ show other)
+            Left err -> Left (show err)
+        stripGuard guard = case guard of
+            BoolGuard condition -> BoolGuard (stripExpressionLocations condition)
+            PatGuard pattern scrutinee -> PatGuard pattern (stripExpressionLocations scrutinee)
+        guards source wanted =
+            let actual = guardsOf source
+             in assert (actual == Right wanted) (show source ++ " has guards " ++ show wanted ++ ", got " ++ show actual)
+    guards "f x | Just y <- g x = y\nf x = 0" [[PatGuard justY (app (var "g") (var "x"))], []]
+    guards "f x\n  | Just y <- g x, y > 0 = y\n  | otherwise = 0"
+        [[PatGuard justY (app (var "g") (var "x")), BoolGuard (greater (var "y") (Literal (LitInt 0)))], [BoolGuard (var "otherwise")]]
+    guards "f xs | y : _ <- xs = y" [[PatGuard (PatCon (Identifier ":") [PatVar (Identifier "y"), PatWild]) (var "xs")]]
+    guards "f x | x > 0, x < 9 = x" [[BoolGuard (greater (var "x") (Literal (LitInt 0))), BoolGuard (app (app (var "<") (var "x")) (Literal (LitInt 9)))]]
+    guards "f :: Int -> Int\nf x | Just y <- g x = y" [[PatGuard justY (app (var "g") (var "x"))]]
+    case parseExpression "case x of { A | Just y <- z, c -> 1; _ -> 0 }" of
+        Right parsed -> case stripExpressionLocations parsed of
+            Case _ _ (CaseBranch _ [GuardedRhs [PatGuard pattern _, BoolGuard _] _] _ : _) ->
+                assert (pattern == justY) ("a case branch takes a list of guards, got " ++ show pattern)
+            other -> assert False ("a case branch takes a list of guards, got " ++ show other)
+        Left err -> assert False ("case branch with a list of guards parses: " ++ show err)
+    case parseProgram "f x | Just y <- = 1" of
+        Left _ -> pure ()
+        Right parsed -> assert False ("a pattern guard without its expression is rejected, parsed " ++ show parsed)
+    formatsAs "f x | Just y <- g x, y > 0 = y" "f x\n    | Just y <- g x, y > 0 = y"
 
 -- | An operator may be defined infix, @a <-> b = ...@, or applied to more
 -- arguments, @(a <-> b) c = ...@, as in Haskell. Without @=@ or a guard the
@@ -370,6 +407,7 @@ testFormatterRoundTrip = do
                    ]
                 ++ [ "infixl 6 <->\n(<->) a b = a - b\nx = 1 <-> 2 <-> 3\ndata S a = E | S a ::> a"
                    , "infixr 5 +++, <:>\ninfix 4 ===\nx = a +++ b <:> c === d"
+                   , "f x | Just y <- g x, y > 0 = y\n    | y : _ <- h x = y\n    | otherwise = 0\ng x = case x of\n    A | Just y <- z, c -> 1\n      | otherwise -> 2"
                    , "a <-> b = a\n(a <-> b) c = c\nJust x <+> (y : ys) = x\n[] +++ ys = ys\nx <=> y\n  | x = 1\n  | otherwise = 2\n  where\n    p <!> q = p\n(-) a 1 = a\n(<->) a = a\ninstance Eq T where\n    x == y = True"
                    , Text.unlines
                         [ "module A.B"

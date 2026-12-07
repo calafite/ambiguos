@@ -526,6 +526,18 @@ testRegressions prelude = do
             , Rejects "x :> xs = xs"
             , Rejects "x : xs = xs"
             ]
+        , runGroup prelude "clause pattern guards" clauseGuardSetup
+            [ Evaluates "lookupDefault 0 (Just 5)" "5"
+            , Evaluates "lookupDefault 3 Nothing" "3"
+            , Evaluates "positiveJust (Just 4)" "4"
+            , Evaluates "positiveJust (Just (0 - 4))" "0"
+            , Evaluates "positiveJust Nothing" "0"
+            , Evaluates "headOr 9 [1, 2]" "1"
+            , Evaluates "headOr 9 []" "9"
+            , Evaluates "case Just 3 of { Just x | x > 1, Just y <- Just (x * 2) -> y ; _ -> 0 }" "6"
+            , Evaluates "case Just 1 of { Just x | x > 1, Just y <- Just (x * 2) -> y ; _ -> 0 }" "0"
+            , Rejects "badGuard :: Maybe Int -> Int\nbadGuard m | Just v <- 5 = v\nbadGuard _ = 0"
+            ]
         , runGroup prelude "explicit implicit application" implicitSetup
             [ Accepts "kExplicit :: Type\nkExplicit = kImp {Nat} Zero"
             , Accepts "kInserted :: Type\nkInserted = kImp Zero"
@@ -912,6 +924,22 @@ infixDefinitionSetup = Text.unlines
     , "localInfix n = n <+> 1"
     , "  where"
     , "    a <+> b = a - b"
+    ]
+
+-- | Function clauses with pattern guards and lists of guards.
+clauseGuardSetup :: Text
+clauseGuardSetup = Text.unlines
+    [ "lookupDefault :: Int -> Maybe Int -> Int"
+    , "lookupDefault _ m | Just v <- m = v"
+    , "lookupDefault d _ = d"
+    , "positiveJust :: Maybe Int -> Int"
+    , "positiveJust m"
+    , "  | Just v <- m, v > 0 = v"
+    , "  | otherwise = 0"
+    , "headOr :: Int -> List Int -> Int"
+    , "headOr d xs"
+    , "  | y : _ <- xs = y"
+    , "  | otherwise = d"
     ]
 
 implicitSetup :: Text

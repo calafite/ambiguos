@@ -8,6 +8,7 @@ module Parser.Expr
     , parseAtomicExpression
     , parseApplication
     , negationOperation
+    , parseGuards
     ) where
 
 import AST (Associativity (..), CaseBranch (..), Expression (..), Fixity (..), Guard (..), GuardedRhs (..), Identifier (..), Literal (..), Pattern (..), PrimOp (..), PrimType (..), UniverseLevel (..), Visibility (..), recordUpdateBinder)
@@ -641,17 +642,30 @@ parseCaseRest env = do
             first <- parseCaseGuardedRhs <|> (GuardedRhs [] <$> (expectToken TokenArrow "'->'" *> expressionParser env))
             rest <- many parseCaseGuardedRhs
             pure (pat, first : rest)
+        -- A guard's expressions stop before the branch's @->@, which an
+        -- arrow type would swallow.
         parseCaseGuardedRhs = do
             expectToken TokenPipe "'|'"
             committed $ do
-                guard <- parsePatternGuard <|> (BoolGuard <$> parseInfix env 0)
+                guards <- parseGuards (parseInfix env 0)
                 expectToken TokenArrow "'->'"
                 body <- expressionParser env
-                pure (GuardedRhs [guard] body)
-        parsePatternGuard = do
-            pat <- parseCasePattern
-            expectToken TokenLeftArrow "'<-'"
-            PatGuard pat <$> committed (parseInfix env 0)
+                pure (GuardedRhs guards body)
+
+-- | The guards after a @|@, separated by commas: boolean conditions and
+-- pattern guards @pattern <- expression@, each expression read by the given
+-- parser.
+parseGuards :: Parser Expression -> Parser [Guard]
+parseGuards guardExpression = do
+    first <- parseGuard
+    rest <- many (expectToken TokenComma "','" *> committed parseGuard)
+    pure (first : rest)
+  where
+    parseGuard = parsePatternGuard <|> (BoolGuard <$> guardExpression)
+    parsePatternGuard = do
+        pat <- parseCasePattern
+        expectToken TokenLeftArrow "'<-'"
+        PatGuard pat <$> committed guardExpression
 
 expressionParser :: FixityEnv -> Parser Expression
 expressionParser env = withSpan $ do
