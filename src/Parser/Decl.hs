@@ -5,7 +5,7 @@ module Parser.Decl
     , statementParser
     ) where
 
-import AST (Associativity (..), Clause (..), Expression (..), Guard (..), GuardedRhs (..), Identifier (..), ImportSpec (..), Pattern (..), RecordField (..), Statement (..), UniverseLevel (..), Visibility (..))
+import AST (Associativity (..), Clause (..), Expression (..), GuardedRhs (..), Identifier (..), ImportSpec (..), Pattern (..), RecordField (..), Statement (..), UniverseLevel (..), Visibility (..))
 import Control.Applicative (Alternative (..), many, optional)
 import Data.Char (isAlpha, isLower, isUpper)
 import Data.Text (Text)
@@ -638,17 +638,9 @@ parseEquationRhs env isPartial name patterns mTypedTypes mResultType = do
     mPipe <- optional (expectToken TokenPipe "'|'")
     guarded <- case mPipe of
         Just () -> committed $ do
-            cond <- expressionParser env
-            expectToken TokenEquals "'='"
-            body <- parseLineExpression env
-            rest <- many (do
-                expectToken TokenPipe "'|'"
-                committed $ do
-                    c <- expressionParser env
-                    expectToken TokenEquals "'='"
-                    b <- parseLineExpression env
-                    pure (GuardedRhs [BoolGuard c] b))
-            pure (GuardedRhs [BoolGuard cond] body : rest)
+            first <- guardedBody
+            rest <- many (expectToken TokenPipe "'|'" *> committed guardedBody)
+            pure (first : rest)
         Nothing -> do
             expectToken TokenEquals "'='"
             body <- committed (parseLineExpression env)
@@ -663,6 +655,12 @@ parseEquationRhs env isPartial name patterns mTypedTypes mResultType = do
         Nothing
             | isPartial -> FunctionDefinition True name Nothing [clause]
             | otherwise -> FunctionClause clause)
+  where
+    -- @guard, ... = body@ after a @|@: conditions and pattern guards.
+    guardedBody = do
+        guards <- Expr.parseGuards (expressionParser env)
+        expectToken TokenEquals "'='"
+        GuardedRhs guards <$> parseLineExpression env
 
 parseLineExpression :: FixityEnv -> Parser Expression
 parseLineExpression = Expr.parseLineExpression expressionParser
