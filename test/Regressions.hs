@@ -548,6 +548,16 @@ testRegressions prelude = do
             , Rejects "badWhere :: Maybe Int -> Int\nbadWhere m = case m of\n    Just v -> w\n      where w = True\n    Nothing -> 0"
             , Rejects "leaky :: Maybe Int -> Int\nleaky m = case m of\n    Just v -> w\n      where w = v\n    Nothing -> w"
             ]
+        , runGroup prelude "untyped implicit lambda binders" implicitLambdaSetup
+            [ Evaluates "applyImplicit (\\{a} x -> x)" "3"
+            , Evaluates "applyImplicit (\\{b} (x :: b) -> x)" "3"
+            , Evaluates "applyImplicit (\\{_} x -> x)" "3"
+            , Evaluates "((\\{a} x -> x) :: {a :: Type} -> a -> a) 4" "4"
+            , Evaluates "useEq (\\{{d}} x -> x == x)" "True"
+            , Evaluates "(\\{a} (x :: Int) -> x) 5" "5"
+            , Rejects "notId :: Int\nnotId = applyImplicit (\\{a} x -> 3)"
+            , Rejects "wrongVisibility :: Int\nwrongVisibility = applyExplicit (\\{a} x -> x)"
+            ]
         , runGroup prelude "explicit implicit application" implicitSetup
             [ Accepts "kExplicit :: Type\nkExplicit = kImp {Nat} Zero"
             , Accepts "kInserted :: Type\nkInserted = kImp Zero"
@@ -970,6 +980,18 @@ caseWhereSetup = Text.unlines
     , "        double :: Int -> Int"
     , "        double n = n * 2"
     , "    Nothing -> 0"
+    ]
+
+-- | Higher-rank arguments that untyped implicit and instance lambdas are
+-- checked against.
+implicitLambdaSetup :: Text
+implicitLambdaSetup = Text.unlines
+    [ "applyImplicit :: ({a :: Type} -> a -> a) -> Int"
+    , "applyImplicit f = f {Int} 3"
+    , "applyExplicit :: ((a :: Type) -> a -> a) -> Int"
+    , "applyExplicit f = f Int 3"
+    , "useEq :: ({{d :: Eq Int}} -> Int -> Bool) -> Bool"
+    , "useEq f = f 3"
     ]
 
 implicitSetup :: Text
