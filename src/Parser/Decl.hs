@@ -129,9 +129,10 @@ parseRecordDeclarationRest env = do
     mExplicitConstructor <- optional parseConstructorClause
     fields <- blockItems1 "a record field" (parseRecordField env)
     expectToken TokenRightBrace "'}'"
+    derived <- parseDerivingClause
     let allParams = concat paramGroups
         conName = maybe (Identifier ("mk" <> unIdentifier name)) id mExplicitConstructor
-    pure (RecordDeclaration name allParams univ fields (Just conName))
+    pure (RecordDeclaration name allParams univ fields (Just conName) derived)
   where
     parseSimpleDataParameter = do
         p <- parseIdentifier
@@ -385,7 +386,8 @@ parseDataDeclarationRest env = do
     case mModern of
         Just () -> do
             constrs <- parseSimpleConstructors resultType
-            pure (DataDeclaration name params (Universe (UFixed (-1))) constrs)
+            derived <- parseDerivingClause
+            pure (DataDeclaration name params (Universe (UFixed (-1))) constrs derived)
         Nothing -> do
             expectToken TokenDoubleColon "'::'"
             univ <- expressionParser env
@@ -393,7 +395,8 @@ parseDataDeclarationRest env = do
             -- Layout always opens a block after 'where', so the constructors
             -- are braced.
             constrs <- parseBraced
-            pure (DataDeclaration name params univ constrs)
+            derived <- parseDerivingClause
+            pure (DataDeclaration name params univ constrs derived)
   where
     parseSimpleDataParameter = do
         p <- parseIdentifier
@@ -471,6 +474,7 @@ parseDataDeclarationRest env = do
             Just TokenSemicolon -> empty
             Just TokenKeywordWhere -> empty
             Just TokenRightBrace -> empty
+            Just token | isDerivingKeyword token -> empty
             _ -> parseAtomicExpression env
 
     parseBraced = do
@@ -478,6 +482,39 @@ parseDataDeclarationRest env = do
         constructors <- blockItems (parseConstructorDecl env)
         expectToken TokenRightBrace "'}'"
         pure constructors
+
+-- | @deriving@ is a keyword only where a deriving clause may stand: after
+-- the constructors of a data declaration or the fields of a record.
+isDerivingKeyword :: Token -> Bool
+isDerivingKeyword token = token == TokenIdentifier (Identifier "deriving")
+
+-- | An optional @deriving C@ or @deriving (C1, C2)@ clause continuing the
+-- current declaration.
+parseDerivingClause :: Parser [Identifier]
+parseDerivingClause = do
+    mNext <- peekPosToken
+    case mNext of
+        Just (PosToken position token)
+            | posColumn position > 1 && isDerivingKeyword token -> do
+                _ <- consumeToken
+                committed (parseClassList <|> fmap pure parseClassName)
+        _ -> pure []
+  where
+    parseClassName = parseNamedClass <|> expected "a class name"
+    parseNamedClass = do
+        mNext <- peekToken
+        case mNext of
+            Just (TokenIdentifier name) -> consumeToken *> pure name
+            _ -> empty
+    parseClassList = do
+        expectToken TokenLeftParen "'('"
+        closesEmpty <- peekToken
+        case closesEmpty of
+            Just TokenRightParen -> consumeToken *> pure []
+            _ -> do
+                names <- separatedBy parseClassName TokenComma "','"
+                expectToken TokenRightParen "')'"
+                pure names
 
 parseTypeAlias :: FixityEnv -> Parser Statement
 parseTypeAlias env = do

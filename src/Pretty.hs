@@ -120,9 +120,9 @@ prettyStatement config statement = case statement of
                     _ -> map (prettyClause config False) clauses
          in Text.intercalate "\n" (signature ++ clausesText)
     Evaluation expression -> expressionText expression
-    DataDeclaration name params universe constructors ->
+    DataDeclaration name params universe constructors derived ->
         let header = "data " <> prettyIdentifier name <> parametersText config params <> " :: " <> expressionText universe <> " where"
-         in Text.intercalate "\n" (header : map prettyConstructor constructors)
+         in Text.intercalate "\n" (header : map prettyConstructor constructors ++ derivingLines derived)
     TypeAlias name params body ->
         "type " <> prettyIdentifier name <> parametersText config params <> " = " <> expressionText body
     FixityDeclaration associativity precedence operators ->
@@ -131,11 +131,11 @@ prettyStatement config statement = case statement of
             <> Text.pack (show precedence)
             <> " "
             <> Text.intercalate ", " (map unIdentifier operators)
-    RecordDeclaration name params universe fields constructorName ->
+    RecordDeclaration name params universe fields constructorName derived ->
         let header = "record " <> prettyIdentifier name <> parametersText config params <> " :: " <> expressionText universe <> " where"
             constructorLine = maybe [] (\constructor -> ["    constructor " <> prettyIdentifier constructor]) constructorName
             fieldLines = map (\field -> "    " <> prettyRecordField config field) fields
-         in Text.intercalate "\n" (header : constructorLine ++ fieldLines)
+         in Text.intercalate "\n" (header : constructorLine ++ fieldLines ++ derivingLines derived)
     ModuleHeader path -> "module " <> Text.intercalate "." (map prettyIdentifier path)
     ImportStmt isQualified path importSpec alias ->
         "import "
@@ -175,6 +175,9 @@ prettyStatement config statement = case statement of
   where
     expressionText = prettyExpressionWith config
     prettyConstructor (name, ty) = "    " <> prettyIdentifier name <> " :: " <> expressionText ty
+    -- Indented less than the constructors, so layout closes their block.
+    derivingLines [] = []
+    derivingLines classes = ["  deriving (" <> Text.intercalate ", " (map prettyIdentifier classes) <> ")"]
 
 classParametersText :: PrettyConfig -> [(Visibility, Identifier, Maybe Expression)] -> Text
 classParametersText config = Text.concat . map ((" " <>) . prettyClassParameter config)
