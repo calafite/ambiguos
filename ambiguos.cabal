@@ -27,7 +27,9 @@ library
                     , Compiler.LIR.Eval
                     , Compiler.LIR.Lint
                     , Core.Check
+                    , Core.Lower
                     , Core.Syntax
+                    , Core.Validate
                     , Diagnostics
                     , Evaluation
                     , Evaluation.Value
@@ -106,6 +108,7 @@ test-suite ambiguos-test
     main-is:          Main.hs
     other-modules:    CompilerLIRTests
                     , CompilerTests
+                    , CoreLowerTests
                     , CoreTests
                     , EvaluationTests
                     , Generator

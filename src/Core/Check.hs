@@ -4,6 +4,7 @@ module Core.Check
     ( CoreError (..)
     , infer
     , check
+    , inferSort
     , convertible
     , shift
     , substituteTop
