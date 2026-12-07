@@ -3,6 +3,7 @@
 module Parser.Decl
     ( groupStatements
     , statementParser
+    , parseOptionalWhere
     ) where
 
 import AST (Associativity (..), Clause (..), Expression (..), GuardedRhs (..), Identifier (..), ImportSpec (..), Pattern (..), RecordField (..), Statement (..), UniverseLevel (..), Visibility (..))

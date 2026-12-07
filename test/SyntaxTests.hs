@@ -133,6 +133,7 @@ testSyntax = do
     testFixityDeclarationLists
     testInfixDefinitions
     testClausePatternGuards
+    testCaseBranchWhere
 
 -- | Parse an expression and compare it, without locations, to a wanted tree.
 expressionParsesAs :: Text.Text -> Expression -> IO ()
@@ -148,6 +149,38 @@ formatsAs source wanted = do
     statements <- orFail ("parse " ++ Text.unpack source) (parseProgram source)
     let formatted = formatProgram defaultFixityEnv statements
     assert (formatted == wanted) (Text.unpack source ++ " formats as " ++ Text.unpack wanted ++ ", got " ++ Text.unpack formatted)
+
+-- | A case branch may end with a @where@ block, which scopes over the
+-- branch's guards and bodies, as in Haskell. A @where@ indented less than
+-- the branches still belongs to the enclosing equation.
+testCaseBranchWhere :: IO ()
+testCaseBranchWhere = do
+    let branchWheres expression = case stripExpressionLocations expression of
+            Case _ _ branches -> Just [map statementName wheres | CaseBranch _ _ wheres <- branches]
+            _ -> Nothing
+        statementName statement = case statement of
+            FunctionDefinition _ name _ _ -> unIdentifier name
+            Definition _ name _ _ -> unIdentifier name
+            other -> Text.pack (takeWhile (/= ' ') (show other))
+        bodyOf source = case parseProgram source of
+            Right [FunctionDefinition _ _ _ [Clause _ _ [GuardedRhs _ body] wheres]] -> Right (body, map statementName wheres)
+            Right other -> Left ("unexpected statements " ++ show other)
+            Left err -> Left (show err)
+        branchesHave source wanted outerWheres = case bodyOf source of
+            Right (body, outer) ->
+                assert (branchWheres body == Just wanted && outer == outerWheres)
+                    (show source ++ " has branch where blocks " ++ show wanted ++ " and equation where block " ++ show outerWheres ++ ", got " ++ show (branchWheres body, outer))
+            Left err -> assert False (show source ++ " should parse: " ++ err)
+    branchesHave "f x = case x of\n    Just v -> w\n      where w = v\n    Nothing -> 0" [["w"], []] []
+    branchesHave "f x = case x of\n    Just v\n        | big -> 2\n        | otherwise -> 1\n      where\n        big = v > 10\n        small = 1\n    Nothing -> 0" [["big", "small"], []] []
+    branchesHave "f x = case x of { Just v -> w where { w = v }; Nothing -> 0 }" [["w"], []] []
+    branchesHave "f x = case x of A -> y where y = 1" [["y"]] []
+    branchesHave "f x = case x of\n    A -> y\n  where y = 1" [[]] ["y"]
+    branchesHave "f x = case x of\n    A -> y\n      where y = 1\n  where z = 2" [["y"]] ["z"]
+    case parseProgram "f x = case x of\n    A -> y\n      where y =\n    B -> 2" of
+        Left _ -> pure ()
+        Right parsed -> assert False ("a malformed branch where block is rejected, parsed " ++ show parsed)
+    formatsAs "f x = case x of\n    Just v -> w\n      where w = v\n    Nothing -> 0" "f x = case x of { Just v -> w where { w = v }; Nothing -> 0 }"
 
 -- | Function clauses take pattern guards, @f x | Just y <- g x = ...@, like
 -- case branches, and a guard may be a comma-separated list of conditions and
@@ -407,6 +440,7 @@ testFormatterRoundTrip = do
                    ]
                 ++ [ "infixl 6 <->\n(<->) a b = a - b\nx = 1 <-> 2 <-> 3\ndata S a = E | S a ::> a"
                    , "infixr 5 +++, <:>\ninfix 4 ===\nx = a +++ b <:> c === d"
+                   , "f x = case x of\n    Just v\n        | big -> w\n        | otherwise -> 1\n      where\n        big = v > 10\n        w = g v\n          where\n            g n\n              | n > 2 = n\n              | otherwise = 0\n            h = 1\n        k :: Int\n        k = 2\n    Nothing -> 0\n  where z = 2"
                    , "f x | Just y <- g x, y > 0 = y\n    | y : _ <- h x = y\n    | otherwise = 0\ng x = case x of\n    A | Just y <- z, c -> 1\n      | otherwise -> 2"
                    , "a <-> b = a\n(a <-> b) c = c\nJust x <+> (y : ys) = x\n[] +++ ys = ys\nx <=> y\n  | x = 1\n  | otherwise = 2\n  where\n    p <!> q = p\n(-) a 1 = a\n(<->) a = a\ninstance Eq T where\n    x == y = True"
                    , Text.unlines

@@ -39,6 +39,7 @@ import Parser.Monad
     , withSpan
     , withTokenPrefix
     )
+import {-# SOURCE #-} Parser.Decl (parseOptionalWhere)
 import Parser.Normalize (normalizePattern)
 import Parser.Pattern (parseCasePattern)
 import Substitution (freeVariables, freshIdentifier, patternBindings)
@@ -617,7 +618,7 @@ parseCaseRest env = do
     expectToken TokenKeywordOf "'of'"
     -- Layout always opens a block after 'of', so the branches are braced.
     branches <- parseBraced
-    pure (Case target mMotive [CaseBranch pat rhss [] | (pat, rhss) <- branches])
+    pure (Case target mMotive [CaseBranch pat rhss wheres | (pat, rhss, wheres) <- branches])
   where
     parseMotive :: Parser (Maybe (Identifier, Expression))
     parseMotive = do
@@ -637,11 +638,13 @@ parseCaseRest env = do
         expectToken TokenRightBrace "'}'"
         pure branches
       where
+        -- A branch may end with a @where@ block over its guards and bodies.
         parseBracedBranch = do
             pat <- parseCasePattern
             first <- parseCaseGuardedRhs <|> (GuardedRhs [] <$> (expectToken TokenArrow "'->'" *> expressionParser env))
             rest <- many parseCaseGuardedRhs
-            pure (pat, first : rest)
+            wheres <- parseOptionalWhere env
+            pure (pat, first : rest, wheres)
         -- A guard's expressions stop before the branch's @->@, which an
         -- arrow type would swallow.
         parseCaseGuardedRhs = do
