@@ -4,8 +4,10 @@ module CompilerLIRTests (testCompilerLIR) where
 
 import AST (Identifier (..), Literal (..), PrimOp (..))
 import Compiler.LIR
+import Compiler.LIR.Eval (EvalError (..), LValue (..), evalExpression, evalModule)
 import Compiler.LIR.Lint (LintError (..), lintModule, primRuntimeArity)
 import qualified Data.Map.Strict as Map
+import qualified Data.Text as Text
 import Support (assert)
 
 tagFalse, tagTrue, tagZero, tagSucc :: LConTag
@@ -82,3 +84,88 @@ testCompilerLIR = do
         (lintErrors (LPrim (LPrimPure IntAdd) [int 1]) == [LintPrimitiveArity d (LPrimPure IntAdd) 2 1])
         "primitive arity"
     assert (primRuntimeArity (LPrimIO IOWriteFile) == Just 3 && primRuntimeArity (LPrimPure IOBind) == Nothing) "runtime arities"
+
+    testEvaluator
+
+tagNil, tagCons, tagNothing, tagJust :: LConTag
+tagNil = LConTag 0 (Identifier "[]") 0
+tagCons = LConTag 1 (Identifier ":") 2
+tagNothing = LConTag 0 (Identifier "Nothing") 0
+tagJust = LConTag 1 (Identifier "Just") 1
+
+evalModuleWith :: [(Identifier, LExpr)] -> LModule
+evalModuleWith declarations =
+    let base = moduleWith declarations
+     in base{lmoduleConstructors = foldr (\t -> Map.insert (conName t) t) (lmoduleConstructors base) [tagNil, tagCons, tagNothing, tagJust]}
+
+evaluates :: LExpr -> Either EvalError LValue
+evaluates = evalExpression (evalModuleWith [])
+
+prim :: PrimOp -> [LExpr] -> LExpr
+prim op = LPrim (LPrimPure op)
+
+str :: Text.Text -> LExpr
+str = LLit . LitString
+
+lit :: Literal -> Either EvalError LValue
+lit = Right . LValLit
+
+testEvaluator :: IO ()
+testEvaluator = do
+    let identityModule = moduleWith [(Identifier "id", LLam x (LVarRef x))]
+    assert (evalExpression identityModule (LApp (LGlobal (Identifier "id")) (int 7)) == lit (LitInt 7)) "id 7"
+    assert (evalModule identityModule (Identifier "missing") == Left (UnboundGlobal (Identifier "missing"))) "missing declaration"
+
+    let caseModule = LCase (LCon tagSucc [int 41])
+    assert (evaluates (caseModule [LAltCon tagSucc [x] (prim IntAdd [LVarRef x, int 1])]) == lit (LitInt 42)) "constructor alternative binds fields"
+    assert (evaluates (LCase (int 3) [LAltLit (LitInt 1) (int 10), LAltDefault (int 20)]) == lit (LitInt 20)) "default handles unmatched literal"
+    assert (evaluates (LCase (int 3) [LAltLit (LitInt 1) (int 10)]) == Left (NoMatchingAlternative (LValLit (LitInt 3)))) "no matching alternative"
+    assert (evaluates LUnreachable == Left UnreachableReached) "unreachable"
+    assert (evaluates (LApp (int 1) (int 2)) == Left (NotAFunction (LValLit (LitInt 1)))) "non-function application"
+
+    assert (evaluates (prim IntDiv [int (-7), int 3]) == lit (LitInt (-3))) "floored division"
+    assert (evaluates (prim IntMod [int (-7), int 3]) == lit (LitInt 2)) "floored modulo"
+    assert (evaluates (prim IntDiv [int 5, int 0]) == lit (LitInt 0)) "division by zero"
+    assert (evaluates (prim IntMod [int 5, int 0]) == lit (LitInt 0)) "modulo by zero"
+    assert (evaluates (prim IntPow [int 2, int (-1)]) == lit (LitInt 0)) "negative exponent"
+    assert (evaluates (prim IntPow [int 2, int 10]) == lit (LitInt 1024)) "power"
+    assert (evaluates (prim IntToChar [int (-1)]) == lit (LitChar '\0')) "invalid char"
+    assert (evaluates (prim FloatToInt [LLit (LitFloat (1 / 0))]) == lit (LitInt 0)) "infinite float to int"
+
+    assert (evaluates (prim StringAppend [str "ab", str "c"]) == lit (LitString "abc")) "string append"
+    assert (evaluates (prim StringLength [str "abc"]) == lit (LitInt 3)) "string length"
+    assert (evaluates (prim StringIndex [str "abc", int 1]) == Right (LValCon tagJust [LValLit (LitChar 'b')])) "string index"
+    assert (evaluates (prim StringIndex [str "abc", int (-1)]) == Right (LValCon tagNothing [])) "negative index"
+    assert (evaluates (prim StringSlice [str "abcd", int 2]) == lit (LitString "cd")) "string slice"
+    assert (evaluates (prim StringSlice [str "abcd", int (-5)]) == lit (LitString "abcd")) "negative slice"
+    assert (evaluates (prim ListToString [prim StringToList [str "hi"]]) == lit (LitString "hi")) "string list round trip"
+    assert
+        (evaluates (prim StringToList [str "a"]) == Right (LValCon tagCons [LValLit (LitChar 'a'), LValCon tagNil []]))
+        "string to list uses registered tags"
+    assert (evaluates (prim FloatToString [LLit (LitFloat 1.5)]) == lit (LitString "1.5")) "float to string"
+
+    assert (evaluates (prim NatToInt [LCon tagSucc [LCon tagSucc [LCon tagZero []]]]) == lit (LitInt 2)) "nat to int"
+    assert (evaluates (prim IntLt [int 1, int 2]) == Right (LValCon tagTrue [])) "comparison yields registered True"
+    assert (evaluates (prim BoolEq [LCon tagTrue [], LCon tagFalse []]) == Right (LValCon tagFalse [])) "bool equality"
+    assert
+        (evalExpression emptyLModule (prim IntEq [int 1, int 1]) == Left (MissingConstructor (Identifier "True")))
+        "missing Bool constructor is reported"
+
+    assert (evaluates (LPrim (LPrimIO IOGetLine) [LUnitErased]) == Left (UnsupportedPrimitive (LPrimIO IOGetLine))) "IO is rejected"
+    assert (evaluates (prim IOPutStr [str "x"]) == Left (InvalidPrimitive (LPrimPure IOPutStr))) "misclassified IO"
+    assert (evaluates (prim IntAdd [int 1]) == Left (PrimitiveArityMismatch (LPrimPure IntAdd) 2 1)) "arity at runtime"
+    assert
+        (evaluates (prim IntAdd [int 1, str "x"]) == Left (PrimitiveTypeMismatch (LPrimPure IntAdd) [LValLit (LitInt 1), LValLit (LitString "x")]))
+        "type mismatch"
+
+    let letrec = LLetRec [(x, LLam y (LVarRef y)), (LVar 2, LApp (LVarRef x) (int 5))] (LVarRef (LVar 2))
+    assert (evaluates letrec == lit (LitInt 5)) "letrec binders see each other"
+    let mutual =
+            evalModuleWith
+                [ (Identifier "f", LLam x (LApp (LGlobal (Identifier "g")) (LVarRef x)))
+                , (Identifier "g", LLam x (prim IntAdd [LVarRef x, int 1]))
+                ]
+    assert (evalExpression mutual (LApp (LGlobal (Identifier "f")) (int 1)) == lit (LitInt 2)) "globals are mutually visible"
+    assert
+        (evalExpression mutual (LApp (LGlobal (Identifier "Succ")) (int 1)) == Right (LValCon tagSucc [LValLit (LitInt 1)]))
+        "a constructor used as a global is a curried function"
