@@ -1,22 +1,34 @@
 {-# LANGUAGE OverloadedStrings #-}
 
--- | First erasure step: which types are computationally irrelevant, and the
--- runtime shape of every constructor. It does not lower terms yet.
+-- | Erasure from elaborated expressions into 'Compiler.LIR': which types are
+-- computationally irrelevant, the runtime shape of every constructor, and
+-- lowering of case-free terms. Case, guards, @IOPure@/@IOBind@ and effectful
+-- IO are explicit errors for now. This adapter is untrusted: it may call the
+-- elaborator to recover types, and its output is meant to be linted.
 module Compiler.LIR.Erase
     ( ErasureClass (..)
     , ConstructorTableError (..)
     , classifyType
     , buildConstructorTable
+    , EraseError (..)
+    , eraseExpression
+    , eraseSelectedDefinitions
     ) where
 
-import AST (Expression (..), Identifier, Visibility (..))
-import Compiler.LIR (LConTag (..))
+import AST (Expression (..), Identifier, PrimOp, Visibility (..))
+import Compiler.LIR (LConTag (..), LDecl (..), LExpr (..), LModule (..), LPrimOp (..), LVar (..))
+import Compiler.LIR.Lint (primRuntimeArity)
 import Control.Monad (foldM)
+import Control.Monad.State.Strict (StateT, evalStateT, get, lift, put)
+import Data.Either (lefts)
 import qualified Data.Map.Strict as Map
 import Data.Map.Strict (Map)
+import Substitution (substitute)
+import TypeChecker (TypeDiagnostic, synthesize)
 import TypeChecker.Types
     ( Context (..)
     , DataInfo (..)
+    , extendContextDefinition
     , extendContextType
     , resolveAlias
     , weakHeadNormalType
@@ -81,3 +93,134 @@ retainedFields context expression = case unlocated (weakHeadNormalType context e
         let kept = visibility == Explicit && classifyType context domain == Computational
          in fromEnum kept + retainedFields (extendContextType binder domain context) codomain
     _ -> 0
+
+data EraseError
+    = EraseElaborationError !TypeDiagnostic
+    | MissingDefinitionType !Identifier
+    | MissingDefinitionValue !Identifier
+    | ExpectedFunctionType !Expression
+    | UnsupportedErasureExpression !Expression
+    | UnsupportedErasurePrimitive !PrimOp
+    | ConstructorTableFailure !ConstructorTableError
+    deriving (Eq, Show)
+
+type EraseM = StateT Int (Either EraseError)
+
+type Locals = Map Identifier LVar
+
+failWith :: EraseError -> EraseM a
+failWith = lift . Left
+
+fresh :: EraseM LVar
+fresh = do
+    next <- get
+    put (next + 1)
+    pure (LVar next)
+
+synthesizeIn :: Context -> Expression -> EraseM (Expression, Expression)
+synthesizeIn context expression =
+    case synthesize context expression of
+        Left diagnostic -> failWith (EraseElaborationError diagnostic)
+        Right (elaborated, ty, _) -> pure (elaborated, ty)
+
+-- | Variables keep their declared type; synthesizing a bare variable could
+-- instantiate its implicit parameters.
+typeOf :: Context -> Expression -> EraseM Expression
+typeOf context expression = case unlocated expression of
+    Variable name | Just ty <- Map.lookup name (contextTypes context) -> pure ty
+    other -> snd <$> synthesizeIn context other
+
+eraseExpression :: Context -> Expression -> Either EraseError LExpr
+eraseExpression context expression = flip evalStateT 0 $ do
+    (elaborated, ty) <- synthesizeIn context expression
+    eraseAgainst context Map.empty elaborated ty
+
+eraseSelectedDefinitions :: Context -> [Identifier] -> Either [EraseError] LModule
+eraseSelectedDefinitions context names = do
+    table <- either (Left . pure . ConstructorTableFailure) Right (buildConstructorTable context)
+    let results = map eraseDefinition (dedupe names)
+    case lefts results of
+        [] -> Right (LModule table (Map.fromList [(ldeclName d, d) | Right (Just d) <- results]))
+        errors -> Left errors
+  where
+    dedupe = foldr (\name rest -> name : filter (/= name) rest) []
+    eraseDefinition name = case (Map.lookup name (contextTypes context), Map.lookup name (contextValues context)) of
+        (Nothing, _) -> Left (MissingDefinitionType name)
+        (_, Nothing) -> Left (MissingDefinitionValue name)
+        (Just ty, Just value)
+            | classifyType context ty /= Computational -> Right Nothing
+            | otherwise -> Just . LDecl name <$> evalStateT (eraseAgainst context Map.empty value ty) 0
+
+eraseAgainst :: Context -> Locals -> Expression -> Expression -> EraseM LExpr
+eraseAgainst context locals expression expected
+    | classifyType context expected /= Computational = pure LUnitErased
+    | otherwise = case unlocated expression of
+        Variable name
+            | Just v <- Map.lookup name locals -> pure (LVarRef v)
+            | name `elem` contextLocals context -> unsupported
+            | Just (PrimOp operation) <- unlocated <$> Map.lookup name (contextValues context) ->
+                erasePrimitive context operation expected
+            | otherwise -> pure (LGlobal name)
+        Literal literal -> pure (LLit literal)
+        Annotation term _ -> eraseAgainst context locals term expected
+        PrimOp operation -> erasePrimitive context operation expected
+        Lambda _ name (Just domain) body -> do
+            codomain <- case unlocated (weakHeadNormalType context expected) of
+                Pi _ binder _ cod
+                    | binder == name -> pure cod
+                    | otherwise -> pure (substitute binder (Variable name) cod)
+                _ -> failWith (ExpectedFunctionType expected)
+            let context' = extendContextType name domain context
+            if classifyType context domain /= Computational
+                then eraseAgainst context' (Map.delete name locals) body codomain
+                else do
+                    v <- fresh
+                    LLam v <$> eraseAgainst context' (Map.insert name v locals) body codomain
+        Let name (Just annotation) value body -> do
+            let context' = extendContextDefinition name annotation value context
+            (_, bodyType) <- synthesizeIn context' body
+            if classifyType context annotation /= Computational
+                then eraseAgainst context' (Map.delete name locals) body bodyType
+                else do
+                    erasedValue <- eraseAgainst context locals value annotation
+                    v <- fresh
+                    LLet v erasedValue <$> eraseAgainst context' (Map.insert name v locals) body bodyType
+        application@(Application _ function argument) -> case spine application [] of
+            (Abort, [_, _]) -> pure LUnreachable
+            (J, [_, _, _, base, _, _]) -> do
+                baseType <- typeOf context base
+                eraseAgainst context locals base baseType
+            _ -> do
+                functionType <- typeOf context function
+                case unlocated (weakHeadNormalType context functionType) of
+                    Pi _ _ domain _
+                        | classifyType context domain /= Computational -> eraseAgainst context locals function functionType
+                        | otherwise ->
+                            LApp <$> eraseAgainst context locals function functionType <*> eraseAgainst context locals argument domain
+                    _ -> failWith (ExpectedFunctionType functionType)
+        _ -> unsupported
+  where
+    unsupported = failWith (UnsupportedErasureExpression expression)
+    spine term arguments = case unlocated term of
+        Application _ function argument -> spine function (argument : arguments)
+        other -> (other, arguments)
+
+-- | A first-class primitive becomes a runtime lambda over its computational
+-- operands, ending in a saturated primitive call.
+erasePrimitive :: Context -> PrimOp -> Expression -> EraseM LExpr
+erasePrimitive context operation expectedType =
+    case primRuntimeArity (LPrimPure operation) of
+        Nothing -> failWith (UnsupportedErasurePrimitive operation)
+        Just arity -> walk arity context expectedType []
+  where
+    walk arity ctx ty arguments = case unlocated (weakHeadNormalType ctx ty) of
+        Pi _ binder domain codomain -> do
+            let ctx' = extendContextType binder domain ctx
+            if classifyType ctx domain /= Computational
+                then walk arity ctx' codomain arguments
+                else do
+                    v <- fresh
+                    LLam v <$> walk arity ctx' codomain (arguments ++ [LVarRef v])
+        _
+            | length arguments == arity -> pure (LPrim (LPrimPure operation) arguments)
+            | otherwise -> failWith (UnsupportedErasurePrimitive operation)
