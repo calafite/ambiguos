@@ -7,6 +7,7 @@ module Parser.Expr
     , expressionParser
     , parseAtomicExpression
     , parseApplication
+    , negationOperation
     ) where
 
 import AST (Associativity (..), CaseBranch (..), Expression (..), Fixity (..), Guard (..), GuardedRhs (..), Identifier (..), Literal (..), Pattern (..), PrimOp (..), PrimType (..), UniverseLevel (..), Visibility (..), recordUpdateBinder)
@@ -125,7 +126,7 @@ parseAtom env = do
 -- tightly as the operator, so that the section means the same as the infix
 -- expression it abbreviates. @(- e)@ is negation, not a section: a @-@ after
 -- @(@ starts an ordinary parenthesised expression, read as it would be
--- anywhere else (so @(-x y)@ is @(-x) y@, as at the top level).
+-- anywhere else (so @(-x y)@ is @-(x y)@, as in Haskell).
 parseParenthesised :: FixityEnv -> Parser Expression
 parseParenthesised env = do
     next <- peekToken
@@ -230,18 +231,30 @@ parseAppArgument env = parseInstanceOverride <|> parseImplicitOverride <|> parse
         expr <- parseAtomicExpression e
         pure (Explicit, expr)
 
-parsePrefix :: FixityEnv -> Parser Expression
-parsePrefix env = do
-    mToken <- peekToken
-    case mToken of
-        Just (TokenOperator (Identifier "-")) -> do
-            _ <- consumeToken
-            operand <- parsePrefix env
-            let operation = case operand of
-                    Literal (LitFloat _) -> FloatNeg
-                    _ -> IntNeg
-            pure (Application Explicit (PrimOp operation) operand)
-        _ -> parseAtomicExpression env
+-- | Prefix negation @-e@, as the primitive 'negationOperation' chooses.
+negation :: Expression -> Expression
+negation operand = Application Explicit (PrimOp (negationOperation operand)) operand
+
+-- | The primitive a prefix negation of the given operand applies: 'FloatNeg'
+-- when the operand is a float literal or an infix expression whose leftmost
+-- operand is one (@-1.5@, @-1.5 * x@), and 'IntNeg' otherwise.
+negationOperation :: Expression -> PrimOp
+negationOperation operand = case leftmostOperand operand of
+    Literal (LitFloat _) -> FloatNeg
+    _ -> IntNeg
+  where
+    leftmostOperand expression = case expression of
+        Located _ inner -> leftmostOperand inner
+        Application Explicit (Application Explicit (Variable (Identifier op)) left) _
+            | Just (initial, _) <- Text.uncons op
+            , not (isAlpha initial || initial == '_') ->
+                leftmostOperand left
+        _ -> expression
+
+-- | The precedence of prefix negation, which is that of binary minus
+-- whatever fixity @-@ is given, as in Haskell.
+negationPrecedence :: Int
+negationPrecedence = 6
 
 -- | A capitalised name (or a qualified name ending in one) heads a record
 -- literal, as record types are capitalised; any other expression is updated,
@@ -316,7 +329,7 @@ parseRecordFields env = do
 
 parseApplication :: FixityEnv -> Parser Expression
 parseApplication env = do
-    headExpr <- parsePrefix env
+    headExpr <- parseAtomicExpression env
     argExprs <- many (parseAppArgument env)
     pure (foldl (\acc (vis, arg) -> Application vis acc arg) headExpr argExprs)
 
@@ -385,6 +398,12 @@ parseInfix env = parseInfixOperand env Nothing
 
 -- | 'parseInfix' for the right operand of the given operator, if any.
 --
+-- An operand may start with prefix negation, which applies to the operators
+-- after it that bind more tightly than binary minus, as in Haskell:
+-- @-f x@ is @-(f x)@, @- a * b@ is @-(a * b)@ and @- a + b@ is @(-a) + b@.
+-- Unlike Haskell, a negation may also follow an operator (@a - -b@,
+-- @a * -b@), where it extends only as far as an operand of that operator.
+--
 -- An operator directly followed by @)@ ends a left section @(e op)@ and is
 -- left for 'parseParenthesised'. The section is valid only if the operator
 -- applies to everything before it in the parentheses, so it is rejected here
@@ -392,7 +411,12 @@ parseInfix env = parseInfixOperand env Nothing
 -- or chain a non-associative one (@(a == b ==)@).
 parseInfixOperand :: FixityEnv -> Maybe Identifier -> Int -> Parser Expression
 parseInfixOperand env outer minPrec = do
-    left <- parseApplication env
+    next <- peekToken
+    left <- case next of
+        Just (TokenOperator (Identifier "-")) -> do
+            _ <- consumeToken
+            negation <$> parseInfixOperand env (Just (Identifier "-")) (max (negationPrecedence + 1) minPrec)
+        _ -> parseApplication env
     precLoop left Nothing
   where
     -- After a non-associative operator, the next operator must not have the

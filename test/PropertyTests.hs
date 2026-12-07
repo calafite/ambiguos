@@ -10,7 +10,7 @@ module PropertyTests (
     knownFailures
   ) where
 
-import AST (CaseBranch (..), Expression (..), Guard (..), GuardedRhs (..), Identifier (..), Literal (..), PrimOp (..), PrimType (..), Visibility (..), recordUpdateBinder)
+import AST (CaseBranch (..), Expression (..), Guard (..), GuardedRhs (..), Identifier (..), Literal (..), PrimType (..), Visibility (..), recordUpdateBinder)
 import qualified Control.Exception as Exception
 import Control.Monad (unless, when)
 import Control.Monad.State (State, evalState, state)
@@ -22,7 +22,7 @@ import qualified Data.Text as Text
 import Data.Word (Word64)
 import Evaluation (Value (..), areDefinitionallyEqual, emptyEnvironment, evaluate, normalize)
 import Generator (Generator, Seed (..), chooseInt, elementOf, frequency, listOfLength, resize, runGenerator, sized, smaller)
-import Parser (defaultFixityEnv, parseExpression)
+import Parser (defaultFixityEnv, negationOperation, parseExpression)
 import Pretty (formatterConfig, prettyExpression, prettyExpressionWith)
 import Substitution (alphaEquivalent, freeVariables, substitute)
 import System.CPUTime (getCPUTime)
@@ -171,11 +171,9 @@ surfaceTerm = sized build
     fieldNames = map Identifier ["px", "py", "inner"]
     awkwardCharacters = "a\"'\\\n\t\r\0\1\DEL\233 "
     infixApplication op left right = Application Explicit (Application Explicit (Variable op) left) right
-    -- The parser reads @-e@ as integer negation, and as float negation only
-    -- of a float literal.
-    negation operand = case operand of
-        Literal (LitFloat _) -> Application Explicit (PrimOp FloatNeg) operand
-        _ -> Application Explicit (PrimOp IntNeg) operand
+    -- The parser reads @-e@ as integer negation, and as float negation of a
+    -- float literal or of an infix expression starting with one.
+    negation operand = Application Explicit (PrimOp (negationOperation operand)) operand
     update subject assignments = Let recordUpdateBinder Nothing subject (RecordLiteral recordUpdateBinder assignments)
     fields size = do
         count <- chooseInt 1 2
