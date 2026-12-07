@@ -718,6 +718,17 @@ testRegressions prelude = do
             , Rejects "typeAsValue :: Id P2 P2 P2\ntypeAsValue = Refl"
             , Rejects "wrongP2 :: Id P2 (P2 Zero Zero) (P2 Zero (Succ Zero))\nwrongP2 = Refl"
             ]
+        , runGroup prelude "list literals in signatures" ""
+            [ Accepts "twoMaybes :: Id (List (Maybe Nat)) [Just Zero, Nothing] [Just Zero, Nothing]\ntwoMaybes = Refl"
+            , Accepts "oneNat :: Id (List Nat) [Zero] [Zero]\noneNat = Refl"
+            , Accepts "noNats :: Id (List Nat) [] []\nnoNats = Refl"
+            , Accepts "listOfLists :: Id [[Nat]] [[Zero], []] [[Zero], []]\nlistOfLists = Refl"
+            , Accepts "maybeList :: Maybe [Nat] -> [[Nat]]\nmaybeList _ = []"
+            , Accepts "pairList :: Pair [Nat] Bool -> [Nat]\npairList (Pair xs _) = xs"
+            , Accepts "annotatedList :: Int\nannotatedList = length ([] :: [Int])"
+            , Rejects "wrongList :: Id (List Nat) [Zero] [Succ Zero]\nwrongList = Refl"
+            , Rejects "wrongLength :: Id (List Nat) [Zero, Zero] [Zero]\nwrongLength = Refl"
+            ]
         , runGroup prelude "instance self-reference" selfInstanceSetup
             [ Evaluates "Red /= Green" "True"
             , Evaluates "Red /= Red" "False"
