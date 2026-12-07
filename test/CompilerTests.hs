@@ -41,6 +41,7 @@ testCompiler = do
     assert (rejected ["a.amb", "b.amb"]) "two inputs rejected"
     assert (rejectedWith ["a.amb", "--bogus"] "unknown option") "unknown option rejected"
     assert (rejectedWith ["a.amb", "-o"] "missing path") "missing -o path rejected"
+    assert (rejectedWith ["a.amb", "-o", "--emit-lir"] "missing path") "-o does not consume an option"
     assert (rejectedWith ["a.amb", "-o", "x", "-o", "y"] "duplicate -o") "duplicate -o rejected"
     assert (rejectedWith ["a.amb", "--emit-ll", "--emit-ll"] "emit flag") "duplicate emit rejected"
     assert (rejectedWith ["a.amb", "--emit-lir", "--emit-lcnf"] "emit flag") "conflicting emit rejected"
