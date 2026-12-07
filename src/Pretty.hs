@@ -507,10 +507,30 @@ prettyPatternAtom pattern = case pattern of
     _ -> "(" <> prettyPattern pattern <> ")"
 
 prettyCaseBranch :: PrettyConfig -> CaseBranch -> Text
-prettyCaseBranch c (CaseBranch pat rhss _) = case rhss of
-    [GuardedRhs [] body] -> prettyPattern pat <> " -> " <> prettyWithConfig c 0 body
-    _ -> prettyPattern pat <> " " <> Text.intercalate " " [prettyGuardedRhs r | r <- rhss]
+prettyCaseBranch c (CaseBranch pat rhss wheres) = branchText <> whereText
   where
+    branchText = case rhss of
+        [GuardedRhs [] body] -> prettyPattern pat <> " -> " <> prettyWithConfig c 0 body
+        _ -> prettyPattern pat <> " " <> Text.intercalate " " [prettyGuardedRhs r | r <- rhss]
+    -- The branch is printed inside the braces of its case, so its @where@
+    -- block is braced too, its declarations separated by @;@. A declaration
+    -- line printed unindented (a signature, a clause) starts a declaration;
+    -- an indented one (a guard, a nested @where@) continues the previous
+    -- line. When there are continuations every line goes on its own,
+    -- indented line, and each declaration starts with its @;@, which closes
+    -- any block layout opened by the line before.
+    whereText
+        | null wheres = ""
+        | not (any continues declarationLines) = " where { " <> Text.intercalate "; " declarationLines <> " }"
+        | otherwise = case declarationLines of
+            firstLine : rest ->
+                " where { "
+                    <> firstLine
+                    <> Text.concat [if continues line then "\n    " <> line else "\n    ; " <> line | line <- rest]
+                    <> "\n    }"
+            [] -> ""
+    declarationLines = filter (not . Text.null) (concatMap (Text.lines . prettyStatement c) wheres)
+    continues line = Text.isPrefixOf " " line
     prettyGuardedRhs (GuardedRhs [] body) = "-> " <> prettyWithConfig c 0 body
     prettyGuardedRhs (GuardedRhs guards body) =
         "| " <> Text.intercalate ", " [prettyGuard g | g <- guards] <> " -> " <> prettyWithConfig c 0 body

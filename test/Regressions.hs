@@ -538,6 +538,16 @@ testRegressions prelude = do
             , Evaluates "case Just 1 of { Just x | x > 1, Just y <- Just (x * 2) -> y ; _ -> 0 }" "0"
             , Rejects "badGuard :: Maybe Int -> Int\nbadGuard m | Just v <- 5 = v\nbadGuard _ = 0"
             ]
+        , runGroup prelude "case branch where" caseWhereSetup
+            [ Evaluates "classify (Just 20)" "2"
+            , Evaluates "classify (Just 3)" "1"
+            , Evaluates "classify Nothing" "0"
+            , Evaluates "doubled (Just 4)" "8"
+            , Evaluates "doubled Nothing" "0"
+            , Evaluates "case Just 3 of { Just v -> w where { w = v + 1 }; Nothing -> 0 }" "4"
+            , Rejects "badWhere :: Maybe Int -> Int\nbadWhere m = case m of\n    Just v -> w\n      where w = True\n    Nothing -> 0"
+            , Rejects "leaky :: Maybe Int -> Int\nleaky m = case m of\n    Just v -> w\n      where w = v\n    Nothing -> w"
+            ]
         , runGroup prelude "explicit implicit application" implicitSetup
             [ Accepts "kExplicit :: Type\nkExplicit = kImp {Nat} Zero"
             , Accepts "kInserted :: Type\nkInserted = kImp Zero"
@@ -940,6 +950,26 @@ clauseGuardSetup = Text.unlines
     , "headOr d xs"
     , "  | y : _ <- xs = y"
     , "  | otherwise = d"
+    ]
+
+-- | Case branches with @where@ blocks over their guards.
+caseWhereSetup :: Text
+caseWhereSetup = Text.unlines
+    [ "classify :: Maybe Int -> Int"
+    , "classify m = case m of"
+    , "    Just v"
+    , "        | big -> 2"
+    , "        | otherwise -> 1"
+    , "      where"
+    , "        big = v > 10"
+    , "    Nothing -> 0"
+    , "doubled :: Maybe Int -> Int"
+    , "doubled m = case m of"
+    , "    Just v -> double v"
+    , "      where"
+    , "        double :: Int -> Int"
+    , "        double n = n * 2"
+    , "    Nothing -> 0"
     ]
 
 implicitSetup :: Text
