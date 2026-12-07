@@ -90,7 +90,7 @@ languageKeywords =
     , "Zero"
     , "Succ"
     , "Id"
-    , "refl"
+    , "Refl"
     , "J"
     , "Void"
     , "abort"

@@ -749,6 +749,7 @@ declarationParser env fallback = do
         Just TokenLeftParen -> equationOrFallback
         Just TokenLeftBracket -> infixEquationOrFallback
         Just (TokenHole _) -> infixEquationOrFallback
+        Just TokenUnderscore -> infixEquationOrFallback
         Just (TokenNatural _) -> infixEquationOrFallback
         Just (TokenFloat _) -> infixEquationOrFallback
         Just (TokenChar _) -> infixEquationOrFallback

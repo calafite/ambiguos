@@ -478,6 +478,10 @@ testFormatterKeepsImplicits = do
 -- same syntax tree, up to source locations.
 testFormatterRoundTrip :: IO ()
 testFormatterRoundTrip = do
+    -- The built-ins print in the spelling the sources use: @Refl@, not the
+    -- @refl@ alias the lexer also accepts.
+    formatsAs "r = refl\ns = Refl Nat Zero\nsym Refl = Refl" "r = Refl\n\ns = Refl Nat Zero\n\nsym Refl = Refl"
+    formatsAs "j = J p d x y q\nv = abort Void x\ni = Id Nat Zero Zero" "j = J p d x y q\n\nv = abort Void x\n\ni = Id Nat Zero Zero"
     let samples =
             map fst validSyntaxSamples
                 ++ [ "kUse = kImp {Nat} Zero\nx = f {{d}} {y} z\ny = (f {a}) {b} c"
@@ -537,6 +541,7 @@ testFormatterRoundTrip = do
                         , "u = (f . g) x $ y"
                         , "w = f (g x) {h y} {{i}} (j k).l"
                         ]
+                   , "r = Refl\nr2 = Refl Nat Zero\nr3 = refl\nsym :: Id a x y -> Id a y x\nsym Refl = Refl\nsym2 (Refl) = J (\\a b p -> Id Nat b a) (\\x -> Refl) x y q\nv :: Void -> a\nv x = abort a x\ni = Id Nat Zero Zero\nt = (Refl, J, abort, Void, Id)"
                    ]
         sampleFailures = [failure | Just failure <- map (roundTrip defaultFixityEnv) samples]
     programPaths <- do
@@ -634,6 +639,9 @@ testSyntaxErrorLocations = do
             , ("record update punning a field path", "x = p { corner.px, py = 1 }", (1, 18), "Expected '='")
             , ("record update missing a comma", "x = p { px = 1 py = 2 }", (1, 19), "Expected '}'")
             , ("record update with a trailing comma", "x = p { px = 1, }", (1, 17), "Unexpected token '}'")
+            , ("anonymous hole in a fixity declaration", "infixr 5 +++ ???", (1, 14), "Unexpected token '?'")
+            , ("named hole in a fixity declaration", "infixr 5 ?op", (1, 10), "found '?op'")
+            , ("wildcard in a fixity declaration", "infixr 5 _", (1, 10), "found '_'")
             ]
         check (label, source, (expectedLine, expectedColumn), fragment) = case parseProgram source of
             Right statements ->
@@ -959,7 +967,7 @@ testParser = do
     tokens <- either (const exitFailure) pure (tokenize "refl Refl _ _foo ?foo 1.5e10 1.foo")
     assert (TokenKeywordRefl `elem` map tokenValue tokens) "refl and Refl lex as the reflexivity keyword"
     assert (TokenIdentifier (Identifier "_foo") `elem` map tokenValue tokens) "_foo lexes as an identifier"
-    assert (TokenHole Nothing `elem` map tokenValue tokens && TokenHole (Just (Identifier "foo")) `elem` map tokenValue tokens) "_ and ?foo remain holes"
+    assert (TokenUnderscore `elem` map tokenValue tokens && TokenHole (Just (Identifier "foo")) `elem` map tokenValue tokens) "_ and ?foo remain holes"
     assert (TokenFloat 1.5e10 `elem` map tokenValue tokens) "fractional floats with exponents lex"
     assert (case dropWhile ((/= TokenNatural 1) . tokenValue) tokens of
         PosToken _ (TokenNatural 1) : PosToken _ TokenDot : _ -> True
