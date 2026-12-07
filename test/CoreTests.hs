@@ -1,0 +1,85 @@
+{-# LANGUAGE OverloadedStrings #-}
+
+module CoreTests (testCore) where
+
+import AST (Identifier (..), Literal (..), PrimOp (..), PrimType (..), Visibility (..))
+import Core.Check (CoreError (..), check, convertible, infer)
+import Core.Syntax (GlobalEnv (..), Term (..), emptyGlobalEnv)
+import qualified Data.Map.Strict as Map
+import Support (assert)
+
+identityLambda :: Term
+identityLambda = Lambda Explicit (Sort (-1)) (Lambda Explicit (Bound 0) (Bound 0))
+
+identityPi :: Term
+identityPi = Pi Explicit (Sort (-1)) (Pi Explicit (Bound 0) (Bound 1))
+
+int :: Term
+int = PrimitiveType PTInt
+
+equalityAt :: Integer -> Integer -> Term
+equalityAt left right =
+    Application Explicit (Application Explicit (Application Explicit Identity int) (Literal (LitInt left))) (Literal (LitInt right))
+
+reflexivityProof :: Term
+reflexivityProof = Application Explicit (Application Explicit Reflexivity int) (Literal (LitInt 1))
+
+allPrimOps :: [PrimOp]
+allPrimOps =
+    [ IntAdd, IntSub, IntMul, IntDiv, IntMod, IntPow, IntNeg
+    , IntEq, IntNeq, IntLt, IntLe, IntGt, IntGe, BoolEq
+    , IntFold
+    , FloatAdd, FloatSub, FloatMul, FloatDiv, FloatNeg
+    , FloatEq, FloatLt, FloatLe, FloatGt, FloatGe, FloatSqrt, FloatSin, FloatCos, FloatExp, FloatLog
+    , NatToInt, IntToFloat, FloatToInt, FloatTruncate
+    , CharEq, CharToInt, IntToChar
+    , StringAppend, StringLength, StringEq, StringIndex, StringSlice
+    , StringToList, ListToString
+    , IntToString, FloatToString, CharToString
+    , IOPure, IOBind, IOPutStr, IOPutStrLn, IOGetLine, IOReadFile, IOWriteFile
+    ]
+
+testCore :: IO ()
+testCore = do
+    let env = emptyGlobalEnv
+        infers term = infer env [] term
+        idName = Identifier "id"
+        withId = env{globalTypes = Map.singleton idName identityPi, globalDefinitions = Map.singleton idName identityLambda}
+
+    assert (infers (Sort (-1)) == Right (Sort 0)) "Type : Type 0"
+    assert (check env [] (Sort (-1)) (Sort 0) == Right ()) "Type checks against Type 0"
+    assert (check env [] (Sort (-1)) (Sort (-1)) == Left (TypeMismatch (Sort (-1)) (Sort 0))) "Type : Type must fail"
+
+    assert (infers identityLambda == Right identityPi) "identity lambda infers its dependent Pi"
+    assert (check env [] identityLambda identityPi == Right ()) "identity lambda checks against its type"
+
+    assert (infers (Application Explicit identityLambda int) == Right (Pi Explicit int int))
+        "identity applied to Int has type Int -> Int"
+    assert (infers (Application Explicit (Application Explicit identityLambda int) (Literal (LitInt 3))) == Right int)
+        "fully applied identity returns Int"
+    assert (infers (Application Explicit (Lambda Explicit (Sort (-1)) (Bound 0)) int) == Right (Sort (-1)))
+        "type-level identity applied to Int has sort Type"
+
+    assert (infers (Application Implicit identityLambda int) == Left (VisibilityMismatch Explicit Implicit))
+        "visibility mismatch is rejected"
+
+    assert (infers (Let (Sort (-1)) int (Bound 0)) == Right (Sort (-1))) "let infers through substitution"
+
+    assert (convertible withId (Global idName) identityLambda == Right True) "delta unfolds a global definition"
+    assert (convertible withId (Application Explicit (Application Explicit (Global idName) int) (Literal (LitInt 1))) (Literal (LitInt 1)) == Right True)
+        "delta and beta reduce a global application"
+    assert (convertible withId int (PrimitiveType PTFloat) == Right False) "distinct primitive types differ"
+
+    let loop = Identifier "loop"
+        looping = withId{globalDefinitions = Map.insert loop (Global loop) (globalDefinitions withId)}
+    assert (convertible looping (Global loop) (Global loop) == Right True) "a self-referential global stays neutral"
+
+    assert (infers (Bound 0) == Left (UnboundBound 0)) "unbound index"
+    assert (infers (Global (Identifier "missing")) == Left (UnboundGlobal (Identifier "missing"))) "unbound global"
+
+    assert (infers reflexivityProof == Right (equalityAt 1 1)) "Refl Int 1 : Id Int 1 1"
+    assert (check env [] reflexivityProof (equalityAt 1 1) == Right ()) "Refl checks at Id Int 1 1"
+    assert (check env [] reflexivityProof (equalityAt 1 2) == Left (TypeMismatch (equalityAt 1 2) (equalityAt 1 1))) "Refl rejected at Id Int 1 2"
+
+    assert (all (either (const False) (const True) . infers . PrimitiveOp) allPrimOps) "every primitive operation has a type"
+    assert (infers J `seq` all (either (const False) (const True)) [infers J, infers Abort, infers Void, infers Identity]) "built-in constants are typable"
