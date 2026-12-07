@@ -4,6 +4,7 @@
 module Main (main) where
 
 import AST (Expression (..), Identifier (..), PrimType (..), Statement (..), Visibility (..))
+import qualified Compiler.Driver as Compiler
 import qualified Control.Exception as Exception
 import Control.Monad (void)
 import qualified Data.List as List
@@ -59,6 +60,7 @@ main = do
                 terminal <- hIsTerminalDevice stdout
                 results <- mapM (checkFile terminal) filePaths
                 if and results then pure () else exitFailure
+        "compile" : compileArgs -> runCompileCommand compileArgs
         ["format", filePath] -> formatFile filePath
         ["run", filePath] -> runProgramFile filePath
         [filePath] -> do
@@ -80,12 +82,46 @@ usage =
         [ "Usage:"
         , "  ambiguos [file.amb]              start the REPL (optionally loading a file)"
         , "  ambiguos check <file.amb>...     typecheck files without starting the REPL"
+        , "  ambiguos compile <file.amb> [-o out] [--emit-lir|--emit-lcnf|--emit-ll]"
+        , "                                   verify and prepare the selected pipeline (no artifacts yet)"
         , "  ambiguos format <file.amb>       print formatted source to stdout"
         , "  ambiguos run <file.amb>          typecheck and execute main :: IO a"
         , "  ambiguos --help                  show this help"
         , ""
         , "Formatting drops comments because comments are not preserved in the syntax tree."
         ]
+
+runCompileCommand :: [String] -> IO ()
+runCompileCommand compileArgs = case Compiler.parseCompileOptions compileArgs of
+    Left message -> do
+        TextIO.putStrLn (red "✗ " <> message)
+        TextIO.putStrLn usage
+        exitFailure
+    Right options -> do
+        terminal <- hIsTerminalDevice stdout
+        result <- Compiler.prepareCompilation options
+        case result of
+            Left (Compiler.CompileModuleError err) -> do
+                rendered <- renderModuleErrorWithSource (Compiler.compileInput options) err
+                TextIO.putStrLn (red "✗ " <> rendered)
+                exitFailure
+            Left (Compiler.CompileUnsolvedGoals goals) -> do
+                printUnsolvedGoals terminal (Compiler.compileInput options) goals
+                exitFailure
+            Right summary -> do
+                let planned = maybe "" (\path -> ", planned output " <> Text.pack path) (Compiler.summaryOutput summary)
+                TextIO.putStrLn
+                    ( green "✓ "
+                        <> Text.pack (Compiler.summaryInput summary)
+                        <> ": verified for "
+                        <> Compiler.emitTargetName (Compiler.summaryTarget summary)
+                        <> " ("
+                        <> Text.pack (show (Compiler.summaryDefinitionCount summary))
+                        <> " definitions"
+                        <> planned
+                        <> ")"
+                    )
+                TextIO.putStrLn (dim "Backend emission starts in compiler milestone M1.")
 
 checkFile :: Bool -> FilePath -> IO Bool
 checkFile terminal filePath = do
