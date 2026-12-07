@@ -23,6 +23,7 @@ library
                     , Automata.Parser
                     , Automata.Types
                     , Compiler.Driver
+                    , Compiler.LIR
                     , Diagnostics
                     , Evaluation
                     , Evaluation.Value
