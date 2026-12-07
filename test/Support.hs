@@ -6,10 +6,12 @@ module Support (
     loadOrDie,
     evalOrDie,
     defineOrDie,
-    unwrap
+    unwrap,
+    stripExpressionLocations,
+    stripStatementLocations
   ) where
 
-import AST (Expression (..), Identifier (..))
+import AST (CaseBranch (..), Clause (..), Expression (..), Guard (..), GuardedRhs (..), Identifier (..), RecordField (..), Statement (..), Visibility (..))
 import Data.Text (Text)
 import qualified Data.Text as Text
 import Evaluation (Value, evaluate)
@@ -56,3 +58,64 @@ defineOrDie context source = do
 unwrap :: Expression -> Expression
 unwrap (Located _ e) = unwrap e
 unwrap e = e
+
+-- | An expression without its source locations. The parser names the binders
+-- of constraints (@C a => t@) after their position, so they are renamed to
+-- one name; nothing can refer to them.
+stripExpressionLocations :: Expression -> Expression
+stripExpressionLocations expression = case expression of
+    Located _ inner -> strip inner
+    Lambda visibility name parameterType body -> Lambda visibility name (fmap strip parameterType) (strip body)
+    Application visibility function argument -> Application visibility (strip function) (strip argument)
+    Pi Instance (Identifier name) domain codomain
+        | Text.isPrefixOf (Text.pack "_instance") name -> Pi Instance (Identifier (Text.pack "_instance")) (strip domain) (strip codomain)
+    Pi visibility name domain codomain -> Pi visibility name (strip domain) (strip codomain)
+    Let name definitionType definition body -> Let name (fmap strip definitionType) (strip definition) (strip body)
+    Case scrutinee motive branches -> Case (strip scrutinee) (fmap (fmap strip) motive) (map stripCaseBranch branches)
+    Annotation term annotationType -> Annotation (strip term) (strip annotationType)
+    Projection term field -> Projection (strip term) field
+    RecordLiteral name fields -> RecordLiteral name [(field, strip value) | (field, value) <- fields]
+    Tuple elements -> Tuple (map strip elements)
+    _ -> expression
+  where
+    strip = stripExpressionLocations
+
+stripCaseBranch :: CaseBranch -> CaseBranch
+stripCaseBranch (CaseBranch pattern rhss wheres) =
+    CaseBranch pattern (map stripGuardedRhs rhss) (map stripStatementLocations wheres)
+
+stripGuardedRhs :: GuardedRhs -> GuardedRhs
+stripGuardedRhs (GuardedRhs guards body) = GuardedRhs (map stripGuard guards) (stripExpressionLocations body)
+  where
+    stripGuard (BoolGuard condition) = BoolGuard (stripExpressionLocations condition)
+    stripGuard (PatGuard pattern scrutinee) = PatGuard pattern (stripExpressionLocations scrutinee)
+
+stripClause :: Clause -> Clause
+stripClause (Clause name patterns rhss wheres) =
+    Clause name patterns (map stripGuardedRhs rhss) (map stripStatementLocations wheres)
+
+-- | A statement without the source locations of its expressions.
+stripStatementLocations :: Statement -> Statement
+stripStatementLocations statement = case statement of
+    TypeSignature name ty -> TypeSignature name (strip ty)
+    Definition partial name ty body -> Definition partial name (fmap strip ty) (strip body)
+    FunctionClause clause -> FunctionClause (stripClause clause)
+    FunctionDefinition partial name ty clauses -> FunctionDefinition partial name (fmap strip ty) (map stripClause clauses)
+    Evaluation expression -> Evaluation (strip expression)
+    DataDeclaration name params universe constructors ->
+        DataDeclaration name (map stripParameter params) (strip universe) [(constructor, strip ty) | (constructor, ty) <- constructors]
+    TypeAlias name params body -> TypeAlias name (map stripParameter params) (strip body)
+    RecordDeclaration name params universe fields constructor ->
+        RecordDeclaration name (map stripParameter params) (strip universe) (map stripField fields) constructor
+    ClassDeclaration name superclasses params universe fields methods ->
+        ClassDeclaration name (map strip superclasses) [(visibility, param, fmap strip ty) | (visibility, param, ty) <- params]
+            (strip universe) (map stripField fields) [(method, map stripClause clauses) | (method, clauses) <- methods]
+    InstanceDeclaration name params headType methods ->
+        InstanceDeclaration name (map stripParameter params) (strip headType) [(method, map stripClause clauses) | (method, clauses) <- methods]
+    FixityDeclaration {} -> statement
+    ModuleHeader {} -> statement
+    ImportStmt {} -> statement
+  where
+    strip = stripExpressionLocations
+    stripParameter (visibility, name, ty) = (visibility, name, strip ty)
+    stripField (RecordField name ty) = RecordField name (strip ty)

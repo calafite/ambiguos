@@ -132,6 +132,11 @@ testRegressions prelude = do
         , runGroup prelude "expressions" ""
             [ Evaluates "5 > 3" "True"
             , Evaluates "3 > 5" "False"
+            , Evaluates "1 == 1 && 2 < 3" "True"
+            , Evaluates "1 < 2 || 2 < 1 && 3 /= 3" "True"
+            , Evaluates "(1 == 2) == False" "True"
+            , RejectsExpression "1 == 2 == False"
+            , RejectsExpression "1 < 2 == True"
             , Evaluates "3 >= 5" "False"
             , Evaluates "5 >= 5" "True"
             , Evaluates "2.5 > 1.5" "True"
@@ -249,6 +254,42 @@ testRegressions prelude = do
             , Evaluates "(natBox { count = 3 }).count" "3"
             , Evaluates "(natBox { item = Succ Zero }).item" "Succ Zero"
             , Rejects "boolBox :: Box Bool\nboolBox = natBox { item = True }"
+            ]
+        , runGroup prelude "record projection" recordUpdateSetup
+            [ Evaluates "inc origin.px" "2"
+            , Evaluates "addInts origin.px origin.py" "3"
+            , Evaluates "box.corner.py" "2"
+            , Evaluates "inc box.corner.px" "2"
+            , Evaluates "inc (moveX 4 origin).px" "5"
+            , Evaluates "inc (moveX 4 origin).py" "3"
+            , Evaluates "(moveX 9 box.corner { py = 3 }).px" "9"
+            , Evaluates "(moveX 9 box.corner { py = 3 }).py" "3"
+            , Evaluates "inc origin { px = 6 }.px" "7"
+            , Accepts "cornerX :: Rect -> Int\ncornerX r = inc r.corner.px"
+            , Evaluates "(natBox { item = Succ Zero }).item" "Succ Zero"
+            , RejectsExpression "origin.width"
+            , RejectsExpression "three.px"
+            -- A local variable named like the field does not capture it.
+            , Evaluates "(\\px p -> p.px) 0 origin" "1"
+            , Evaluates "(\\py p -> p.py + py) 10 origin" "12"
+            , Evaluates "let px = 5 in origin.px" "1"
+            , Evaluates "(\\corner r -> r.corner.px) 0 box" "1"
+            , Evaluates "(\\item b -> b.item) Zero natBox" "Zero"
+            , Accepts "shadowed :: Int -> Point -> Int\nshadowed px p = p.px + px"
+            , Accepts "whereShadowed :: Point -> Int\nwhereShadowed p = p.px\n  where\n    px = 0"
+            , Accepts "projSame :: (p :: Point) -> Id Int p.px (px p)\nprojSame p = Refl Int (px p)"
+            , Rejects "projDiffer :: (p :: Point) -> Id Int p.px p.py\nprojDiffer p = Refl Int p.px"
+            ]
+        , runGroup prelude "shared field names" sharedFieldSetup
+            [ Evaluates "first.val" "3"
+            , Evaluates "second.val" "True"
+            , Evaluates "(\\(val :: Int) (r :: First) -> r.val + val) 1 first" "4"
+            , Evaluates "(first { val = 5 }).val" "5"
+            , Evaluates "(second { val = False }).val" "False"
+            , Accepts "useBoth :: First -> Second -> Int\nuseBoth f s = if s.val then f.val else 0"
+            -- With two records declaring the field, an unknown record type
+            -- cannot be resolved from the field name alone.
+            , RejectsExpression "(\\r -> r.val) first"
             ]
         , runGroup prelude "classes" classSetup
             [ Evaluates "area (Sq 3)" "9"
@@ -430,6 +471,15 @@ testRegressions prelude = do
             , Accepts "incAll :: [Int] -> [Int]\nincAll = map (+ 1)"
             , Accepts "halveAll :: [Int] -> [Int]\nhalveAll xs = map (/ 2) xs"
             , Evaluates "streamSum ((5 :>) ((:> Done) 6))" "11"
+            ]
+        , runGroup prelude "maximal munch operators" maximalMunchSetup
+            [ Evaluates "1 <-> 2 <-> 3" "(1 - 2) - 3"
+            , Evaluates "10 ->> 3 ->> 1" "10 - (3 - 1)"
+            , Evaluates "snocSum (Empty ::> 1 ::> 2 ::> 3)" "6"
+            , Evaluates "snocLast (Empty ::> 4 ::> 5)" "5"
+            , Evaluates "map (<-> 1) [5]" "([4] :: List Int)"
+            , Evaluates "(->>) 7 2" "5"
+            , Evaluates "2 --> 3" "5"
             ]
         , runGroup prelude "explicit implicit application" implicitSetup
             [ Accepts "kExplicit :: Type\nkExplicit = kImp {Nat} Zero"
@@ -636,6 +686,10 @@ recordUpdateSetup = Text.unlines
     , "record Box (a :: Type) :: Type where { constructor MkBox; item :: a; count :: Int }"
     , "natBox :: Box Nat"
     , "natBox = Box { item = Zero, count = 1 }"
+    , "inc :: Int -> Int"
+    , "inc n = n + 1"
+    , "addInts :: Int -> Int -> Int"
+    , "addInts a b = a + b"
     ]
 
 classSetup :: Text
@@ -735,6 +789,40 @@ operatorSetup = Text.unlines
     , "treeSize :: Tree -> Int"
     , "treeSize Leaf = 0"
     , "treeSize (l :^: r) = 1 + treeSize l + treeSize r"
+    ]
+
+-- | Two record types with a field of the same name: projections find the
+-- field through the record's type.
+sharedFieldSetup :: Text
+sharedFieldSetup = Text.unlines
+    [ "record First :: Type where { constructor MkFirst; val :: Int }"
+    , "record Second :: Type where { constructor MkSecond; val :: Bool }"
+    , "first :: First"
+    , "first = MkFirst 3"
+    , "second :: Second"
+    , "second = MkSecond True"
+    ]
+
+-- | Operators that start with a reserved symbol (@<-@, @->@, @::@, @--@).
+maximalMunchSetup :: Text
+maximalMunchSetup = Text.unlines
+    [ "infixl 6 <->"
+    , "infixr 6 ->>"
+    , "infixl 5 ::>"
+    , "infixl 6 -->"
+    , "(<->) :: Int -> Int -> Int"
+    , "(<->) a b = a - b"
+    , "(->>) :: Int -> Int -> Int"
+    , "(->>) a b = a - b"
+    , "(-->) :: Int -> Int -> Int"
+    , "(-->) a b = a + b"
+    , "data Snoc a = Empty | Snoc a ::> a"
+    , "snocSum :: Snoc Int -> Int"
+    , "snocSum Empty = 0"
+    , "snocSum (rest ::> x) = snocSum rest + x"
+    , "snocLast :: Snoc Int -> Int"
+    , "snocLast Empty = 0"
+    , "snocLast (_ ::> x) = x"
     ]
 
 implicitSetup :: Text

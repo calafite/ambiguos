@@ -6,7 +6,7 @@ module Repl.Completion (
     isFilenameCompletion
   ) where
 
-import AST (Identifier (..))
+import AST (Identifier (..), isInternalName)
 import Control.Monad.IO.Class (liftIO)
 import Data.Char (isSpace)
 import Data.IORef (IORef, readIORef)
@@ -57,7 +57,7 @@ isFilenameCompletion prefix = case dropWhile isSpace prefix of
     _ -> False
 
 userDefinitions :: Context -> [Text]
-userDefinitions ctx = map unIdentifier (Map.keys (contextTypes ctx) ++ Map.keys (contextData ctx))
+userDefinitions ctx = map unIdentifier (filter (not . isInternalName) (Map.keys (contextTypes ctx) ++ Map.keys (contextData ctx)))
 
 builtins :: [Text]
 builtins = languageKeywords ++ fixityKeywords

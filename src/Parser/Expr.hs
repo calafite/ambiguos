@@ -57,10 +57,31 @@ parseListLiteral env = do
             expectToken TokenRightBracket "']'"
             pure (desugarList elems)
 
--- | An atomic expression, followed by any record braces that apply to it
--- (record literals, punning and functional updates).
+-- | An atomic expression, followed by any field projections @.field@ and
+-- record braces (record literals, punning and functional updates) that apply
+-- to it, in any order: @a.b.c@, @r.origin { px = 1 }@, @r { px = 1 }.py@.
+--
+-- Like Haskell's @OverloadedRecordDot@ and record update, both bind more
+-- tightly than application, so @f p.px@ is @f (p.px)@ and
+-- @f r.origin { px = 1 }@ is @f (r.origin { px = 1 })@. The lexer makes a
+-- @.@ a projection only when nothing separates it from the expression before
+-- it and the field after it (@f . g@ is composition), and it reads a
+-- capitalised @R.x@ as one qualified name.
 parseAtomicExpression :: FixityEnv -> Parser Expression
-parseAtomicExpression env = parseAtom env >>= parseRecordBraces env
+parseAtomicExpression env = parseAtom env >>= postfix
+  where
+    postfix subject = do
+        next <- peekToken
+        case next of
+            Just TokenDot -> do
+                _ <- consumeToken
+                field <- parseIdentifier
+                postfix (Projection subject field)
+            _ -> do
+                mFields <- optional (parseRecordFields env)
+                case mFields of
+                    Nothing -> pure subject
+                    Just fields -> postfix (recordSyntax subject fields)
 
 parseAtom :: FixityEnv -> Parser Expression
 parseAtom env = do
@@ -102,30 +123,26 @@ parseAtom env = do
 -- Sections follow Haskell: @(op e)@ means @\\y -> y op e@ and @(e op)@ means
 -- @\\y -> e op y@ (with a fresh @y@), and the operand must bind at least as
 -- tightly as the operator, so that the section means the same as the infix
--- expression it abbreviates. @(- e)@ is negation, not a section.
+-- expression it abbreviates. @(- e)@ is negation, not a section: a @-@ after
+-- @(@ starts an ordinary parenthesised expression, read as it would be
+-- anywhere else (so @(-x y)@ is @(-x) y@, as at the top level).
 parseParenthesised :: FixityEnv -> Parser Expression
 parseParenthesised env = do
     next <- peekToken
+    afterNext <- peekSecondToken
     case next >>= operatorOf of
-        Just op -> do
-            _ <- consumeToken
-            afterOp <- peekToken
-            case afterOp of
-                Just TokenRightParen -> Variable op <$ consumeToken
-                _ | op == Identifier "-" -> do
-                    operand <- parsePrefix env
-                    expectToken TokenRightParen "')'"
-                    let operation = case operand of
-                            Literal (LitFloat _) -> FloatNeg
-                            _ -> IntNeg
-                    pure (Application Explicit (PrimOp operation) operand)
-                _ -> committed $ do
-                    let Fixity assoc precedence = fixityOf env op
-                    operand <- parseInfixOperand env (Just op) (rightOperandPrecedence assoc precedence)
-                    expectToken TokenRightParen
-                        ("')' (the operand of a right section must bind at least as tightly as '" <> unIdentifier op <> "')")
-                    pure (rightSection op operand)
-        Nothing -> case next of
+        Just op
+            | op /= Identifier "-" || afterNext == Just TokenRightParen -> do
+                _ <- consumeToken
+                case afterNext of
+                    Just TokenRightParen -> Variable op <$ consumeToken
+                    _ -> committed $ do
+                        let Fixity assoc precedence = fixityOf env op
+                        operand <- parseInfixOperand env (Just op) (rightOperandPrecedence assoc precedence)
+                        expectToken TokenRightParen
+                            ("')' (the operand of a right section must bind at least as tightly as '" <> unIdentifier op <> "')")
+                        pure (rightSection op operand)
+        _ -> case next of
             Just TokenRightParen -> Tuple [] <$ consumeToken
             _ -> do
                 expr <- expressionParser env
@@ -226,19 +243,6 @@ parsePrefix env = do
             pure (Application Explicit (PrimOp operation) operand)
         _ -> parseAtomicExpression env
 
--- | Record braces after an atomic expression: @R { f = e, g }@ builds a
--- record of type @R@, and @e { f = v, g, h.i = w }@ updates the record @e@.
--- Braces are record syntax only when they are empty or their first field
--- (a name or a dotted path) is followed by @=@ or @,@; any other braces, such
--- as @k {Nat}@ or @f {x}@, are left to be read as an implicit argument. So a
--- lone punned field @{x}@ is an implicit argument: write @{x = x}@ instead.
-parseRecordBraces :: FixityEnv -> Expression -> Parser Expression
-parseRecordBraces env subject = do
-    mFields <- optional (parseRecordFields env)
-    case mFields of
-        Nothing -> pure subject
-        Just fields -> parseRecordBraces env (recordSyntax subject fields)
-
 -- | A capitalised name (or a qualified name ending in one) heads a record
 -- literal, as record types are capitalised; any other expression is updated,
 -- bound to 'recordUpdateBinder' first so that it is evaluated once.
@@ -250,11 +254,18 @@ recordSyntax subject fields = case subject of
             RecordLiteral name fields
     _ -> Let recordUpdateBinder Nothing subject (RecordLiteral recordUpdateBinder fields)
 
--- | The fields between record braces. A field is @path = expression@ or a
--- punned @name@, standing for @name = name@; a dotted path @a.b@ names a field
--- of a nested record. Once the first field shows that the braces are record
--- syntax the parser commits to them, so a malformed field is reported where
--- it goes wrong.
+-- | The fields between record braces after an atomic expression:
+-- @R { f = e, g }@ builds a record of type @R@, and @e { f = v, g, h.i = w }@
+-- updates the record @e@. Braces are record syntax only when they are empty
+-- or their first field (a name or a dotted path) is followed by @=@ or @,@;
+-- any other braces, such as @k {Nat}@ or @f {x}@, are left to be read as an
+-- implicit argument. So a lone punned field @{x}@ is an implicit argument:
+-- write @{x = x}@ instead.
+--
+-- A field is @path = expression@ or a punned @name@, standing for
+-- @name = name@; a dotted path @a.b@ names a field of a nested record. Once
+-- the first field shows that the braces are record syntax the parser commits
+-- to them, so a malformed field is reported where it goes wrong.
 parseRecordFields :: FixityEnv -> Parser [(Identifier, Expression)]
 parseRecordFields env = do
     expectToken TokenLeftBrace "'{'"
@@ -367,21 +378,6 @@ parseNonDependentArrow env = do
 parseArrowOrApplication :: FixityEnv -> Parser Expression
 parseArrowOrApplication env = parseDependentArrow env <|> parseNonDependentArrow env
 
--- | Postfix projection parser: parses `expr.field` chains at atomic precedence.
-parsePostfix :: FixityEnv -> Parser Expression
-parsePostfix env = do
-    left <- parseApplication env
-    postfixLoop left
-  where
-    postfixLoop left = do
-        mDot <- peekToken
-        case mDot of
-            Just TokenDot -> do
-                _ <- consumeToken
-                field <- parseIdentifier
-                parseRecordBraces env (Projection left field) >>= postfixLoop
-            _ -> pure left
-
 -- | Precedence-climbing parser for infix operators.
 -- `minPrec` is the minimum precedence an operator must have to be consumed.
 parseInfix :: FixityEnv -> Int -> Parser Expression
@@ -396,30 +392,32 @@ parseInfix env = parseInfixOperand env Nothing
 -- or chain a non-associative one (@(a == b ==)@).
 parseInfixOperand :: FixityEnv -> Maybe Identifier -> Int -> Parser Expression
 parseInfixOperand env outer minPrec = do
-    left <- parsePostfix env
-    precLoop left minPrec
+    left <- parseApplication env
+    precLoop left Nothing
   where
-    precLoop left curMin = do
+    -- After a non-associative operator, the next operator must not have the
+    -- same precedence (@a == b == c@ is rejected), but one of lower
+    -- precedence still applies to the whole: @a == b && c@.
+    precLoop left nonAssociative = do
         mOp <- peekOperatorFixity env
         afterOp <- peekSecondToken
         case mOp of
             Just (op, p, _)
                 | afterOp == Just TokenRightParen -> case outer of
                     Just outerOp
-                        | p >= curMin ->
+                        | p >= minPrec ->
                             sectionError ("'" <> unIdentifier op <> "' binds more tightly than '" <> unIdentifier outerOp <> "'")
                     Nothing
-                        | p < curMin ->
+                        | nonAssociative == Just p ->
                             sectionError ("'" <> unIdentifier op <> "' cannot follow a non-associative operator of the same precedence")
                     _ -> pure left
-            Just (op, p, assoc) | p >= curMin -> do
+            Just (op, p, assoc) | p >= minPrec && nonAssociative /= Just p -> do
                 _ <- consumeToken
                 right <- parseInfixOperand env (Just op) (rightOperandPrecedence assoc p)
-                -- For non-associative operators, reject chaining at the same level.
-                let contMin = case assoc of
-                        AssocNone -> p + 1
-                        _ -> curMin
-                precLoop (infixApplication op left right) contMin
+                let next = case assoc of
+                        AssocNone -> Just p
+                        _ -> Nothing
+                precLoop (infixApplication op left right) next
             _ -> pure left
 
     sectionError reason =

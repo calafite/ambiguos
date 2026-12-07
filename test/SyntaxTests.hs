@@ -5,23 +5,26 @@ module SyntaxTests (
     testParser
   ) where
 
-import AST (Associativity (..), CaseBranch (..), Clause (..), Expression (..), Fixity (..), GuardedRhs (..), Identifier (..), ImportSpec (..), Literal (..), Pattern (..), PrimOp (..), PrimType (..), Statement (..), Visibility (..))
+import AST (Associativity (..), CaseBranch (..), Clause (..), Expression (..), Fixity (..), GuardedRhs (..), Identifier (..), ImportSpec (..), Literal (..), Pattern (..), PrimOp (..), PrimType (..), Statement (..), Visibility (..), recordUpdateBinder)
 import Automata.DFA (compileNFAToDFA, matchPrefixDFA)
 import Automata.NFA (compileRegexToNFA)
 import Automata.Types (Regex (Star), matchAny)
 import Control.Monad (void)
+import Data.List (isSuffixOf)
 import qualified Data.Map.Strict as Map
 import qualified Data.Text as Text
 import Evaluation (Value (..), areDefinitionallyEqual, emptyEnvironment, evaluate)
 import Lexer (LexError (..), PosToken (..), SourcePos (..), Token (..), TokenOrigin (..), tokenize, tokenizeWithEnd)
 import Layout (insertLayout)
-import Parser (ParseError (..), parseExpression, parseProgram, renderParseError)
-import Pretty (PrettyConfig (..), defaultPrettyConfig, prettyExpression, prettyExpressionWith, prettyProgramWith)
+import qualified Module
+import Parser (ParseError (..), defaultFixityEnv, parseExpression, parseProgram, parseProgramWith, renderParseError)
+import Pretty (PrettyConfig (..), defaultPrettyConfig, formatProgram, prettyExpression, prettyExpressionWith, prettyProgramWith)
 import Repl.Completion (completionCandidates, isFilenameCompletion)
 import Repl.State (emptyReplState)
+import System.Directory (listDirectory)
 import System.Exit (exitFailure)
 import Substitution (alphaEquivalent)
-import Support (assert, orFail, parseOrDie, unwrap)
+import Support (assert, orFail, parseOrDie, stripExpressionLocations, stripStatementLocations, unwrap)
 
 testSyntax :: IO ()
 testSyntax = do
@@ -121,6 +124,170 @@ testSyntax = do
     testRecordSyntax
     testOperatorSections
     testOperatorConstructors
+    testMaximalMunch
+    testProjectionSyntax
+    testFormatterKeepsImplicits
+    testFormatterRoundTrip
+
+-- | Projection binds tighter than application, as with Haskell's
+-- @OverloadedRecordDot@, and so does record update: @f p.px@ is
+-- @f (p.px)@ and @f r.origin { px = 1 }@ is @f (r.origin { px = 1 })@. A
+-- capitalised @R.x@ is one qualified name, a lower-case @r.x@ a projection.
+testProjectionSyntax :: IO ()
+testProjectionSyntax = do
+    let var = Variable . Identifier
+        app = Application Explicit
+        proj subject field = Projection subject (Identifier field)
+        update subject fields =
+            Let recordUpdateBinder Nothing subject (RecordLiteral recordUpdateBinder [(Identifier field, value) | (field, value) <- fields])
+        parsesAs source wanted = case parseExpression source of
+            Right parsed ->
+                assert (stripExpressionLocations parsed == wanted)
+                    (Text.unpack source ++ " parses as " ++ show wanted ++ ", got " ++ show (stripExpressionLocations parsed))
+            Left err -> assert False (Text.unpack source ++ " should parse: " ++ show err)
+        one = Literal (LitInt 1)
+    parsesAs "f p.px" (app (var "f") (proj (var "p") "px"))
+    parsesAs "f p.px q.py" (app (app (var "f") (proj (var "p") "px")) (proj (var "q") "py"))
+    parsesAs "a.b.c" (proj (proj (var "a") "b") "c")
+    parsesAs "f a.b.c" (app (var "f") (proj (proj (var "a") "b") "c"))
+    parsesAs "(f x).px" (proj (app (var "f") (var "x")) "px")
+    parsesAs "f (g x).px" (app (var "f") (proj (app (var "g") (var "x")) "px"))
+    parsesAs "f R.x r.x" (app (app (var "f") (var "R.x")) (proj (var "r") "x"))
+    parsesAs "R.x.y" (proj (var "R.x") "y")
+    parsesAs "f . g" (app (app (var ".") (var "f")) (var "g"))
+    parsesAs "r.origin { px = 1 }" (update (proj (var "r") "origin") [("px", one)])
+    parsesAs "f r.origin { px = 1 }" (app (var "f") (update (proj (var "r") "origin") [("px", one)]))
+    parsesAs "f r { px = 1 }.origin" (app (var "f") (proj (update (var "r") [("px", one)]) "origin"))
+    parsesAs "f {x.y} z" (Application Implicit (var "f") (proj (var "x") "y") `app` var "z")
+    parsesAs "- p.px" (app (PrimOp IntNeg) (proj (var "p") "px"))
+
+-- | The formatter must keep explicitly written implicit and instance
+-- arguments: dropping them changes what a program means.
+testFormatterKeepsImplicits :: IO ()
+testFormatterKeepsImplicits = do
+    let source = "kUse = kImp {Nat} Zero\nshown = show {{showNat}} (identity {Nat} Zero)\nlam = \\{a :: Type} (x :: a) -> x"
+    statements <- orFail "implicit program parse" (parseProgram source)
+    let formatted = formatProgram defaultFixityEnv statements
+    assert
+        (formatted == "kUse = kImp {Nat} Zero\n\nshown = show {{showNat}} (identity {Nat} Zero)\n\nlam = \\{a :: Type} -> \\(x :: a) -> x")
+        ("the formatter keeps explicit implicit and instance arguments, got " ++ Text.unpack formatted)
+
+-- | Formatting must not change what a program means: for every repository
+-- program and syntax sample, parsing the formatted program gives back the
+-- same syntax tree, up to source locations.
+testFormatterRoundTrip :: IO ()
+testFormatterRoundTrip = do
+    let samples =
+            map fst validSyntaxSamples
+                ++ [ "kUse = kImp {Nat} Zero\nx = f {{d}} {y} z\ny = (f {a}) {b} c"
+                   , "neg = -1\nnegF = -1.5\nnegVar = - x\nnegApp = -f x\nsub = 1 - -2\narg = f (-x) (- 2)"
+                   , "s = \"quote \\\" backslash \\\\ newline \\n tab \\t nul \\0 bell \\x07 \\u00e9\"\nc = '\\''\nd = '\\\\'\ne = '\\n'\nf = 'é'\ng = \"\\x7f\\x1b\""
+                   , "t = pair 1 2\nu = Pair Int Bool\nv = (1, 2)\nw = [1, 2]\nl = 1 : 2 : []"
+                   , "h = (Foo) { x = 1 }\ni = (M.foo) { x = 1 }\nj = M.Foo { x = 1 }"
+                   , "p = f p.px\nq = a.b.c\nr = (f x).px\ns = r.origin { px = 1 }\nt = f r.origin { px = 1 }\nu = (r { px = 1 }).py"
+                   , "a = map (+ 1) xs\nb = (2 *)\nc = (- 1)\ne = R.x R.<+> y"
+                   , "f x = case x of\n    Zero -> 1\n    Succ n | n > 2 -> 2\n           | otherwise -> 3"
+                   , "g = \\x -> x :: Int\nh = (\\x -> x) :: Int -> Int\nk = let y :: Nat = 1 in y"
+                   ]
+                ++ [ "infixl 6 <->\n(<->) a b = a - b\nx = 1 <-> 2 <-> 3\ndata S a = E | S a ::> a"
+                   , Text.unlines
+                        [ "module A.B"
+                        , "import qualified M as N (a, (<+>))"
+                        , "infixr 5 +++ <:>"
+                        , "data V (n :: Nat) :: Type where"
+                        , "    VNil :: V Zero"
+                        , "    VCons :: {k :: Nat} -> Int -> V k -> V (Succ k)"
+                        , "record R (a :: Type) :: Type where"
+                        , "    constructor MkR"
+                        , "    field :: a"
+                        , "type Pred a = a -> Bool"
+                        , "class Eq a => Ord a where"
+                        , "    cmp :: a -> a -> Int"
+                        , "    lt :: a -> a -> Bool = \\x y -> cmp x y < 0"
+                        , "instance (Eq a, Ord a) => Ord (List a) where"
+                        , "    cmp xs ys = 0"
+                        , "f :: {{d :: Ord a}} -> (x :: a) -> {n :: Nat} -> Type 1 -> Id Nat n n"
+                        , "f x = ?goal"
+                        , "g :: (Eq a, Ord a) => a -> a"
+                        , "g (-1) = 0"
+                        , "g n@(Just (x : xs)) | h x > 0 = y"
+                        , "    | otherwise = n"
+                        , "  where"
+                        , "    h z = z"
+                        , "g [a, b] = (a, b)"
+                        , "g \"s\" = 'c'"
+                        , "partial loop :: Int -> Int"
+                        , "loop n = loop n"
+                        , "k = case x as y return P y of { Zero -> refl; Succ m -> J abort Void }"
+                        , "m = do"
+                        , "    x <- getLine"
+                        , "    let y = x"
+                        , "    putStrLn y"
+                        , "i = if a then b else c"
+                        , "l = let (p, q) = r in p q"
+                        , "o = \\_ -> otherwise"
+                        , "u = (f . g) x $ y"
+                        , "w = f (g x) {h y} {{i}} (j k).l"
+                        ]
+                   ]
+        sampleFailures = [failure | Just failure <- map (roundTrip defaultFixityEnv) samples]
+    programPaths <- do
+        fixtures <- listDirectory "test/fixtures"
+        pure (["prelude.amb", "bindings.amb", "chuddy.amb", "filter.amb"] ++ ["test/fixtures/" ++ name | name <- fixtures, ".amb" `isSuffixOf` name])
+    fileFailures <- concat <$> mapM fileRoundTrip programPaths
+    mapM_ (putStrLn . ("FAIL: " ++)) (sampleFailures ++ fileFailures)
+    assert (null (sampleFailures ++ fileFailures)) "formatting preserves the syntax tree of every sample and repository program"
+  where
+    roundTrip fixities source = case parseProgramWith fixities source of
+        Left err -> Just (show source ++ " does not parse: " ++ show err)
+        Right statements -> sameAfterFormatting (show source) fixities statements
+    fileRoundTrip path = do
+        parsed <- Module.parseModuleWithImports path
+        pure $ case parsed of
+            -- Some fixtures are deliberately broken: they have nothing to
+            -- preserve.
+            Left _ -> []
+            Right (fixities, statements) -> [failure | Just failure <- [sameAfterFormatting path fixities statements]]
+    sameAfterFormatting label fixities statements =
+        let formatted = formatProgram fixities statements
+         in case parseProgramWith fixities formatted of
+                Left err -> Just (label ++ ": the formatted program does not parse: " ++ show err ++ "\n" ++ Text.unpack formatted)
+                Right reparsed ->
+                    let original = map stripStatementLocations statements
+                        again = map stripStatementLocations reparsed
+                        differing = [(before, after) | (before, after) <- zip original again, before /= after]
+                     in case differing of
+                            _ | length original /= length again ->
+                                Just (label ++ ": formatting changes the number of statements:\n" ++ Text.unpack formatted)
+                            (before, after) : _ ->
+                                Just (label ++ ": formatting changes\n  " ++ show before ++ "\ninto\n  " ++ show after ++ "\nformatted as:\n" ++ Text.unpack formatted)
+                            [] -> Nothing
+
+-- | The lexer reads the longest run of operator characters and treats it as a
+-- reserved symbol only if all of it is one, as in Haskell.
+testMaximalMunch :: IO ()
+testMaximalMunch = do
+    let lexesAs source wanted =
+            case tokenize source of
+                Right toks ->
+                    assert (map tokenValue toks == wanted)
+                        ("lexing " ++ Text.unpack source ++ " gives " ++ show wanted ++ ", got " ++ show (map tokenValue toks))
+                Left err -> assert False ("lexing " ++ Text.unpack source ++ " failed: " ++ show err)
+        op = TokenOperator . Identifier
+        ident = TokenIdentifier . Identifier
+    lexesAs "a <-> b" [ident "a", op "<->", ident "b"]
+    lexesAs "a->>b" [ident "a", op "->>", ident "b"]
+    lexesAs "a ::> b" [ident "a", op "::>", ident "b"]
+    lexesAs "a =>> b <-- c" [ident "a", op "=>>", ident "b", op "<--", ident "c"]
+    lexesAs "a ||| b |= c" [ident "a", op "|||", ident "b", op "|=", ident "c"]
+    lexesAs "a :=: b" [ident "a", op ":=:", ident "b"]
+    lexesAs "x->y <- z::T => w = v | u : t"
+        [ ident "x", TokenArrow, ident "y", TokenLeftArrow, ident "z", TokenDoubleColon, ident "T"
+        , TokenFatArrow, ident "w", TokenEquals, ident "v", TokenPipe, ident "u", TokenColon, ident "t" ]
+    lexesAs "a --> b" [ident "a", op "-->", ident "b"]
+    lexesAs "a --| b" [ident "a", op "--|", ident "b"]
+    lexesAs "a --- comment\nb -- another" [ident "a", ident "b"]
+    lexesAs "R.<-> r.x" [op "R.<->", ident "r", TokenDot, ident "x"]
 
 -- | Malformed programs must be rejected with an error at the token that is
 -- actually wrong, not at a later token left over after the parser backtracked
@@ -400,50 +567,53 @@ testOperatorConstructors = do
 -- @constructor@, ...) must keep parsing into the same statements.
 testValidSyntaxSweep :: IO ()
 testValidSyntaxSweep = do
-    let samples =
-            [ ("f x :: Int", ["Evaluation"])
-            , ("f (x :: T, y)", ["Evaluation"])
-            , ("f (x :: Int)", ["Evaluation"])
-            , ("1 +\n2", ["Evaluation"])
-            , ("R { x = 1 }\nx {y}", ["Evaluation"])
-            , ("a = p { x, y }\nb = p { x = 1, y }\nc = r { a.b = 1 }\nd = (f x) { a = 1 }\ne = r.a { b = 1 }", ["FunctionDefinition", "FunctionDefinition", "FunctionDefinition", "FunctionDefinition", "FunctionDefinition"])
-            , ("a = k {Nat}\nb = k {x} {r.y} {{d}} {M.x}", ["FunctionDefinition", "FunctionDefinition"])
-            , ("instance (Show a) => Show (List a) where\n  show x = x", ["InstanceDeclaration"])
-            , ("record R :: Type where\n  constructor MkR\n  x :: Int\n  y :: Int", ["RecordDeclaration"])
-            , ("record R :: Type where\n  constructor :: Int", ["RecordDeclaration"])
-            , ("data T (a :: Type) :: Type where\n  A :: T a\n  B :: a -> T a", ["DataDeclaration"])
-            , ("data T :: Type where {}", ["DataDeclaration"])
-            , ("data L a = Nil | Cons a (L a) | []", ["DataDeclaration"])
-            , ("class C (f :: Type -> Type) where\n  m :: f a -> f a\n  n :: f a = m", ["ClassDeclaration"])
-            , ("class Eq a => Ord a where\n  cmp :: a -> a -> Int\ninstance Eq a, Ord a => Eq (L a) where { (==) = f; (/=) x y = g }", ["ClassDeclaration", "InstanceDeclaration"])
-            , ("g = \\(x, y) -> x\nh = \\{{d}} (x :: Int) {a :: Type} -> x", ["FunctionDefinition", "FunctionDefinition"])
-            , ("h = \\x y -> case x of\n  A -> y", ["FunctionDefinition"])
-            , ("f x = case x of { A -> 1; B | c -> 2; C | Just y <- z -> 3 }", ["FunctionDefinition"])
-            , ("f :: Int\n  -> Int\nf x = case x of\n  0 -> 1\n  n\n    | n > 3 -> 2\n    | otherwise -> 3", ["FunctionDefinition"])
-            , ("f :: Int -> Int\n  | 0 = 1\n  | n = n", ["FunctionDefinition"])
-            , ("f x = y where { y = 1; z = 2 }", ["FunctionDefinition"])
-            , ("f x = x\n  where\n", ["FunctionDefinition"])
-            , ("f x\n  | x = 1\n  | otherwise = 2\n  where\n    y = 1", ["FunctionDefinition"])
-            , ("f x | x = 1\n    | y = 2\nf _ = 3", ["FunctionDefinition"])
-            , ("f x :: Int = x\nf (x :: Int) :: Int = x", ["FunctionDefinition", "FunctionDefinition"])
-            , ("main = do\n  x <- getLine\n  let y = x\n      z = y\n  (a, b) <- pure (1, 2)\n  putStrLn y", ["FunctionDefinition"])
-            , ("f x = if x then do\n    a\n    b\n  else c", ["FunctionDefinition"])
-            , ("f x = let { y = 1 } in y\ng = let (a, b) = p in a", ["FunctionDefinition", "FunctionDefinition"])
-            , ("import M as N (a, b)\nimport qualified M as N\nimport M as N hiding (c)", ["ImportStmt", "ImportStmt", "ImportStmt"])
-            , ("module A.B\nx = (\\y -> y) 1", ["ModuleHeader", "FunctionDefinition"])
-            , ("partial f :: Int -> Int\notherwise = True", ["FunctionDefinition", "Definition"])
-            , ("type T a = a -> a\ninfixr 5 +++ <+>", ["TypeAlias", "FixityDeclaration"])
-            ]
-        check (source, expectedKinds) = case parseProgram source of
+    let check (source, expectedKinds) = case parseProgram source of
             Right statements
                 | map statementKind statements == expectedKinds -> Nothing
                 | otherwise -> Just (show source ++ " parsed as " ++ show (map statementKind statements))
             Left err -> Just (show source ++ " was rejected: " ++ Text.unpack (renderParseError err))
-        failures = [failure | Just failure <- map check samples]
+        failures = [failure | Just failure <- map check validSyntaxSamples]
     mapM_ (putStrLn . ("FAIL: " ++)) failures
     assert (null failures) "valid syntax still parses into the same statements"
   where
     statementKind = takeWhile (/= ' ') . show
+
+-- | Valid programs and the kinds of statements they parse into.
+validSyntaxSamples :: [(Text.Text, [String])]
+validSyntaxSamples =
+    [ ("f x :: Int", ["Evaluation"])
+    , ("f (x :: T, y)", ["Evaluation"])
+    , ("f (x :: Int)", ["Evaluation"])
+    , ("1 +\n2", ["Evaluation"])
+    , ("R { x = 1 }\nx {y}", ["Evaluation"])
+    , ("a = p { x, y }\nb = p { x = 1, y }\nc = r { a.b = 1 }\nd = (f x) { a = 1 }\ne = r.a { b = 1 }", ["FunctionDefinition", "FunctionDefinition", "FunctionDefinition", "FunctionDefinition", "FunctionDefinition"])
+    , ("a = k {Nat}\nb = k {x} {r.y} {{d}} {M.x}", ["FunctionDefinition", "FunctionDefinition"])
+    , ("instance (Show a) => Show (List a) where\n  show x = x", ["InstanceDeclaration"])
+    , ("record R :: Type where\n  constructor MkR\n  x :: Int\n  y :: Int", ["RecordDeclaration"])
+    , ("record R :: Type where\n  constructor :: Int", ["RecordDeclaration"])
+    , ("data T (a :: Type) :: Type where\n  A :: T a\n  B :: a -> T a", ["DataDeclaration"])
+    , ("data T :: Type where {}", ["DataDeclaration"])
+    , ("data L a = Nil | Cons a (L a) | []", ["DataDeclaration"])
+    , ("class C (f :: Type -> Type) where\n  m :: f a -> f a\n  n :: f a = m", ["ClassDeclaration"])
+    , ("class Eq a => Ord a where\n  cmp :: a -> a -> Int\ninstance Eq a, Ord a => Eq (L a) where { (==) = f; (/=) x y = g }", ["ClassDeclaration", "InstanceDeclaration"])
+    , ("g = \\(x, y) -> x\nh = \\{{d}} (x :: Int) {a :: Type} -> x", ["FunctionDefinition", "FunctionDefinition"])
+    , ("h = \\x y -> case x of\n  A -> y", ["FunctionDefinition"])
+    , ("f x = case x of { A -> 1; B | c -> 2; C | Just y <- z -> 3 }", ["FunctionDefinition"])
+    , ("f :: Int\n  -> Int\nf x = case x of\n  0 -> 1\n  n\n    | n > 3 -> 2\n    | otherwise -> 3", ["FunctionDefinition"])
+    , ("f :: Int -> Int\n  | 0 = 1\n  | n = n", ["FunctionDefinition"])
+    , ("f x = y where { y = 1; z = 2 }", ["FunctionDefinition"])
+    , ("f x = x\n  where\n", ["FunctionDefinition"])
+    , ("f x\n  | x = 1\n  | otherwise = 2\n  where\n    y = 1", ["FunctionDefinition"])
+    , ("f x | x = 1\n    | y = 2\nf _ = 3", ["FunctionDefinition"])
+    , ("f x :: Int = x\nf (x :: Int) :: Int = x", ["FunctionDefinition", "FunctionDefinition"])
+    , ("main = do\n  x <- getLine\n  let y = x\n      z = y\n  (a, b) <- pure (1, 2)\n  putStrLn y", ["FunctionDefinition"])
+    , ("f x = if x then do\n    a\n    b\n  else c", ["FunctionDefinition"])
+    , ("f x = let { y = 1 } in y\ng = let (a, b) = p in a", ["FunctionDefinition", "FunctionDefinition"])
+    , ("import M as N (a, b)\nimport qualified M as N\nimport M as N hiding (c)", ["ImportStmt", "ImportStmt", "ImportStmt"])
+    , ("module A.B\nx = (\\y -> y) 1", ["ModuleHeader", "FunctionDefinition"])
+    , ("partial f :: Int -> Int\notherwise = True", ["FunctionDefinition", "Definition"])
+    , ("type T a = a -> a\ninfixr 5 +++ <+>", ["TypeAlias", "FixityDeclaration"])
+    ]
 
 testParser :: IO ()
 testParser = do
