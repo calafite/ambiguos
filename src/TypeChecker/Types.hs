@@ -221,9 +221,17 @@ typeConstructorContext context =
             , contextRuntimeEnv = foldr Map.delete (contextRuntimeEnv context) typeConNames
             }
 
+-- | Weak-head normal form of a type. Data type names evaluate to neutral
+-- type constructors, except a name that is also a constructor (@Unit@,
+-- @Pair@): it keeps its constructor value, so that a function applied to a
+-- constructor term inside a type (@field (Pair x y)@) computes. Both
+-- readings quote back to the same expression.
 weakHeadNormalType :: Context -> Expression -> Expression
 weakHeadNormalType context =
-    evaluateWeakHeadNormalForm (contextEnv (typeConstructorContext context))
+    evaluateWeakHeadNormalForm (foldr Map.delete (contextEnv context) typeOnlyNames)
+  where
+    constructorNames = Set.fromList [constructor | info <- Map.elems (contextData context), (constructor, _) <- dataConstructors info]
+    typeOnlyNames = filter (`Set.notMember` constructorNames) (Map.keys (contextData context))
 
 extendContextType :: Identifier -> Expression -> Context -> Context
 extendContextType identifier expressionType context =

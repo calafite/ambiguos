@@ -48,6 +48,7 @@ import TypeChecker.Primitives
     )
 import TypeChecker.Types
     ( Context (..)
+    , DataInfo (..)
     , Elab
     , ElabState (..)
     , MetaInfo (..)
@@ -63,7 +64,7 @@ import TypeChecker.Types
     , weakHeadNormalType
     )
 
-import TypeChecker.Unify (instantiateLeadingImplicits, unify)
+import TypeChecker.Unify (instantiateLeadingImplicits, solvePendingInstances, unify)
 import TypeChecker.Universe
     ( addUnivConstraint
     , extractUniverseLevel
@@ -457,6 +458,11 @@ synthesizeApplication context function argument = do
     case weakHeadNormalType context zonkedType of
         Pi Explicit parameter domain codomain -> do
             elabArg <- checkElab context argument domain
+            -- The argument may have fixed the type an instance argument of
+            -- the function was waiting for (@decEq x y@ fixes the type of
+            -- @x@); resolving it now lets later arguments and the result
+            -- type compute through the method (@IsYes (decEq x y)@).
+            resolveReadyInstances
             zonkedArg <- zonk elabArg
             pure (Application Explicit instantiatedFn zonkedArg, substitute parameter zonkedArg codomain)
         MetaVar i -> do
@@ -469,6 +475,11 @@ synthesizeApplication context function argument = do
             pure (Application Explicit instantiatedFn zonkedArg, substitute (Identifier "_") zonkedArg codomainMeta)
         nonFunctionType ->
             throwError (ExpectedFunctionType nonFunctionType)
+-- | Resolve the deferred instance arguments whose types are now known.
+resolveReadyInstances :: Elab ()
+resolveReadyInstances = do
+    pending <- gets pendingInstances
+    if null pending then pure () else solvePendingInstances
 synthesizeImplicitApplication :: Context -> Expression -> Expression -> Elab (Expression, Expression)
 synthesizeImplicitApplication context = synthesizeNonExplicitApplication context Implicit
 synthesizeInstanceApplication :: Context -> Expression -> Expression -> Elab (Expression, Expression)
@@ -554,7 +565,23 @@ checkExpression context expression zonkedExpected whnfExpected = case (expressio
             zonkedA <- zonk typeA
             zonkedLhs <- zonk lhs
             pure (Application Explicit (Application Explicit Reflexivity zonkedA) zonkedLhs)
+    -- Where a type is expected, a data type sharing its name with a
+    -- constructor (Unit, Pair) denotes the type, as it does in a signature:
+    -- the constructor could only be a type error there.
+    (otherExpression, Universe _)
+        | headsConstructorNamedType context otherExpression ->
+            checkFallback (typeConstructorContext context) otherExpression zonkedExpected
     (otherExpression, _) -> checkFallback context otherExpression zonkedExpected
+
+headsConstructorNamedType :: Context -> Expression -> Bool
+headsConstructorNamedType context expression = case unfoldApp (stripLocatedExpression expression) of
+    (Variable name, _) ->
+        Map.member name (contextData context)
+            && any (elem name . map fst . dataConstructors) (Map.elems (contextData context))
+    _ -> False
+  where
+    stripLocatedExpression (Located _ inner) = stripLocatedExpression inner
+    stripLocatedExpression other = other
 
 checkTuple :: Context -> [Expression] -> Expression -> Elab Expression
 checkTuple context elements expected = case elements of
