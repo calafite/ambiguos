@@ -650,6 +650,17 @@ testRegressions prelude = do
             , RejectsExpression "Zero {Nat}"
             , RejectsExpression "Refl {Nat} Zero"
             ]
+        , runGroup prelude "instance self-reference" selfInstanceSetup
+            [ Evaluates "Red /= Green" "True"
+            , Evaluates "Red /= Red" "False"
+            , Evaluates "LCons 1 (LCons 2 LNil) == LCons 1 (LCons 2 LNil)" "True"
+            , Evaluates "LCons 1 (LCons 2 LNil) /= LCons 1 (LCons 3 LNil)" "True"
+            , Evaluates "LCons 1 LNil == LNil" "False"
+            , RejectsWith "data Loop = Loop\ninstance Eq Loop where\n    a == b = a == b\n    a /= b = not (a == b)" "NonTerminating"
+            , RejectsWith "data Ping = Ping\ninstance Eq Ping where\n    a == b = not (a /= b)\n    a /= b = not (a == b)" "NonTerminating"
+            , RejectsWith "data Wrap a = Wrap a\ninstance Eq a => Eq (Wrap a) where\n    Wrap x == Wrap y = Wrap x == Wrap y\n    a /= b = False" "NonTerminating"
+            , RejectsWith "data Dup = Dup\ninstance Eq Dup where\n    _ == _ = True\n    _ /= _ = False\ninstance Eq Dup where\n    _ == _ = True\n    _ /= _ = False" "AmbiguousInstance"
+            ]
         ]
     filterModule <- Module.loadModule "filter.amb"
     selective <- loadFixture "Selective.amb"
@@ -1167,4 +1178,20 @@ indexedSetup = Text.unlines
     , "symExplicit (Refl _ _) = Refl"
     , "reflVal :: Id Int x y -> Int"
     , "reflVal prf = case prf of { Refl _ v -> v }"
+    ]
+
+selfInstanceSetup :: Text
+selfInstanceSetup = Text.unlines
+    [ "data Color = Red | Green"
+    , "instance Eq Color where"
+    , "    Red == Red = True"
+    , "    Green == Green = True"
+    , "    _ == _ = False"
+    , "    a /= b = not (a == b)"
+    , "data Lst a = LNil | LCons a (Lst a)"
+    , "instance Eq a => Eq (Lst a) where"
+    , "    LNil == LNil = True"
+    , "    LCons x xs == LCons y ys = x == y && xs == ys"
+    , "    _ == _ = False"
+    , "    a /= b = not (a == b)"
     ]
