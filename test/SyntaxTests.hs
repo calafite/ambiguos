@@ -129,6 +129,7 @@ testSyntax = do
     testFormatterKeepsImplicits
     testFormatterRoundTrip
     testConsFixity
+    testNegation
 
 -- | Parse an expression and compare it, without locations, to a wanted tree.
 expressionParsesAs :: Text.Text -> Expression -> IO ()
@@ -144,6 +145,53 @@ formatsAs source wanted = do
     statements <- orFail ("parse " ++ Text.unpack source) (parseProgram source)
     let formatted = formatProgram defaultFixityEnv statements
     assert (formatted == wanted) (Text.unpack source ++ " formats as " ++ Text.unpack wanted ++ ", got " ++ Text.unpack formatted)
+
+-- | Prefix negation has the precedence of binary minus, as in Haskell: it
+-- applies to a whole application and to the operators that bind more
+-- tightly than @-@, so @-f x@ is @-(f x)@ and @- a * b@ is @-(a * b)@, while
+-- @- a + b@ is @(-a) + b@.
+testNegation :: IO ()
+testNegation = do
+    let var = Variable . Identifier
+        int = Literal . LitInt
+        app = Application Explicit
+        neg = app (PrimOp IntNeg)
+        infixOp op left right = app (app (var op) left) right
+    expressionParsesAs "-f x" (neg (app (var "f") (var "x")))
+    expressionParsesAs "- f x y" (neg (app (app (var "f") (var "x")) (var "y")))
+    expressionParsesAs "(-x y)" (neg (app (var "x") (var "y")))
+    expressionParsesAs "- p.px" (neg (Projection (var "p") (Identifier "px")))
+    expressionParsesAs "-1" (neg (int 1))
+    expressionParsesAs "-1.5" (app (PrimOp FloatNeg) (Literal (LitFloat 1.5)))
+    expressionParsesAs "(- 1)" (neg (int 1))
+    expressionParsesAs "- a * b" (neg (infixOp "*" (var "a") (var "b")))
+    expressionParsesAs "- a + b" (infixOp "+" (neg (var "a")) (var "b"))
+    expressionParsesAs "- a - b" (infixOp "-" (neg (var "a")) (var "b"))
+    expressionParsesAs "-f x == y" (infixOp "==" (neg (app (var "f") (var "x"))) (var "y"))
+    expressionParsesAs "a - -b" (infixOp "-" (var "a") (neg (var "b")))
+    expressionParsesAs "a == -b" (infixOp "==" (var "a") (neg (var "b")))
+    expressionParsesAs "f (-x) y" (app (app (var "f") (neg (var "x"))) (var "y"))
+    expressionParsesAs "(-f) x" (app (neg (var "f")) (var "x"))
+    expressionParsesAs "- - x" (neg (neg (var "x")))
+    expressionParsesAs "-1.5 * x" (app (PrimOp FloatNeg) (infixOp "*" (Literal (LitFloat 1.5)) (var "x")))
+    expressionParsesAs "-f 1.5" (neg (app (var "f") (Literal (LitFloat 1.5))))
+    sectionNegated <- parseOrDie "(-x +)"
+    expectedSection <- parseOrDie "\\y -> (-x) + y"
+    assert (alphaEquivalent sectionNegated expectedSection) ("(-x +) is a left section of a negation, got " ++ show sectionNegated)
+    case parseExpression "(-x *)" of
+        Left _ -> pure ()
+        Right parsed -> assert False ("(-x *) is rejected, as '*' binds more tightly than negation; parsed " ++ show parsed)
+    let printsAs expression wanted =
+            assert (prettyExpression expression == wanted) ("prints as " ++ Text.unpack wanted ++ ", got " ++ Text.unpack (prettyExpression expression))
+    printsAs (neg (app (var "f") (var "x"))) "-f x"
+    printsAs (app (neg (var "f")) (var "x")) "(-f) x"
+    printsAs (neg (infixOp "+" (var "a") (var "b"))) "-(a + b)"
+    printsAs (neg (infixOp "*" (var "a") (var "b"))) "-a * b"
+    printsAs (infixOp "*" (neg (var "a")) (var "b")) "(-a) * b"
+    printsAs (infixOp "+" (neg (var "a")) (var "b")) "-a + b"
+    printsAs (infixOp "-" (var "a") (neg (var "b"))) "a - -b"
+    printsAs (app (var "f") (neg (var "x"))) "f (-x)"
+    printsAs (app (PrimOp FloatNeg) (infixOp "*" (Literal (LitFloat 1.5)) (var "x"))) "-1.5 * x"
 
 -- | @:@ is built-in syntax with Haskell's fixity, @infixr 5@.
 testConsFixity :: IO ()
@@ -222,7 +270,7 @@ testFormatterRoundTrip = do
     let samples =
             map fst validSyntaxSamples
                 ++ [ "kUse = kImp {Nat} Zero\nx = f {{d}} {y} z\ny = (f {a}) {b} c"
-                   , "neg = -1\nnegF = -1.5\nnegVar = - x\nnegApp = -f x\nsub = 1 - -2\narg = f (-x) (- 2)"
+                   , "neg = -1\nnegF = -1.5\nnegVar = - x\nnegApp = -f x\nsub = 1 - -2\narg = f (-x) (- 2)\nnegHead = (-f) x\nnegSum = -(a + b)\nnegProd = -a * b\nnegLeft = (-a) * b\nnegCmp = -f x == y\nnegSec = (-x +)\nnegParen = (-x y)\nnegNeg = - -x\nnegFloat = -1.5 * x\nnegFloatSum = -1.5 + x"
                    , "s = \"quote \\\" backslash \\\\ newline \\n tab \\t nul \\0 bell \\x07 \\u00e9\"\nc = '\\''\nd = '\\\\'\ne = '\\n'\nf = 'é'\ng = \"\\x7f\\x1b\""
                    , "t = pair 1 2\nu = Pair Int Bool\nv = (1, 2)\nw = [1, 2]\nl = 1 : 2 : []\nm = x : y : zs\nn = (x : y) : zs\no = x : xs ++ ys\np = (x : xs) ++ ys"
                    , "h = (Foo) { x = 1 }\ni = (M.foo) { x = 1 }\nj = M.Foo { x = 1 }"

@@ -44,7 +44,7 @@ import qualified Data.Text as Text
 import qualified Data.Set as Set
 import Numeric (showHex)
 import Lexer (isConstructorOperator)
-import Parser (FixityEnv, defaultFixityEnv, fixityOf)
+import Parser (FixityEnv, defaultFixityEnv, fixityOf, negationOperation)
 import Substitution (freeVariables)
 
 -- | How to print expressions. Diagnostics hide implicit arguments and show
@@ -331,7 +331,7 @@ prettyWithConfig c p e
             , isSymbolic op ->
                 prettyInfixApp c (prettyFixities c) op x a p
         Application Explicit (PrimOp op) a
-            | Just text <- negationText c op a -> parenthesizeIf (p > 10) text
+            | Just text <- negationText c op a -> parenthesizeIf (p > 6) text
         Application Explicit f a ->
             parenthesizeIf (p > 10) (prettyWithConfig c 10 f <> " " <> prettyWithConfig c 11 a)
         Application Implicit f a
@@ -387,16 +387,15 @@ bracedArgument c open close argument =
   where
     text = prettyWithConfig c 0 argument
 
--- | Prefix negation @-e@, which the parser reads as 'IntNeg' applied to an
--- atomic expression, or 'FloatNeg' applied to a float literal.
+-- | Prefix negation @-e@, which the parser reads as a negation primitive
+-- applied to the operators after it that bind more tightly than binary minus
+-- (precedence 6), choosing the primitive with 'negationOperation'.
 negationText :: PrettyConfig -> PrimOp -> Expression -> Maybe Text
-negationText c op operand = case (op, stripLoc operand) of
-    (FloatNeg, Literal (LitFloat _)) -> Just negated
-    (IntNeg, Literal (LitFloat _)) -> Nothing
-    (IntNeg, _) -> Just negated
-    _ -> Nothing
+negationText c op operand
+    | op `elem` [IntNeg, FloatNeg] && negationOperation operand == op = Just negated
+    | otherwise = Nothing
   where
-    negated = "-" <> prettyWithConfig c 11 operand
+    negated = "-" <> prettyWithConfig c 7 operand
 
 -- | An operator section, from the lambda the parser desugars it to: a binder
 -- named @_section@ (or a fresh variant) applied as one operand of an infix

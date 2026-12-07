@@ -490,6 +490,19 @@ testRegressions prelude = do
             , Accepts "consTwo :: Int -> List Int -> List Int\nconsTwo x xs = x : x : xs"
             , Accepts "firstTwo :: List Int -> Int\nfirstTwo (x : y : _) = x + y\nfirstTwo _ = 0"
             ]
+        , runGroup prelude "prefix negation" ""
+            [ Evaluates "-identity 3" "0 - 3"
+            , Evaluates "(-identity 3)" "0 - 3"
+            , Evaluates "- 1 + 3" "2"
+            , Evaluates "- 2 * 3 + 1" "0 - 5"
+            , Evaluates "10 - -2" "12"
+            , Evaluates "(- 1)" "0 - 1"
+            , Evaluates "(-1 +) 5" "4"
+            , Accepts "negHead :: Int -> Int\nnegHead x = -identity x"
+            , RejectsExpression "(-identity) 3"
+            , Evaluates "-1.5 * 2.0" "0.0 - 3.0"
+            , Evaluates "- 2.5 + 1.0" "0.0 - 1.5"
+            ]
         , runGroup prelude "explicit implicit application" implicitSetup
             [ Accepts "kExplicit :: Type\nkExplicit = kImp {Nat} Zero"
             , Accepts "kInserted :: Type\nkInserted = kImp Zero"
