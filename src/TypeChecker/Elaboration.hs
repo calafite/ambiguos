@@ -150,29 +150,29 @@ checkIsType :: Context -> Expression -> Elab (Expression, Expression)
 checkIsType context expression =
     let typeCtx = typeConstructorContext context
      in case expression of
+            Located sp inner -> localSpan sp (checkIsType context inner)
             Tuple [] -> synthesizeElab typeCtx (Variable (Identifier "Unit"))
-            Tuple [x] -> checkIsType typeCtx x
+            Tuple [x] -> checkIsType context x
             _ | Just listType <- listTypeSugar expression -> checkIsType context listType
             Tuple (x : xs) -> do
-                (left, leftUniverse) <- checkIsType typeCtx x
-                (right, rightUniverse) <- checkIsType typeCtx (Tuple xs)
+                (left, leftUniverse) <- checkIsType context x
+                (right, rightUniverse) <- checkIsType context (Tuple xs)
                 pure (Application Explicit (Application Explicit (Variable (Identifier "Pair")) left) right, maxUniverse leftUniverse rightUniverse)
             _ -> do
-                -- Only a type headed by a data name that is also a
-                -- constructor (@Pair a b@) needs the type reading of that
-                -- name. Elsewhere the expected type of each argument decides:
-                -- in @Id P2 (P2 x y) (P2 x y)@ the first @P2@ is checked
-                -- against Type and means the type, the others are terms of
-                -- type @P2@ and mean the constructor.
-                let headContext = if readsAsTypeConstructor expression then typeCtx else context
-                (elab, universe) <- synthesizeElab headContext expression
-                _ <- extractUniverseLevel headContext universe
+                -- Only the head of a type headed by a data name that is
+                -- also a constructor (@Pair a b@) needs the type reading of
+                -- that name. Everywhere else, the arguments of such a head
+                -- included, the expected type of each argument decides: in
+                -- @Id P2 (P2 x y) (P2 x y)@ the first @P2@ is checked against
+                -- Type and means the type, the others are terms of type @P2@
+                -- and mean the constructor.
+                (elab, universe) <-
+                    if headsConstructorNamedType context expression
+                        then synthesizeConstructorNamedType context expression
+                        else synthesizeElab context expression
+                _ <- extractUniverseLevel typeCtx universe
                 pure (elab, universe)
   where
-    readsAsTypeConstructor candidate = case candidate of
-        Located _ inner -> readsAsTypeConstructor inner
-        Tuple _ -> True
-        _ -> headsConstructorNamedType context candidate
     maxUniverse (Universe (UFixed a)) (Universe (UFixed b)) = Universe (UFixed (max a b))
     maxUniverse _ _ = Universe (UFixed (-1))
 
@@ -467,7 +467,13 @@ synthesizePi context vis parameter domain codomain = do
     pure (Pi vis parameter elabDomain elabCodomain, Universe (UFixed maxLevel))
 synthesizeApplication :: Context -> Expression -> Expression -> Elab (Expression, Expression)
 synthesizeApplication context function argument = do
-    (fnExpr, functionType) <- synthesizeElab context function
+    elaboratedFunction <- synthesizeElab context function
+    applyExplicitArgument context elaboratedFunction argument
+
+-- | Apply an elaborated function, with its type, to an explicit argument,
+-- which is checked against the function's domain.
+applyExplicitArgument :: Context -> (Expression, Expression) -> Expression -> Elab (Expression, Expression)
+applyExplicitArgument context (fnExpr, functionType) argument = do
     (instantiatedFn, fnType) <- instantiateLeadingImplicits context fnExpr functionType
     zonkedType <- zonk fnType
     case weakHeadNormalType context zonkedType of
@@ -501,7 +507,13 @@ synthesizeInstanceApplication :: Context -> Expression -> Expression -> Elab (Ex
 synthesizeInstanceApplication context = synthesizeNonExplicitApplication context Instance
 synthesizeNonExplicitApplication :: Context -> Visibility -> Expression -> Expression -> Elab (Expression, Expression)
 synthesizeNonExplicitApplication context visibility function argument = do
-    (fnExpr, functionType) <- synthesizeApplicationHead context function
+    elaboratedFunction <- synthesizeApplicationHead context function
+    applyNonExplicitArgument context visibility elaboratedFunction argument
+
+-- | Apply an elaborated function, with its type, to an implicit or instance
+-- argument, which is checked against the function's domain.
+applyNonExplicitArgument :: Context -> Visibility -> (Expression, Expression) -> Expression -> Elab (Expression, Expression)
+applyNonExplicitArgument context visibility (fnExpr, functionType) argument = do
     zonkedType <- zonk functionType
     case weakHeadNormalType context zonkedType of
         Pi piVisibility parameter domain codomain
@@ -589,8 +601,10 @@ checkExpression context expression zonkedExpected whnfExpected = case (expressio
     (otherExpression, Universe _)
         | Just listType <- listTypeSugar otherExpression -> checkElab context listType zonkedExpected
     (otherExpression, Universe _)
-        | headsConstructorNamedType context otherExpression ->
-            checkFallback (typeConstructorContext context) otherExpression zonkedExpected
+        | headsConstructorNamedType context otherExpression -> do
+            (elaborated, synthesizedType) <- synthesizeConstructorNamedType context otherExpression
+            unify context synthesizedType zonkedExpected
+            pure elaborated
     (otherExpression, _) -> checkFallback context otherExpression zonkedExpected
 
 -- | A one-element list @[t]@ (parsed as @t : []@) where a type is expected is
@@ -603,6 +617,31 @@ listTypeSugar expression = case stripLocated expression of
         , Variable (Identifier ":") <- stripLocated cons ->
             Just (Application Explicit (Variable (Identifier "List")) element)
     _ -> Nothing
+
+-- | Synthesize a type headed by a data name that is also a constructor
+-- (@Pair a b@, @Wrap (P2 x y)@): the head is read as the type constructor,
+-- and each argument is checked against its parameter's type in the ordinary
+-- context, so an argument that is a term (@P2 x y@ for a parameter of type
+-- @P2@) reads the name as the constructor, and one that is a type
+-- (@Pair Nat Nat@ for a parameter of type @Type@) as the type.
+synthesizeConstructorNamedType :: Context -> Expression -> Elab (Expression, Expression)
+synthesizeConstructorNamedType context expression = case expression of
+    Located sp inner -> localSpan sp (synthesizeConstructorNamedType context inner)
+    Application Explicit function argument -> do
+        elaboratedFunction <- synthesizeConstructorNamedType context function
+        applyExplicitArgument context elaboratedFunction argument
+    Application visibility function argument -> do
+        elaboratedFunction <-
+            if isApplication function
+                then synthesizeConstructorNamedType context function
+                else synthesizeApplicationHead (typeConstructorContext context) function
+        applyNonExplicitArgument context visibility elaboratedFunction argument
+    _ -> synthesizeElab (typeConstructorContext context) expression
+  where
+    isApplication candidate = case candidate of
+        Located _ inner -> isApplication inner
+        Application {} -> True
+        _ -> False
 
 headsConstructorNamedType :: Context -> Expression -> Bool
 headsConstructorNamedType context expression = case unfoldApp (stripLocatedExpression expression) of
