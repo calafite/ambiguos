@@ -93,7 +93,11 @@ data Token
     | TokenLeftBrace
     | TokenRightBrace
     | TokenComma
+    -- | A hole: @?@ (anonymous) or @?name@. @?@ is the hole sigil, so it is
+    -- not an operator character: @???@ is three holes, not an operator.
     | TokenHole (Maybe Identifier)
+    -- | @_@: a wildcard pattern or binder, or an anonymous hole in a term.
+    | TokenUnderscore
     | TokenOperator Identifier
     | TokenIdentifier Identifier
     deriving (Eq, Ord, Show)
@@ -202,8 +206,9 @@ prettyOtherToken tok = case tok of
     TokenLeftBrace -> "'{'"
     TokenRightBrace -> "'}'"
     TokenComma -> "','"
-    TokenHole Nothing -> "'_'"
+    TokenHole Nothing -> "'?'"
     TokenHole (Just (Identifier name)) -> "'?" <> name <> "'"
+    TokenUnderscore -> "'_'"
     TokenOperator (Identifier op) -> "'" <> op <> "'"
     TokenIdentifier (Identifier ident) -> "'" <> ident <> "'"
     _ -> error "prettyOtherToken: keyword token"
@@ -326,7 +331,7 @@ classifyIdentifier :: Text -> Token
 classifyIdentifier text =
     case [token | (token, _, spellings) <- keywordTable, text `elem` spellings] of
         token : _ -> token
-        [] | text == "_" -> TokenHole Nothing
+        [] | text == "_" -> TokenUnderscore
         [] -> TokenIdentifier (Identifier text)
 
 -- | A whole run of operator characters: a reserved symbol if all of it is
