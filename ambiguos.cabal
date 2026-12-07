@@ -25,6 +25,7 @@ library
                     , Core.Check
                     , Core.Lower
                     , Core.Syntax
+                    , Core.Validate
                     , Diagnostics
                     , Evaluation
                     , Evaluation.Value
