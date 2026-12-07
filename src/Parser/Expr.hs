@@ -123,30 +123,26 @@ parseAtom env = do
 -- Sections follow Haskell: @(op e)@ means @\\y -> y op e@ and @(e op)@ means
 -- @\\y -> e op y@ (with a fresh @y@), and the operand must bind at least as
 -- tightly as the operator, so that the section means the same as the infix
--- expression it abbreviates. @(- e)@ is negation, not a section.
+-- expression it abbreviates. @(- e)@ is negation, not a section: a @-@ after
+-- @(@ starts an ordinary parenthesised expression, read as it would be
+-- anywhere else (so @(-x y)@ is @(-x) y@, as at the top level).
 parseParenthesised :: FixityEnv -> Parser Expression
 parseParenthesised env = do
     next <- peekToken
+    afterNext <- peekSecondToken
     case next >>= operatorOf of
-        Just op -> do
-            _ <- consumeToken
-            afterOp <- peekToken
-            case afterOp of
-                Just TokenRightParen -> Variable op <$ consumeToken
-                _ | op == Identifier "-" -> do
-                    operand <- parsePrefix env
-                    expectToken TokenRightParen "')'"
-                    let operation = case operand of
-                            Literal (LitFloat _) -> FloatNeg
-                            _ -> IntNeg
-                    pure (Application Explicit (PrimOp operation) operand)
-                _ -> committed $ do
-                    let Fixity assoc precedence = fixityOf env op
-                    operand <- parseInfixOperand env (Just op) (rightOperandPrecedence assoc precedence)
-                    expectToken TokenRightParen
-                        ("')' (the operand of a right section must bind at least as tightly as '" <> unIdentifier op <> "')")
-                    pure (rightSection op operand)
-        Nothing -> case next of
+        Just op
+            | op /= Identifier "-" || afterNext == Just TokenRightParen -> do
+                _ <- consumeToken
+                case afterNext of
+                    Just TokenRightParen -> Variable op <$ consumeToken
+                    _ -> committed $ do
+                        let Fixity assoc precedence = fixityOf env op
+                        operand <- parseInfixOperand env (Just op) (rightOperandPrecedence assoc precedence)
+                        expectToken TokenRightParen
+                            ("')' (the operand of a right section must bind at least as tightly as '" <> unIdentifier op <> "')")
+                        pure (rightSection op operand)
+        _ -> case next of
             Just TokenRightParen -> Tuple [] <$ consumeToken
             _ -> do
                 expr <- expressionParser env
@@ -397,29 +393,31 @@ parseInfix env = parseInfixOperand env Nothing
 parseInfixOperand :: FixityEnv -> Maybe Identifier -> Int -> Parser Expression
 parseInfixOperand env outer minPrec = do
     left <- parseApplication env
-    precLoop left minPrec
+    precLoop left Nothing
   where
-    precLoop left curMin = do
+    -- After a non-associative operator, the next operator must not have the
+    -- same precedence (@a == b == c@ is rejected), but one of lower
+    -- precedence still applies to the whole: @a == b && c@.
+    precLoop left nonAssociative = do
         mOp <- peekOperatorFixity env
         afterOp <- peekSecondToken
         case mOp of
             Just (op, p, _)
                 | afterOp == Just TokenRightParen -> case outer of
                     Just outerOp
-                        | p >= curMin ->
+                        | p >= minPrec ->
                             sectionError ("'" <> unIdentifier op <> "' binds more tightly than '" <> unIdentifier outerOp <> "'")
                     Nothing
-                        | p < curMin ->
+                        | nonAssociative == Just p ->
                             sectionError ("'" <> unIdentifier op <> "' cannot follow a non-associative operator of the same precedence")
                     _ -> pure left
-            Just (op, p, assoc) | p >= curMin -> do
+            Just (op, p, assoc) | p >= minPrec && nonAssociative /= Just p -> do
                 _ <- consumeToken
                 right <- parseInfixOperand env (Just op) (rightOperandPrecedence assoc p)
-                -- For non-associative operators, reject chaining at the same level.
-                let contMin = case assoc of
-                        AssocNone -> p + 1
-                        _ -> curMin
-                precLoop (infixApplication op left right) contMin
+                let next = case assoc of
+                        AssocNone -> Just p
+                        _ -> Nothing
+                precLoop (infixApplication op left right) next
             _ -> pure left
 
     sectionError reason =

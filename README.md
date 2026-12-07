@@ -61,7 +61,7 @@ cabal run ambiguos -- run program.amb
 | :--- | :--- |
 | `ambiguos [file.amb]` | Start the interactive REPL (optionally verifying and loading `file.amb`). |
 | `ambiguos check <file.amb>...` | Typecheck one or more `.amb` files (including transitive imports and goal checks) without starting the REPL. |
-| `ambiguos format <file.amb>` | Parse and print formatted source to `stdout` (respecting declared operator fixities; comments are not preserved in the AST). |
+| `ambiguos format <file.amb>` | Parse and print formatted source to `stdout` (respecting declared operator fixities; comments are not preserved in the AST). Formatting never changes a program: the output parses back to the same syntax tree, keeping explicit implicit `{e}` and instance `{{e}}` arguments. |
 | `ambiguos run <file.amb>` | Typecheck `file.amb` and execute `main :: IO a`. |
 | `ambiguos --help` | Print CLI usage summary. |
 

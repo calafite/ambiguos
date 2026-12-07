@@ -3,24 +3,21 @@
 
 module Main (main) where
 
-import AST (Expression (..), Fixity (..), Identifier (..), PrimType (..), Statement (..), Visibility (..))
+import AST (Expression (..), Identifier (..), PrimType (..), Statement (..), Visibility (..))
 import qualified Control.Exception as Exception
 import Control.Monad (void)
 import qualified Data.List as List
-import qualified Data.Map.Strict as Map
 import Data.IORef (IORef, newIORef)
 import Data.Text (Text)
 import qualified Data.Text as Text
 import qualified Data.Text.IO as TextIO
 import Evaluation (evaluate, evaluateWeakHeadNormalForm, executeIO, normalize)
 import qualified Module
-import Parser (FixityEnv, defaultFixityEnv, parseImportsWith)
+import Parser (defaultFixityEnv, parseImportsWith)
 import Pretty
-    ( PrettyConfig (..)
-    , defaultPrettyConfig
+    ( formatProgram
     , prettyExpression
     , prettyIdentifier
-    , prettyProgramWith
     )
 import Repl.Commands (CommandOutcome (..), ReplCommand (..), findCommand)
 import Repl.Completion (replCompletion)
@@ -161,7 +158,7 @@ formatFile filePath = do
             TextIO.putStrLn (prefix <> rendered)
             exitFailure
         Right (importedFixities, statements) ->
-            TextIO.putStrLn (prettyProgramWith (formatConfig importedFixities statements) statements)
+            TextIO.putStrLn (formatProgram importedFixities statements)
 
 runProgramFile :: FilePath -> IO ()
 runProgramFile filePath = do
@@ -220,20 +217,6 @@ runProgramFile filePath = do
 
     isPreludeImport (ImportStmt _ [Identifier "prelude"] _ _) = True
     isPreludeImport _ = False
-
-formatConfig :: FixityEnv -> [Statement] -> PrettyConfig
-formatConfig importedFixities statements =
-    defaultPrettyConfig
-        { prettyFixities =
-            foldl addFixity (Map.union importedFixities (prettyFixities defaultPrettyConfig)) statements
-        }
-  where
-    addFixity fixities (FixityDeclaration associativity precedence names) =
-        foldr
-            (\name -> Map.insert name (Fixity associativity precedence))
-            fixities
-            names
-    addFixity fixities _ = fixities
 
 printWelcomeBanner :: IO ()
 printWelcomeBanner = do
