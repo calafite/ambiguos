@@ -12,6 +12,7 @@ module Compiler.LCNF.Ownership
 
 import AST (Identifier, Literal (..))
 import Compiler.LCNF
+import Compiler.LCNF.ClosureConvert (freeVariablesCode)
 import Compiler.LCNF.Lint (LCNFLintError, lintClosedLCNF)
 import Compiler.LCNF.RC (RCLintError, lintRC)
 import Compiler.LCNF.Reuse (reuseConstructors, reusableAlternative)
@@ -162,10 +163,11 @@ data OwnershipError
     | OwnershipRCInvalid ![RCLintError]
     deriving (Eq, Show)
 
--- | Conservative reference counting. Every owned variable is retained until
--- its scope exits (a terminal, or a jump that leaves the scope), and every
--- consuming use first takes a second reference. Heap literals are bound to
--- variables first so they can be released. The input must be closed,
+-- | Reference counting that retains by default and moves at last use. Every
+-- owned variable is released when its scope exits (a terminal, or a jump that
+-- leaves the scope) unless a consuming use is its last: then its own reference
+-- is handed over, and every other consuming use takes a fresh reference. Heap
+-- literals are bound to variables first so they can be released. The input must be closed,
 -- call-prepared and free of reference counts.
 insertReferenceCounts :: CModule -> Either OwnershipError CModule
 insertReferenceCounts cmodule = do
@@ -327,21 +329,34 @@ insertCounts cmodule = go
         LValCtor _ arguments -> [v | AVar v <- arguments]
         LValReuse _ _ arguments -> [v | AVar v <- arguments]
         _ -> []
-    boxedOnly env vars = [v | v <- vars, Set.member v (envBoxed env)]
     increments vars code = foldr CInc code vars
     decrements owned code = foldr CDec code (Set.toAscList owned)
+    -- Hands each owned, unprotected variable's own reference to its rightmost
+    -- consuming occurrence; every other occurrence takes a fresh reference.
+    plan env protected vars =
+        let occurrences = zip [0 :: Int ..] [v | v <- vars, Set.member v (envBoxed env)]
+            movable v = Set.member v (envOwned env) && Set.notMember v protected
+            rightmost = Map.fromListWith max [(v, index) | (index, v) <- occurrences, movable v]
+            incs = [v | (index, v) <- occurrences, Map.lookup v rightmost /= Just index]
+         in (incs, env{envOwned = Set.difference (envOwned env) (Map.keysSet rightmost)})
+    preservedByJoins env = Set.unions [preserved | (preserved, _) <- Map.elems (envJoins env)]
+    bindResult param env =
+        if paramRep param == RBoxed
+            then env{envBoxed = Set.insert (paramId param) (envBoxed env), envOwned = Set.insert (paramId param) (envOwned env)}
+            else env
     go env code = case code of
         CLet param value rest ->
-            let moved = case value of
-                    LValReset source _ -> Set.singleton source
-                    LValReuse token _ _ -> Set.singleton token
-                    _ -> Set.empty
-                env0 = env{envOwned = Set.difference (envOwned env) moved}
-                env' =
-                    if paramRep param == RBoxed
-                        then env0{envBoxed = Set.insert (paramId param) (envBoxed env0), envOwned = Set.insert (paramId param) (envOwned env0)}
-                        else env0
-             in increments (boxedOnly env (consumed value)) (CLet param value (go env' rest))
+            let live = Set.unions [freeVariablesCode rest, preservedByJoins env, functionOperand value]
+             in case value of
+                    LValReset source _ ->
+                        CLet param value (go (bindResult param env{envOwned = Set.delete source (envOwned env)}) rest)
+                    LValReuse token _ _ ->
+                        let moved = env{envOwned = Set.delete token (envOwned env)}
+                            (incs, after) = plan moved live (consumed value)
+                         in increments incs (CLet param value (go (bindResult param after) rest))
+                    _ ->
+                        let (incs, after) = plan env live (consumed value)
+                         in increments incs (CLet param value (go (bindResult param after) rest))
         CLetRec bindings rest -> CLetRec bindings (go env rest)
         CJoin join params rhs body ->
             let preserved = envOwned env
@@ -353,16 +368,23 @@ insertCounts cmodule = go
         CJump join arguments -> case Map.lookup join (envJoins env) of
             Nothing -> code
             Just (preserved, flags) ->
-                let handed = [v | (flag, AVar v) <- zip flags arguments, flag, Set.member v (envBoxed env)]
-                 in increments handed (decrements (Set.difference (envOwned env) preserved) code)
+                let handed = [v | (flag, AVar v) <- zip flags arguments, flag]
+                    (incs, after) = plan env preserved handed
+                 in increments incs (decrements (Set.difference (envOwned after) preserved) code)
         CCase scrutinee alternatives -> CCase scrutinee (map (alternative env) alternatives)
         CReturn argument ->
-            increments (boxedOnly env [v | AVar v <- [argument]]) (decrements (envOwned env) code)
+            let (incs, after) = plan env Set.empty [v | AVar v <- [argument]]
+             in increments incs (decrements (envOwned after) code)
         CTailCall target arguments ->
-            increments (boxedOnly env [v | (index, AVar v) <- zip [0 ..] arguments, ownedAt target index]) (decrements (envOwned env) code)
+            let (incs, after) = plan env Set.empty [v | (index, AVar v) <- zip [0 ..] arguments, ownedAt target index]
+             in increments incs (decrements (envOwned after) code)
         CUnreachable -> decrements (envOwned env) code
         CInc v rest -> CInc v (go env rest)
         CDec v rest -> CDec v (go env rest)
+    -- An unknown call borrows its function operand while consuming arguments.
+    functionOperand value = case value of
+        LValApp function _ -> Set.singleton function
+        _ -> Set.empty
     alternative env alt = case alt of
         AltCtor tag binders body ->
             let bound = Set.fromList binders
