@@ -20,7 +20,7 @@ import Parser (renderParseErrorWithSource)
 import Repl.Display (bold, green, red)
 import Repl.State (ReplState (..), withLoadedFile)
 import System.Console.Haskeline (InputT, outputStrLn)
-import TypeChecker (Context, emptyContext, renderTypeDiagnostic)
+import TypeChecker (Context, emptyContext, renderGoals, renderTypeDiagnostic)
 
 cmdLoadFile :: IORef ReplState -> FilePath -> Bool -> IO Bool
 cmdLoadFile contextRef filePath reset = do
@@ -81,3 +81,5 @@ renderModuleError fallbackPath moduleError = case moduleError of
         renderParseErrorWithSource (Just filePath) Nothing parseError
     Module.ModuleTypeError filePath diagnostic ->
         renderTypeDiagnostic (Just filePath) Nothing diagnostic
+    Module.ModuleUnsolvedGoals filePath goals ->
+        Text.pack filePath <> ": unsolved goal(s):\n" <> renderGoals goals
