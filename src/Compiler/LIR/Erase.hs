@@ -166,7 +166,10 @@ eraseSelectedDefinitions context names = do
         errors -> Left errors
   where
     dedupe = foldr (\name rest -> name : filter (/= name) rest) []
+    isConstructor name = Map.member name tableOf || Map.member (resolveAlias context name) tableOf
+    tableOf = either (const Map.empty) id (buildConstructorTable context)
     eraseDefinition name = case (Map.lookup name (contextTypes context), Map.lookup name (contextValues context)) of
+        _ | isConstructor name -> Right Nothing
         (Nothing, _) -> Left (MissingDefinitionType name)
         (_, Nothing) -> Left (MissingDefinitionValue name)
         (Just ty, Just value)
