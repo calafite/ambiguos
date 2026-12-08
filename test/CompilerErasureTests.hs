@@ -477,3 +477,4 @@ testFlatCases prelude = do
             Nothing -> False
         )
         "a partial polymorphic application is a closure of the remaining arity"
+    assert (linted ["transport"] /= Nothing) "J applied to extra arguments still erases"
