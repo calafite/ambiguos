@@ -204,7 +204,6 @@ AmbVal amb_pap_extend(AmbPap *pap, AmbVal argument) {
         amb_inc(captures[index]);
     }
     captures[pap->n_args] = argument;
-    amb_inc(argument);
     AmbVal extended = amb_alloc_pap(pap->fn_fast, pap->fn_clos, pap->arity, count, captures);
     free(captures);
     return extended;
@@ -301,7 +300,9 @@ AmbVal amb_con_get(AmbVal value, uint8_t index) {
         }
         return amb_string_slice(value, amb_fixnum(1));
     }
-    return amb_con_checked(value, index)->fields[index];
+    AmbVal field = amb_con_checked(value, index)->fields[index];
+    amb_inc(field);
+    return field;
 }
 
 void amb_con_set(AmbVal value, uint8_t index, AmbVal field) {

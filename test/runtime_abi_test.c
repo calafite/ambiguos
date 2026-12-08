@@ -145,8 +145,11 @@ static void test_constructor_access(void) {
     assert(amb_value_tag(parent) == 6);
     amb_con_set(parent, 0, child);
     amb_con_set(parent, 1, AMB_ERASED_UNIT);
-    assert(amb_con_get(parent, 0) == child && amb_con_get(parent, 1) == AMB_ERASED_UNIT);
+    AmbVal projected = amb_con_get(parent, 0);
+    assert(projected == child && ((AmbObj *)child)->rc == 2);
+    amb_dec(projected);
     assert(((AmbObj *)child)->rc == 1);
+    assert(amb_con_get(parent, 1) == AMB_ERASED_UNIT);
     expect_int(amb_con_get(child, 0), 8);
     amb_dec(parent);
     assert(amb_live_objects() == live);
@@ -547,6 +550,19 @@ static AmbVal sum3_slow(AmbPap *pap, AmbVal argument) {
     return amb_pap_extend(pap, argument);
 }
 
+static void test_pap_heap_argument(void) {
+    uint64_t live = amb_live_objects();
+    AmbVal ternary = amb_alloc_pap(NULL, sum3_slow, 3, 0, NULL);
+    AmbVal heap = amb_alloc_con(1, 1);
+    amb_con_set(heap, 0, amb_fixnum(1));
+    AmbVal extended = amb_pap_extend((AmbPap *)ternary, heap);
+    assert(((AmbObj *)heap)->rc == 1 && amb_pap_arg((AmbPap *)extended, 0) == heap);
+    amb_dec(ternary);
+    assert(amb_live_objects() == live + 2);
+    amb_dec(extended);
+    assert(amb_live_objects() == live);
+}
+
 static void test_pap_extension(int free_original_first) {
     uint64_t live = amb_live_objects();
     AmbVal heap = amb_alloc_con(2, 1);
@@ -604,6 +620,7 @@ int main(void) {
     test_strings();
     test_effects();
     test_reset_reuse();
+    test_pap_heap_argument();
     test_pap_extension(1);
     test_pap_extension(0);
     assert(amb_live_objects() == 0);

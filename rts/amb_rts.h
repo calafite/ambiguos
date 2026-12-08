@@ -142,19 +142,22 @@ AmbVal amb_alloc_pap(void *fn_fast, AmbSlowFn fn_clos, uint16_t arity, uint16_t 
 void amb_inc(AmbVal value);
 void amb_dec(AmbVal value);
 void amb_free_slow(AmbObj *object);
-/* Application ABI (before reference-count insertion): amb_apply1 and slow
- * entries borrow the function and the argument; the returned value is owned
- * by the caller. amb_pap_extend borrows its PAP and argument too, taking its
- * own reference to every capture and to the new argument, so the original PAP
- * stays valid and both can be released in either order. amb_pap_arg is
- * borrowed. All three abort on a null or non-PAP value, and extend aborts
+/* Application ABI: amb_apply1 and slow entries borrow the function and
+ * CONSUME one owned argument; the returned value is owned by the caller.
+ * amb_pap_extend borrows its PAP and consumes the new argument (it moves into
+ * the extended PAP without a new reference), taking its own reference to every
+ * old capture, so the original PAP stays valid and both can be released in
+ * either order. amb_pap_arg is borrowed. All three abort on a null or non-PAP value, and extend aborts
  * unless the result would still be under-saturated. */
 AmbVal amb_apply1(AmbVal function, AmbVal argument);
 uint16_t amb_pap_count(const AmbPap *pap);
 AmbVal amb_pap_arg(const AmbPap *pap, uint16_t index);
 AmbVal amb_pap_extend(AmbPap *pap, AmbVal argument);
-/* Constructor access. amb_con_set transfers ownership of the field without
- * touching reference counts. */
+/* Constructor access. amb_con_get BORROWS the source and returns an OWNED
+ * value: a projected heap field gains a reference that the caller must
+ * release, immediates need nothing, and a packed string's head is an immediate
+ * character while its tail is an owned slice. amb_con_set transfers ownership
+ * of the field into the constructor without touching reference counts. */
 uint16_t amb_value_tag(AmbVal value);
 AmbVal amb_con_get(AmbVal value, uint8_t index);
 void amb_con_set(AmbVal value, uint8_t index, AmbVal field);

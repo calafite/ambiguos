@@ -108,6 +108,8 @@ stringPool cmodule =
         CJoin _ _ rhs body -> codeStrings rhs ++ codeStrings body
         CJump _ args -> concatMap argumentStrings args
         CCase _ alternatives -> concatMap alternativeStrings alternatives
+        CInc _ rest -> codeStrings rest
+        CDec _ rest -> codeStrings rest
         CReturn arg -> argumentStrings arg
         CTailCall _ args -> concatMap argumentStrings args
         CUnreachable -> []
@@ -158,6 +160,7 @@ declarations =
     , "declare zeroext i16 @amb_value_tag(i64)"
     , "declare i64 @amb_alloc_pap(ptr, ptr, i16 zeroext, i16 zeroext, ptr)"
     , "declare i64 @amb_apply1(i64, i64)"
+    , "declare void @amb_inc(i64)"
     , "declare void @amb_dec(i64)"
     , "declare i64 @amb_float_new(double)"
     , "declare i64 @amb_string_new(ptr, i64)"
@@ -190,15 +193,15 @@ renderFunction cmodule pool declaration = do
             , "}"
             , ""
             ]
-    slow <- slowEntry name (length params)
+    slow <- slowEntry declaration
     pure (fast ++ [""] ++ wrapper ++ slow)
   where
     parameterList' params = Text.intercalate ", " ["i64 " <> varName (paramId p) | p <- params]
 
 -- | The closure-calling entry of a declaration: saturates the partial
 -- application with its captures and the new argument, or extends it.
-slowEntry :: Identifier -> Int -> Either LLVMError [Text]
-slowEntry name arity
+slowEntry :: FunDecl -> Either LLVMError [Text]
+slowEntry declaration
     | arity == 0 = Right []
     | arity > 65535 = Left (LLVMInvalidCase name)
     | otherwise =
@@ -213,14 +216,20 @@ slowEntry name arity
                 ++ [ "  %a" <> Text.pack (show index) <> " = call i64 @amb_pap_arg(ptr %pap, i16 " <> Text.pack (show index) <> ")"
                    | index <- [0 .. arity - 2]
                    ]
-                ++ [ "  %result = call fastcc i64 @" <> fastSymbol name <> "(" <> Text.intercalate ", " (["i64 %a" <> Text.pack (show index) | index <- [0 .. arity - 2]] ++ ["i64 %arg"]) <> ")"
-                   , "  ret i64 %result"
+                ++ [ "  call void @amb_inc(i64 %a" <> Text.pack (show index) <> ")" | (index, param) <- zip [0 :: Int ..] (take (arity - 1) params), not (paramBorrowed param)]
+                ++ [ "  %result = call fastcc i64 @" <> fastSymbol name <> "(" <> Text.intercalate ", " (["i64 %a" <> Text.pack (show index) | index <- [0 .. arity - 2]] ++ ["i64 %arg"]) <> ")" ]
+                ++ [ "  call void @amb_dec(i64 %arg)" | paramBorrowed (last params) ]
+                ++ [ "  ret i64 %result"
                    , "extend:"
                    , "  %extended = call i64 @amb_pap_extend(ptr %pap, i64 %arg)"
                    , "  ret i64 %extended"
                    , "}"
                    , ""
                    ]
+  where
+    name = funName declaration
+    params = funParams declaration
+    arity = length params
 
 renderBlock :: Block -> [Text]
 renderBlock block = [blockLabel block <> ":"] ++ map ("  " <>) (blockInstructions block ++ [blockTerminator block])
@@ -330,6 +339,14 @@ compileCode cmodule name arity = go
         CCase scrutinee alternatives -> do
             operand <- lookupVar name env scrutinee
             compileAlternatives env operand alternatives
+        CInc v rest -> do
+            operand <- lookupVar name env v
+            emit ("call void @amb_inc(i64 " <> operand <> ")")
+            go env rest
+        CDec v rest -> do
+            operand <- lookupVar name env v
+            emit ("call void @amb_dec(i64 " <> operand <> ")")
+            go env rest
         CJoin join params rhs body -> do
             label <- freshLabel "join"
             modify' (\state -> state{genPhis = Map.insert join (map (const []) params) (genPhis state), genJoinParams = Map.insert join (map paramId params) (genJoinParams state)})

@@ -145,6 +145,7 @@ testCompilerCalls prelude = do
         )
         "invalid input is rejected"
     testDeadAliases
+    testReferenceCountsInCalls
     testTailLoops prelude
 
 countCalls :: CModule -> (Int, Int, Int)
@@ -368,3 +369,38 @@ testDeadAliases = do
                 )
         )
         "cleanup recurses through cases and joins"
+
+testReferenceCountsInCalls :: IO ()
+testReferenceCountsInCalls = do
+    let returning n = CReturn (AVar (var n))
+        counted =
+            declaration "counted" [param 0]
+                (CInc (var 0) (CLet (param 1) (LValDirect (ident "callee1") [AVar (var 0)]) (CDec (var 0) (returning 1))))
+        countdown =
+            declaration "countdown" [param 0]
+                ( CCase (var 0)
+                    [ AltLit (LitInt 0) (CReturn (ALit (LitInt 0)))
+                    , AltDefault
+                        ( CInc (var 0)
+                            ( CLet (param 2) (LValPrim (LPrimPure IntSub) [AVar (var 0), ALit (LitInt 1)])
+                                (CDec (var 0) (CLet (param 3) (LValDirect (ident "countdown") [AVar (var 2)]) (returning 3)))
+                            )
+                        )
+                    ]
+                )
+        prepared names = either (const Nothing) Just (prepareCalls (moduleOf (names ++ callees)))
+    assert
+        ( case prepared [counted] of
+            Just after -> fmap funBody (Map.lookup (ident "counted") (cmoduleDeclarations after)) == Just (funBody counted)
+            Nothing -> False
+        )
+        "reference counts around a call stay in order"
+    assert
+        ( case prepared [countdown] of
+            Just after -> case fmap funBody (Map.lookup (ident "countdown") (cmoduleDeclarations after)) of
+                Just (CJoin _ [loopParam] (CCase _ [_, AltDefault (CInc incremented (CLet _ _ (CDec decremented _)))]) _) ->
+                    incremented == paramId loopParam && decremented == paramId loopParam
+                _ -> False
+            Nothing -> False
+        )
+        "loopification renames reference-count operands to the loop parameter"
