@@ -1,8 +1,11 @@
 -- | Call preparation passes over closed LCNF: statically known calls become
--- direct calls or larger partial applications.
+-- direct calls or larger partial applications, exact return-calls become tail
+-- calls, and self tail calls become jumps to a recursive loop join.
 module Compiler.LCNF.Calls
     ( CallPassError (..)
     , rewriteKnownCalls
+    , loopifyTailCalls
+    , prepareCalls
     ) where
 
 import AST (Identifier)
@@ -73,3 +76,156 @@ rewriteCode cmodule = go
         LValArg (AVar source) | Just callee <- Map.lookup source known -> Map.insert (paramId param) callee known
         LValPap target captured | Map.member target declarations -> Map.insert (paramId param) (KnownCallee target captured) known
         _ -> known
+
+prepareCalls :: CModule -> Either CallPassError CModule
+prepareCalls cmodule = rewriteKnownCalls cmodule >>= loopifyTailCalls
+
+-- | Removes identity joins, turns exact return-calls into tail calls, and
+-- loops every declaration that tail-calls itself.
+loopifyTailCalls :: CModule -> Either CallPassError CModule
+loopifyTailCalls cmodule = do
+    validate cmodule
+    let converted = cmodule{cmoduleDeclarations = Map.map prepareDeclaration (cmoduleDeclarations cmodule)}
+    validate converted
+    pure converted
+
+prepareDeclaration :: FunDecl -> FunDecl
+prepareDeclaration declaration =
+    let body = tailCalls (eliminateIdentityJoins (funBody declaration))
+     in declaration{funBody = if callsItself (funName declaration) body then loopify declaration body else body}
+
+callsItself :: Identifier -> Code -> Bool
+callsItself name = any (== name) . tailTargets
+  where
+    tailTargets code = case code of
+        CTailCall target _ -> [target]
+        CLet _ value rest -> valueTargets value ++ tailTargets rest
+        CLetRec bindings rest -> concatMap (valueTargets . snd) bindings ++ tailTargets rest
+        CJoin _ _ rhs body -> tailTargets rhs ++ tailTargets body
+        CCase _ alternatives -> concatMap (tailTargets . altBody) alternatives
+        _ -> []
+    valueTargets value = case value of
+        LValClosure _ body -> tailTargets body
+        _ -> []
+
+altBody :: Alt -> Code
+altBody alternative = case alternative of
+    AltCtor _ _ body -> body
+    AltLit _ body -> body
+    AltDefault body -> body
+
+mapAlt :: (Code -> Code) -> Alt -> Alt
+mapAlt f alternative = case alternative of
+    AltCtor tag binders body -> AltCtor tag binders (f body)
+    AltLit literal body -> AltLit literal (f body)
+    AltDefault body -> AltDefault (f body)
+
+mapValueCode :: (Code -> Code) -> LetVal -> LetVal
+mapValueCode f value = case value of
+    LValClosure params body -> LValClosure params (f body)
+    _ -> value
+
+-- | Drops @join j(p) = return p@ by returning at each jump. Closures are
+-- barriers, so jumps never cross them.
+eliminateIdentityJoins :: Code -> Code
+eliminateIdentityJoins code = case code of
+    CJoin join [param] (CReturn (AVar returned)) body
+        | paramId param == returned -> eliminateIdentityJoins (jumpsToReturns join body)
+    CJoin join params rhs body -> CJoin join params (eliminateIdentityJoins rhs) (eliminateIdentityJoins body)
+    CLet param value rest -> CLet param (mapValueCode eliminateIdentityJoins value) (eliminateIdentityJoins rest)
+    CLetRec bindings rest -> CLetRec [(param, mapValueCode eliminateIdentityJoins value) | (param, value) <- bindings] (eliminateIdentityJoins rest)
+    CCase scrutinee alternatives -> CCase scrutinee (map (mapAlt eliminateIdentityJoins) alternatives)
+    _ -> code
+
+jumpsToReturns :: JoinId -> Code -> Code
+jumpsToReturns target = go
+  where
+    go code = case code of
+        CJump join [argument] | join == target -> CReturn argument
+        CJoin join params rhs body -> CJoin join params (go rhs) (go body)
+        CLet param value rest -> CLet param value (go rest)
+        CLetRec bindings rest -> CLetRec bindings (go rest)
+        CCase scrutinee alternatives -> CCase scrutinee (map (mapAlt go) alternatives)
+        _ -> code
+
+-- | @let r = call f(args) in return r@ is a tail call.
+tailCalls :: Code -> Code
+tailCalls code = case code of
+    CLet result (LValDirect target arguments) (CReturn (AVar returned))
+        | paramId result == returned -> CTailCall target arguments
+    CLet param value rest -> CLet param (mapValueCode tailCalls value) (tailCalls rest)
+    CLetRec bindings rest -> CLetRec [(param, mapValueCode tailCalls value) | (param, value) <- bindings] (tailCalls rest)
+    CJoin join params rhs body -> CJoin join params (tailCalls rhs) (tailCalls body)
+    CCase scrutinee alternatives -> CCase scrutinee (map (mapAlt tailCalls) alternatives)
+    _ -> code
+
+-- | Wraps the body in a recursive join over fresh copies of the parameters and
+-- turns every self tail call into a jump to it.
+loopify :: FunDecl -> Code -> Code
+loopify declaration body =
+    let originalParams = funParams declaration
+        (variables, joins) = binderIds body
+        highestVar = maximum (0 : map unVarId (map paramId originalParams ++ variables))
+        loopJoin = JoinId (maximum (-1 : map unJoinId joins) + 1)
+        loopParams = [param{paramId = VarId (highestVar + index)} | (index, param) <- zip [1 ..] originalParams]
+        renaming = Map.fromList (zip (map paramId originalParams) (map paramId loopParams))
+        looped = selfCallsToJumps (funName declaration) loopJoin (renameCode renaming body)
+     in CJoin loopJoin loopParams looped (CJump loopJoin (map (AVar . paramId) originalParams))
+
+binderIds :: Code -> ([VarId], [JoinId])
+binderIds code = case code of
+    CLet param value rest -> combine ([paramId param], []) (valueIds value) (binderIds rest)
+    CLetRec bindings rest -> foldr (\(param, value) acc -> combine ([paramId param], []) (valueIds value) acc) (binderIds rest) bindings
+    CJoin join params rhs body -> combine (map paramId params, [join]) (binderIds rhs) (binderIds body)
+    CCase _ alternatives -> foldr (combine ([], []) . altIds) ([], []) alternatives
+    _ -> ([], [])
+  where
+    combine (a, b) (c, d) (e, f) = (a ++ c ++ e, b ++ d ++ f)
+    valueIds value = case value of
+        LValClosure params body -> let (vars, joins) = binderIds body in (map paramId params ++ vars, joins)
+        _ -> ([], [])
+    altIds alternative = case alternative of
+        AltCtor _ binders body -> let (vars, joins) = binderIds body in (binders ++ vars, joins)
+        AltLit _ body -> binderIds body
+        AltDefault body -> binderIds body
+
+selfCallsToJumps :: Identifier -> JoinId -> Code -> Code
+selfCallsToJumps name loopJoin = go
+  where
+    go code = case code of
+        CTailCall target arguments | target == name -> CJump loopJoin arguments
+        CLet param value rest -> CLet param (mapValueCode go value) (go rest)
+        CLetRec bindings rest -> CLetRec [(param, mapValueCode go value) | (param, value) <- bindings] (go rest)
+        CJoin join params rhs body -> CJoin join params (go rhs) (go body)
+        CCase scrutinee alternatives -> CCase scrutinee (map (mapAlt go) alternatives)
+        _ -> code
+
+-- | Replaces uses of the given variables; binders are untouched because SSA
+-- identifiers are unique within a declaration.
+renameCode :: Map VarId VarId -> Code -> Code
+renameCode renaming = go
+  where
+    var v = Map.findWithDefault v v renaming
+    arg argument = case argument of
+        AVar v -> AVar (var v)
+        _ -> argument
+    value v = case v of
+        LValArg a -> LValArg (arg a)
+        LValApp function arguments -> LValApp (var function) (map arg arguments)
+        LValDirect target arguments -> LValDirect target (map arg arguments)
+        LValPap target arguments -> LValPap target (map arg arguments)
+        LValClosure params body -> LValClosure params (go body)
+        LValCtor tag arguments -> LValCtor tag (map arg arguments)
+        LValProj index source -> LValProj index (var source)
+        LValPrim operation arguments -> LValPrim operation (map arg arguments)
+        LValReset source -> LValReset (var source)
+        LValReuse token tag arguments -> LValReuse (var token) tag (map arg arguments)
+    go code = case code of
+        CLet param v rest -> CLet param (value v) (go rest)
+        CLetRec bindings rest -> CLetRec [(param, value v) | (param, v) <- bindings] (go rest)
+        CJoin join params rhs body -> CJoin join params (go rhs) (go body)
+        CJump join arguments -> CJump join (map arg arguments)
+        CCase scrutinee alternatives -> CCase (var scrutinee) (map (mapAlt go) alternatives)
+        CReturn argument -> CReturn (arg argument)
+        CTailCall target arguments -> CTailCall target (map arg arguments)
+        CUnreachable -> CUnreachable
