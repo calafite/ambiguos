@@ -1,5 +1,6 @@
 module Main (main) where
 
+import CompilerCallTests (testCompilerCalls)
 import CompilerClosureTests (testCompilerClosures)
 import CompilerDifferentialTests (testCompilerDifferential)
 import CompilerErasureTests (testCompilerErasure)
@@ -32,6 +33,7 @@ main = do
     testCompilerDifferential preludeContext
     testCompilerLCNFLower preludeContext
     testCompilerClosures preludeContext
+    testCompilerCalls preludeContext
     testEvaluation
     testParser
     testRegressions preludeContext

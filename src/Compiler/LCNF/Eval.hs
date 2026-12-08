@@ -28,7 +28,10 @@ type Globals = Lazy.Map Identifier (Either LCNFEvalError CValue)
 
 type Joins = Map.Map JoinId JoinClosure
 
-data JoinClosure = JoinClosure ![Param] !Code !Env !Joins
+-- The captured environment excludes the join itself. A jump reinstalls the
+-- closure while evaluating its body, permitting recursion without a cyclic
+-- map that would retain every loop iteration.
+data JoinClosure = JoinClosure !JoinId ![Param] !Code !Env !Joins
 
 data CValue
     = CValLit !Literal
@@ -123,10 +126,11 @@ evalCode cmodule globals env joins code = case code of
         mapM_ snd results
         evalCode cmodule globals recursiveEnv joins body
     CJoin join parameters rhs body ->
-        let innerJoins = Map.insert join (JoinClosure parameters rhs env joins) joins
+        let closure = JoinClosure join parameters rhs env joins
+            innerJoins = Map.insert join closure joins
          in evalCode cmodule globals env innerJoins body
     CJump join arguments -> do
-        JoinClosure parameters rhs closureEnv closureJoins <-
+        closure@(JoinClosure closureId parameters rhs closureEnv closureJoins) <-
             maybe (Left (LCNFUnboundJoin join)) Right (Map.lookup join joins)
         if length parameters /= length arguments
             then Left (LCNFJumpArgumentCount join (length parameters) (length arguments))
@@ -137,7 +141,7 @@ evalCode cmodule globals env joins code = case code of
                             (\(parameter, value) -> Lazy.insert (paramId parameter) (Right value))
                             closureEnv
                             (zip parameters values)
-                evalCode cmodule globals rhsEnv closureJoins rhs
+                evalCode cmodule globals rhsEnv (Map.insert closureId closure closureJoins) rhs
     CCase scrutinee alternatives -> do
         value <- lookupVariable env scrutinee
         selectAlternative cmodule globals env joins value alternatives
