@@ -145,8 +145,11 @@ static void test_constructor_access(void) {
     assert(amb_value_tag(parent) == 6);
     amb_con_set(parent, 0, child);
     amb_con_set(parent, 1, AMB_ERASED_UNIT);
-    assert(amb_con_get(parent, 0) == child && amb_con_get(parent, 1) == AMB_ERASED_UNIT);
+    AmbVal projected = amb_con_get(parent, 0);
+    assert(projected == child && ((AmbObj *)child)->rc == 2);
+    amb_dec(projected);
     assert(((AmbObj *)child)->rc == 1);
+    assert(amb_con_get(parent, 1) == AMB_ERASED_UNIT);
     expect_int(amb_con_get(child, 0), 8);
     amb_dec(parent);
     assert(amb_live_objects() == live);

@@ -301,7 +301,9 @@ AmbVal amb_con_get(AmbVal value, uint8_t index) {
         }
         return amb_string_slice(value, amb_fixnum(1));
     }
-    return amb_con_checked(value, index)->fields[index];
+    AmbVal field = amb_con_checked(value, index)->fields[index];
+    amb_inc(field);
+    return field;
 }
 
 void amb_con_set(AmbVal value, uint8_t index, AmbVal field) {
