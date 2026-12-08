@@ -137,6 +137,18 @@ testCompilerHeap = do
     assert (fmap heapValue dropResult == Right nil && balanced dropResult) "a nullary reuse yields the immediate constructor"
     assert (fmap (\r -> (heapAllocations (heapStats r), heapFrees (heapStats r), heapReuseHits (heapStats r))) dropResult == Right (1, 1, 1)) "the token is freed and nothing is allocated"
 
+    -- a token that no branch reuses is released like any other reference
+    let dropToken =
+            declaration "dropToken" [param 0]
+                ( CCase (var 0)
+                    [ AltCtor nilTag [] (CReturn (local 0))
+                    , AltCtor consTag [var 1, var 2]
+                        (CLet (param 3) (LValReset (var 0) 2) (CDec (var 3) (CDec (var 1) (CDec (var 2) (CReturn (lit 0))))))
+                    ]
+                )
+        tokenResult = simulate defaultHeapOptions [dropToken] "dropToken" [list [3]]
+    assert (fmap heapValue tokenResult == Right (CValLit (LitInt 0)) && fmap (\r -> (heapAllocations (heapStats r), heapFrees (heapStats r), heapReuseHits (heapStats r))) tokenResult == Right (1, 1, 1)) "an unused reuse token is freed by dec"
+
     -- a borrowed entry parameter keeps the caller's root and the result owns its own reference
     let borrowedEntry = declaration "borrowedEntry" [Param (var 0) RBoxed True] (CInc (var 0) (CReturn (local 0)))
         borrowedResult = simulate defaultHeapOptions [borrowedEntry] "borrowedEntry" [list [1]]

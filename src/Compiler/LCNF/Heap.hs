@@ -186,6 +186,10 @@ retain value = case value of
         object <- liveObject identifier
         when (objReset object) (failWith (HeapDeadObject identifier))
         store identifier object{objRc = objRc object + 1}
+    HToken identifier -> do
+        object <- liveObject identifier
+        unless (objReset object) (failWith (HeapDeadObject identifier))
+        store identifier object{objRc = objRc object + 1}
     _ -> pure ()
 
 release :: HVal -> Sim ()
@@ -198,6 +202,12 @@ release value = case value of
             else do
                 free identifier
                 mapM_ release (objFields object)
+    HToken identifier -> do
+        object <- liveObject identifier
+        unless (objReset object) (failWith (HeapDeadObject identifier))
+        if objRc object > 1
+            then store identifier object{objRc = objRc object - 1}
+            else free identifier
     _ -> pure ()
 
 -- ---- values ----
@@ -276,18 +286,11 @@ exec cmodule frame code = tick >> case code of
         callWith cmodule declaration values
     CInc v rest -> do
         value <- lookupVar frame v
-        case value of
-            HPtr _ -> retain value
-            HToken _ -> failWith (HeapInvalidCount v)
-            HNullToken -> failWith (HeapInvalidCount v)
-            _ -> pure ()
+        retain value
         exec cmodule frame rest
     CDec v rest -> do
         value <- lookupVar frame v
-        case value of
-            HToken _ -> failWith (HeapInvalidCount v)
-            HNullToken -> failWith (HeapInvalidCount v)
-            _ -> release value
+        release value
         exec cmodule frame rest
     CUnreachable -> failWith HeapUnreachable
 
