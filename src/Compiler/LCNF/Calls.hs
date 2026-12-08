@@ -10,9 +10,11 @@ module Compiler.LCNF.Calls
 
 import AST (Identifier)
 import Compiler.LCNF
+import Compiler.LCNF.ClosureConvert (freeVariablesCode)
 import Compiler.LCNF.Lint (LCNFLintError, lintClosedLCNF)
 import Data.Map.Strict (Map)
 import qualified Data.Map.Strict as Map
+import qualified Data.Set as Set
 
 newtype CallPassError = CallPassInvalid [LCNFLintError]
     deriving (Eq, Show)
@@ -78,7 +80,35 @@ rewriteCode cmodule = go
         _ -> known
 
 prepareCalls :: CModule -> Either CallPassError CModule
-prepareCalls cmodule = rewriteKnownCalls cmodule >>= loopifyTailCalls
+prepareCalls cmodule = rewriteKnownCalls cmodule >>= loopifyTailCalls >>= eliminateDeadAliases
+
+-- | Drops @let x = arg@ and partial-application bindings whose variable is
+-- never used. Every other right-hand side stays.
+eliminateDeadAliases :: CModule -> Either CallPassError CModule
+eliminateDeadAliases cmodule = do
+    validate cmodule
+    let cleaned = cmodule{cmoduleDeclarations = Map.map (\declaration -> declaration{funBody = cleanAliases (funBody declaration)}) (cmoduleDeclarations cmodule)}
+    validate cleaned
+    pure cleaned
+
+-- | Aliases and partial applications are pure, so unused ones can go.
+isAdministrative :: LetVal -> Bool
+isAdministrative value = case value of
+    LValArg _ -> True
+    LValPap _ _ -> True
+    _ -> False
+
+cleanAliases :: Code -> Code
+cleanAliases code = case code of
+    CLet param value rest
+        | isAdministrative value ->
+            let rest' = cleanAliases rest
+             in if Set.member (paramId param) (freeVariablesCode rest') then CLet param value rest' else rest'
+    CLet param value rest -> CLet param (mapValueCode cleanAliases value) (cleanAliases rest)
+    CLetRec bindings rest -> CLetRec [(param, mapValueCode cleanAliases value) | (param, value) <- bindings] (cleanAliases rest)
+    CJoin join params rhs body -> CJoin join params (cleanAliases rhs) (cleanAliases body)
+    CCase scrutinee alternatives -> CCase scrutinee (map (mapAlt cleanAliases) alternatives)
+    _ -> code
 
 -- | Removes identity joins, turns exact return-calls into tail calls, and
 -- loops every declaration that tail-calls itself.
