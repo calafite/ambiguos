@@ -279,6 +279,27 @@ Exit gate:
 - deliberately corrupted elaborator outputs are rejected;
 - the trusted checker remains independent of surface evaluation and elaboration.
 
+Implemented:
+
+- independent Core data declarations (`DataDecl`) with deterministic global
+  namespaces (ordinary types, datatypes, constructors, definitions kept
+  distinct, single constructor ownership);
+- constructor telescope validation: sorted types, datatype result head and
+  arity, uniform parameters with free indices, and explicit rejection of
+  malformed parameter counts and short telescopes;
+- conservative strict positivity per mutual SCC computed from the Core
+  declarations, normalizing through definitions; nested recursion through
+  another type constructor (`Rose` through `List`) is rejected until variance
+  can be checked independently;
+- lowering of checked-context data metadata from closed full types
+  (`lowerDataDeclarations`), validated against the real prelude. The prelude
+  data `Pair` and `Unit` name both a type and its constructor, which the flat
+  Core namespace rejects, so they need renaming in the adapter before the whole
+  prelude validates; builtin `Void` is the kernel constant and is not lowered.
+
+Remaining: Core `Case` with motives, full definition lowering, independent
+termination certificates, and enabling `check --core` by default.
+
 ### P8 — Modules, Packages, FFI, and Separate Compilation
 
 1. explicit export lists and private declarations;
