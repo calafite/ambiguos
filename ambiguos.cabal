@@ -10,6 +10,7 @@ build-type:         Simple
 extra-source-files: rts/amb_rts.h
                     rts/amb_rts.c
                     test/runtime_abi_test.c
+                    test/native_differential_harness.c
                     test/llvm_baseline_harness.c
                     test/llvm_driver_harness.c
                     test/llvm_higher_order_harness.c
@@ -137,6 +138,7 @@ test-suite ambiguos-test
                     , CompilerLLVMTests
                     , CompilerLCNFTests
                     , CompilerMotiveTests
+                    , CompilerNativeDifferentialTests
                     , CompilerTests
                     , CoreLowerTests
                     , CoreTests
