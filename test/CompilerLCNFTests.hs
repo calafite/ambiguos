@@ -4,8 +4,10 @@ module CompilerLCNFTests (testCompilerLCNF) where
 
 import AST (Identifier (..), Literal (..), PrimOp (..))
 import Compiler.LCNF
+import Compiler.LCNF.Eval (CValue (..), LCNFEvalError (LCNFPrimitiveFailure), evalLCNF)
 import Compiler.LCNF.Lint (LCNFLintError (..), lintLCNF)
 import Compiler.LIR (LPrimOp (..))
+import Compiler.LIR.Eval (EvalError (..))
 import qualified Data.Map.Strict as Map
 import Support (assert)
 
@@ -226,3 +228,95 @@ testCompilerLCNF = do
             == Left [LCNFUnboundVar (Identifier "a") (var 9), LCNFUnboundVar (Identifier "b") (var 9)]
         )
         "errors follow ascending declaration order"
+
+    testEvaluator
+
+testEvaluator :: IO ()
+testEvaluator = do
+    let addOne =
+            declaration
+                (Identifier "addOne")
+                [param 0]
+                RBoxed
+                (CLet (param 1) (LValPrim (LPrimPure IntAdd) [AVar (var 0), int 1]) (CReturn (AVar (var 1))))
+        makeAdder =
+            declaration
+                (Identifier "makeAdder")
+                [param 0]
+                RBoxed
+                ( CLet
+                    (param 1)
+                    (LValClosure [param 2] (CLet (param 3) (LValPrim (LPrimPure IntAdd) [AVar (var 0), AVar (var 2)]) (CReturn (AVar (var 3)))))
+                    (CReturn (AVar (var 1)))
+                )
+        predecessor =
+            declaration
+                (Identifier "predecessor")
+                [param 0]
+                RBoxed
+                ( CCase
+                    (var 0)
+                    [ AltCtor zeroTag [] (CReturn (AGlobal (Identifier "Zero")))
+                    , AltCtor succTag [var 1] (CReturn (AVar (var 1)))
+                    ]
+                )
+        throughJoin =
+            declaration
+                (Identifier "throughJoin")
+                [param 0]
+                RBoxed
+                ( CJoin
+                    (JoinId 0)
+                    [param 1]
+                    (CLet (param 2) (LValPrim (LPrimPure IntAdd) [AVar (var 1), int 1]) (CReturn (AVar (var 2))))
+                    (CJump (JoinId 0) [AVar (var 0)])
+                )
+        localLoop =
+            declaration
+                (Identifier "localLoop")
+                [param 0]
+                RBoxed
+                ( CLetRec
+                    [ ( param 1
+                      , LValClosure
+                            [param 2]
+                            ( CCase
+                                (var 2)
+                                [ AltCtor zeroTag [] (CReturn (AGlobal (Identifier "Zero")))
+                                , AltCtor
+                                    succTag
+                                    [var 3]
+                                    (CLet (param 4) (LValApp (var 1) [AVar (var 3)]) (CReturn (AVar (var 4))))
+                                ]
+                            )
+                      )
+                    ]
+                    (CLet (param 5) (LValApp (var 1) [AVar (var 0)]) (CReturn (AVar (var 5))))
+                )
+        project =
+            declaration
+                (Identifier "project")
+                [param 0]
+                RBoxed
+                (CLet (param 1) (LValProj 0 (var 0)) (CReturn (AVar (var 1))))
+        effect =
+            declaration
+                (Identifier "effect")
+                []
+                RBoxed
+                (CLet (param 0) (LValPrim (LPrimIO IOGetLine) [AErased]) (CReturn (AVar (var 0))))
+        cmodule = moduleOf [addOne, makeAdder, predecessor, throughJoin, localLoop, project, effect]
+        literal n = CValLit (LitInt n)
+        zero = CValCon zeroTag []
+        succValue value = CValCon succTag [value]
+
+    assert (lintLCNF cmodule == Right ()) "the evaluator fixture lints"
+    assert (evalLCNF cmodule (Identifier "addOne") [literal 4] == Right (literal 5)) "LCNF evaluates primitives"
+    assert (evalLCNF cmodule (Identifier "makeAdder") [literal 4, literal 3] == Right (literal 7)) "LCNF evaluates captured closures and over-application"
+    assert (evalLCNF cmodule (Identifier "predecessor") [succValue (succValue zero)] == Right (succValue zero)) "LCNF evaluates constructor cases"
+    assert (evalLCNF cmodule (Identifier "throughJoin") [literal 4] == Right (literal 5)) "LCNF evaluates join jumps"
+    assert (evalLCNF cmodule (Identifier "localLoop") [succValue (succValue zero)] == Right zero) "LCNF evaluates recursive local closures"
+    assert (evalLCNF cmodule (Identifier "project") [succValue zero] == Right zero) "LCNF evaluates projections"
+    assert
+        (evalLCNF cmodule (Identifier "effect") [] == Left (LCNFPrimitiveFailure (UnsupportedPrimitive (LPrimIO IOGetLine))))
+        "the pure LCNF evaluator rejects forced IO"
