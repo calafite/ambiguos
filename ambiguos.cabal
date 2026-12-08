@@ -169,6 +169,7 @@ test-suite ambiguos-test
                     , CompilerTests
                     , CoreLowerTests
                     , CoreDataTests
+                    , CoreCaseTests
                     , CoreTests
                     , EvaluationTests
                     , Generator

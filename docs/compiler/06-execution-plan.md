@@ -303,12 +303,22 @@ Implemented:
   with the `String` alias. Builtin `Void` is the kernel constant and is not
   lowered.
 
+- explicit dependent constructor `Case` in the trusted Core: a scrutinee, an
+  explicit motive over the datatype's index telescope and the value, and
+  per-constructor alternatives with a binder count. The checker validates the
+  scrutinee family, the motive's index and value binders (visibility and
+  domain), exact exhaustiveness, constructor ownership and binder counts, and
+  checks each branch at the constructor's own indices (so `VNil` is checked at
+  `Zero` and `VCons` at `Succ n`). Iota reduction substitutes the fields in
+  conversion. This is hand-built Core only: surface `Case` lowering remains
+  explicitly unsupported;
+
 Current limitation: the type-oriented context adapter resolves a same-spelled
 data/constructor name to the datatype. Full definition lowering needs
 elaborator-resolved global tags for same-spelled constructor values in
 dependent indices.
 
-Remaining: Core `Case` with motives, full definition lowering, independent
+Remaining: literal and `Refl` cases, surface `Case` lowering, full definition lowering, independent
 termination certificates, and enabling `check --core` by default.
 
 ### P8 — Modules, Packages, FFI, and Separate Compilation
