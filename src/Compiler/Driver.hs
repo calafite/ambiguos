@@ -16,6 +16,7 @@ import Compiler.Codegen.LLVM (LLVMError, renderLLVM)
 import Compiler.LCNF (CModule (..))
 import Compiler.LCNF.Calls (CallPassError, prepareCalls)
 import Compiler.LCNF.ClosureConvert (ClosureConvertError, closureConvert)
+import Compiler.LCNF.Inline (InlineError, inlineLCNF)
 import Compiler.LCNF.Lower (LowerError, lowerLIR)
 import Compiler.LCNF.Ownership (OwnershipError, insertReferenceCounts)
 import Compiler.LCNF.Pretty (renderCModule)
@@ -69,6 +70,7 @@ data CompileError
     | CompileReachabilityError !ReachabilityError
     | CompileOwnershipError !OwnershipError
     | CompileSimplifyError !SimplifyError
+    | CompileInlineError !InlineError
     | CompileCodegenError !LLVMError
     | CompileInvalidMainType !(Maybe Expression)
     | CompileNativeToolMissing !Text
@@ -165,7 +167,9 @@ compileFile options = do
     closedLCNF cmodule = either (Left . CompileClosureError) Right (closureConvert cmodule)
     preparedLCNF cmodule = either (Left . CompileCallError) Right (prepareCalls cmodule)
     simplifiedLCNF cmodule = either (Left . CompileSimplifyError) (Right . fst) (simplifyLCNF cmodule)
-    optimizedLCNF cmodule = closedLCNF cmodule >>= simplifiedLCNF >>= preparedLCNF >>= simplifiedLCNF
+    inlinedLCNF cmodule = either (Left . CompileInlineError) (Right . fst) (inlineLCNF cmodule)
+    optimizedLCNF cmodule =
+        closedLCNF cmodule >>= simplifiedLCNF >>= preparedLCNF >>= inlinedLCNF >>= simplifiedLCNF >>= preparedLCNF >>= simplifiedLCNF
     reachableLCNF cmodule = either (Left . CompileReachabilityError) Right (retainReachable [Identifier "main"] cmodule)
     countedLCNF cmodule = either (Left . CompileOwnershipError) Right (insertReferenceCounts cmodule)
     retainedMain context = validatedLIR context >>= loweredLCNF >>= optimizedLCNF >>= reachableLCNF >>= countedLCNF
