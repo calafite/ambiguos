@@ -11,6 +11,7 @@ import CompilerLCNFLowerTests (testCompilerLCNFLower)
 import CompilerOwnershipTests (testCompilerOwnership)
 import CompilerRCTests (testCompilerRC)
 import CompilerReachableTests (testCompilerReachable)
+import CompilerSimplifyTests (testCompilerSimplify)
 import CompilerLLVMTests (testCompilerLLVM, testLLVMDriver, testLLVMFloats, testLLVMHigherOrder, testLLVMIO, testLLVMStrings)
 import CompilerLCNFTests (testCompilerLCNF)
 import CompilerLIRTests (testCompilerLIR)
@@ -36,6 +37,7 @@ main = do
     testLLVMStrings
     testLLVMIO
     testCompilerReachable
+    testCompilerSimplify
     testCompilerOwnership
     testCompilerRC
     testCompilerLIR
