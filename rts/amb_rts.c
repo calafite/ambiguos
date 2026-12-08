@@ -894,3 +894,148 @@ AmbVal amb_char_to_string(AmbVal value) {
     uint64_t count = amb_encode_utf8(amb_char_codepoint(value), encoded);
     return amb_string_new(encoded, count);
 }
+
+/* ---- effects ---- */
+
+static void amb_write_bytes(FILE *stream, const char *bytes, uint64_t count) {
+    if (count > 0 && fwrite(bytes, 1, (size_t)count, stream) != (size_t)count) {
+        amb_fatal("write failed");
+    }
+}
+
+static void amb_flush(FILE *stream) {
+    if (fflush(stream) != 0) {
+        amb_fatal("flush failed");
+    }
+}
+
+AmbVal amb_io_putstr(AmbVal text, AmbVal world) {
+    (void)world;
+    AmbText view = amb_text_view(text);
+    const AmbString *string = amb_text_string(view);
+    amb_write_bytes(stdout, amb_text_data(string), amb_text_bytes(string));
+    amb_flush(stdout);
+    amb_text_release(view);
+    return amb_nullary(0);
+}
+
+AmbVal amb_io_putstrln(AmbVal text, AmbVal world) {
+    (void)world;
+    AmbText view = amb_text_view(text);
+    const AmbString *string = amb_text_string(view);
+    amb_write_bytes(stdout, amb_text_data(string), amb_text_bytes(string));
+    amb_write_bytes(stdout, "\n", 1);
+    amb_flush(stdout);
+    amb_text_release(view);
+    return amb_nullary(0);
+}
+
+AmbVal amb_io_getline(AmbVal world) {
+    (void)world;
+    AmbBuffer buffer = {NULL, 0, 0};
+    bool terminated = false;
+    for (;;) {
+        int byte = getc(stdin);
+        if (byte == EOF) {
+            if (ferror(stdin)) {
+                amb_fatal("read from stdin failed");
+            }
+            break;
+        }
+        if (byte == '\n') {
+            terminated = true;
+            break;
+        }
+        char character = (char)byte;
+        amb_buffer_push(&buffer, &character, 1);
+    }
+    if (terminated && buffer.length > 0 && buffer.data[buffer.length - 1] == '\r') {
+        buffer.length--;
+    }
+    AmbVal result = amb_string_new(buffer.data, buffer.length);
+    free(buffer.data);
+    return result;
+}
+
+/* A NUL-terminated copy of a path, rejecting embedded NUL bytes. */
+static char *amb_path_copy(const AmbString *string) {
+    uint64_t length = amb_text_bytes(string);
+    if (length > 0 && memchr(string->data, '\0', (size_t)length) != NULL) {
+        amb_fatal("path contains a NUL byte");
+    }
+    char *path = malloc((size_t)length + 1);
+    if (path == NULL) {
+        amb_fatal("out of memory");
+    }
+    if (length > 0) {
+        memcpy(path, string->data, (size_t)length);
+    }
+    path[length] = '\0';
+    return path;
+}
+
+AmbVal amb_io_readfile(AmbVal path, AmbVal world) {
+    (void)world;
+    AmbText view = amb_text_view(path);
+    char *name = amb_path_copy(amb_text_string(view));
+    FILE *file = fopen(name, "rb");
+    if (file == NULL) {
+        amb_fatal("cannot open file for reading");
+    }
+    AmbBuffer buffer = {NULL, 0, 0};
+    char chunk[4096];
+    for (;;) {
+        size_t count = fread(chunk, 1, sizeof chunk, file);
+        amb_buffer_push(&buffer, chunk, (uint64_t)count);
+        if (count < sizeof chunk) {
+            if (ferror(file)) {
+                amb_fatal("read failed");
+            }
+            break;
+        }
+    }
+    if (fclose(file) != 0) {
+        amb_fatal("close failed");
+    }
+    AmbVal result = amb_string_new(buffer.data, buffer.length);
+    free(buffer.data);
+    free(name);
+    amb_text_release(view);
+    return result;
+}
+
+AmbVal amb_io_writefile(AmbVal path, AmbVal contents, AmbVal world) {
+    (void)world;
+    AmbText path_view = amb_text_view(path);
+    AmbText contents_view = amb_text_view(contents);
+    char *name = amb_path_copy(amb_text_string(path_view));
+    FILE *file = fopen(name, "wb");
+    if (file == NULL) {
+        amb_fatal("cannot open file for writing");
+    }
+    const AmbString *string = amb_text_string(contents_view);
+    amb_write_bytes(file, amb_text_data(string), amb_text_bytes(string));
+    if (fclose(file) != 0) {
+        amb_fatal("close failed");
+    }
+    free(name);
+    amb_text_release(path_view);
+    amb_text_release(contents_view);
+    return amb_nullary(0);
+}
+
+int amb_run_main(AmbVal (*entry_fn)(void)) {
+    AmbVal action = entry_fn();
+    AmbVal result = amb_apply1(action, AMB_ERASED_UNIT);
+    amb_dec(action);
+    amb_dec(result);
+    amb_flush(stdout);
+    amb_flush(stderr);
+    if (amb_live_objects() != 0) {
+#ifdef AMB_DEBUG
+        fprintf(stderr, "amb_rts: %llu object(s) still alive after main\n", (unsigned long long)amb_live_objects());
+#endif
+        return 1;
+    }
+    return 0;
+}
