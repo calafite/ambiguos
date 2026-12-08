@@ -15,14 +15,15 @@ module Compiler.LIR.Erase
     , eraseSelectedDefinitions
     ) where
 
-import AST (Expression (..), Identifier, PrimOp, Visibility (..))
-import Compiler.LIR (LConTag (..), LDecl (..), LExpr (..), LModule (..), LPrimOp (..), LVar (..))
+import AST (CaseBranch (..), Expression (..), GuardedRhs (..), Identifier (..), Pattern (..), PrimOp, UniverseLevel (..), Visibility (..))
+import Compiler.LIR (LAlt (..), LConTag (..), LDecl (..), LExpr (..), LModule (..), LPrimOp (..), LVar (..))
 import Compiler.LIR.Lint (primRuntimeArity)
 import Control.Monad (foldM)
 import Control.Monad.State.Strict (StateT, evalStateT, get, lift, put)
 import Data.Either (lefts)
 import qualified Data.Map.Strict as Map
 import Data.Map.Strict (Map)
+import qualified Data.Text as Text
 import Substitution (substitute)
 import TypeChecker (TypeDiagnostic, synthesize)
 import TypeChecker.Primitives (primitiveOpType)
@@ -102,6 +103,9 @@ data EraseError
     | ExpectedFunctionType !Expression
     | UnsupportedErasureExpression !Expression
     | UnsupportedErasurePrimitive !PrimOp
+    | UnsupportedErasurePattern !Pattern
+    | UnsupportedErasureBranch !CaseBranch
+    | InconsistentConstructorArity !LConTag !Int
     | ConstructorTableFailure !ConstructorTableError
     deriving (Eq, Show)
 
@@ -195,6 +199,7 @@ eraseAgainst context locals expression expected
                     erasedValue <- eraseAgainst context locals value annotation
                     v <- fresh
                     LLet v erasedValue <$> eraseAgainst context' (Map.insert name (RuntimeLocal v) locals) body expected
+        Case target motive branches -> eraseCase context locals expression expected target motive branches
         application@(Application _ function argument) -> case spine application [] of
             (Abort, [_, _]) -> pure LUnreachable
             (J, [_, _, _, base, _, _]) -> do
@@ -234,3 +239,158 @@ erasePrimitive context operation expectedType =
         _
             | length arguments == arity -> pure (LPrim (LPrimPure operation) arguments)
             | otherwise -> failWith (UnsupportedErasurePrimitive operation)
+
+freshName :: EraseM Identifier
+freshName = do
+    LVar index <- fresh
+    pure (Identifier (Text.pack ("erase#" ++ show index)))
+
+-- | The branch shape accepted for now: no where block and one unguarded
+-- right-hand side.
+simpleBranch :: CaseBranch -> EraseM (Pattern, Expression)
+simpleBranch branch = case branch of
+    CaseBranch pattern [GuardedRhs [] body] [] -> pure (pattern, body)
+    _ -> failWith (UnsupportedErasureBranch branch)
+
+eraseCase :: Context -> Locals -> Expression -> Expression -> Expression -> Maybe (Identifier, Expression) -> [CaseBranch] -> EraseM LExpr
+eraseCase context locals expression expected target motive branches = do
+    targetType <- typeOf context target
+    case classifyType context targetType of
+        ErasedEmpty -> pure LUnreachable
+        _ | Just _ <- motive -> failWith (UnsupportedErasureExpression expression)
+        ErasedProof -> eraseIdentityCase context locals expected targetType branches
+        ErasedType -> failWith (UnsupportedErasureExpression expression)
+        Computational -> eraseFlatCase context locals expected target targetType branches
+
+eraseFlatCase :: Context -> Locals -> Expression -> Expression -> Expression -> [CaseBranch] -> EraseM LExpr
+eraseFlatCase context locals expected target targetType branches = do
+    table <- either (failWith . ConstructorTableFailure) pure (buildConstructorTable context)
+    simple <- mapM (\branch -> (,) branch <$> simpleBranch branch) branches
+    mapM_ (checkShape . snd) simple
+    checkDefaultLast simple
+    erasedTarget <- eraseAgainst context locals target targetType
+    scrutinee <- fresh
+    alternatives <- mapM (lowerAlternative table scrutinee) (map snd simple)
+    let withDefault
+            | any isDefault alternatives = alternatives
+            | otherwise = alternatives ++ [LAltDefault LUnreachable]
+    pure (LLet scrutinee erasedTarget (LCase (LVarRef scrutinee) withDefault))
+  where
+    checkShape (pattern, _) = case pattern of
+        PatCon _ children -> mapM_ (checkChild pattern) children
+        PatLit _ -> pure ()
+        PatWild -> pure ()
+        PatVar _ -> pure ()
+        _ -> failWith (UnsupportedErasurePattern pattern)
+    checkChild _ child = case child of
+        PatVar _ -> pure ()
+        PatWild -> pure ()
+        _ -> failWith (UnsupportedErasurePattern child)
+    checkDefaultLast simple =
+        let flagged = [(branch, isDefaultPattern pattern) | (branch, (pattern, _)) <- simple]
+         in case break snd (reverse flagged) of
+                (_, []) -> pure ()
+                (after, (defaultBranch, _) : earlier)
+                    | not (null after) || any snd earlier -> failWith (UnsupportedErasureBranch defaultBranch)
+                    | otherwise -> pure ()
+    isDefaultPattern pattern = case pattern of
+        PatWild -> True
+        PatVar _ -> True
+        _ -> False
+    isDefault alternative = case alternative of
+        LAltDefault _ -> True
+        _ -> False
+
+    lowerAlternative table scrutinee (pattern, body) = case pattern of
+        PatLit literal -> LAltLit literal <$> eraseAgainst context locals body expected
+        PatWild -> LAltDefault <$> eraseAgainst context locals body expected
+        PatVar name ->
+            LAltDefault
+                <$> eraseAgainst
+                    (extendContextType name targetType context)
+                    (Map.insert name (RuntimeLocal scrutinee) locals)
+                    body
+                    expected
+        PatCon constructor children -> do
+            let canonical = resolveAlias context constructor
+            tag <- maybe (failWith (UnsupportedErasurePattern pattern)) pure (Map.lookup canonical table)
+            fullType <- maybe (failWith (ConstructorTableFailure (MissingConstructorType canonical))) pure (Map.lookup canonical (contextTypes context))
+            (binders, branchContext, branchLocals) <- bindFields pattern context locals fullType children
+            if length binders /= conArity tag
+                then failWith (InconsistentConstructorArity tag (length binders))
+                else LAltCon tag binders <$> eraseAgainst branchContext branchLocals body expected
+        _ -> failWith (UnsupportedErasurePattern pattern)
+
+-- | Walk a constructor's Pi telescope against the source children. Binders
+-- not named by the source get fresh names so they cannot capture or shadow
+-- anything in the branch body.
+bindFields :: Pattern -> Context -> Locals -> Expression -> [Pattern] -> EraseM ([LVar], Context, Locals)
+bindFields pattern = go []
+  where
+    go binders ctx locals ty children = case unlocated (weakHeadNormalType ctx ty) of
+        Pi visibility binder domain codomain
+            | visibility /= Explicit -> do
+                name <- freshName
+                go binders (extendContextType name domain ctx) locals (substitute binder (Variable name) codomain) children
+            | otherwise -> case children of
+                [] -> failWith (UnsupportedErasurePattern pattern)
+                child : rest -> do
+                    let computational = classifyType ctx domain == Computational
+                    case child of
+                        PatVar name -> do
+                            let ctx' = extendContextType name domain ctx
+                                codomain' = substitute binder (Variable name) codomain
+                            if computational
+                                then do
+                                    v <- fresh
+                                    go (binders ++ [v]) ctx' (Map.insert name (RuntimeLocal v) locals) codomain' rest
+                                else go binders ctx' (Map.insert name ErasedLocal locals) codomain' rest
+                        PatWild -> do
+                            name <- freshName
+                            let ctx' = extendContextType name domain ctx
+                                codomain' = substitute binder (Variable name) codomain
+                            if computational
+                                then do
+                                    v <- fresh
+                                    go (binders ++ [v]) ctx' locals codomain' rest
+                                else go binders ctx' locals codomain' rest
+                        _ -> failWith (UnsupportedErasurePattern child)
+        _
+            | null children -> pure (binders, ctx, locals)
+            | otherwise -> failWith (UnsupportedErasurePattern pattern)
+
+eraseIdentityCase :: Context -> Locals -> Expression -> Expression -> [CaseBranch] -> EraseM LExpr
+eraseIdentityCase context locals expected targetType branches = case branches of
+    [] -> pure LUnreachable
+    [branch] -> do
+        (pattern, body) <- simpleBranch branch
+        case pattern of
+            PatCon (Identifier "Refl") children
+                | all (== PatWild) children -> eraseAgainst context locals body expected
+                | [typeChild, valueChild] <- children -> reflWithFields typeChild valueChild body
+            _ -> failWith (UnsupportedErasurePattern pattern)
+    _ : extra : _ -> failWith (UnsupportedErasureBranch extra)
+  where
+    reflWithFields typeChild valueChild body = do
+        (typeArgument, lhs) <- case identityArguments (unlocated (weakHeadNormalType context targetType)) [] of
+            Just (a, l, _) -> pure (a, l)
+            Nothing -> failWith (UnsupportedErasurePattern (PatCon (Identifier "Refl") [typeChild, valueChild]))
+        (context1, locals1) <- case typeChild of
+            PatVar name -> pure (extendContextDefinition name (Universe (UFixed (-1))) typeArgument context, Map.insert name ErasedLocal locals)
+            PatWild -> pure (context, locals)
+            other -> failWith (UnsupportedErasurePattern other)
+        case valueChild of
+            PatWild -> eraseAgainst context1 locals1 body expected
+            PatVar name
+                | classifyType context typeArgument == Computational -> do
+                    erasedValue <- eraseAgainst context locals lhs typeArgument
+                    v <- fresh
+                    LLet v erasedValue
+                        <$> eraseAgainst (extendContextDefinition name typeArgument lhs context1) (Map.insert name (RuntimeLocal v) locals1) body expected
+                | otherwise ->
+                    eraseAgainst (extendContextDefinition name typeArgument lhs context1) (Map.insert name ErasedLocal locals1) body expected
+            other -> failWith (UnsupportedErasurePattern other)
+    identityArguments term arguments = case term of
+        Application _ function argument -> identityArguments (unlocated function) (argument : arguments)
+        Identity | [a, l, r] <- arguments -> Just (a, l, r)
+        _ -> Nothing
