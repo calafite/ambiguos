@@ -111,7 +111,8 @@ void amb_dec(AmbVal value) {
 void amb_free_slow(AmbObj *object) {
     size_t size = 0;
     switch (object->kind) {
-    case AMB_KIND_CON: {
+    case AMB_KIND_CON:
+    case AMB_KIND_REUSE: {
         AmbCon *con = (AmbCon *)object;
         for (uint8_t index = 0; index < con->hdr.num_ptrs; index++) {
             amb_dec(con->fields[index]);
@@ -1055,6 +1056,7 @@ AmbVal amb_reset(AmbVal value, uint8_t min_fields) {
                 con->fields[index] = AMB_ERASED_UNIT;
                 amb_dec(field);
             }
+            con->hdr.kind = AMB_KIND_REUSE;
             reuse_hits++;
             return value;
         }
@@ -1068,7 +1070,7 @@ AmbVal amb_reuse(AmbVal token, uint16_t tag, uint8_t num_fields) {
     if (token == 0) {
         return amb_alloc_con(tag, num_fields);
     }
-    if (!amb_is_heap(token) || amb_object(token)->kind != AMB_KIND_CON || amb_object(token)->rc != 1) {
+    if (!amb_is_heap(token) || amb_object(token)->kind != AMB_KIND_REUSE || amb_object(token)->rc != 1) {
         amb_fatal("reuse of a value that is not a unique constructor token");
     }
     AmbCon *con = (AmbCon *)token;
@@ -1084,6 +1086,7 @@ AmbVal amb_reuse(AmbVal token, uint16_t tag, uint8_t num_fields) {
         amb_free_slow(&con->hdr);
         return amb_nullary(tag);
     }
+    con->hdr.kind = AMB_KIND_CON;
     con->hdr.tag = tag;
     con->hdr.num_ptrs = num_fields;
     return token;
