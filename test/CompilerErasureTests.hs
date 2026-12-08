@@ -3,7 +3,7 @@
 module CompilerErasureTests (testCompilerErasure) where
 
 import AST (CaseBranch (..), Expression (..), GuardedRhs (..), Identifier (..), Literal (..), Pattern (..), PrimOp (..), PrimType (..), UniverseLevel (..), Visibility (..))
-import Compiler.LIR (LConTag (..), LDecl (..), LExpr (..), LModule (..), LPrimOp (..))
+import Compiler.LIR (LAlt (..), LConTag (..), LDecl (..), LExpr (..), LModule (..), LPrimOp (..))
 import Compiler.LIR.Erase
     ( ConstructorTableError (..)
     , EraseError (..)
@@ -16,6 +16,7 @@ import Compiler.LIR.Erase
 import Compiler.LIR.Eval (LValue (..), evalExpression, evalModule)
 import Compiler.LIR.Lint (lintModule)
 import qualified Data.Map.Strict as Map
+import qualified Data.Text as Text
 import Support (assert, defineOrDie)
 import TypeChecker (Context (..), DataInfo (..), emptyContext)
 import TypeChecker.Types (extendContextType)
@@ -92,6 +93,7 @@ testCompilerErasure prelude = do
         "identical duplicate constructors are accepted once"
 
     testTermErasure prelude
+    testFlatCases prelude
 
 testTermErasure :: Context -> IO ()
 testTermErasure prelude = do
@@ -109,9 +111,6 @@ testTermErasure prelude = do
             LLam v inner -> body v inner
             _ -> False
         caseBranch pattern = CaseBranch pattern [GuardedRhs [] three] []
-        unsupportedExpression result = case result of
-            Left (UnsupportedErasureExpression _) -> True
-            _ -> False
         unsupportedPrimitive operation result = result == Left (UnsupportedErasurePrimitive operation)
 
     assert
@@ -150,10 +149,11 @@ testTermErasure prelude = do
     assert (erase abortTerm == Right LUnreachable) "Abort erases to unreachable"
 
     assert
-        ( unsupportedExpression
-            (erase (Case zero Nothing [caseBranch (PatCon (Identifier "Zero") []), caseBranch (PatCon (Identifier "Succ") [PatWild])]))
+        ( case erase (Case zero Nothing [caseBranch (PatCon (Identifier "Zero") []), caseBranch (PatCon (Identifier "Succ") [PatWild])]) of
+            Right (LLet _ _ (LCase _ [LAltCon _ [] _, LAltCon _ [_] _, LAltDefault LUnreachable])) -> True
+            _ -> False
         )
-        "Case is unsupported"
+        "a flat constructor case erases with a trailing unreachable default"
     assert (unsupportedPrimitive IntFold (erase (PrimOp IntFold))) "IntFold is unsupported"
     assert (unsupportedPrimitive IOPure (erase (PrimOp IOPure))) "IOPure is unsupported"
     assert (unsupportedPrimitive IOPutStr (erase (PrimOp IOPutStr))) "IOPutStr is unsupported"
@@ -230,10 +230,10 @@ testTermErasure prelude = do
 
     assert
         ( case eraseSelectedDefinitions prelude [Identifier "+"] of
-            Left [UnsupportedErasureExpression (Case {})] -> True
-            _ -> False
+            Right lmodule -> lintModule lmodule == Right ()
+            Left _ -> False
         )
-        "class selector with unannotated lambdas reaches the Case boundary"
+        "class selector with unannotated lambdas erases and lints"
 
     assert
         (eraseSelectedDefinitions prelude [Identifier "noSuchDefinition"] == Left [MissingDefinitionType (Identifier "noSuchDefinition")])
@@ -246,3 +246,116 @@ testTermErasure prelude = do
   where
     onRight predicate result = either (const False) predicate result
     onRight' function result = either (const Nothing) (Just . function) result
+
+testFlatCases :: Context -> IO ()
+testFlatCases prelude = do
+    context <-
+        defineOrDie prelude $
+            Text.unlines
+                [ "litCase :: Int -> Int"
+                , "litCase 3 = 30"
+                , "litCase _ = 0"
+                , "wholeCase :: Int -> Int"
+                , "wholeCase n = case n of"
+                , "    0 -> 1"
+                , "    other -> other + 1"
+                , "voidCase :: Void -> Nat"
+                , "voidCase v = case v of {}"
+                , "reflUse :: {x y :: Nat} -> Id Nat x y -> Nat -> Nat"
+                , "reflUse p n = case p of { Refl -> n }"
+                , "reflVal :: Id Int x y -> Int"
+                , "reflVal prf = case prf of { Refl _ v -> v }"
+                , "reflValUse :: Int"
+                , "reflValUse = reflVal (Refl Int 9)"
+                , "nestedCase :: Maybe Nat -> Nat"
+                , "nestedCase m = case m of { Just (Succ n) -> n; _ -> Zero }"
+                , "guardedCase :: Maybe Int -> Int"
+                , "guardedCase m = case m of"
+                , "    Just x | x > 0 -> x"
+                , "           | otherwise -> 0"
+                , "    _ -> 1"
+                , "whereCase :: Int -> Int"
+                , "whereCase x = case x of"
+                , "    0 -> k"
+                , "      where k = 5"
+                , "    _ -> x"
+                ]
+    let select names = eraseSelectedDefinitions context (map Identifier names)
+        linted names = case select names of
+            Right lmodule | lintModule lmodule == Right () -> Just lmodule
+            _ -> Nothing
+        constructor lmodule name arguments = case Map.lookup (Identifier name) (lmoduleConstructors lmodule) of
+            Just tag -> LCon tag arguments
+            Nothing -> LUnreachable
+        valueOf lmodule name arguments = case Map.lookup (Identifier name) (lmoduleConstructors lmodule) of
+            Just tag -> LValCon tag arguments
+            Nothing -> LValErased
+        global = LGlobal . Identifier
+        int n = LLit (LitInt n)
+        run lmodule expression = evalExpression lmodule expression
+        branchError result = case result of
+            Left [UnsupportedErasureBranch _] -> True
+            _ -> False
+
+    assert
+        ( case linted ["not"] of
+            Just m ->
+                run m (LApp (global "not") (constructor m "True" [])) == Right (valueOf m "False" [])
+                    && run m (LApp (global "not") (constructor m "False" [])) == Right (valueOf m "True" [])
+            Nothing -> False
+        )
+        "not lints and evaluates"
+    assert
+        ( case linted ["length"] of
+            Just m ->
+                let list = constructor m ":" [int 1, constructor m ":" [int 2, constructor m "[]" []]]
+                 in run m (LApp (global "length") list) == Right (LValLit (LitInt 2))
+            Nothing -> False
+        )
+        "recursive length lints and evaluates"
+    assert
+        ( case linted ["litCase"] of
+            Just m -> run m (LApp (global "litCase") (int 3)) == Right (LValLit (LitInt 30)) && run m (LApp (global "litCase") (int 4)) == Right (LValLit (LitInt 0))
+            Nothing -> False
+        )
+        "literal case with default"
+    assert
+        ( case linted ["wholeCase"] of
+            Just m ->
+                let shape = case Map.lookup (Identifier "wholeCase") (lmoduleDeclarations m) of
+                        Just (LDecl _ (LLam _ (LLet _ _ (LCase _ [LAltLit _ _, LAltDefault _])))) -> True
+                        _ -> False
+                 in shape
+                        && run m (LApp (global "wholeCase") (int 5)) == Right (LValLit (LitInt 6))
+                        && run m (LApp (global "wholeCase") (int 0)) == Right (LValLit (LitInt 1))
+            Nothing -> False
+        )
+        "variable default binds the scrutinee once"
+    assert
+        ( case linted ["voidCase"] of
+            Just m -> fmap ldeclBody (Map.lookup (Identifier "voidCase") (lmoduleDeclarations m)) == Just LUnreachable
+            Nothing -> False
+        )
+        "empty Void case is unreachable"
+    assert
+        ( case linted ["reflUse"] of
+            Just m -> case Map.lookup (Identifier "reflUse") (lmoduleDeclarations m) of
+                Just (LDecl _ (LLam _ (LLam _ (LLam n (LVarRef r))))) -> n == r
+                _ -> False
+            Nothing -> False
+        )
+        "Refl without fields returns its branch"
+    assert
+        ( case linted ["reflVal", "reflValUse"] of
+            Just m -> evalModule m (Identifier "reflValUse") == Right (LValLit (LitInt 9))
+            Nothing -> False
+        )
+        "Refl binds the computational endpoint"
+    assert
+        ( case select ["nestedCase"] of
+            Left [UnsupportedErasurePattern _] -> True
+            _ -> False
+        )
+        "nested patterns stay unsupported"
+    assert (branchError (select ["guardedCase"])) "guarded branches stay unsupported"
+    assert (branchError (select ["whereCase"])) "where blocks stay unsupported"
