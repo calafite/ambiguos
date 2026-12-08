@@ -3,7 +3,7 @@
 module CompilerErasureTests (testCompilerErasure) where
 
 import AST (CaseBranch (..), Expression (..), GuardedRhs (..), Identifier (..), Literal (..), Pattern (..), PrimOp (..), PrimType (..), UniverseLevel (..), Visibility (..))
-import Compiler.LIR (LConTag (..), LExpr (..), LModule (..), LPrimOp (..))
+import Compiler.LIR (LConTag (..), LDecl (..), LExpr (..), LModule (..), LPrimOp (..))
 import Compiler.LIR.Erase
     ( ConstructorTableError (..)
     , EraseError (..)
@@ -13,7 +13,7 @@ import Compiler.LIR.Erase
     , eraseExpression
     , eraseSelectedDefinitions
     )
-import Compiler.LIR.Eval (LValue (..), evalExpression)
+import Compiler.LIR.Eval (LValue (..), evalExpression, evalModule)
 import Compiler.LIR.Lint (lintModule)
 import qualified Data.Map.Strict as Map
 import Support (assert, defineOrDie)
@@ -171,6 +171,70 @@ testTermErasure prelude = do
             Left _ -> False
         )
         "selected lowering keeps only the computational declaration and it runs"
+    assert
+        ( case eraseSelectedDefinitions prelude [Identifier "unit", Identifier "pair"] of
+            Right lmodule -> Map.keys (lmoduleDeclarations lmodule) == [Identifier "pair", Identifier "unit"]
+            Left _ -> False
+        )
+        "constructor-named globals erase"
+
+    let rawId = Identifier "rawId"
+        rawContext =
+            prelude
+                { contextTypes = Map.insert rawId (Pi Explicit (Identifier "_") int int) (contextTypes prelude)
+                , contextValues = Map.insert rawId (Lambda Explicit x Nothing (var x)) (contextValues prelude)
+                }
+    assert
+        ( case eraseSelectedDefinitions rawContext [rawId] of
+            Right lmodule -> case Map.lookup rawId (lmoduleDeclarations lmodule) of
+                Just (LDecl _ (LLam v (LVarRef w))) -> v == w
+                _ -> False
+            Left _ -> False
+        )
+        "unannotated lambda takes its domain from the expected type"
+
+    let poly = Identifier "poly"
+        metaUse = Identifier "metaUse"
+        metaContext =
+            prelude
+                { contextTypes =
+                    Map.union
+                        (Map.fromList [(poly, Pi Implicit a typeUniverse (Pi Explicit x (var a) (var a))), (metaUse, int)])
+                        (contextTypes prelude)
+                , contextValues =
+                    Map.union
+                        ( Map.fromList
+                            [ (poly, Lambda Implicit a (Just typeUniverse) (Lambda Explicit x (Just (var a)) (var x)))
+                            , (metaUse, applyTo (Application Implicit (var poly) (MetaVar 9001)) three)
+                            ]
+                        )
+                        (contextValues prelude)
+                }
+    assert
+        ( case eraseSelectedDefinitions metaContext [poly, metaUse] of
+            Right lmodule -> evalModule lmodule metaUse == Right (LValLit (LitInt 3))
+            Left _ -> False
+        )
+        "residual metas in erased arguments are not re-elaborated"
+
+    let shadowed = Identifier "shadowed"
+        shadowContext =
+            prelude
+                { contextTypes = Map.insert shadowed (Pi Explicit x int (Pi Explicit x typeUniverse int)) (contextTypes prelude)
+                , contextValues =
+                    Map.insert shadowed (Lambda Explicit x (Just int) (Lambda Explicit x (Just typeUniverse) (var x))) (contextValues prelude)
+                }
+    assert
+        (eraseSelectedDefinitions shadowContext [shadowed] == Left [UnsupportedErasureExpression (var x)])
+        "an erased binder shadows an outer runtime binder"
+
+    assert
+        ( case eraseSelectedDefinitions prelude [Identifier "+"] of
+            Left [UnsupportedErasureExpression (Case {})] -> True
+            _ -> False
+        )
+        "class selector with unannotated lambdas reaches the Case boundary"
+
     assert
         (eraseSelectedDefinitions prelude [Identifier "noSuchDefinition"] == Left [MissingDefinitionType (Identifier "noSuchDefinition")])
         "missing definition type"
