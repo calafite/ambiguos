@@ -20,7 +20,7 @@ import qualified Data.List as List
 import PatternMatch (compileClauses)
 import Pretty (prettyIdentifier)
 import TypeChecker.Elaboration (checkElab, checkIsType, synthesizeElab)
-import TypeChecker.Meta (collectUnsolvedGoals, freshMeta, generalizeInference, zonk)
+import TypeChecker.Meta (collectUnsolvedGoals, freshMeta, generalizeInference, generalizeRecursiveInference, zonk)
 import TypeChecker.Mutual
     ( DefinitionItem
     , ElabOps (..)
@@ -149,7 +149,7 @@ checkDefinitionWith generalizeDecl isPartial context name maybeDeclaredType body
                                 pure (zonkedBodyTerm, zonkedFinalType)
                     (finalBody, generalizedType) <-
                         if maybeDeclaredType == Nothing
-                            then generalizeInference context zonkedBody finalType
+                            then generalizeRecursiveInference context name zonkedBody finalType
                             else pure (zonkedBody, finalType)
                     goals <- collectUnsolvedGoals
                     solveUnivConstraints
