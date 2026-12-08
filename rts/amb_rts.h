@@ -233,6 +233,22 @@ AmbVal amb_io_writefile(AmbVal path, AmbVal contents, AmbVal world);
  * left alive. */
 int amb_run_main(AmbVal (*entry_fn)(void));
 
+/* Constructor reuse. amb_reset CONSUMES one owned reference. If the value is a
+ * heap constructor with rc == 1 and at least min_fields fields, and the
+ * environment variable AMB_RTS_FORCE_SHARE is unset, it releases every field
+ * (each slot is overwritten with AMB_ERASED_UNIT before the release), counts a
+ * reuse hit, and returns the same block as a token. Otherwise it counts a miss,
+ * releases the reference (immediates need nothing) and returns 0. Strings,
+ * PAPs, floats, immortal and shared objects always miss.
+ * amb_reuse CONSUMES a token: a 0 token allocates like amb_alloc_con; a real
+ * token must be a unique reset constructor with capacity for num_fields, or
+ * the runtime aborts. Zero fields release the block and return the immediate
+ * nullary. Fields stay erased until amb_con_set installs new owned values. */
+AmbVal amb_reset(AmbVal value, uint8_t min_fields);
+AmbVal amb_reuse(AmbVal token, uint16_t tag, uint8_t num_fields);
+uint64_t amb_reuse_hits(void);
+uint64_t amb_reuse_misses(void);
+
 uint64_t amb_live_objects(void);
 uint64_t amb_total_allocs(void);
 uint64_t amb_total_frees(void);
