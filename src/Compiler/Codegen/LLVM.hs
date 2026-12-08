@@ -19,6 +19,8 @@ import Control.Monad.State.Strict (StateT, evalStateT, get, gets, lift, modify',
 import qualified Data.ByteString as ByteString
 import Data.Char (ord, toUpper)
 import qualified Data.Map.Strict as Map
+import qualified Data.Set as Set
+import Data.List (sortOn)
 import Data.Map.Strict (Map)
 import Data.Text (Text)
 import qualified Data.Text as Text
@@ -80,6 +82,7 @@ data GenState = GenState
 data Env = Env
     { envVars :: !(Map VarId Text)
     , envJoins :: !(Map JoinId Text)
+    , envPool :: !(Map Text Int)
     }
 
 type Gen = StateT GenState (Either LLVMError)
@@ -90,8 +93,60 @@ failWith = lift . Left
 renderLLVM :: CModule -> Either LLVMError Text
 renderLLVM cmodule = do
     either (Left . LLVMInvalidInput) Right (lintClosedLCNF cmodule)
-    functions <- mapM (renderFunction cmodule) (Map.elems (cmoduleDeclarations cmodule))
-    pure (Text.unlines (declarations ++ concat functions))
+    let pool = stringPool cmodule
+    functions <- mapM (renderFunction cmodule pool) (Map.elems (cmoduleDeclarations cmodule))
+    pure (Text.unlines (stringGlobals pool ++ declarations ++ concat functions))
+
+-- | Every string literal, deduplicated, numbered in ascending text order.
+stringPool :: CModule -> Map Text Int
+stringPool cmodule =
+    Map.fromList (zip (Set.toAscList (Set.fromList (concatMap (codeStrings . funBody) (Map.elems (cmoduleDeclarations cmodule))))) [0 ..])
+  where
+    codeStrings code = case code of
+        CLet _ value rest -> valueStrings value ++ codeStrings rest
+        CLetRec bindings rest -> concatMap (valueStrings . snd) bindings ++ codeStrings rest
+        CJoin _ _ rhs body -> codeStrings rhs ++ codeStrings body
+        CJump _ args -> concatMap argumentStrings args
+        CCase _ alternatives -> concatMap alternativeStrings alternatives
+        CReturn arg -> argumentStrings arg
+        CTailCall _ args -> concatMap argumentStrings args
+        CUnreachable -> []
+    valueStrings value = case value of
+        LValArg arg -> argumentStrings arg
+        LValApp _ args -> concatMap argumentStrings args
+        LValDirect _ args -> concatMap argumentStrings args
+        LValPap _ args -> concatMap argumentStrings args
+        LValClosure _ body -> codeStrings body
+        LValCtor _ args -> concatMap argumentStrings args
+        LValProj _ _ -> []
+        LValPrim _ args -> concatMap argumentStrings args
+        LValReset _ -> []
+        LValReuse _ _ args -> concatMap argumentStrings args
+    argumentStrings arg = case arg of
+        ALit (LitString text) -> [text]
+        _ -> []
+    alternativeStrings alternative = case alternative of
+        AltCtor _ _ body -> codeStrings body
+        AltLit _ body -> codeStrings body
+        AltDefault body -> codeStrings body
+
+stringSymbol :: Int -> Text
+stringSymbol index = "@.amb.str." <> Text.pack (show index)
+
+stringGlobals :: Map Text Int -> [Text]
+stringGlobals pool =
+    [ stringSymbol index <> " = private unnamed_addr constant [" <> Text.pack (show (ByteString.length bytes)) <> " x i8] " <> literal bytes
+    | (text, index) <- sortOn snd (Map.toList pool)
+    , let bytes = Encoding.encodeUtf8 text
+    ]
+        ++ [ "declare i64 @" <> helper <> "(i64, i64)" | helper <- ["amb_string_append", "amb_string_eq", "amb_string_index", "amb_string_slice"]]
+        ++ [ "declare i64 @" <> helper <> "(i64)" | helper <- ["amb_string_length", "amb_string_to_list", "amb_list_to_string", "amb_int_to_string", "amb_float_to_string", "amb_char_to_string"]]
+        ++ [""]
+  where
+    literal bytes
+        | ByteString.null bytes = "zeroinitializer"
+        | otherwise = "c\"" <> Text.concat ["\\" <> hexByte byte | byte <- ByteString.unpack bytes] <> "\""
+    hexByte byte = let digits = map toUpper (showHex byte "") in Text.pack (if length digits == 1 then '0' : digits else digits)
 
 declarations :: [Text]
 declarations =
@@ -103,6 +158,7 @@ declarations =
     , "declare i64 @amb_apply1(i64, i64)"
     , "declare void @amb_dec(i64)"
     , "declare i64 @amb_float_new(double)"
+    , "declare i64 @amb_string_new(ptr, i64)"
     , "declare zeroext i16 @amb_pap_count(ptr)"
     , "declare i64 @amb_pap_arg(ptr, i16 zeroext)"
     , "declare i64 @amb_pap_extend(ptr, i64)"
@@ -115,12 +171,12 @@ declarations =
 varName :: VarId -> Text
 varName (VarId n) = "%v" <> Text.pack (show n)
 
-renderFunction :: CModule -> FunDecl -> Either LLVMError [Text]
-renderFunction cmodule declaration = do
+renderFunction :: CModule -> Map Text Int -> FunDecl -> Either LLVMError [Text]
+renderFunction cmodule pool declaration = do
     let name = funName declaration
         params = funParams declaration
         parameterList = Text.intercalate ", " ["i64 " <> varName (paramId p) | p <- params]
-        env = Env (Map.fromList [(paramId p, varName (paramId p)) | p <- params]) Map.empty
+        env = Env (Map.fromList [(paramId p, varName (paramId p)) | p <- params]) Map.empty pool
         initial = GenState 0 [] "entry" [] Map.empty Map.empty []
     blocks <- evalStateT (compileCode cmodule name (length params) env (funBody declaration) >> finalize name) initial
     let fast = ["define fastcc i64 @" <> fastSymbol name <> "(" <> parameterList <> ") {"] ++ concatMap renderBlock blocks ++ ["}"]
@@ -229,7 +285,12 @@ argument cmodule name env arg = case arg of
         boxed <- freshTemp
         emit (boxed <> " = call i64 @amb_float_new(double " <> doubleBits number <> ")")
         pure boxed
-    ALit literal -> failWith (LLVMUnsupportedLiteral name literal)
+    ALit (LitString text) -> case Map.lookup text (envPool env) of
+        Just index -> do
+            boxed <- freshTemp
+            emit (boxed <> " = call i64 @amb_string_new(ptr " <> stringSymbol index <> ", i64 " <> Text.pack (show (ByteString.length (Encoding.encodeUtf8 text))) <> ")")
+            pure boxed
+        Nothing -> failWith (LLVMUnsupportedLiteral name (LitString text))
     AGlobal target -> case Map.lookup target (cmoduleConstructors cmodule) of
         Just tag | ctorArity tag == 0 -> pure (Text.pack (show (ctorIndex tag * 256 + 2)))
         _ -> failWith (LLVMUnsupportedArgument name arg)
@@ -436,4 +497,14 @@ primitiveHelper operation = case operation of
     IntToFloat -> Just "amb_int_to_float"
     FloatToInt -> Just "amb_float_to_int"
     FloatTruncate -> Just "amb_float_truncate"
+    StringAppend -> Just "amb_string_append"
+    StringLength -> Just "amb_string_length"
+    StringEq -> Just "amb_string_eq"
+    StringIndex -> Just "amb_string_index"
+    StringSlice -> Just "amb_string_slice"
+    StringToList -> Just "amb_string_to_list"
+    ListToString -> Just "amb_list_to_string"
+    IntToString -> Just "amb_int_to_string"
+    FloatToString -> Just "amb_float_to_string"
+    CharToString -> Just "amb_char_to_string"
     _ -> Nothing
