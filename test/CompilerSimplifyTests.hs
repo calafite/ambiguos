@@ -149,6 +149,35 @@ testCompilerSimplify = do
                 ]
     assert (run branches == Just (CCase (var 0) [AltLit (LitInt 1) (CReturn (lit 2)), AltDefault (CReturn (lit 4))], stats 2 0 0 2)) "every alternative is simplified"
 
+    -- aliases resolve completely and through variable-only positions
+    let chain =
+            foldr
+                (\n inner -> CLet (param n) (LValArg (if n == 1 then lit 5 else local (n - 1))) inner)
+                (CLet (param 121) (prim IntAdd [local 120, lit 1]) (returning 121))
+                [1 .. 120]
+    assert (run chain == Just (CReturn (lit 6), stats 1 0 0 121)) "a long alias chain resolves in one pass"
+    case run chain of
+        Just (collapsed, _) -> assert (run collapsed == Just (collapsed, mempty)) "a collapsed chain is stable"
+        Nothing -> assert False "the chain simplifies"
+    assert
+        ( run (CLet (param 1) (LValCtor pairTag [lit 1, lit 2]) (CLet (param 2) (LValArg (local 1)) (CLet (param 3) (LValProj 1 (var 2)) (returning 3))))
+            == Just (CReturn (lit 2), stats 0 0 1 3)
+        )
+        "a projection through an alias reduces"
+    assert
+        ( run
+            ( CLet (param 1) (LValCtor pairTag [local 0, lit 5])
+                (CLet (param 2) (LValArg (local 1)) (CCase (var 2) [AltCtor pairTag [var 3, var 4] (returning 4), AltDefault (CReturn (lit 9))]))
+            )
+            == Just (CReturn (lit 5), stats 0 1 0 4)
+        )
+        "a case through an alias reduces"
+    assert
+        ( run (CLet (param 1) (LValArg (local 0)) (CLet (param 2) (LValApp (var 1) [lit 1]) (returning 2)))
+            == Just (CLet (param 2) (LValApp (var 0) [lit 1]) (returning 2), stats 0 0 0 1)
+        )
+        "an application through an alias calls the underlying variable"
+
     -- validation, stability and meaning
     let broken = moduleOf [declaration "f" [param 0] (returning 9)]
     assert (simplifyLCNF broken == Left (SimplifyInvalid (either id (const []) (lintClosedLCNF broken)))) "malformed input maps the lint errors"

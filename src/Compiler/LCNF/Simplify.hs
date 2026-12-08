@@ -70,13 +70,20 @@ count = modify'
 forget :: [VarId] -> Env -> Env
 forget vars env = foldr Map.delete env vars
 
--- | Follows aliases to an atomic argument; bounded in case of malformed input.
+-- | Follows aliases to a non-alias argument, stopping at a repeated variable.
 resolveArg :: Env -> Arg -> Arg
-resolveArg env = go (64 :: Int)
+resolveArg env = go Set.empty
   where
-    go fuel argument = case argument of
-        AVar v | fuel > 0, Just (KnownArg next) <- Map.lookup v env -> go (fuel - 1) next
+    go seen argument = case argument of
+        AVar v | Set.notMember v seen, Just (KnownArg next) <- Map.lookup v env -> go (Set.insert v seen) next
         _ -> argument
+
+-- | The variable an alias chain ends in; a variable-only position keeps its
+-- own variable when the chain ends in a literal, global or erased value.
+resolveVar :: Env -> VarId -> VarId
+resolveVar env v = case resolveArg env (AVar v) of
+    AVar w -> w
+    _ -> v
 
 -- | The constructor a variable is known to hold.
 knownConstructor :: CModule -> Env -> Arg -> Maybe (CtorTag, [Arg])
@@ -125,7 +132,7 @@ simplifyCode cmodule = go
         CInc v rest -> CInc v <$> go env rest
         CDec v rest -> CDec v <$> go env rest
         CUnreachable -> pure CUnreachable
-        CCase scrutinee alternatives -> case reduceCase env scrutinee alternatives of
+        CCase original alternatives -> let scrutinee = resolveVar env original in case reduceCase env scrutinee alternatives of
             Just selected -> do
                 count (\stats -> stats{reducedCases = reducedCases stats + 1})
                 case selected of
@@ -143,8 +150,8 @@ simplifyCode cmodule = go
             Just (select [(body, []) | AltLit candidate body <- alternatives, candidate == literal] alternatives)
         _ -> case knownConstructor cmodule env (AVar scrutinee) of
             Just (tag, fields) ->
-                let matching = [(body, zip binders fields) | AltCtor candidate binders body <- alternatives, ctorName candidate == ctorName tag, length binders == length fields]
-                    mismatched = [() | AltCtor candidate binders _ <- alternatives, ctorName candidate == ctorName tag, length binders /= length fields]
+                let matching = [(body, zip binders fields) | AltCtor candidate binders body <- alternatives, candidate == tag, length binders == length fields]
+                    mismatched = [() | AltCtor candidate binders _ <- alternatives, candidate == tag, length binders /= length fields]
                  in if null mismatched then Just (select matching alternatives) else Nothing
             Nothing -> Nothing
     select matches alternatives = case matches of
@@ -154,15 +161,15 @@ simplifyCode cmodule = go
             [] -> Nothing
     simplifyValue env value = case value of
         LValArg argument -> pure (LValArg (resolveArg env argument))
-        LValApp function arguments -> pure (LValApp function (resolve env arguments))
+        LValApp function arguments -> pure (LValApp (resolveVar env function) (resolve env arguments))
         LValDirect target arguments -> pure (LValDirect target (resolve env arguments))
         LValPap target arguments -> pure (LValPap target (resolve env arguments))
         LValCtor tag arguments -> pure (LValCtor tag (resolve env arguments))
         LValPrim operation arguments -> pure (LValPrim operation (resolve env arguments))
-        LValReuse token tag arguments -> pure (LValReuse token tag (resolve env arguments))
+        LValReuse token tag arguments -> pure (LValReuse (resolveVar env token) tag (resolve env arguments))
         LValClosure params body -> LValClosure params <$> go (forget (map paramId params) env) body
-        LValProj _ _ -> pure value
-        LValReset _ _ -> pure value
+        LValProj index source -> pure (LValProj index (resolveVar env source))
+        LValReset source capacity -> pure (LValReset (resolveVar env source) capacity)
     fold env value = case value of
         LValProj index source -> case knownConstructor cmodule env (AVar source) of
             Just (_, fields) | index >= 0, index < length fields -> do
