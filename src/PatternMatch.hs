@@ -203,7 +203,7 @@ fallbackBranch args scrutinee rows
 
 makeBranch :: Identifier -> [Identifier] -> [([Pattern], [GuardedRhs], [Statement])] -> Pattern -> CaseBranch
 makeBranch scrutinee args rows pattern =
-    let childArgs = constructorArguments args rows pattern
+    let childArgs = constructorArguments scrutinee args rows pattern
         branchPat = branchShape pattern childArgs
         branchRows =
             [ (rest, rhss, wheres)
@@ -212,10 +212,10 @@ makeBranch scrutinee args rows pattern =
             ]
      in CaseBranch branchPat [GuardedRhs [] (compileMatrix (childArgs ++ args) branchRows)] []
 
-constructorArguments :: [Identifier] -> [([Pattern], [GuardedRhs], [Statement])] -> Pattern -> [Identifier]
-constructorArguments args rows (PatCon _ patterns) =
-    allocateArgs (Set.unions (Set.fromList args : map rowNames rows)) 0 (length patterns)
-constructorArguments _ _ _ = []
+constructorArguments :: Identifier -> [Identifier] -> [([Pattern], [GuardedRhs], [Statement])] -> Pattern -> [Identifier]
+constructorArguments scrutinee args rows (PatCon _ patterns) =
+    allocateArgs (Set.insert scrutinee (Set.unions (Set.fromList args : map rowNames rows))) 0 (length patterns)
+constructorArguments _ _ _ _ = []
 
 allocateArgs :: Set.Set Identifier -> Int -> Int -> [Identifier]
 allocateArgs used index count
