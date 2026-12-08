@@ -14,7 +14,7 @@ import AST (Identifier (..), Literal (..), PrimOp (..))
 import Compiler.LCNF
 import Compiler.LCNF.Lint (LCNFLintError, lintClosedLCNF)
 import Compiler.LIR (LPrimOp (..))
-import Control.Monad (forM, when, zipWithM_)
+import Control.Monad (forM, forM_, when, zipWithM_)
 import Control.Monad.State.Strict (StateT, evalStateT, get, gets, lift, modify', put)
 import qualified Data.ByteString as ByteString
 import Data.Char (ord)
@@ -57,6 +57,9 @@ mangleIdentifier (Identifier name) =
 fastSymbol :: Identifier -> Text
 fastSymbol name = mangleIdentifier name <> "_fast"
 
+slowSymbol :: Identifier -> Text
+slowSymbol name = mangleIdentifier name <> "_clos"
+
 data Block = Block
     { blockLabel :: !Text
     , blockInstructions :: ![Text]
@@ -70,6 +73,7 @@ data GenState = GenState
     , genInstructions :: ![Text]
     , genPhis :: !(Map JoinId [[(Text, Text)]])
     , genJoinParams :: !(Map JoinId [VarId])
+    , genPrologue :: ![Text]
     }
 
 data Env = Env
@@ -94,6 +98,12 @@ declarations =
     , "declare i64 @amb_con_get(i64, i8 zeroext)"
     , "declare void @amb_con_set(i64, i8 zeroext, i64)"
     , "declare zeroext i16 @amb_value_tag(i64)"
+    , "declare i64 @amb_alloc_pap(ptr, ptr, i16 zeroext, i16 zeroext, ptr)"
+    , "declare i64 @amb_apply1(i64, i64)"
+    , "declare void @amb_dec(i64)"
+    , "declare zeroext i16 @amb_pap_count(ptr)"
+    , "declare i64 @amb_pap_arg(ptr, i16 zeroext)"
+    , "declare i64 @amb_pap_extend(ptr, i64)"
     ]
         ++ [ "declare i64 @" <> helper <> "(i64, i64)" | helper <- ["amb_int_add", "amb_int_sub", "amb_int_mul", "amb_int_div", "amb_int_mod", "amb_int_pow", "amb_int_eq", "amb_int_ne", "amb_int_lt", "amb_int_le", "amb_int_gt", "amb_int_ge"]]
         ++ ["declare i64 @amb_int_neg(i64)", ""]
@@ -107,7 +117,7 @@ renderFunction cmodule declaration = do
         params = funParams declaration
         parameterList = Text.intercalate ", " ["i64 " <> varName (paramId p) | p <- params]
         env = Env (Map.fromList [(paramId p, varName (paramId p)) | p <- params]) Map.empty
-        initial = GenState 0 [] "entry" [] Map.empty Map.empty
+        initial = GenState 0 [] "entry" [] Map.empty Map.empty []
     blocks <- evalStateT (compileCode cmodule name (length params) env (funBody declaration) >> finalize name) initial
     let fast = ["define fastcc i64 @" <> fastSymbol name <> "(" <> parameterList <> ") {"] ++ concatMap renderBlock blocks ++ ["}"]
         wrapper =
@@ -118,9 +128,37 @@ renderFunction cmodule declaration = do
             , "}"
             , ""
             ]
-    pure (fast ++ [""] ++ wrapper)
+    slow <- slowEntry name (length params)
+    pure (fast ++ [""] ++ wrapper ++ slow)
   where
     parameterList' params = Text.intercalate ", " ["i64 " <> varName (paramId p) | p <- params]
+
+-- | The closure-calling entry of a declaration: saturates the partial
+-- application with its captures and the new argument, or extends it.
+slowEntry :: Identifier -> Int -> Either LLVMError [Text]
+slowEntry name arity
+    | arity == 0 = Right []
+    | arity > 65535 = Left (LLVMInvalidCase name)
+    | otherwise =
+        Right $
+            [ "define i64 @" <> slowSymbol name <> "(ptr %pap, i64 %arg) {"
+            , "entry:"
+            , "  %count = call zeroext i16 @amb_pap_count(ptr %pap)"
+            , "  %full = icmp eq i16 %count, " <> Text.pack (show (arity - 1))
+            , "  br i1 %full, label %saturate, label %extend"
+            , "saturate:"
+            ]
+                ++ [ "  %a" <> Text.pack (show index) <> " = call i64 @amb_pap_arg(ptr %pap, i16 " <> Text.pack (show index) <> ")"
+                   | index <- [0 .. arity - 2]
+                   ]
+                ++ [ "  %result = call fastcc i64 @" <> fastSymbol name <> "(" <> Text.intercalate ", " (["i64 %a" <> Text.pack (show index) | index <- [0 .. arity - 2]] ++ ["i64 %arg"]) <> ")"
+                   , "  ret i64 %result"
+                   , "extend:"
+                   , "  %extended = call i64 @amb_pap_extend(ptr %pap, i64 %arg)"
+                   , "  ret i64 %extended"
+                   , "}"
+                   , ""
+                   ]
 
 renderBlock :: Block -> [Text]
 renderBlock block = [blockLabel block <> ":"] ++ map ("  " <>) (blockInstructions block ++ [blockTerminator block])
@@ -132,7 +170,9 @@ finalize name = do
     expanded <- forM (reverse (genBlocks state)) $ \block -> do
         instructions <- fmap concat (mapM (expand state) (blockInstructions block))
         pure block{blockInstructions = instructions}
-    pure expanded
+    pure $ case expanded of
+        entry : rest -> entry{blockInstructions = reverse (genPrologue state) ++ blockInstructions entry} : rest
+        [] -> []
   where
     expand state instruction
         | Just rest <- Text.stripPrefix "@@phi:" instruction = do
@@ -310,6 +350,37 @@ compileValue cmodule name env param value = case value of
         operands <- arguments cmodule name env args
         emit (result <> " = call fastcc i64 @" <> fastSymbol target <> "(" <> typed operands <> ")")
         pure result
+    LValPap target args -> do
+        declaration <- maybe (failWith (LLVMUnknownGlobal name target)) pure (Map.lookup target (cmoduleDeclarations cmodule))
+        let arity = length (funParams declaration)
+            count = length args
+        when (arity == 0 || arity > 65535 || count >= arity) (failWith (LLVMUnsupportedValue name value))
+        operands <- arguments cmodule name env args
+        scratch <-
+            if count == 0
+                then pure "null"
+                else do
+                    identifier <- freshId
+                    let slot = "%scratch" <> Text.pack (show identifier)
+                    modify' (\state -> state{genPrologue = (slot <> " = alloca [" <> Text.pack (show count) <> " x i64], align 8") : genPrologue state})
+                    forM_ (zip [0 :: Int ..] operands) $ \(index, operand) -> do
+                        address <- freshTemp
+                        emit (address <> " = getelementptr inbounds [" <> Text.pack (show count) <> " x i64], ptr " <> slot <> ", i64 0, i64 " <> Text.pack (show index))
+                        emit ("store i64 " <> operand <> ", ptr " <> address)
+                    pure slot
+        emit (result <> " = call i64 @amb_alloc_pap(ptr @" <> fastSymbol target <> ", ptr @" <> slowSymbol target <> ", i16 " <> Text.pack (show arity) <> ", i16 " <> Text.pack (show count) <> ", ptr " <> scratch <> ")")
+        pure result
+    LValApp function args -> do
+        when (null args) (failWith (LLVMUnsupportedValue name value))
+        functionOperand <- lookupVar name env function
+        operands <- arguments cmodule name env args
+        let apply current [] _ = pure current
+            apply current (operand : rest) isFirst = do
+                target <- if null rest then pure result else freshTemp
+                emit (target <> " = call i64 @amb_apply1(i64 " <> current <> ", i64 " <> operand <> ")")
+                when (not isFirst) (emit ("call void @amb_dec(i64 " <> current <> ")"))
+                apply target rest False
+        apply functionOperand operands True
     _ -> failWith (LLVMUnsupportedValue name value)
   where
     result = varName (paramId param)
