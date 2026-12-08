@@ -2,7 +2,7 @@
 
 module CompilerErasureTests (testCompilerErasure) where
 
-import AST (CaseBranch (..), Expression (..), GuardedRhs (..), Identifier (..), Literal (..), Pattern (..), PrimOp (..), PrimType (..), Statement (..), UniverseLevel (..), Visibility (..))
+import AST (CaseBranch (..), Expression (..), Guard (..), GuardedRhs (..), Identifier (..), Literal (..), Pattern (..), PrimOp (..), PrimType (..), Statement (..), UniverseLevel (..), Visibility (..))
 import Compiler.LIR (LAlt (..), LConTag (..), LDecl (..), LExpr (..), LModule (..), LPrimOp (..))
 import Compiler.LIR.Erase
     ( ConstructorTableError (..)
@@ -21,8 +21,9 @@ import Data.List (isInfixOf)
 import qualified Data.Map.Strict as Map
 import qualified Data.Text as Text
 import Parser (parseExpressionWith)
-import Support (assert, defineOrDie)
+import Support (assert, defineOrDie, stripExpressionLocations)
 import TypeChecker (Context (..), DataInfo (..), emptyContext)
+import TypeChecker.Meta (rewriteSelfReferences)
 import TypeChecker.Types (extendContextType)
 
 typeUniverse :: Expression
@@ -853,3 +854,91 @@ testFlatCases prelude = do
             Left _ -> False
         )
         "the whole prelude context erases and lints"
+
+    testGeneralizedRecursion prelude
+
+-- | The stored value of a definition, without source locations.
+storedValue :: Context -> String -> Maybe Expression
+storedValue context name = stripExpressionLocations <$> Map.lookup (Identifier (Text.pack name)) (contextValues context)
+
+-- | The leading binders of a value, outermost first.
+leadingBinders :: Expression -> [(Visibility, Identifier)]
+leadingBinders expression = case expression of
+    Lambda visibility name _ body | visibility /= Explicit -> (visibility, name) : leadingBinders body
+    _ -> []
+
+-- | Every application spine headed by the name, with its arguments.
+selfSpines :: Identifier -> Expression -> [[(Visibility, Expression)]]
+selfSpines self = go
+  where
+    spine expression arguments = case expression of
+        Application visibility function argument -> spine function ((visibility, argument) : arguments)
+        Located _ inner -> spine inner arguments
+        _ -> (expression, arguments)
+    go expression = case expression of
+        Application {} -> case spine expression [] of
+            (Variable name, arguments) | name == self -> map (fmap strip) arguments : concatMap (go . snd) arguments
+            (head', arguments) -> go head' ++ concatMap (go . snd) arguments
+        Lambda _ _ mType body -> maybe [] go mType ++ go body
+        Let _ mType definition body -> maybe [] go mType ++ go definition ++ go body
+        Case target _ branches -> go target ++ concat [concatMap goRhs rhss | CaseBranch _ rhss _ <- branches]
+        Located _ inner -> go inner
+        Annotation term annotationType -> go term ++ go annotationType
+        Tuple elements -> concatMap go elements
+        _ -> []
+    goRhs (GuardedRhs guards body) = concatMap goGuard guards ++ go body
+    goGuard guard = case guard of
+        BoolGuard condition -> go condition
+        PatGuard _ scrutinee -> go scrutinee
+    strip = stripExpressionLocations
+
+testGeneralizedRecursion :: Context -> IO ()
+testGeneralizedRecursion prelude = do
+    let loopName = Identifier "loopAny"
+    loopContext <- defineOrDie prelude "partial loopAny x = loopAny x"
+    case storedValue loopContext "loopAny" of
+        Just value -> case leadingBinders value of
+            binders@[(Implicit, firstType), (Implicit, secondType)] ->
+                assert
+                    ( selfSpines loopName value
+                        == [[(Implicit, Variable firstType), (Implicit, Variable secondType), (Explicit, Variable (Identifier "x"))]]
+                        && length binders == 2
+                    )
+                    "a recursive self call is applied to both generalized type variables in order"
+            other -> assert False ("loopAny generalizes over two type variables: " ++ show other)
+        Nothing -> assert False "loopAny is stored"
+
+    mapContext <- defineOrDie prelude "mapEach f [] = []\nmapEach f (x : xs) = f x : mapEach f xs"
+    case storedValue mapContext "mapEach" of
+        Just value -> case (leadingBinders value, selfSpines (Identifier "mapEach") value) of
+            ([(Implicit, a), (Implicit, b)], spines@(_ : _)) ->
+                assert (all (\spineArguments -> take 2 spineArguments == [(Implicit, Variable a), (Implicit, Variable b)]) spines) "an unannotated polymorphic map specializes its recursive call"
+            other -> assert False ("mapEach generalizes with a recursive call: " ++ show other)
+        Nothing -> assert False "mapEach is stored"
+
+    memberContext <- defineOrDie prelude "partial memberOf y [] = False\nmemberOf y (x : xs) = if x == y then True else memberOf y xs"
+    case storedValue memberContext "memberOf" of
+        Just value -> case (leadingBinders value, selfSpines (Identifier "memberOf") value) of
+            ([(Implicit, a), (Instance, dictionary)], spines@(_ : _)) ->
+                assert (all (\spineArguments -> take 2 spineArguments == [(Implicit, Variable a), (Instance, Variable dictionary)]) spines) "a constrained recursive call passes its own type and dictionary"
+            other -> assert False ("memberOf generalizes with a dictionary: " ++ show other)
+        Nothing -> assert False "memberOf is stored"
+
+    -- capture-aware rewriting
+    let self = Identifier "self"
+        replacement = Application Implicit (Variable self) (Variable (Identifier "t"))
+        rewrite = rewriteSelfReferences self replacement
+        other = Variable (Identifier "other")
+    assert (rewrite (Variable self) == replacement) "a free self reference is rewritten"
+    assert (rewrite (Lambda Explicit self Nothing (Variable self)) == Lambda Explicit self Nothing (Variable self)) "a lambda binder shadows its body"
+    assert (rewrite (Let self Nothing (Variable self) (Variable self)) == Let self Nothing replacement (Variable self)) "a let binder shadows only its body"
+    assert (rewrite (Application Explicit other (Variable self)) == Application Explicit other replacement) "an argument is rewritten"
+    assert
+        ( rewrite (Case other Nothing [CaseBranch (PatVar self) [GuardedRhs [] (Variable self)] []])
+            == Case other Nothing [CaseBranch (PatVar self) [GuardedRhs [] (Variable self)] []]
+        )
+        "a pattern binder shadows its branch"
+
+    -- the whole program erases
+    program <- defineOrDie mapContext "sumEach [] = 0\nsumEach (x : xs) = x + sumEach xs\ntotalOfMap = sumEach (mapEach (\\x -> x * 2) [1, 2, 3])"
+    assert (either (const False) (\lir -> lintModule lir == Right ()) (eraseContext program)) "unannotated recursive definitions erase"

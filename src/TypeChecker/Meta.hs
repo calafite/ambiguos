@@ -13,6 +13,8 @@ module TypeChecker.Meta
     , isLinear
     , solvePattern
     , generalizeInference
+    , generalizeRecursiveInference
+    , rewriteSelfReferences
     , generalizedKind
     , orderedMetaIds
     ) where
@@ -34,7 +36,7 @@ import qualified Data.List as List
 import qualified Data.Map.Strict as Map
 import qualified Data.Set as Set
 import qualified Data.Text as Text
-import Substitution (alphaEquivalent, freeVariables, freshIdentifier)
+import Substitution (alphaEquivalent, freeVariables, freshIdentifier, patternBindings, statementBindings)
 import TypeChecker.Types
     ( Context (..)
     , Elab
@@ -79,7 +81,16 @@ generalizedKind kind = case kind of
     _ -> pure kind
 
 generalizeInference :: Context -> Expression -> Expression -> Elab (Expression, Expression)
-generalizeInference context body0 expressionType0 = do
+generalizeInference = generalizeWith Nothing
+
+-- | Like 'generalizeInference' for a definition that refers to itself: every
+-- free self reference in the body is applied to the generalized type and
+-- dictionary binders it is being given, so recursion stays at the same type.
+generalizeRecursiveInference :: Context -> Identifier -> Expression -> Expression -> Elab (Expression, Expression)
+generalizeRecursiveInference context name = generalizeWith (Just name) context
+
+generalizeWith :: Maybe Identifier -> Context -> Expression -> Expression -> Elab (Expression, Expression)
+generalizeWith recursiveName context body0 expressionType0 = do
     body <- zonk body0
     expressionType <- zonk expressionType0
     registry <- gets metaRegistry
@@ -138,7 +149,16 @@ generalizeInference context body0 expressionType0 = do
                          in (acc ++ [(dictName, zConstraint)], dictMap', Set.insert dictName usedSet)
         replacements = Map.union typeReplacements dictReplacements
         generalizedType = replaceMetas replacements expressionType
-        generalizedBody = replaceMetas replacements body
+        generalizedBody = specializeSelf (replaceMetas replacements body)
+        specializeSelf = case recursiveName of
+            Nothing -> id
+            Just self ->
+                rewriteSelfReferences
+                    self
+                    ( foldl (\fn (dictName, _) -> Application Instance fn (Variable dictName))
+                        (foldl (\fn typeName -> Application Implicit fn (Variable typeName)) (Variable self) typeNames)
+                        uniqueConstraints
+                    )
     candidateKinds <- traverse
         (\mId -> case Map.lookup mId registry of
             Just info -> replaceMetas replacements <$> (zonk (metaInfoExpected info) >>= generalizedKind)
@@ -394,3 +414,35 @@ solvePattern ctx mId spine rhs = do
                 Nothing -> do
                     let solution = foldr (\(vis, param) body -> Lambda vis param Nothing body) zonkedRhs spine
                     modify (\s -> s{metaSubst = Map.insert mId solution (metaSubst s)})
+
+-- | Replaces every free occurrence of a name, respecting shadowing binders.
+rewriteSelfReferences :: Identifier -> Expression -> Expression -> Expression
+rewriteSelfReferences self replacement = go
+  where
+    go expr = case expr of
+        Variable ident | ident == self -> replacement
+        Application vis f a -> Application vis (go f) (go a)
+        Lambda vis p mTy body
+            | p == self -> Lambda vis p (fmap go mTy) body
+            | otherwise -> Lambda vis p (fmap go mTy) (go body)
+        Pi vis p dom cod
+            | p == self -> Pi vis p (go dom) cod
+            | otherwise -> Pi vis p (go dom) (go cod)
+        Let p mTy def body
+            | p == self -> Let p (fmap go mTy) (go def) body
+            | otherwise -> Let p (fmap go mTy) (go def) (go body)
+        Case target motive branches ->
+            Case (go target) (fmap (\(mv, mt) -> (mv, if mv == self then mt else go mt)) motive) (map goBranch branches)
+        Annotation t ty -> Annotation (go t) (go ty)
+        Located sp inner -> Located sp (go inner)
+        Projection t fld -> Projection (go t) fld
+        RecordLiteral r flds -> RecordLiteral r [(f, go v) | (f, v) <- flds]
+        Tuple elems -> Tuple (map go elems)
+        other -> other
+    goBranch branch@(CaseBranch pat rhss wheres)
+        | self `elem` (patternBindings pat ++ concatMap statementBindings wheres) = branch
+        | otherwise = CaseBranch pat (map goRhs rhss) wheres
+    goGuard guard = case guard of
+        BoolGuard g -> BoolGuard (go g)
+        PatGuard p g -> PatGuard p (go g)
+    goRhs (GuardedRhs gs b) = GuardedRhs (map goGuard gs) (go b)
