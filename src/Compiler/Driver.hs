@@ -11,7 +11,7 @@ module Compiler.Driver
     , emitTargetName
     ) where
 
-import AST (Identifier (..))
+import AST (Expression (..), Identifier (..), PrimType (..), Visibility (..))
 import Compiler.Codegen.LLVM (LLVMError, renderLLVM)
 import Compiler.LCNF (CModule (..))
 import Compiler.LCNF.Calls (CallPassError, prepareCalls)
@@ -30,10 +30,15 @@ import Data.Text (Text)
 import qualified Data.Text as Text
 import qualified Data.Text.IO as TextIO
 import qualified Module
-import System.FilePath (replaceExtension)
+import Paths_ambiguos (getDataFileName)
+import System.Directory (doesDirectoryExist, doesFileExist, findExecutable, getTemporaryDirectory, removeFile, renameFile)
+import System.Exit (ExitCode (..))
+import System.FilePath (replaceExtension, takeDirectory)
+import System.IO (hClose, openTempFile)
+import System.Process (proc, readCreateProcessWithExitCode)
 import TypeChecker (Context (..), Goal, emptyContext)
 
-data EmitTarget = EmitLIR | EmitLCNF | EmitClosedLCNF | EmitLLVM
+data EmitTarget = EmitLIR | EmitLCNF | EmitClosedLCNF | EmitLLVM | EmitNative
     deriving (Eq, Show)
 
 data CompileOptions = CompileOptions
@@ -61,6 +66,9 @@ data CompileError
     | CompileCallError !CallPassError
     | CompileReachabilityError !ReachabilityError
     | CompileCodegenError !LLVMError
+    | CompileInvalidMainType !(Maybe Expression)
+    | CompileNativeToolMissing !Text
+    | CompileNativeLinkError !Text
     | CompileWriteError !FilePath !Text
     deriving (Eq, Show)
 
@@ -70,6 +78,7 @@ emitTargetName target = case target of
     EmitLCNF -> "LCNF"
     EmitClosedLCNF -> "closed LCNF"
     EmitLLVM -> "LLVM"
+    EmitNative -> "native executable"
 
 data ParseState = ParseState
     { parsedInputs :: [FilePath]
@@ -90,14 +99,14 @@ parseCompileOptions = go (ParseState [] Nothing Nothing)
                 | otherwise -> go state{parsedOutput = Just path} more
         flag : rest
             | Just target <- lookup flag emitFlags -> case parsedTarget state of
-                Just _ -> Left ("conflicting emit flag " <> Text.pack flag <> "; choose one of --emit-lir, --emit-lcnf, --emit-closed-lcnf, --emit-ll")
+                Just _ -> Left ("conflicting emit flag " <> Text.pack flag <> "; choose one of --emit-lir, --emit-lcnf, --emit-closed-lcnf, --emit-ll, --emit-exe")
                 Nothing -> go state{parsedTarget = Just target} rest
             | take 1 flag == "-" -> Left ("unknown option " <> Text.pack flag)
             | otherwise -> go state{parsedInputs = parsedInputs state ++ [flag]} rest
-    emitFlags = [("--emit-lir", EmitLIR), ("--emit-lcnf", EmitLCNF), ("--emit-closed-lcnf", EmitClosedLCNF), ("--emit-ll", EmitLLVM)]
+    emitFlags = [("--emit-lir", EmitLIR), ("--emit-lcnf", EmitLCNF), ("--emit-closed-lcnf", EmitClosedLCNF), ("--emit-ll", EmitLLVM), ("--emit-exe", EmitNative)]
     finish state = case parsedInputs state of
         [] -> Left "missing input file"
-        [input] -> Right (CompileOptions input (parsedOutput state) (fromMaybe EmitLLVM (parsedTarget state)))
+        [input] -> Right (CompileOptions input (parsedOutput state) (fromMaybe EmitNative (parsedTarget state)))
         _ -> Left "expected exactly one input file"
 
 loadFrontend :: CompileOptions -> IO (Either CompileError Context)
@@ -122,8 +131,8 @@ prepareCompilation options = do
                 , summaryDefinitionCount = Map.size (contextValues context)
                 }
 
--- | Compiles to the selected stage. LIR and LCNF are written as text; LLVM
--- reports that it is unavailable and writes nothing.
+-- | Compiles to the selected stage. LIR, LCNF and LLVM are written as text;
+-- the native target also links a standalone executable with clang.
 compileFile :: CompileOptions -> IO (Either CompileError CompileSummary)
 compileFile options = do
     frontend <- loadFrontend options
@@ -134,7 +143,14 @@ compileFile options = do
             EmitLCNF -> emit "lcnf" (validatedLIR context >>= loweredLCNF >>= Right . lcnfArtifact)
             EmitClosedLCNF ->
                 emit "closed.lcnf" (validatedLIR context >>= loweredLCNF >>= closedLCNF >>= preparedLCNF >>= Right . lcnfArtifact)
-            EmitLLVM -> emit "ll" (validatedLIR context >>= loweredLCNF >>= closedLCNF >>= preparedLCNF >>= reachableLCNF >>= llvmArtifact)
+            EmitLLVM -> emit "ll" (retainedMain context >>= llvmArtifact)
+            EmitNative -> do
+                destination <- nativeDestination options
+                case destination of
+                    Left failure -> pure (Left failure)
+                    Right (path, directory) -> case checkMainType context >> (retainedMain context >>= llvmArtifact) of
+                        Left failure -> pure (Left failure)
+                        Right (llvm, count) -> linkNative options path directory llvm count
   where
     validatedLIR context = do
         lmodule <- either (Left . CompileErasureErrors) Right (eraseContext context)
@@ -145,6 +161,7 @@ compileFile options = do
     closedLCNF cmodule = either (Left . CompileClosureError) Right (closureConvert cmodule)
     preparedLCNF cmodule = either (Left . CompileCallError) Right (prepareCalls cmodule)
     reachableLCNF cmodule = either (Left . CompileReachabilityError) Right (retainReachable [Identifier "main"] cmodule)
+    retainedMain context = validatedLIR context >>= loweredLCNF >>= closedLCNF >>= preparedLCNF >>= reachableLCNF
     llvmArtifact cmodule = do
         rendered <- either (Left . CompileCodegenError) Right (renderLLVM cmodule)
         pure (rendered, Map.size (cmoduleDeclarations cmodule))
@@ -164,3 +181,102 @@ compileFile options = do
                             , summaryTarget = compileTarget options
                             , summaryDefinitionCount = count
                             }
+
+-- | A native program's entry point must be an IO action.
+checkMainType :: Context -> Either CompileError ()
+checkMainType context = case Map.lookup (Identifier "main") (contextTypes context) of
+    Nothing -> Left (CompileInvalidMainType Nothing)
+    Just ty -> case stripLocation ty of
+        Application Explicit function _
+            | isIO (stripLocation function) -> Right ()
+        other -> Left (CompileInvalidMainType (Just other))
+  where
+    isIO expression = case expression of
+        Variable (Identifier "IO") -> True
+        PrimType PTIO -> True
+        _ -> False
+
+stripLocation :: Expression -> Expression
+stripLocation expression = case expression of
+    Located _ inner -> stripLocation inner
+    _ -> expression
+
+-- | The packaged runtime file: the installed data directory first, then the
+-- repository layout, which is what a build-tree run uses.
+runtimeFile :: FilePath -> IO (Maybe FilePath)
+runtimeFile name = do
+    installed <- getDataFileName ("rts/" ++ name)
+    firstExisting [installed, "rts/" ++ name]
+  where
+    firstExisting [] = pure Nothing
+    firstExisting (candidate : rest) = do
+        exists <- doesFileExist candidate
+        if exists then pure (Just candidate) else firstExisting rest
+
+-- | The native output path and its parent directory. The destination is
+-- validated before any compilation work: it must not be the input file and
+-- its directory must already exist.
+nativeDestination :: CompileOptions -> IO (Either CompileError (FilePath, FilePath))
+nativeDestination options = do
+    let path = fromMaybe (replaceExtension (compileInput options) "") (compileOutput options)
+        directory = let parent = takeDirectory path in if null parent then "." else parent
+    directoryExists <- doesDirectoryExist directory
+    pure $
+        if path == compileInput options
+            then Left (CompileWriteError path "the output would overwrite the input file")
+            else
+                if directoryExists
+                    then Right (path, directory)
+                    else Left (CompileWriteError path "the output directory does not exist")
+
+-- | Links LLVM text with the packaged launcher and runtime into an executable.
+-- The artifact is linked under a temporary name beside its destination and
+-- moved into place only after a successful link.
+linkNative :: CompileOptions -> FilePath -> FilePath -> Text -> Int -> IO (Either CompileError CompileSummary)
+linkNative options path directory llvm count = do
+    compiler <- findExecutable "clang"
+    launcher <- runtimeFile "amb_main.c"
+    runtime <- runtimeFile "amb_rts.c"
+    header <- runtimeFile "amb_rts.h"
+    case (compiler, launcher, runtime, header) of
+        (Nothing, _, _, _) -> pure (Left (CompileNativeToolMissing "clang"))
+        (Just clang, Just launcherPath, Just runtimePath, Just headerPath) -> do
+            attempt <- Exception.try (linkWith clang launcherPath runtimePath (takeDirectory headerPath))
+            pure $ case attempt of
+                Left failure -> Left (CompileWriteError path (Text.pack (show (failure :: Exception.IOException))))
+                Right (Left linkFailure) -> Left linkFailure
+                Right (Right ()) ->
+                    Right
+                        CompileSummary
+                            { summaryInput = compileInput options
+                            , summaryOutput = Just path
+                            , summaryTarget = EmitNative
+                            , summaryDefinitionCount = count
+                            }
+        _ -> pure (Left (CompileNativeToolMissing "the packaged runtime files (rts/amb_main.c, rts/amb_rts.c, rts/amb_rts.h)"))
+  where
+    linkWith clang launcherPath runtimePath includeDirectory = do
+        temporary <- getTemporaryDirectory
+        Exception.bracket (openTempFile temporary "ambiguos-native.ll") (\(file, handle) -> hClose handle >> removeIfPresent file) $ \(irPath, irHandle) -> do
+            hClose irHandle
+            TextIO.writeFile irPath llvm
+            Exception.bracket (reserveName directory) removeIfPresent $ \outputPath -> do
+                (code, out, err) <-
+                    readCreateProcessWithExitCode
+                        (proc clang ["-O2", "-I", includeDirectory, launcherPath, runtimePath, irPath, "-lm", "-o", outputPath])
+                        ""
+                case code of
+                    ExitSuccess -> do
+                        renameFile outputPath path
+                        pure (Right ())
+                    ExitFailure _ -> pure (Left (CompileNativeLinkError (Text.pack (out ++ err))))
+    -- A unique name beside the destination; clang creates the file itself so
+    -- the executable bits come from the linker.
+    reserveName parent = do
+        (file, handle) <- openTempFile parent ".ambiguos-link"
+        hClose handle
+        removeFile file
+        pure file
+    removeIfPresent file = do
+        exists <- doesFileExist file
+        if exists then removeFile file else pure ()
