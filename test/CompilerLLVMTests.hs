@@ -1,6 +1,6 @@
 {-# LANGUAGE OverloadedStrings #-}
 
-module CompilerLLVMTests (testCompilerLLVM, testLLVMDriver, testLLVMHigherOrder) where
+module CompilerLLVMTests (testCompilerLLVM, testLLVMDriver, testLLVMHigherOrder, testLLVMFloats) where
 
 import AST (Identifier (..), Literal (..), PrimOp (..))
 import Compiler.Codegen.LLVM (LLVMError (..), mangleIdentifier, renderLLVM)
@@ -10,6 +10,7 @@ import Compiler.LCNF.Calls (prepareCalls)
 import Compiler.LIR (LPrimOp (..))
 import Control.Exception (finally)
 import Control.Monad (when)
+import GHC.Float (castWord64ToDouble)
 import qualified Data.Map.Strict as Map
 import Data.List (nub)
 import qualified Data.Text as Text
@@ -282,6 +283,53 @@ testLLVMHigherOrder = do
                 assert (buildCode == ExitSuccess) ("clang links the higher-order IR: " ++ buildOut ++ buildErr)
                 (runCode, runOut, runErr) <- readCreateProcessWithExitCode (proc binaryPath []) ""
                 assert (runCode == ExitSuccess && "llvm higher-order ok" `Text.isInfixOf` Text.pack runOut) ("the higher-order program passes: " ++ runOut ++ runErr)
+            )
+                `finally` mapM_ cleanup [irPath, binaryPath]
+        _ -> pure ()
+
+floatDeclarations :: [FunDecl]
+floatDeclarations =
+    [ declaration "fLit" [param 0] (CLet (param 1) (LValArg (ALit (LitFloat 1.5))) (returning 1))
+    , declaration "fNegZero" [param 0] (CLet (param 1) (LValArg (ALit (LitFloat (-0.0)))) (returning 1))
+    , declaration "fNan" [param 0] (CLet (param 1) (LValArg (ALit (LitFloat (castWord64ToDouble 0x7FF8000000000000)))) (returning 1))
+    , declaration "fInf" [param 0] (CLet (param 1) (LValArg (ALit (LitFloat (castWord64ToDouble 0x7FF0000000000000)))) (returning 1))
+    , declaration "fAdd" [param 0, param 1] (CLet (param 2) (prim FloatAdd [local 0, local 1]) (returning 2))
+    , declaration "fMul" [param 0, param 1] (CLet (param 2) (prim FloatMul [local 0, local 1]) (returning 2))
+    , declaration "fNeg" [param 0] (CLet (param 1) (prim FloatNeg [local 0]) (returning 1))
+    , declaration "fSqrt" [param 0] (CLet (param 1) (prim FloatSqrt [local 0]) (returning 1))
+    , declaration "fLt" [param 0, param 1] (CLet (param 2) (prim FloatLt [local 0, local 1]) (returning 2))
+    , declaration "fEq" [param 0, param 1] (CLet (param 2) (prim FloatEq [local 0, local 1]) (returning 2))
+    , declaration "fToInt" [param 0] (CLet (param 1) (prim FloatToInt [local 0]) (returning 1))
+    , declaration "fTrunc" [param 0] (CLet (param 1) (prim FloatTruncate [local 0]) (returning 1))
+    , declaration "fFromInt" [param 0] (CLet (param 1) (prim IntToFloat [local 0]) (returning 1))
+    ]
+
+-- | Boxed floats through LLVM, executed natively.
+testLLVMFloats :: IO ()
+testLLVMFloats = do
+    text <- either (\failure -> fail ("float module fails to render: " ++ show failure)) pure (rendersTo floatDeclarations)
+    mapM_
+        (\fragment -> assert (fragment `Text.isInfixOf` text) ("the float IR contains " ++ Text.unpack fragment))
+        [ "call i64 @amb_float_new(double 0x3FF8000000000000)", "double 0x8000000000000000", "double 0x7FF8000000000000", "double 0x7FF0000000000000"
+        , "call i64 @amb_float_add", "call i64 @amb_float_sqrt", "call i64 @amb_float_to_int", "call i64 @amb_float_truncate", "call i64 @amb_int_to_float", "call i64 @amb_float_lt"
+        ]
+    verifier <- findExecutable "opt"
+    clang <- findExecutable "clang"
+    assert (verifier /= Nothing && clang /= Nothing) "opt and clang are required for the native float test"
+    let irPath = "/tmp/ambiguos-llvm-float.ll"
+        binaryPath = "/tmp/ambiguos-llvm-float"
+        cleanup path = doesFileExist path >>= \exists -> when exists (removeFile path)
+    case (verifier, clang) of
+        (Just optPath, Just clangPath) ->
+            ( do
+                TextIO.writeFile irPath text
+                (verifyCode, verifyOut, verifyErr) <- readCreateProcessWithExitCode (proc optPath ["-passes=verify", "-disable-output", irPath]) ""
+                assert (verifyCode == ExitSuccess) ("opt accepts the float IR: " ++ verifyOut ++ verifyErr)
+                (buildCode, buildOut, buildErr) <-
+                    readCreateProcessWithExitCode (proc clangPath ["-DAMB_DEBUG", "-Irts", "test/llvm_float_harness.c", "rts/amb_rts.c", irPath, "-lm", "-o", binaryPath]) ""
+                assert (buildCode == ExitSuccess) ("clang links the float IR: " ++ buildOut ++ buildErr)
+                (runCode, runOut, runErr) <- readCreateProcessWithExitCode (proc binaryPath []) ""
+                assert (runCode == ExitSuccess && "llvm float ok" `Text.isInfixOf` Text.pack runOut) ("the native float program passes: " ++ runOut ++ runErr)
             )
                 `finally` mapM_ cleanup [irPath, binaryPath]
         _ -> pure ()
