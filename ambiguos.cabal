@@ -7,6 +7,8 @@ author:             calafite
 maintainer:         calafite@tutamail.com
 category:           Development
 build-type:         Simple
+extra-source-files: rts/amb_rts.h
+                    rts/amb_rts.c
 extra-doc-files:    CHANGELOG.md
                     README.md
                     docs/repl-showcase.jpg
