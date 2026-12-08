@@ -345,8 +345,9 @@ testDeadAliases = do
     assert (cleaned deadPrim == Just deadPrim) "a dead primitive stays"
     let deadCtor = CLet (param 1) (LValCtor zeroTag []) (returning 0)
     assert (cleaned deadCtor == Just deadCtor) "a dead constructor stays"
-    let deadPap = CLet (param 1) (LValPap (ident "callee2") [lit 1]) (returning 0)
-    assert (cleaned deadPap == Just deadPap) "a dead partial application stays"
+    assert (cleaned (CLet (param 1) (LValPap (ident "callee2") [lit 1]) (returning 0)) == Just (returning 0)) "a dead partial application is dropped"
+    let livePap = CLet (param 1) (LValPap (ident "callee2") [lit 1]) (returning 1)
+    assert (cleaned livePap == Just livePap) "a live partial application stays"
     assert
         ( cleaned (CLet (param 1) (LValArg (lit 3)) (CLet (param 2) (LValArg (AVar (var 1))) (returning 0)))
             == Just (returning 0)
