@@ -111,6 +111,7 @@ test-suite ambiguos-test
     main-is:          Main.hs
     other-modules:    CompilerLIRTests
                     , CompilerErasureTests
+                    , CompilerIndexTests
                     , CompilerTests
                     , CoreLowerTests
                     , CoreTests
