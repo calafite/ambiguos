@@ -23,6 +23,7 @@ library
                     , Automata.Parser
                     , Automata.Types
                     , Compiler.Driver
+                    , Compiler.LCNF
                     , Compiler.LIR
                     , Compiler.LIR.DesugarCase
                     , Compiler.LIR.Erase
