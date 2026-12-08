@@ -11,7 +11,7 @@ module Core.Validate
 
 import AST (Identifier, Visibility)
 import Core.Check (CoreError, check, convertible, inferSort, weakHeadNormalize)
-import Core.Syntax (CaseAlt (..), DataDecl (..), GlobalEnv (..), GlobalRef (..), Term (..))
+import Core.Syntax (DataDecl (..), GlobalEnv (..), GlobalRef (..), Term (..), alternativeBody)
 import Data.Graph (SCC (..), stronglyConnComp)
 import Data.List (sort)
 import qualified Data.Map.Strict as Map
@@ -141,7 +141,7 @@ occurrences env = go
             Lambda _ domain body -> Set.union <$> go domain <*> go body
             Application _ function argument -> Set.union <$> go function <*> go argument
             Let annotation value body -> Set.unions <$> mapM go [annotation, value, body]
-            Case scrutinee motive alternatives -> Set.unions <$> mapM go (scrutinee : motive : [body | ConstructorAlt _ _ body <- alternatives])
+            Case scrutinee motive alternatives -> Set.unions <$> mapM go (scrutinee : motive : map alternativeBody alternatives)
             _ -> Right Set.empty
 
 -- | The field types of a constructor: its binder domains after the parameters.

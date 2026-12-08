@@ -1,15 +1,16 @@
--- | Typing and reduction of constructor @Case@. It sits beside the generic
+-- | Typing and reduction of @Case@ on constructors, literals and equality
+-- proofs. It sits beside the generic
 -- kernel and reaches it only through 'CaseOps', so it cannot depend on it.
 module Core.Check.Case
     ( CaseOps (..)
     , inferCase
-    , reduceConstructorCase
+    , reduceCase
     ) where
 
-import AST (Identifier, Visibility (..))
+import AST (Identifier, Literal (..), Visibility (..))
 import Control.Monad (foldM_, unless, when)
 import Core.Error (CoreError (..))
-import Core.Syntax (CaseAlt (..), DataDecl (..), GlobalEnv (..), GlobalRef (..), Term (..), globalTypeOf)
+import Core.Syntax (CaseAlt (..), DataDecl (..), GlobalEnv (..), GlobalRef (..), Term (..), alternativeBody, globalTypeOf)
 import Core.Term (applicationSpine, applyMany, shift, substituteTop)
 import Data.List (sortOn)
 import qualified Data.Map.Strict as Map
@@ -21,19 +22,44 @@ data CaseOps = CaseOps
     , caseConvertible :: Term -> Term -> Either CoreError Bool
     }
 
--- | Selects the alternative of a constructor application and substitutes its
--- fields, last field first. A scrutinee that is not a well-formed application
--- of a listed constructor stays stuck.
-reduceConstructorCase :: GlobalEnv -> Term -> [CaseAlt] -> Maybe Term
-reduceConstructorCase env scrutinee alternatives = case applicationSpine scrutinee of
-    (Global reference@(ConstructorRef owner _), arguments) -> do
+-- | Selects the alternative a scrutinee reduces to: a constructor application
+-- substitutes its fields (last field first), a literal takes its first matching
+-- literal alternative or the default, and a reflexivity proof takes the
+-- equality alternative. Malformed alternatives and neutral scrutinees stay stuck.
+reduceCase :: GlobalEnv -> Term -> [CaseAlt] -> Maybe Term
+reduceCase env scrutinee alternatives = case (scrutinee, applicationSpine scrutinee) of
+    (Literal literal, _) -> reduceLiteral literal alternatives
+    (_, (Global reference@(ConstructorRef owner _), arguments)) -> do
         declaration <- Map.lookup owner (globalDataDeclarations env)
         let fields = drop (coreDataParameterCount declaration) (map snd arguments)
         body <- case [(count, body) | ConstructorAlt candidate count body <- alternatives, candidate == reference, count == length fields] of
             [(_, body)] -> Just body
             _ -> Nothing
         Just (foldl (flip substituteTop) body (reverse fields))
+    (_, (Reflexivity, [(Explicit, _), (Explicit, _)])) -> case alternatives of
+        [ReflAlt body] -> Just body
+        _ -> Nothing
     _ -> Nothing
+
+reduceLiteral :: Literal -> [CaseAlt] -> Maybe Term
+reduceLiteral literal alternatives = do
+    let patterns = [pattern | LiteralAlt pattern _ <- alternatives]
+    defaultBody <- case [body | DefaultAlt body <- alternatives] of
+        [body] -> Just body
+        _ -> Nothing
+    if any (uncurry literalsOverlap) (earlierPairs patterns) || length patterns + 1 /= length alternatives
+        then Nothing
+        else Just (case [body | LiteralAlt pattern body <- alternatives, literalsOverlap pattern literal] of
+            body : _ -> body
+            [] -> defaultBody)
+
+-- | Runtime pattern equality: NaN matches nothing and the two zeros match.
+literalsOverlap :: Literal -> Literal -> Bool
+literalsOverlap (LitFloat left) (LitFloat right) = not (isNaN left || isNaN right) && left == right
+literalsOverlap left right = left == right
+
+earlierPairs :: [a] -> [(a, a)]
+earlierPairs items = [(earlier, later) | (position, later) <- zip [0 :: Int ..] items, earlier <- take position items]
 
 -- | The Pi binders of a type after normalizing at every step.
 peelTelescope :: CaseOps -> Term -> Either CoreError ([(Visibility, Term)], Term)
@@ -60,10 +86,25 @@ instantiateLeading ops locals arguments ty = go arguments ty []
             _ -> Left (ExpectedPi normalized)
 
 inferCase :: CaseOps -> GlobalEnv -> [Term] -> Term -> Term -> [CaseAlt] -> Either CoreError Term
-inferCase ops env locals scrutinee motive alternatives = do
+inferCase ops env locals scrutinee motive alternatives
+    | any isLiteralForm alternatives = inferLiteralCase ops locals scrutinee motive alternatives
+    | any isReflForm alternatives = inferReflCase ops locals scrutinee motive alternatives
+    | otherwise = inferConstructorCase ops env locals scrutinee motive alternatives
+  where
+    isLiteralForm alternative = case alternative of
+        LiteralAlt _ _ -> True
+        DefaultAlt _ -> True
+        _ -> False
+    isReflForm alternative = case alternative of
+        ReflAlt _ -> True
+        _ -> False
+
+inferConstructorCase :: CaseOps -> GlobalEnv -> [Term] -> Term -> Term -> [CaseAlt] -> Either CoreError Term
+inferConstructorCase ops env locals scrutinee motive alternatives = do
     scrutineeType <- caseInfer ops locals scrutinee >>= caseWhnf ops
     let (headTerm, arguments) = applicationSpine scrutineeType
     (dataName, declaration) <- case headTerm of
+        Identity -> Left MissingReflAlternative
         Global (DataRef name) | Just found <- Map.lookup name (globalDataDeclarations env) -> Right (name, found)
         _ -> Left (ExpectedDataType scrutineeType)
     (dataBinders, _) <- peelTelescope ops (coreDataType declaration)
@@ -111,16 +152,19 @@ checkAlternatives ops env locals dataName declaration parameters motive alternat
     foldM_ checkForm [] alternatives
     let missing = [ConstructorRef dataName constructor | constructor <- Map.keys (coreDataConstructors declaration), ConstructorRef dataName constructor `notElem` [reference | ConstructorAlt reference _ _ <- alternatives]]
     unless (null missing) (Left (MissingCaseAlternatives dataName missing))
-    mapM_ checkBranch (sortOn (\(ConstructorAlt reference _ _) -> reference) alternatives)
+    mapM_ checkBranch (sortOn (\(reference, _, _) -> reference) [(reference, count, body) | ConstructorAlt reference count body <- alternatives])
   where
-    checkForm seen (ConstructorAlt reference _ _) = case reference of
+    checkForm seen alternative = case alternative of
+        ConstructorAlt reference _ _ -> checkReference seen reference
+        other -> Left (CaseAlternativeForm other)
+    checkReference seen reference = case reference of
         ConstructorRef owner constructor
             | owner /= dataName -> Left (CaseForeignConstructor dataName reference)
             | Map.notMember constructor (coreDataConstructors declaration) -> Left (UnknownCaseConstructor dataName constructor)
             | reference `elem` seen -> Left (DuplicateCaseAlternative reference)
             | otherwise -> Right (reference : seen)
         _ -> Left (CaseAlternativeNotConstructor reference)
-    checkBranch (ConstructorAlt reference count body) = do
+    checkBranch (reference, count, body) = do
         constructorType <- maybe (Left (UnboundGlobal reference)) Right (globalTypeOf env reference)
         (parameterVisibilities, remaining) <- instantiateLeading ops locals parameters constructorType
         (fields, result) <- peelTelescope ops remaining
@@ -136,3 +180,66 @@ checkAlternatives ops env locals dataName declaration parameters motive alternat
             constructorIndices = drop parameterCount resultArguments
             expected = applyMany (shift fieldCount 0 motive) (constructorIndices ++ [(Explicit, constructorValue)])
         caseCheck ops branchLocals body expected
+
+-- | Checks a motive that binds the listed domains explicitly, each expressed
+-- under the binders before it, and returns a type.
+checkSimpleMotive :: CaseOps -> [Term] -> Term -> Either CoreError ()
+checkSimpleMotive ops = go 0
+  where
+    go position expectedDomains actualType = do
+        actual <- caseWhnf ops actualType
+        case (expectedDomains, actual) of
+            (expected : rest, Pi visibility domain codomain) -> do
+                when (visibility /= Explicit) (Left (CaseMotiveVisibility position Explicit visibility))
+                same <- caseConvertible ops expected domain
+                unless same (Left (CaseMotiveDomain position expected domain))
+                go (position + 1) rest codomain
+            (_ : _, _) -> Left (InvalidCaseMotive actual)
+            ([], Sort level) | level >= -1 -> Right ()
+            ([], _) -> Left (CaseMotiveResultNotType (ExpectedSort actual))
+
+inferLiteralCase :: CaseOps -> [Term] -> Term -> Term -> [CaseAlt] -> Either CoreError Term
+inferLiteralCase ops locals scrutinee motive alternatives = do
+    mapM_ (\alternative -> case alternative of LiteralAlt _ _ -> Right (); DefaultAlt _ -> Right (); other -> Left (CaseAlternativeForm other)) alternatives
+    scrutineeType <- caseInfer ops locals scrutinee >>= caseWhnf ops
+    case length [() | DefaultAlt _ <- alternatives] of
+        0 -> Left (MissingDefaultAlternative scrutineeType)
+        1 -> Right ()
+        _ -> Left MultipleDefaultAlternatives
+    let patterns = [pattern | LiteralAlt pattern _ <- alternatives]
+    mapM_ (\(earlier, later) -> when (literalsOverlap earlier later) (Left (DuplicateLiteralAlternative later))) (earlierPairs patterns)
+    mapM_
+        ( \pattern -> do
+            actual <- caseInfer ops locals (Literal pattern)
+            same <- caseConvertible ops scrutineeType actual
+            unless same (Left (LiteralAlternativeType pattern scrutineeType actual))
+        )
+        patterns
+    motiveType <- caseInfer ops locals motive
+    checkSimpleMotive ops [scrutineeType] motiveType
+    let motiveAt argument = applyMany motive [(Explicit, argument)]
+    mapM_
+        ( \alternative -> case alternative of
+            LiteralAlt pattern body -> caseCheck ops locals body (motiveAt (Literal pattern))
+            _ -> caseCheck ops locals (alternativeBody alternative) (motiveAt scrutinee)
+        )
+        alternatives
+    pure (motiveAt scrutinee)
+
+inferReflCase :: CaseOps -> [Term] -> Term -> Term -> [CaseAlt] -> Either CoreError Term
+inferReflCase ops locals scrutinee motive alternatives = do
+    mapM_ (\alternative -> case alternative of ReflAlt _ -> Right (); other -> Left (CaseAlternativeForm other)) alternatives
+    case length alternatives of
+        1 -> Right ()
+        _ -> Left DuplicateReflAlternative
+    scrutineeType <- caseInfer ops locals scrutinee >>= caseWhnf ops
+    (domain, left, right) <- case applicationSpine scrutineeType of
+        (Identity, [(Explicit, domain), (Explicit, left), (Explicit, right)]) -> Right (domain, left, right)
+        _ -> Left (ExpectedDataType scrutineeType)
+    motiveType <- caseInfer ops locals motive
+    let proofDomain = applyMany Identity [(Explicit, shift 1 0 domain), (Explicit, shift 1 0 left), (Explicit, Bound 0)]
+    checkSimpleMotive ops [domain, proofDomain] motiveType
+    let reflexivity = applyMany Reflexivity [(Explicit, domain), (Explicit, left)]
+        expected = applyMany motive [(Explicit, left), (Explicit, reflexivity)]
+    mapM_ (\alternative -> caseCheck ops locals (alternativeBody alternative) expected) alternatives
+    pure (applyMany motive [(Explicit, right), (Explicit, scrutinee)])
