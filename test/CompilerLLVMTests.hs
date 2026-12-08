@@ -61,7 +61,8 @@ returning = CReturn . local
 
 baselineDeclarations :: [FunDecl]
 baselineDeclarations =
-    [ declaration "reuseCell" [param 0] (CLet (param 1) (LValReset (var 0) 2) (CLet (param 2) (LValReuse (var 1) pairTag [lit 1, lit 2]) (returning 2)))
+    [ declaration "bigCase" [param 0] (CCase (var 0) [AltLit (LitInt 100000000000000000000) (CReturn (lit 1)), AltDefault (CReturn (lit 2))])
+    , declaration "reuseCell" [param 0] (CLet (param 1) (LValReset (var 0) 2) (CLet (param 2) (LValReuse (var 1) pairTag [lit 1, lit 2]) (returning 2)))
     , declaration "borrowedPair" [Param (var 0) RBoxed True, Param (var 1) RBoxed True] (CLet (param 2) (prim IntAdd [local 0, local 1]) (returning 2))
     , declaration "counted" [param 0] (CInc (var 0) (CDec (var 0) (returning 0)))
     , declaration "addmul" [param 0, param 1]
@@ -163,7 +164,21 @@ testCompilerLLVM = do
         "a partial application of a zero-arity target is rejected"
     assert (rejected [declaration "f" [param 0] (CCase (var 0) [AltLit (LitString "s") (returning 0), AltDefault (returning 0)])] (LLVMUnsupportedLiteral (ident "f") (LitString "s"))) "string case alternatives are unsupported"
     assert (rejected [declaration "f" [param 0] (CCase (var 0) [AltLit (LitFloat 1.5) (returning 0), AltDefault (returning 0)])] (LLVMUnsupportedLiteral (ident "f") (LitFloat 1.5))) "float case alternatives are unsupported"
-    assert (rejected [declaration "f" [param 0] (CLet (param 1) (LValArg (lit (2 ^ (62 :: Int)))) (returning 1))] (LLVMUnsupportedLiteral (ident "f") (LitInt (2 ^ (62 :: Int))))) "big literals are unsupported"
+    let bigModule = rendersTo [declaration "f" [param 0] (CLet (param 1) (LValArg (lit (2 ^ (62 :: Int)))) (CLet (param 2) (LValArg (lit (-(2 ^ (63 :: Int))))) (returning 1)))]
+    assert
+        ( case bigModule of
+            Right bigText ->
+                all
+                    (`Text.isInfixOf` bigText)
+                    [ "@.amb.int.0 = private unnamed_addr constant [20 x i8] c\"\\2D\\39\\32\\32"
+                    , "@.amb.int.1 = private unnamed_addr constant [19 x i8] c\"\\34\\36\\31\\31"
+                    , "call i64 @amb_int_from_decimal(ptr @.amb.int.1, i64 19)"
+                    , "call i64 @amb_int_from_decimal(ptr @.amb.int.0, i64 20)"
+                    ]
+                    && rendersTo [declaration "f" [param 0] (CLet (param 1) (LValArg (lit (2 ^ (62 :: Int)))) (CLet (param 2) (LValArg (lit (-(2 ^ (63 :: Int))))) (returning 1)))] == bigModule
+            Left _ -> False
+        )
+        "big integer literals become a deterministic decimal pool"
     assert
         ( case rendersTo [declaration "f" [param 0] (CLet (param 1) (LValPrim (LPrimIO IOPure) [AErased]) (returning 1))] of
             Left (LLVMInvalidInput (_ : _)) -> True
@@ -438,13 +453,16 @@ testLLVMIO = do
             , "mapInc [] = []"
             , "mapInc (x : xs) = (x + 1) : mapInc xs"
             , ""
+            , "say :: Int -> IO Unit"
+            , "say n = primIOPutStrLn (primIntToString n)"
+            , ""
             , "main :: IO Unit"
             ]
         program =
             Text.unlines
                 ( prelude
                     ++ sumList
-                    ++ [ "main = primIOBind (primIOPutStrLn \"hello from ambiguos\") (\\a -> primIOBind (primIOPutStrLn (primIntToString (sumList (mapInc [1, 2, 3, 4])))) (\\c -> primIOBind primIOGetLine (\\line -> primIOBind (primIOPutStr \"got: \") (\\b -> primIOPutStrLn line))))"
+                    ++ [ "main = primIOBind (primIOPutStrLn \"hello from ambiguos\") (\\a -> primIOBind (say (sumList (mapInc [1, 2, 3, 4]))) (\\c -> primIOBind (say (4611686018427387903 + 1)) (\\d -> primIOBind (say (4611686018427387903 * 4611686018427387903)) (\\e -> primIOBind (say (primIntPow 2 200)) (\\f -> primIOBind (say 100000000000000000000000000000000000000001) (\\g -> primIOBind primIOGetLine (\\line -> primIOBind (primIOPutStr \"got: \") (\\b -> primIOPutStrLn line))))))))"
                        ]
                 )
         base = "/tmp/ambiguos-llvm-io"
@@ -485,8 +503,8 @@ testLLVMIO = do
                 assert (either (const False) (\summary -> summaryTarget summary == EmitNative && summaryOutput summary == Just base) built) ("the IO program builds a native executable: " ++ show built)
                 emitted <- compileFile (CompileOptions (base ++ ".amb") (Just (base ++ ".ll")) EmitLLVM)
                 emittedText <- either (const (pure Text.empty)) (const (TextIO.readFile (base ++ ".ll"))) emitted
-                assert (all (`Text.isInfixOf` emittedText) ["call i64 @amb_reset", "call i64 @amb_reuse"]) "the list program reuses constructor blocks"
-                executeReuse base "typed line\r\nignored\n" "hello from ambiguos\n14\ngot: typed line\n"
+                assert (all (`Text.isInfixOf` emittedText) ["call i64 @amb_reset", "call i64 @amb_reuse", "@amb_int_from_decimal", "@.amb.int.0 = private unnamed_addr constant"]) "the list program reuses constructor blocks and keeps big literals"
+                executeReuse base "typed line\r\nignored\n" "hello from ambiguos\n14\n4611686018427387904\n21267647932558653957237540927630737409\n1606938044258990275541962092341162602522202993782792835301376\n100000000000000000000000000000000000000001\ngot: typed line\n"
                 TextIO.writeFile (tinyBase ++ ".amb") tiny
                 defaulted <- compileFile (CompileOptions (tinyBase ++ ".amb") Nothing EmitNative)
                 assert (either (const False) ((== Just tinyBase) . summaryOutput) defaulted) ("the default output drops the extension: " ++ show defaulted)

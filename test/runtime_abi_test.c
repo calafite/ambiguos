@@ -543,6 +543,166 @@ static void test_reset_reuse(void) {
     assert(amb_reuse_misses() - misses == (share ? 9u : 7u));
 }
 
+static AmbVal decimal(const char *digits) {
+    return amb_int_from_decimal(digits, (uint64_t)strlen(digits));
+}
+
+static void expect_integer(AmbVal value, const char *expected) {
+    AmbVal text_value = amb_int_to_string(value);
+    expect_text(text_value, expected);
+    amb_dec(value);
+}
+
+static void test_big_integers(void) {
+    uint64_t live = amb_live_objects();
+    const char *minimum = "-4611686018427387904";
+    const char *maximum = "4611686018427387903";
+
+    AmbVal zero = decimal("0");
+    assert(zero == amb_fixnum(0) && decimal("-0") == amb_fixnum(0) && decimal("0000") == amb_fixnum(0) && decimal("-007") == amb_fixnum(-7));
+    assert(decimal(maximum) == amb_fixnum(AMB_FIXNUM_MAX) && decimal(minimum) == amb_fixnum(AMB_FIXNUM_MIN));
+    AmbVal above = decimal("4611686018427387904");
+    AmbVal below = decimal("-4611686018427387905");
+    assert(((AmbObj *)above)->kind == AMB_KIND_BIGINT && ((AmbObj *)below)->kind == AMB_KIND_BIGINT);
+    assert(((AmbBigInt *)above)->sign == 1 && ((AmbBigInt *)below)->sign == -1);
+    amb_dec(above);
+    amb_dec(below);
+    assert(amb_live_objects() == live);
+
+    expect_integer(amb_int_add(amb_fixnum(AMB_FIXNUM_MAX), amb_fixnum(1)), "4611686018427387904");
+    expect_integer(amb_int_sub(amb_fixnum(AMB_FIXNUM_MIN), amb_fixnum(1)), "-4611686018427387905");
+    expect_integer(amb_int_neg(amb_fixnum(AMB_FIXNUM_MIN)), "4611686018427387904");
+    expect_integer(amb_int_mul(amb_fixnum(AMB_FIXNUM_MAX), amb_fixnum(AMB_FIXNUM_MAX)), "21267647932558653957237540927630737409");
+    AmbVal two = amb_fixnum(2);
+    expect_integer(amb_int_pow(two, amb_fixnum(200)), "1606938044258990275541962092341162602522202993782792835301376");
+    expect_integer(amb_int_pow(amb_fixnum(-3), amb_fixnum(3)), "-27");
+    expect_integer(amb_int_pow(amb_fixnum(10), amb_fixnum(-1)), "0");
+    expect_integer(amb_int_pow(amb_fixnum(0), amb_fixnum(0)), "1");
+    AmbVal odd_exponent = decimal("100000000000000000001");
+    expect_integer(amb_int_pow(amb_fixnum(-1), odd_exponent), "-1");
+    expect_integer(amb_int_pow(amb_fixnum(1), odd_exponent), "1");
+    expect_integer(amb_int_pow(amb_fixnum(0), odd_exponent), "0");
+    AmbVal even_exponent = decimal("100000000000000000000");
+    expect_integer(amb_int_pow(amb_fixnum(-1), even_exponent), "1");
+    amb_dec(even_exponent);
+    amb_dec(odd_exponent);
+    assert(amb_live_objects() == live);
+
+    /* cancellation canonicalizes to a fixnum */
+    AmbVal big = decimal("4611686018427387904");
+    AmbVal back = amb_int_sub(big, amb_fixnum(1));
+    assert(back == amb_fixnum(AMB_FIXNUM_MAX));
+    AmbVal other = decimal("4611686018427387904");
+    AmbVal cancelled = amb_int_sub(big, other);
+    assert(cancelled == amb_fixnum(0));
+    amb_dec(other);
+    AmbVal huge = decimal("100000000000000000000000000000000000000000000000000000000000000000000000000000001");
+    AmbVal huge_copy = decimal("100000000000000000000000000000000000000000000000000000000000000000000000000000001");
+    assert(amb_int_eq(huge, huge_copy) == amb_bool(true) && amb_int_ne(huge, huge_copy) == amb_bool(false));
+    assert(amb_int_sub(huge, huge_copy) == amb_fixnum(0));
+    assert(amb_int_lt(big, amb_fixnum(AMB_FIXNUM_MAX)) == amb_bool(false) && amb_int_gt(big, amb_fixnum(AMB_FIXNUM_MAX)) == amb_bool(true));
+    assert(amb_int_lt(amb_fixnum(AMB_FIXNUM_MIN), big) == amb_bool(true) && amb_int_le(big, big) == amb_bool(true) && amb_int_ge(big, huge) == amb_bool(false));
+    AmbVal negative_huge = amb_int_neg(huge);
+    assert(amb_int_lt(negative_huge, amb_fixnum(AMB_FIXNUM_MIN)) == amb_bool(true) && amb_int_gt(negative_huge, huge) == amb_bool(false));
+    amb_dec(negative_huge);
+    amb_dec(huge_copy);
+    amb_dec(big);
+    assert(amb_live_objects() == live + 1);
+    amb_dec(huge);
+    assert(amb_live_objects() == live);
+
+    /* floored division with every sign combination */
+    AmbVal dividend = decimal("-100000000000000000000000000000000000000000000000000000000000000000000000000000000");
+    AmbVal negative_dividend = amb_int_neg(dividend);
+    AmbVal divisor = decimal("300000000000000000007");
+    AmbVal negative_divisor = amb_int_neg(divisor);
+    expect_integer(amb_int_div(dividend, divisor), "-333333333333333333325555555555555555555737037037037037037033");
+    expect_integer(amb_int_mod(dividend, divisor), "59259259259259259231");
+    expect_integer(amb_int_div(negative_dividend, divisor), "333333333333333333325555555555555555555737037037037037037032");
+    expect_integer(amb_int_mod(negative_dividend, divisor), "240740740740740740776");
+    expect_integer(amb_int_div(dividend, negative_divisor), "333333333333333333325555555555555555555737037037037037037032");
+    expect_integer(amb_int_mod(dividend, negative_divisor), "-240740740740740740776");
+    expect_integer(amb_int_div(negative_dividend, negative_divisor), "-333333333333333333325555555555555555555737037037037037037033");
+    expect_integer(amb_int_mod(negative_dividend, negative_divisor), "-59259259259259259231");
+    assert(amb_int_div(dividend, amb_fixnum(0)) == amb_fixnum(0) && amb_int_mod(dividend, amb_fixnum(0)) == amb_fixnum(0));
+    AmbVal power = amb_int_pow(two, amb_fixnum(200));
+    AmbVal half = amb_int_pow(two, amb_fixnum(100));
+    expect_integer(amb_int_div(power, half), "1267650600228229401496703205376");
+    assert(amb_int_mod(power, half) == amb_fixnum(0));
+    expect_integer(amb_int_div(amb_fixnum(AMB_FIXNUM_MIN), amb_fixnum(-1)), "4611686018427387904");
+    expect_integer(amb_int_div(power, amb_fixnum(-7)), "-229562577751284325077423156048737514646028999111827547900197");
+    amb_dec(power);
+    amb_dec(half);
+    amb_dec(dividend);
+    amb_dec(negative_dividend);
+    amb_dec(divisor);
+    amb_dec(negative_divisor);
+    assert(amb_live_objects() == live);
+
+    /* floats */
+    AmbVal hundred = amb_int_pow(two, amb_fixnum(100));
+    AmbVal as_float = amb_int_to_float(hundred);
+    assert(amb_float_value(as_float) == ldexp(1.0, 100));
+    expect_integer(amb_float_to_int(as_float), "1267650600228229401496703205376");
+    expect_integer(amb_float_truncate(as_float), "1267650600228229401496703205376");
+    amb_dec(as_float);
+    amb_dec(hundred);
+    AmbVal negative_power = amb_float_new(-ldexp(1.0, 100));
+    expect_integer(amb_float_to_int(negative_power), "-1267650600228229401496703205376");
+    amb_dec(negative_power);
+    AmbVal million = amb_float_new(1e30);
+    expect_integer(amb_float_truncate(million), "1000000000000000019884624838656");
+    amb_dec(million);
+    AmbVal fraction = amb_float_new(4611686018427387904.5);
+    expect_integer(amb_float_to_int(fraction), "4611686018427387904");
+    amb_dec(fraction);
+    AmbVal zero_float = amb_float_new(0.0);
+    AmbVal one_float = amb_float_new(1.0);
+    AmbVal infinity = amb_float_div(one_float, zero_float);
+    assert(amb_float_to_int(infinity) == amb_fixnum(0) && amb_float_truncate(infinity) == amb_fixnum(0));
+    AmbVal not_a_number = amb_float_div(zero_float, zero_float);
+    assert(amb_float_to_int(not_a_number) == amb_fixnum(0) && amb_float_truncate(not_a_number) == amb_fixnum(0));
+    amb_dec(infinity);
+    amb_dec(not_a_number);
+    amb_dec(zero_float);
+    amb_dec(one_float);
+    assert(amb_live_objects() == live);
+}
+
+static void test_multi_limb_oracles(void) {
+    static const char *const table[][7] = {
+        {"123456789012345678901234567890123456789", "987654321098765432109876543210987654321",
+         "1111111110111111111011111111101111111110", "-864197532086419753208641975320864197532",
+         "121932631137021795226185032733866788594487120865336229233322374638011112635269", "0",
+         "123456789012345678901234567890123456789"},
+        {"-99999999999999999999999999999999999999", "123456789123456789123456789",
+         "-99999999999876543210876543210876543210", "-100000000000123456789123456789123456788",
+         "-12345678912345678912345678899999999999876543210876543210876543211", "-810000006562",
+         "123449418123449318123449419"},
+        {"170141183460469231731687303715884105727", "-39614081257132168796771987513",
+         "170141183420855150474555134919112118214", "170141183500083312988819472512656093240",
+         "-6739986666787659948666755872147817487862337752057775324068415786951", "-4294967296",
+         "-53021371269121"},
+        {"-314159265358979323846264338327950288419716939937510", "271828182845904523536028747135266249775724709369995",
+         "-42331082513074800310235591192684038643992230567515", "-585987448204883847382293085463216538195441649307505",
+         "-85397342226735670654635508695465744950348885357650690581833014653136349617576232159238592126769012450", "-2",
+         "229497100332829723225793155942582211131732478802480"},
+    };
+    uint64_t live = amb_live_objects();
+    for (size_t row = 0; row < sizeof table / sizeof table[0]; row++) {
+        AmbVal a = decimal(table[row][0]);
+        AmbVal b = decimal(table[row][1]);
+        expect_integer(amb_int_add(a, b), table[row][2]);
+        expect_integer(amb_int_sub(a, b), table[row][3]);
+        expect_integer(amb_int_mul(a, b), table[row][4]);
+        expect_integer(amb_int_div(a, b), table[row][5]);
+        expect_integer(amb_int_mod(a, b), table[row][6]);
+        amb_dec(a);
+        amb_dec(b);
+        assert(amb_live_objects() == live);
+    }
+}
+
 static AmbVal sum3_slow(AmbPap *pap, AmbVal argument) {
     if (amb_pap_count(pap) == 2) {
         return amb_fixnum(amb_unfixnum(amb_pap_arg(pap, 0)) + amb_unfixnum(amb_pap_arg(pap, 1)) + amb_unfixnum(argument));
@@ -616,6 +776,8 @@ int main(void) {
     test_division();
     test_power();
     test_comparisons();
+    test_big_integers();
+    test_multi_limb_oracles();
     test_floats();
     test_strings();
     test_effects();

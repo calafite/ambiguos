@@ -83,6 +83,7 @@ data Env = Env
     { envVars :: !(Map VarId Text)
     , envJoins :: !(Map JoinId Text)
     , envPool :: !(Map Text Int)
+    , envInts :: !(Map Integer Int)
     }
 
 type Gen = StateT GenState (Either LLVMError)
@@ -94,13 +95,27 @@ renderLLVM :: CModule -> Either LLVMError Text
 renderLLVM cmodule = do
     either (Left . LLVMInvalidInput) Right (lintClosedLCNF cmodule)
     let pool = stringPool cmodule
-    functions <- mapM (renderFunction cmodule pool) (Map.elems (cmoduleDeclarations cmodule))
-    pure (Text.unlines (stringGlobals pool ++ declarations ++ concat functions))
+        ints = integerPool cmodule
+    functions <- mapM (renderFunction cmodule pool ints) (Map.elems (cmoduleDeclarations cmodule))
+    pure (Text.unlines (stringGlobals pool ++ integerGlobals ints ++ declarations ++ concat functions))
 
 -- | Every string literal, deduplicated, numbered in ascending text order.
 stringPool :: CModule -> Map Text Int
 stringPool cmodule =
-    Map.fromList (zip (Set.toAscList (Set.fromList (concatMap (codeStrings . funBody) (Map.elems (cmoduleDeclarations cmodule))))) [0 ..])
+    Map.fromList (zip (Set.toAscList (Set.fromList [text | LitString text <- moduleLiterals cmodule])) [0 ..])
+
+-- | Every integer literal outside the fixnum range, numbered in ascending
+-- numeric order.
+integerPool :: CModule -> Map Integer Int
+integerPool cmodule =
+    Map.fromList (zip (Set.toAscList (Set.fromList [n | LitInt n <- moduleLiterals cmodule, not (isFixnum n)])) [0 ..])
+
+isFixnum :: Integer -> Bool
+isFixnum n = n >= -(2 ^ (62 :: Int)) && n <= 2 ^ (62 :: Int) - 1
+
+-- | Every literal of the module: arguments and case alternatives.
+moduleLiterals :: CModule -> [Literal]
+moduleLiterals cmodule = concatMap (codeStrings . funBody) (Map.elems (cmoduleDeclarations cmodule))
   where
     codeStrings code = case code of
         CLet _ value rest -> valueStrings value ++ codeStrings rest
@@ -125,12 +140,25 @@ stringPool cmodule =
         LValReset _ _ -> []
         LValReuse _ _ args -> concatMap argumentStrings args
     argumentStrings arg = case arg of
-        ALit (LitString text) -> [text]
+        ALit literal -> [literal]
         _ -> []
     alternativeStrings alternative = case alternative of
         AltCtor _ _ body -> codeStrings body
-        AltLit _ body -> codeStrings body
+        AltLit literal body -> literal : codeStrings body
         AltDefault body -> codeStrings body
+
+integerSymbol :: Int -> Text
+integerSymbol index = "@.amb.int." <> Text.pack (show index)
+
+integerGlobals :: Map Integer Int -> [Text]
+integerGlobals ints =
+    [ integerSymbol index <> " = private unnamed_addr constant [" <> Text.pack (show (length digits)) <> " x i8] c\"" <> Text.concat ["\\" <> hexDigits (ord character) | character <- digits] <> "\""
+    | (n, index) <- sortOn snd (Map.toList ints)
+    , let digits = show n
+    ]
+        ++ ["" | not (Map.null ints)]
+  where
+    hexDigits code = let text = map toUpper (showHex code "") in Text.pack (if length text == 1 then '0' : text else text)
 
 stringSymbol :: Int -> Text
 stringSymbol index = "@.amb.str." <> Text.pack (show index)
@@ -166,6 +194,7 @@ declarations =
     , "declare void @amb_dec(i64)"
     , "declare i64 @amb_float_new(double)"
     , "declare i64 @amb_string_new(ptr, i64)"
+    , "declare i64 @amb_int_from_decimal(ptr, i64)"
     , "declare zeroext i16 @amb_pap_count(ptr)"
     , "declare i64 @amb_pap_arg(ptr, i16 zeroext)"
     , "declare i64 @amb_pap_extend(ptr, i64)"
@@ -178,12 +207,12 @@ declarations =
 varName :: VarId -> Text
 varName (VarId n) = "%v" <> Text.pack (show n)
 
-renderFunction :: CModule -> Map Text Int -> FunDecl -> Either LLVMError [Text]
-renderFunction cmodule pool declaration = do
+renderFunction :: CModule -> Map Text Int -> Map Integer Int -> FunDecl -> Either LLVMError [Text]
+renderFunction cmodule pool ints declaration = do
     let name = funName declaration
         params = funParams declaration
         parameterList = Text.intercalate ", " ["i64 " <> varName (paramId p) | p <- params]
-        env = Env (Map.fromList [(paramId p, varName (paramId p)) | p <- params]) Map.empty pool
+        env = Env (Map.fromList [(paramId p, varName (paramId p)) | p <- params]) Map.empty pool ints
         initial = GenState 0 [] "entry" [] Map.empty Map.empty []
     blocks <- evalStateT (compileCode cmodule name (length params) env (funBody declaration) >> finalize name) initial
     let fast = ["define fastcc i64 @" <> fastSymbol name <> "(" <> parameterList <> ") {"] ++ concatMap renderBlock blocks ++ ["}"]
@@ -291,7 +320,11 @@ argument cmodule name env arg = case arg of
     AVar v -> lookupVar name env v
     AErased -> pure "10"
     ALit (LitInt n)
-        | n >= -(2 ^ (62 :: Int)) && n <= 2 ^ (62 :: Int) - 1 -> pure (Text.pack (show (n * 2 + 1)))
+        | isFixnum n -> pure (Text.pack (show (n * 2 + 1)))
+        | Just index <- Map.lookup n (envInts env) -> do
+            boxed <- freshTemp
+            emit (boxed <> " = call i64 @amb_int_from_decimal(ptr " <> integerSymbol index <> ", i64 " <> Text.pack (show (length (show n))) <> ")")
+            pure boxed
         | otherwise -> failWith (LLVMUnsupportedLiteral name (LitInt n))
     ALit (LitChar c) -> pure (Text.pack (show (ord c * 256 + 6)))
     ALit (LitFloat number) -> do
@@ -415,7 +448,15 @@ compileCode cmodule name arity = go
                 _ -> failWith (LLVMUnsupportedLiteral name literal)
             encoded <- argument cmodule name env (ALit literal)
             test <- freshTemp
-            emit (test <> " = icmp eq i64 " <> scrutinee <> ", " <> encoded)
+            case literal of
+                LitInt n | not (isFixnum n) -> do
+                    -- A fixnum literal matches by identity, because integers are
+                    -- canonical; a big one compares numerically and is released.
+                    equal <- freshTemp
+                    emit (equal <> " = call i64 @amb_int_eq(i64 " <> scrutinee <> ", i64 " <> encoded <> ")")
+                    emit ("call void @amb_dec(i64 " <> encoded <> ")")
+                    emit (test <> " = icmp eq i64 " <> equal <> ", 258")
+                _ -> emit (test <> " = icmp eq i64 " <> scrutinee <> ", " <> encoded)
             arm <- freshLabel "arm"
             next <- freshLabel "next"
             finish ("br i1 " <> test <> ", label %" <> arm <> ", label %" <> next)
