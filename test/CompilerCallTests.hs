@@ -2,12 +2,19 @@
 
 module CompilerCallTests (testCompilerCalls) where
 
-import AST (Identifier (..), Literal (..))
+import AST (Identifier (..), Literal (..), PrimOp (..))
 import Compiler.LCNF
-import Compiler.LCNF.Calls (CallPassError (..), rewriteKnownCalls)
+import Compiler.LCNF.Calls (CallPassError (..), prepareCalls, rewriteKnownCalls)
+import Compiler.LCNF.ClosureConvert (closureConvert)
+import Compiler.LCNF.Eval (CValue (..), evalLCNF)
+import Compiler.LCNF.Lower (lowerLIR)
+import Compiler.LIR (LPrimOp (..))
+import Compiler.LIR.Erase (eraseContext)
+import qualified Compiler.LIR.Eval as E
+import CompilerDifferentialSupport (probeNames, probeSource, toCValue)
 import Compiler.LCNF.Lint (LCNFLintError (..), lintClosedLCNF)
 import qualified Data.Map.Strict as Map
-import Support (assert)
+import Support (assert, defineOrDie)
 import TypeChecker (Context)
 
 var :: Int -> VarId
@@ -19,8 +26,10 @@ param n = Param (var n) RBoxed False
 ident :: String -> Identifier
 ident = Identifier . read . show
 
-zeroTag :: CtorTag
+zeroTag, nilTag, consTag :: CtorTag
 zeroTag = CtorTag 0 (Identifier "Zero") 0 False
+nilTag = CtorTag 0 (Identifier "[]") 0 False
+consTag = CtorTag 1 (Identifier ":") 2 False
 
 declaration :: String -> [Param] -> Code -> FunDecl
 declaration name params body = FunDecl (ident name) params RBoxed body False Small 0
@@ -28,7 +37,7 @@ declaration name params body = FunDecl (ident name) params RBoxed body False Sma
 moduleOf :: [FunDecl] -> CModule
 moduleOf declarations =
     CModule
-        { cmoduleConstructors = Map.fromList [(ctorName zeroTag, zeroTag)]
+        { cmoduleConstructors = Map.fromList [(ctorName t, t) | t <- [zeroTag, nilTag, consTag]]
         , cmoduleDeclarations = Map.fromList [(funName d, d) | d <- declarations]
         }
 
@@ -45,7 +54,7 @@ callerBody extra body = do
     funBody <$> Map.lookup (ident "caller") (cmoduleDeclarations rewritten)
 
 testCompilerCalls :: Context -> IO ()
-testCompilerCalls _ = do
+testCompilerCalls prelude = do
     let rewrite = callerBody callees
         returning n = CReturn (AVar (var n))
         global name = AGlobal (ident name)
@@ -134,3 +143,180 @@ testCompilerCalls _ = do
             _ -> False
         )
         "invalid input is rejected"
+    testTailLoops prelude
+
+countCalls :: CModule -> (Int, Int, Int)
+countCalls cmodule = foldr add (0, 0, 0) (map (counts . funBody) (Map.elems (cmoduleDeclarations cmodule)))
+  where
+    add (a, b, c) (x, y, z) = (a + x, b + y, c + z)
+    counts code = case code of
+        CLet _ value rest -> add (valueCounts value) (counts rest)
+        CLetRec bindings rest -> foldr (add . valueCounts . snd) (counts rest) bindings
+        CJoin _ _ rhs body -> add (counts rhs) (counts body)
+        CCase _ alternatives -> foldr (add . counts . altCode) (0, 0, 0) alternatives
+        CTailCall _ _ -> (0, 0, 1)
+        _ -> (0, 0, 0)
+    valueCounts value = case value of
+        LValDirect _ _ -> (1, 0, 0)
+        LValClosure _ body -> counts body
+        _ -> (0, 0, 0)
+    altCode alternative = case alternative of
+        AltCtor _ _ body -> body
+        AltLit _ body -> body
+        AltDefault body -> body
+
+closureCount :: CModule -> Int
+closureCount cmodule = sum [closures (funBody d) | d <- Map.elems (cmoduleDeclarations cmodule)]
+  where
+    closures code = case code of
+        CLet _ value rest -> valueClosures value + closures rest
+        CLetRec bindings rest -> sum (map (valueClosures . snd) bindings) + closures rest
+        CJoin _ _ rhs body -> closures rhs + closures body
+        CCase _ alternatives -> sum (map (closures . altBody') alternatives)
+        _ -> 0
+    valueClosures value = case value of
+        LValClosure _ body -> 1 + closures body
+        _ -> 0
+    altBody' alternative = case alternative of
+        AltCtor _ _ body -> body
+        AltLit _ body -> body
+        AltDefault body -> body
+
+-- | Self-tail-recursive loops: a declaration wrapped in a join that jumps to
+-- itself with the original parameters.
+loopCount :: CModule -> Int
+loopCount cmodule = length [() | d <- Map.elems (cmoduleDeclarations cmodule), isLoop d]
+  where
+    isLoop d = case funBody d of
+        CJoin join _ _ (CJump entry arguments) -> join == entry && arguments == map (AVar . paramId) (funParams d)
+        _ -> False
+
+testTailLoops :: Context -> IO ()
+testTailLoops prelude = do
+    let returning n = CReturn (AVar (var n))
+        subOne result operand = CLet (param result) (LValPrim (LPrimPure IntSub) [AVar (var operand), lit 1])
+        decl cmodule name = Map.lookup (ident name) (cmoduleDeclarations cmodule)
+        bodyOf cmodule name = funBody <$> decl cmodule name
+        prepared cmodule = either (const Nothing) Just (prepareCalls cmodule)
+        preparedBody extra name = prepared (moduleOfPrepared extra) >>= \after -> bodyOf after name
+        ground = CValLit . LitInt
+        countdown =
+            declaration "countdown" [param 0]
+                ( CCase (var 0)
+                    [ AltLit (LitInt 0) (CReturn (lit 0))
+                    , AltDefault (subOne 2 0 (CLet (param 3) (LValDirect (ident "countdown") [AVar (var 2)]) (returning 3)))
+                    ]
+                )
+        factorial =
+            declaration "fact" [param 0, param 1]
+                ( CCase (var 0)
+                    [ AltLit (LitInt 0) (returning 1)
+                    , AltDefault
+                        ( subOne 2 0
+                            ( CLet (param 3) (LValPrim (LPrimPure IntMul) [AVar (var 1), AVar (var 0)])
+                                (CLet (param 4) (LValDirect (ident "fact") [AVar (var 2), AVar (var 3)]) (returning 4))
+                            )
+                        )
+                    ]
+                )
+
+    assert
+        ( preparedBody [declaration "f" [param 0] (CJoin (JoinId 0) [param 1] (returning 1) (CJump (JoinId 0) [AVar (var 0)]))] "f" == Just (returning 0)
+        )
+        "an identity join is removed"
+    let nonIdentity = CJoin (JoinId 0) [param 1] (CLet (param 2) (LValPrim (LPrimPure IntSub) [AVar (var 1), lit 1]) (returning 2)) (CJump (JoinId 0) [AVar (var 0)])
+    assert (preparedBody [declaration "f" [param 0] nonIdentity] "f" == Just nonIdentity) "a join that does work is kept"
+    let notTail = CLet (param 1) (LValDirect (ident "callee1") [AVar (var 0)]) (CLet (param 2) (LValPrim (LPrimPure IntSub) [AVar (var 1), lit 1]) (returning 2))
+    assert (preparedBody [declaration "f" [param 0] notTail] "f" == Just notTail) "only the exact return shape becomes a tail call"
+    assert
+        ( preparedBody [declaration "f" [param 0] (CLet (param 1) (LValDirect (ident "callee1") [AVar (var 0)]) (returning 1))] "f"
+            == Just (CTailCall (ident "callee1") [AVar (var 0)])
+        )
+        "an exact return call becomes a tail call"
+
+    assert
+        ( case prepared (moduleOfPrepared [countdown]) of
+            Just after -> case bodyOf after "countdown" of
+                Just (CJoin loopJoin [loopParam] _ (CJump entry [AVar original])) ->
+                    loopJoin == entry && original == var 0 && paramId loopParam /= var 0 && loopJoin == JoinId 0 && countSelfTails after == 0
+                _ -> False
+            Nothing -> False
+        )
+        "self recursion becomes a loop join over fresh parameters"
+    assert
+        ( case prepared (moduleOfPrepared [declaration "even" [param 0] (CLet (param 1) (LValDirect (ident "odd") [AVar (var 0)]) (returning 1)), declaration "odd" [param 0] (CLet (param 1) (LValDirect (ident "even") [AVar (var 0)]) (returning 1))]) of
+            Just after -> bodyOf after "even" == Just (CTailCall (ident "odd") [AVar (var 0)]) && bodyOf after "odd" == Just (CTailCall (ident "even") [AVar (var 0)])
+            Nothing -> False
+        )
+        "mutual tail calls stay tail calls"
+    assert
+        ( case prepared (moduleOfPrepared [countdown, factorial]) of
+            Just after ->
+                evalLCNF after (ident "countdown") [ground 5000] == Right (ground 0)
+                    && evalLCNF (moduleOfPrepared [countdown]) (ident "countdown") [ground 5000] == Right (ground 0)
+                    && evalLCNF after (ident "fact") [ground 5, ground 1] == Right (ground 120)
+                    && evalLCNF (moduleOfPrepared [factorial]) (ident "fact") [ground 5, ground 1] == Right (ground 120)
+            Nothing -> False
+        )
+        "loops run thousands of iterations and agree with the original"
+
+    let lengthAcc =
+            declaration "lenAcc" [param 0, param 1]
+                ( CCase (var 0)
+                    [ AltCtor nilTag [] (returning 1)
+                    , AltCtor consTag [var 2, var 3]
+                        ( CLet (param 4) (LValPrim (LPrimPure IntAdd) [AVar (var 1), lit 1])
+                            (CLet (param 5) (LValDirect (ident "lenAcc") [AVar (var 3), AVar (var 4)]) (returning 5))
+                        )
+                    ]
+                )
+        listOf n = foldr (\i rest -> CValCon consTag [ground i, rest]) (CValCon nilTag []) [1 .. n]
+    assert
+        ( case prepared (moduleOfPrepared [lengthAcc]) of
+            Just after -> evalLCNF after (ident "lenAcc") [listOf 300, ground 0] == Right (ground 300) && loopCount after == 1
+            Nothing -> False
+        )
+        "list tail recursion loops and agrees"
+
+    let higherOrder =
+            [ declaration "addN" [param 100, param 101] (CLet (param 102) (LValPrim (LPrimPure IntAdd) [AVar (var 100), AVar (var 101)]) (CReturn (AVar (var 102))))
+            , declaration "main" [param 0]
+                ( CLet (param 1) (LValPap (ident "addN") [AVar (var 0)])
+                    (CLet (param 2) (LValApp (var 1) [lit 1]) (CLet (param 3) (LValApp (var 1) [lit 10]) (CLet (param 4) (LValPrim (LPrimPure IntAdd) [AVar (var 2), AVar (var 3)]) (returning 4))))
+                )
+            ]
+    assert
+        ( case prepared (moduleOfPrepared higherOrder) of
+            Just after ->
+                evalLCNF after (ident "main") [ground 5] == Right (ground 21)
+                    && evalLCNF (moduleOfPrepared higherOrder) (ident "main") [ground 5] == Right (ground 21)
+                    && (let (direct, _, _) = countCalls after in direct == 2)
+            Nothing -> False
+        )
+        "partial applications agree before and after call rewriting"
+
+    context <- defineOrDie prelude probeSource
+    lirModule <- either (\errors -> fail ("probe erase failed: " ++ show errors)) pure (eraseContext context)
+    lowered <- either (\failure -> fail ("probe lowering failed: " ++ show failure)) pure (lowerLIR lirModule)
+    closed <- either (\failure -> fail ("probe closure conversion failed: " ++ show failure)) pure (closureConvert lowered)
+    case prepareCalls closed of
+        Left failure -> assert False ("probe module prepares: " ++ show failure)
+        Right after -> do
+            let observed = [(name, expected, evalLCNF after name []) | name <- probeNames, Right value <- [E.evalModule lirModule name], Just expected <- [toCValue value]]
+                mismatches = [o | o@(_, expected, actual) <- observed, actual /= Right expected]
+            assert (length observed == length probeNames) "every probe stays comparable after call preparation"
+            assert (null mismatches) ("call preparation preserves probe values: " ++ show mismatches)
+
+    preludeLir <- either (\errors -> fail ("prelude erase failed: " ++ show errors)) pure (eraseContext prelude)
+    preludeLowered <- either (\failure -> fail ("prelude lowering failed: " ++ show failure)) pure (lowerLIR preludeLir)
+    preludeClosed <- either (\failure -> fail ("prelude closure conversion failed: " ++ show failure)) pure (closureConvert preludeLowered)
+    case prepareCalls preludeClosed of
+        Left failure -> assert False ("the prelude prepares: " ++ show failure)
+        Right after -> do
+            let (direct, _, tails) = countCalls after
+            assert (Map.size (cmoduleDeclarations after) == Map.size (cmoduleDeclarations preludeClosed)) "preparation keeps every declaration"
+            assert (closureCount after == 0) "preparation leaves no closures"
+            assert (direct > 0) ("the prelude gains direct calls: " ++ show (direct, tails, loopCount after))
+  where
+    countSelfTails cmodule = let (_, _, tails) = countCalls cmodule in tails
+    moduleOfPrepared extra = moduleOf (extra ++ callees)
