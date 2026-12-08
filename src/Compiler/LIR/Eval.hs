@@ -120,9 +120,17 @@ eval lmodule globals = go
         LCase scrutinee alternatives -> do
             value <- go env scrutinee
             select env value alternatives
+    -- A string literal is a list of characters when matched by constructors.
+    stringAsList value = case value of
+        LValLit (LitString text) -> case (Map.lookup (Identifier "[]") (lmoduleConstructors lmodule), Map.lookup (Identifier ":") (lmoduleConstructors lmodule)) of
+            (Just nilTag, Just consTag) -> case Text.uncons text of
+                Nothing -> LValCon nilTag []
+                Just (c, rest) -> LValCon consTag [LValLit (LitChar c), LValLit (LitString rest)]
+            _ -> value
+        _ -> value
     select env value alternatives = case alternatives of
         [] -> Left (NoMatchingAlternative value)
-        LAltCon tag binders body : rest -> case value of
+        LAltCon tag binders body : rest -> case stringAsList value of
             LValCon valueTag fields
                 | valueTag == tag ->
                     if length binders == length fields
