@@ -1,0 +1,100 @@
+{-# LANGUAGE OverloadedStrings #-}
+
+module CoreSpecialCaseTests (testCoreSpecialCase) where
+
+import AST (Identifier (..), Literal (..), PrimType (..), Visibility (..))
+import Core.Check (CoreError (..), convertible, infer, shift, substituteTop, weakHeadNormalize)
+import Core.Syntax (CaseAlt (..), DataDecl (..), GlobalEnv (..), GlobalRef (..), Term (..), emptyGlobalEnv)
+import qualified Data.Map.Strict as Map
+import GHC.Float (castWord64ToDouble)
+import Support (assert)
+
+typeSort, int, float, char, stringType :: Term
+typeSort = Sort (-1)
+int = PrimitiveType PTInt
+float = PrimitiveType PTFloat
+char = PrimitiveType PTChar
+stringType = Application Explicit (Global (DataRef (Identifier "List"))) char
+
+lit :: Integer -> Term
+lit = Literal . LitInt
+
+apply :: Term -> Term -> Term
+apply = Application Explicit
+
+identityOf :: Term -> Term -> Term -> Term
+identityOf ty left right = apply (apply (apply Identity ty) left) right
+
+environment :: GlobalEnv
+environment = emptyGlobalEnv{globalDataDeclarations = Map.fromList [(Identifier "List", DataDecl (Pi Explicit typeSort typeSort) 1 Map.empty)]}
+
+testCoreSpecialCase :: IO ()
+testCoreSpecialCase = do
+    let infers = infer environment []
+        same left right = convertible environment left right == Right True
+        intMotive = Lambda Explicit int int
+        caseInt scrutinee = Case scrutinee intMotive
+        alternatives = [LiteralAlt (LitInt 0) (lit 10), DefaultAlt (lit 20)]
+
+    -- literals
+    assert (infers (caseInt (lit 0) alternatives) == Right (apply intMotive (lit 0))) "a literal case has the motive applied to its scrutinee"
+    assert (same (caseInt (lit 0) alternatives) (lit 10) && same (caseInt (lit 5) alternatives) (lit 20)) "a literal case takes the matching branch or the default"
+    assert (same (caseInt (lit 0) (reverse alternatives)) (lit 10) && infers (caseInt (lit 0) (reverse alternatives)) == infers (caseInt (lit 0) alternatives)) "the default may come first"
+    let stuck = caseInt (Bound 0) alternatives
+    assert (either (const False) (\ty -> same ty (Pi Explicit int int)) (infers (Lambda Explicit int stuck))) "a case on a variable checks under a binder"
+    assert (weakHeadNormalize environment stuck == Right stuck) "a literal case on a variable stays stuck"
+    let failure = infers . caseInt (lit 0)
+        floatCase scrutinee = Case scrutinee (Lambda Explicit float int)
+        nan = castWord64ToDouble 0x7FF8000000000000
+    assert (failure [LiteralAlt (LitInt 0) (lit 10)] == Left (MissingDefaultAlternative int)) "a missing default is reported"
+    assert (failure [DefaultAlt (lit 1), DefaultAlt (lit 2)] == Left MultipleDefaultAlternatives) "two defaults are reported"
+    assert (failure [LiteralAlt (LitInt 0) (lit 1), LiteralAlt (LitInt 0) (lit 2), DefaultAlt (lit 3)] == Left (DuplicateLiteralAlternative (LitInt 0))) "a duplicate literal is reported"
+    assert
+        ( infers (floatCase (Literal (LitFloat 1)) [LiteralAlt (LitFloat 0) (lit 1), LiteralAlt (LitFloat (-0.0)) (lit 2), DefaultAlt (lit 3)])
+            == Left (DuplicateLiteralAlternative (LitFloat (-0.0)))
+        )
+        "the two zeros overlap"
+    let nanAlternatives = [LiteralAlt (LitFloat nan) (lit 1), LiteralAlt (LitFloat nan) (lit 2), DefaultAlt (lit 3)]
+    assert (either (const False) (const True) (infers (floatCase (Literal (LitFloat 1)) nanAlternatives))) "NaN patterns never overlap"
+    assert (same (floatCase (Literal (LitFloat nan)) nanAlternatives) (lit 3)) "a NaN scrutinee reaches the default"
+    assert (same (floatCase (Literal (LitFloat (-0.0))) [LiteralAlt (LitFloat 0) (lit 1), DefaultAlt (lit 2)]) (lit 1)) "negative zero matches zero"
+    assert (failure [LiteralAlt (LitChar 'a') (lit 1), DefaultAlt (lit 2)] == Left (LiteralAlternativeType (LitChar 'a') int char)) "a pattern of the wrong type is reported"
+    assert (failure [DefaultAlt (lit 1), ConstructorAlt (ConstructorRef (Identifier "Nat") (Identifier "Zero")) 0 (lit 1)] == Left (CaseAlternativeForm (ConstructorAlt (ConstructorRef (Identifier "Nat") (Identifier "Zero")) 0 (lit 1)))) "a constructor alternative in a literal case is reported"
+    assert (failure [DefaultAlt (lit 1), ReflAlt (lit 1)] == Left (CaseAlternativeForm (ReflAlt (lit 1)))) "a reflexivity alternative in a literal case is reported"
+    assert (case failure [LiteralAlt (LitInt 0) (Literal (LitFloat 1.5)), DefaultAlt (lit 2)] of Left (TypeMismatch _ _) -> True; _ -> False) "a branch of the wrong type is rejected"
+    assert (infers (Case (lit 0) (Lambda Implicit int int) alternatives) == Left (CaseMotiveVisibility 0 Explicit Implicit)) "a motive with the wrong visibility is rejected"
+    assert (infers (Case (lit 0) (Lambda Explicit float int) alternatives) == Left (CaseMotiveDomain 0 int float)) "a motive with the wrong domain is rejected"
+    assert (infers (Case (lit 0) (Lambda Explicit int (lit 1)) alternatives) == Left (CaseMotiveResultNotType (ExpectedSort int))) "a motive that does not return a type is rejected"
+    let stringCase scrutinee = Case scrutinee (Lambda Explicit stringType int) [LiteralAlt (LitString "hi") (lit 1), DefaultAlt (lit 2)]
+    assert (same (stringCase (Literal (LitString "hi"))) (lit 1) && same (stringCase (Literal (LitString "no"))) (lit 2)) "a string literal case dispatches on literals"
+    assert (either (const False) (const True) (infers (stringCase (Literal (LitString "hi"))))) "a string literal case checks despite the List Char type"
+
+    -- equality proofs
+    let proof = apply (apply Reflexivity int) (lit 1)
+        simpleMotive = Lambda Explicit int (Lambda Explicit (identityOf int (lit 1) (Bound 0)) int)
+        dependentMotive = Lambda Explicit int (Lambda Explicit (identityOf int (lit 1) (Bound 0)) (identityOf int (lit 1) (Bound 1)))
+        reflCase motive scrutinee = Case scrutinee motive
+    assert (either (const False) (\ty -> same ty int) (infers (reflCase simpleMotive proof [ReflAlt (lit 5)]))) "an equality case with a simple motive has that motive's type"
+    assert (same (reflCase simpleMotive proof [ReflAlt (lit 5)]) (lit 5)) "a closed reflexivity case reduces to its branch"
+    assert (either (const False) (\ty -> same ty (identityOf int (lit 1) (lit 1))) (infers (reflCase dependentMotive proof [ReflAlt proof]))) "a dependent equality case returns the identity at the right-hand side"
+    assert (same (reflCase dependentMotive proof [ReflAlt proof]) proof) "a dependent reflexivity case reduces"
+    assert (infers (reflCase simpleMotive proof []) == Left MissingReflAlternative) "an equality case without a reflexivity alternative is reported"
+    assert (infers (reflCase simpleMotive proof [ReflAlt (lit 5), ReflAlt (lit 6)]) == Left DuplicateReflAlternative) "two reflexivity alternatives are reported"
+    assert (infers (reflCase simpleMotive proof [ReflAlt (lit 5), LiteralAlt (LitInt 0) (lit 6)]) == Left (CaseAlternativeForm (ReflAlt (lit 5)))) "mixed literal and reflexivity alternatives are reported"
+    assert (infers (reflCase simpleMotive (lit 1) [ReflAlt (lit 5)]) == Left (ExpectedDataType int)) "only an identity proof can be eliminated"
+    assert (infers (reflCase (Lambda Explicit float (Lambda Explicit float int)) proof [ReflAlt (lit 5)]) == Left (CaseMotiveDomain 0 int float)) "the right-hand side binder must have the identity's type"
+    assert (infers (reflCase (Lambda Explicit int (Lambda Explicit int int)) proof [ReflAlt (lit 5)]) == Left (CaseMotiveDomain 1 (identityOf int (lit 1) (Bound 0)) int)) "the proof binder must be the identity"
+    assert (infers (reflCase (Lambda Explicit int (Lambda Explicit (identityOf int (lit 1) (Bound 0)) (lit 1))) proof [ReflAlt (lit 5)]) == Left (CaseMotiveResultNotType (ExpectedSort int))) "an equality motive must return a type"
+    assert (case infers (reflCase simpleMotive proof [ReflAlt (Literal (LitFloat 1.5))]) of Left (TypeMismatch _ _) -> True; _ -> False) "a reflexivity branch of the wrong type is rejected"
+    let openProof = Case (Bound 0) simpleMotive [ReflAlt (lit 5)]
+    assert (either (const False) (\ty -> same ty (Pi Explicit (identityOf int (lit 1) (lit 1)) int)) (infers (Lambda Explicit (identityOf int (lit 1) (lit 1)) openProof))) "an equality case on a variable checks under a binder"
+    assert (weakHeadNormalize environment openProof == Right openProof) "an equality case on a variable stays stuck"
+
+    -- structure
+    let bodies = [LiteralAlt (LitInt 0) (Bound 0), DefaultAlt (Bound 1), ReflAlt (Bound 2)]
+    assert (shift 1 0 (Case (Bound 5) typeSort bodies) == Case (Bound 6) typeSort [LiteralAlt (LitInt 0) (Bound 1), DefaultAlt (Bound 2), ReflAlt (Bound 3)]) "shifting reaches every alternative body at the current cutoff"
+    assert
+        ( substituteTop (lit 9) (Case (Bound 0) typeSort [LiteralAlt (LitInt 0) (Bound 0), DefaultAlt (Bound 1), ReflAlt (Bound 0)])
+            == Case (lit 9) typeSort [LiteralAlt (LitInt 0) (lit 9), DefaultAlt (Bound 0), ReflAlt (lit 9)]
+        )
+        "substitution reaches every alternative body"

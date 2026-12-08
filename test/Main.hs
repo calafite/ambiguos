@@ -24,6 +24,7 @@ import CompilerLIRTests (testCompilerLIR)
 import CompilerTests (testCompiler)
 import CoreCaseTests (testCoreCase)
 import CoreDataTests (testCoreData)
+import CoreSpecialCaseTests (testCoreSpecialCase)
 import CoreLowerTests (testCoreLowering)
 import CoreTests (testCore)
 import EvaluationTests (testEvaluation)
@@ -59,6 +60,7 @@ main = do
     testCore
     testCoreData
     testCoreCase
+    testCoreSpecialCase
     testSyntax
     preludeContext <- testInference
     testCoreLowering preludeContext
