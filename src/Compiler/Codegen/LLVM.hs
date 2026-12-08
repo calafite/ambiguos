@@ -141,6 +141,8 @@ stringGlobals pool =
     ]
         ++ [ "declare i64 @" <> helper <> "(i64, i64)" | helper <- ["amb_string_append", "amb_string_eq", "amb_string_index", "amb_string_slice"]]
         ++ [ "declare i64 @" <> helper <> "(i64)" | helper <- ["amb_string_length", "amb_string_to_list", "amb_list_to_string", "amb_int_to_string", "amb_float_to_string", "amb_char_to_string"]]
+        ++ [ "declare i64 @" <> helper <> "(i64, i64)" | helper <- ["amb_io_putstr", "amb_io_putstrln", "amb_io_readfile"]]
+        ++ ["declare i64 @amb_io_getline(i64)", "declare i64 @amb_io_writefile(i64, i64, i64)"]
         ++ [""]
   where
     literal bytes
@@ -424,6 +426,10 @@ compileValue cmodule name env param value = case value of
         operands <- arguments cmodule name env args
         emit (result <> " = call i64 @" <> helper <> "(" <> typed operands <> ")")
         pure result
+    LValPrim (LPrimIO operation) args | Just helper <- effectHelper operation -> do
+        operands <- arguments cmodule name env args
+        emit (result <> " = call i64 @" <> helper <> "(" <> typed operands <> ")")
+        pure result
     LValDirect target args -> do
         when (Map.notMember target (cmoduleDeclarations cmodule)) (failWith (LLVMUnknownGlobal name target))
         operands <- arguments cmodule name env args
@@ -463,6 +469,15 @@ compileValue cmodule name env param value = case value of
     _ -> failWith (LLVMUnsupportedValue name value)
   where
     result = varName (paramId param)
+
+effectHelper :: PrimOp -> Maybe Text
+effectHelper operation = case operation of
+    IOPutStr -> Just "amb_io_putstr"
+    IOPutStrLn -> Just "amb_io_putstrln"
+    IOGetLine -> Just "amb_io_getline"
+    IOReadFile -> Just "amb_io_readfile"
+    IOWriteFile -> Just "amb_io_writefile"
+    _ -> Nothing
 
 primitiveHelper :: PrimOp -> Maybe Text
 primitiveHelper operation = case operation of
