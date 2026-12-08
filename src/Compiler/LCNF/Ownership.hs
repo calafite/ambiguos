@@ -13,6 +13,7 @@ module Compiler.LCNF.Ownership
 import AST (Identifier, Literal (..))
 import Compiler.LCNF
 import Compiler.LCNF.Lint (LCNFLintError, lintClosedLCNF)
+import Compiler.LCNF.RC (RCLintError, lintRC)
 import Control.Monad.State.Strict (State, evalState, get, put)
 import qualified Data.Map.Strict as Map
 import Data.Map.Strict (Map)
@@ -151,6 +152,7 @@ rewriteCode demands name = go
 data OwnershipError
     = OwnershipInvalid ![LCNFLintError]
     | OwnershipAlreadyAnnotated !Identifier
+    | OwnershipRCInvalid ![RCLintError]
     deriving (Eq, Show)
 
 -- | Conservative reference counting. Every owned variable is retained until
@@ -166,6 +168,7 @@ insertReferenceCounts cmodule = do
     inferred <- either (Left . OwnershipInvalid) Right (inferBorrowing cmodule)
     let counted = inferred{cmoduleDeclarations = Map.map (countDeclaration inferred) (cmoduleDeclarations inferred)}
     either (Left . OwnershipInvalid) Right (lintClosedLCNF counted)
+    either (Left . OwnershipRCInvalid) Right (lintRC counted)
     pure counted
 
 hasReferenceCounts :: Code -> Bool
