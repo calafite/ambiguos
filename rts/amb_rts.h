@@ -64,6 +64,18 @@ typedef struct {
     double value;
 } AmbFloat;
 
+/* Big integers: an integer outside the fixnum range. The sign is exactly -1 or
+ * +1 (zero is always a fixnum) and the magnitude is canonical: len > 0 limbs of
+ * base 2^32, little-endian, the top limb nonzero. Every integer operation
+ * returns a fixnum whenever the result fits, so a boxed integer is always out
+ * of fixnum range. */
+typedef struct {
+    AmbObj hdr; /* kind BIGINT, num_ptrs 0 */
+    int32_t sign;
+    uint32_t len;
+    uint32_t limbs[];
+} AmbBigInt;
+
 /* UTF-8 text. A nonempty string is either self-owned (its bytes follow the
  * header) or a slice into a root string that it keeps alive through owner. The
  * empty string is the immediate nullary tag 0, the same value as the empty
@@ -76,6 +88,7 @@ typedef struct {
     AmbObj *owner;
 } AmbString;
 
+AMB_STATIC_ASSERT(sizeof(uint32_t) == 4, limbs_are_thirty_two_bits);
 AMB_STATIC_ASSERT(sizeof(AmbObj) == 8, object_header_is_eight_bytes);
 AMB_STATIC_ASSERT(sizeof(AmbVal) == 8, values_are_eight_bytes);
 AMB_STATIC_ASSERT(sizeof(AmbVal) == sizeof(void *), values_are_pointer_wide);
@@ -163,10 +176,11 @@ AmbVal amb_con_get(AmbVal value, uint8_t index);
 void amb_con_set(AmbVal value, uint8_t index, AmbVal field);
 AmbVal amb_bool(bool value); /* False is tag 0, True is tag 1 */
 
-/* Fixnum primitives. Operands must be fixnums and results must stay in the
- * fixnum range; anything else aborts, because big integers are not
- * implemented yet. Division and modulo are floored and total: a zero divisor
- * yields 0. A negative exponent yields 0. */
+/* Integer primitives over arbitrary-precision integers. Operands are borrowed
+ * and results owned: a fixnum whenever the value fits, otherwise a boxed big
+ * integer. Division and modulo are floored and total: a zero divisor yields 0.
+ * A negative exponent yields 0. */
+AmbVal amb_int_from_decimal(const char *digits, uint64_t length);
 AmbVal amb_int_add(AmbVal left, AmbVal right);
 AmbVal amb_int_sub(AmbVal left, AmbVal right);
 AmbVal amb_int_mul(AmbVal left, AmbVal right);
@@ -183,8 +197,8 @@ AmbVal amb_int_ge(AmbVal left, AmbVal right);
 
 /* Boxed IEEE doubles. Every operation borrows its operands and returns an
  * owned value; comparisons follow C semantics (false for NaN). Conversions to
- * integers return 0 for NaN and infinities and abort when the result leaves
- * the fixnum range. amb_float_to_int rounds to nearest, ties to even. */
+ * integers return 0 for NaN and infinities and otherwise return an arbitrary-
+ * precision Int. amb_float_to_int rounds to nearest, ties to even. */
 AmbVal amb_float_new(double value);
 double amb_float_value(AmbVal value);
 AmbVal amb_float_add(AmbVal left, AmbVal right);
