@@ -3,6 +3,7 @@
 #include <assert.h>
 #include <math.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 static AmbVal add_slow(AmbPap *pap, AmbVal argument) {
@@ -475,6 +476,70 @@ static void test_effects(void) {
     assert(remove(input) == 0);
 }
 
+static void test_reset_reuse(void) {
+    int share = getenv("AMB_RTS_FORCE_SHARE") != NULL;
+    uint64_t live = amb_live_objects();
+    uint64_t hits = amb_reuse_hits();
+    uint64_t misses = amb_reuse_misses();
+
+    /* unique two-field constructor */
+    AmbVal child = amb_alloc_con(1, 1);
+    amb_con_set(child, 0, amb_fixnum(1));
+    AmbVal parent = amb_alloc_con(2, 2);
+    amb_con_set(parent, 0, child);
+    amb_con_set(parent, 1, amb_fixnum(9));
+    assert(amb_live_objects() == live + 2);
+    uint64_t allocs = amb_total_allocs();
+    AmbVal token = amb_reset(parent, 2);
+    if (share) {
+        assert(token == 0 && amb_live_objects() == live);
+        AmbVal fresh = amb_reuse(token, 5, 2);
+        assert(amb_total_allocs() == allocs + 1 && amb_is_heap(fresh));
+        amb_con_set(fresh, 0, amb_fixnum(1));
+        amb_con_set(fresh, 1, amb_fixnum(2));
+        amb_dec(fresh);
+    } else {
+        assert(token == parent);
+        assert(amb_live_objects() == live + 1);
+        assert(((AmbCon *)token)->fields[0] == AMB_ERASED_UNIT && ((AmbCon *)token)->fields[1] == AMB_ERASED_UNIT);
+        AmbVal reused = amb_reuse(token, 5, 2);
+        assert(reused == parent && amb_value_tag(reused) == 5 && amb_total_allocs() == allocs);
+        amb_con_set(reused, 0, amb_fixnum(3));
+        amb_con_set(reused, 1, amb_fixnum(4));
+        amb_dec(reused);
+    }
+    assert(amb_live_objects() == live);
+
+    /* shared: the reset consumes one reference only */
+    AmbVal shared = amb_alloc_con(1, 1);
+    amb_con_set(shared, 0, amb_fixnum(7));
+    amb_inc(shared);
+    assert(amb_reset(shared, 1) == 0);
+    assert(((AmbObj *)shared)->rc == 1 && amb_con_get(shared, 0) == amb_fixnum(7));
+    AmbVal allocated = amb_reuse(0, 3, 1);
+    assert(allocated != shared && amb_value_tag(allocated) == 3);
+    amb_dec(allocated);
+    amb_dec(shared);
+    assert(amb_live_objects() == live);
+
+    /* too small, immediates and non-constructors miss safely */
+    AmbVal small = amb_alloc_con(1, 1);
+    assert(amb_reset(small, 2) == 0 && amb_live_objects() == live);
+    assert(amb_reset(amb_fixnum(3), 0) == 0 && amb_reset(amb_nullary(1), 0) == 0 && amb_reset(0, 0) == 0);
+    assert(amb_reset(text("abc"), 0) == 0 && amb_reset(amb_float_new(1.5), 0) == 0);
+    assert(amb_live_objects() == live);
+
+    /* zero fields release the token and return the immediate */
+    AmbVal block = amb_alloc_con(2, 2);
+    amb_con_set(block, 0, amb_fixnum(1));
+    amb_con_set(block, 1, amb_fixnum(2));
+    AmbVal released = amb_reuse(amb_reset(block, 1), 4, 0);
+    assert(released == amb_nullary(4) && amb_live_objects() == live);
+
+    assert(amb_reuse_hits() - hits == (share ? 0u : 2u));
+    assert(amb_reuse_misses() - misses == (share ? 9u : 7u));
+}
+
 static AmbVal sum3_slow(AmbPap *pap, AmbVal argument) {
     if (amb_pap_count(pap) == 2) {
         return amb_fixnum(amb_unfixnum(amb_pap_arg(pap, 0)) + amb_unfixnum(amb_pap_arg(pap, 1)) + amb_unfixnum(argument));
@@ -538,6 +603,7 @@ int main(void) {
     test_floats();
     test_strings();
     test_effects();
+    test_reset_reuse();
     test_pap_extension(1);
     test_pap_extension(0);
     assert(amb_live_objects() == 0);
