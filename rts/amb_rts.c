@@ -10,6 +10,8 @@
 
 static uint64_t total_allocs = 0;
 static uint64_t total_frees = 0;
+static uint64_t reuse_hits = 0;
+static uint64_t reuse_misses = 0;
 
 static void amb_fatal(const char *message) {
     fprintf(stderr, "amb_rts: %s\n", message);
@@ -1031,6 +1033,9 @@ int amb_run_main(AmbVal (*entry_fn)(void)) {
     AmbVal result = amb_apply1(action, AMB_ERASED_UNIT);
     amb_dec(action);
     amb_dec(result);
+    if (getenv("AMB_RTS_REPORT_REUSE") != NULL) {
+        fprintf(stderr, "amb_rts: reuse hits=%llu misses=%llu\n", (unsigned long long)reuse_hits, (unsigned long long)reuse_misses);
+    }
     amb_flush(stdout);
     amb_flush(stderr);
     if (amb_live_objects() != 0) {
@@ -1043,9 +1048,6 @@ int amb_run_main(AmbVal (*entry_fn)(void)) {
 }
 
 /* ---- constructor reuse ---- */
-
-static uint64_t reuse_hits = 0;
-static uint64_t reuse_misses = 0;
 
 AmbVal amb_reset(AmbVal value, uint8_t min_fields) {
     if (amb_is_heap(value)) {

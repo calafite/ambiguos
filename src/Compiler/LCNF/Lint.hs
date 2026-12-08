@@ -40,6 +40,7 @@ data LCNFLintError
     | LCNFUnsupportedRepresentation !Identifier !Rep
     | LCNFInvalidLetRecRhs !Identifier !VarId
     | LCNFPrematurePerceus !Identifier
+    | LCNFResetCapacity !Identifier !Int
     | LCNFUnliftedClosure !Identifier
     | LCNFDirectCallArity !Identifier !Identifier !Int !Int
     | LCNFPapArity !Identifier !Identifier !Int !Int
@@ -51,12 +52,18 @@ data Env = Env
     , envVars :: !(Set VarId)
     , envJoins :: !(Map JoinId Int)
     , envReturn :: !(Maybe Rep)
+    , envPerceus :: !Bool
     }
 
 lintLCNF :: CModule -> Either [LCNFLintError] ()
-lintLCNF cmodule = case concatMap lintDeclaration (Map.elems (cmoduleDeclarations cmodule)) of
+lintLCNF cmodule = case lintWith False cmodule of
     [] -> Right ()
     errors -> Left errors
+
+-- | The structural checks; reset and reuse are errors unless the module has
+-- been through the reuse stage.
+lintWith :: Bool -> CModule -> [LCNFLintError]
+lintWith perceus cmodule = concatMap lintDeclaration (Map.elems (cmoduleDeclarations cmodule))
   where
     lintDeclaration declaration =
         let name = funName declaration
@@ -67,6 +74,7 @@ lintLCNF cmodule = case concatMap lintDeclaration (Map.elems (cmoduleDeclaration
                     , envVars = Set.fromList (map paramId (funParams declaration))
                     , envJoins = Map.empty
                     , envReturn = Just (funRetRep declaration)
+                    , envPerceus = perceus
                     }
          in ssaErrors name declaration
                 ++ concatMap (checkParam name) (funParams declaration)
@@ -80,7 +88,7 @@ lintClosedLCNF cmodule = case structural ++ unlifted of
     [] -> Right ()
     errors -> Left errors
   where
-    structural = either id (const []) (lintLCNF cmodule)
+    structural = lintWith True cmodule
     unlifted =
         [ LCNFUnliftedClosure (funName declaration)
         | declaration <- Map.elems (cmoduleDeclarations cmodule)
@@ -219,8 +227,15 @@ lintValue env value = case value of
     LValCtor tag arguments -> constructorUse tag arguments
     LValProj _ source -> variable env source
     LValPrim operation arguments -> primitive operation arguments
-    LValReset source -> LCNFPrematurePerceus name : variable env source
-    LValReuse token tag arguments -> LCNFPrematurePerceus name : variable env token ++ constructorUse tag arguments
+    LValReset source capacity ->
+        [LCNFPrematurePerceus name | not (envPerceus env)]
+            ++ [LCNFResetCapacity name capacity | capacity < 0 || capacity > 255]
+            ++ variable env source
+    LValReuse token tag arguments ->
+        [LCNFPrematurePerceus name | not (envPerceus env)]
+            ++ [LCNFResetCapacity name (ctorArity tag) | ctorArity tag > 255]
+            ++ variable env token
+            ++ constructorUse tag arguments
   where
     name = envDecl env
     arguments' = concatMap (argumentErrors env)

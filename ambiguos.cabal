@@ -46,6 +46,7 @@ library
                     , Compiler.LCNF.Ownership
                     , Compiler.LCNF.Pretty
                     , Compiler.LCNF.RC
+                    , Compiler.LCNF.Reuse
                     , Compiler.LCNF.Reachable
                     , Compiler.LIR
                     , Compiler.LIR.DesugarCase
