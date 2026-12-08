@@ -15,7 +15,7 @@ module Compiler.LCNF.ClosureConvert
 
 import AST (Identifier (..))
 import Compiler.LCNF
-import Compiler.LCNF.Lint (LCNFLintError, lintLCNF)
+import Compiler.LCNF.Lint (LCNFLintError, lintClosedLCNF, lintLCNF)
 import Control.Monad.State.Strict (StateT, get, lift, put, runStateT)
 import qualified Data.Map.Strict as Map
 import Data.Map.Strict (Map)
@@ -91,7 +91,10 @@ liftNonRecursiveClosures = convertModule False
 -- rebuilding a partial application for every member, so self, mutual and
 -- first-class uses keep working without cyclic environments.
 closureConvert :: CModule -> Either ClosureConvertError CModule
-closureConvert = convertModule True
+closureConvert cmodule = do
+    converted <- convertModule True cmodule
+    either (Left . ClosureInputInvalid) Right (lintClosedLCNF converted)
+    pure converted
 
 convertModule :: Bool -> CModule -> Either ClosureConvertError CModule
 convertModule recursive cmodule = do

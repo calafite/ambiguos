@@ -6,7 +6,7 @@ import AST (Identifier (..), Literal (..), PrimOp (..))
 import Compiler.LCNF
 import Compiler.LCNF.ClosureConvert (ClosureConvertError (..), closureConvert, freeVariablesCode, liftNonRecursiveClosures)
 import Compiler.LCNF.Eval (evalLCNF)
-import Compiler.LCNF.Lint (lintLCNF)
+import Compiler.LCNF.Lint (LCNFLintError (..), lintClosedLCNF, lintLCNF)
 import Compiler.LCNF.Lower (lowerLIR)
 import Compiler.LIR (LPrimOp (..))
 import Compiler.LIR.Erase (eraseContext)
@@ -62,6 +62,7 @@ testCompilerClosures prelude = do
 
     testLifting prelude
     testRecursiveGroups prelude
+    testClosedLint prelude
 
 declaration :: String -> [Param] -> Code -> FunDecl
 declaration name params body = FunDecl (Identifier (Text.pack name)) params RBoxed body False Small 0
@@ -407,4 +408,44 @@ testRecursiveGroups prelude = do
   where
     prefixOk body = case body of
         CLet (Param (VarId 1) _ _) (LValPap _ _) (CLet (Param (VarId 5) _ _) (LValPap _ _) _) -> True
+        _ -> False
+
+testClosedLint :: Context -> IO ()
+testClosedLint _ = do
+    let nestedClosures =
+            declaration "k" [param 0]
+                ( CLet (param 1) (LValClosure [param 2] (CLet (param 3) (LValClosure [param 4] (CReturn (AVar (var 2)))) (CReturn (AVar (var 3)))))
+                    ( CLetRec [(param 5, LValClosure [param 6] (CReturn (AVar (var 6))))] (CReturn (AVar (var 1)))
+                    )
+                )
+        other = declaration "j" [param 0] (CReturn (AVar (var 0)))
+        cmodule = moduleOf [nestedClosures, other]
+    assert (lintLCNF cmodule == Right ()) "ordinary linting accepts a module with closures"
+    assert
+        ( lintClosedLCNF cmodule == Left (replicate 3 (LCNFUnliftedClosure (ident "k")))
+        )
+        "closed linting reports every remaining closure"
+    assert
+        ( lintClosedLCNF (moduleOf [other]) == Right ()
+        )
+        "closed linting accepts a module without closures"
+    assert
+        ( case closureConvert cmodule of
+            Right converted -> lintClosedLCNF converted == Right ()
+            Left _ -> False
+        )
+        "a converted module is closed"
+    assert
+        ( case lintClosedLCNF (moduleOf [declaration "bad" [param 0] (CReturn (AVar (var 9)))]) of
+            Left errors -> any isUnbound errors
+            Right () -> False
+        )
+        "closed linting still reports structural errors"
+    assert
+        ( lintClosedLCNF (moduleOf [declaration "r" [param 0] (CLetRec [(param 1, LValArg (AGlobal (ident "r")))] (CReturn (AVar (var 1))))]) == Right ()
+        )
+        "a letrec without closures is allowed"
+  where
+    isUnbound error' = case error' of
+        LCNFUnboundVar _ _ -> True
         _ -> False
