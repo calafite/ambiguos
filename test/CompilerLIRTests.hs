@@ -6,6 +6,7 @@ import AST (Identifier (..), Literal (..), PrimOp (..))
 import Compiler.LIR
 import Compiler.LIR.Eval (EvalError (..), LValue (..), evalExpression, evalModule)
 import Compiler.LIR.Lint (LintError (..), lintModule, primRuntimeArity)
+import Compiler.LIR.Pretty (renderLModule)
 import qualified Data.Map.Strict as Map
 import qualified Data.Text as Text
 import Support (assert)
@@ -86,6 +87,7 @@ testCompilerLIR = do
     assert (primRuntimeArity (LPrimIO IOWriteFile) == Just 3 && primRuntimeArity (LPrimPure IOBind) == Nothing) "runtime arities"
 
     testEvaluator
+    testPretty
 
 tagNil, tagCons, tagNothing, tagJust :: LConTag
 tagNil = LConTag 0 (Identifier "[]") 0
@@ -169,3 +171,25 @@ testEvaluator = do
     assert
         (evalExpression mutual (LApp (LGlobal (Identifier "Succ")) (int 1)) == Right (LValCon tagSucc [LValLit (LitInt 1)]))
         "a constructor used as a global is a curried function"
+
+testPretty :: IO ()
+testPretty = do
+    let body =
+            LLam x
+                ( LLet y (LPrim (LPrimPure IntAdd) [LVarRef x, int 1])
+                    ( LCase (LVarRef y)
+                        [ LAltCon tagJust [LVar 2] (LVarRef (LVar 2))
+                        , LAltLit (LitInt 0) (LLit (LitString "zero"))
+                        , LAltDefault LUnreachable
+                        ]
+                    )
+                )
+        lmodule = (evalModuleWith [(Identifier "second", LUnitErased), (Identifier "first", body)])
+        rendered = renderLModule lmodule
+        position fragment = Text.length (fst (Text.breakOn fragment rendered))
+    assert (position "decl first" < position "decl second") "declarations render in ascending order"
+    assert (renderLModule lmodule == rendered) "rendering is deterministic"
+    mapM_
+        (\fragment -> assert (fragment `Text.isInfixOf` rendered) ("rendering contains " ++ Text.unpack fragment))
+        ["\\%0 ->", "let %1 =", "(prim IntAdd %0 1)", "case %1 of", "Just#1/1 %2 ->", "0 ->", "\"zero\"", "_ ->", "unreachable", "con Just tag=1 arity=1"]
+    assert (not (any (`Text.isInfixOf` rendered) ["fromList", "LVar", "Identifier {"])) "rendering has no derived Show noise"

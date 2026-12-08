@@ -28,6 +28,7 @@ library
                     , Compiler.LIR.Erase
                     , Compiler.LIR.Eval
                     , Compiler.LIR.Lint
+                    , Compiler.LIR.Pretty
                     , Core.Check
                     , Core.Lower
                     , Core.Syntax

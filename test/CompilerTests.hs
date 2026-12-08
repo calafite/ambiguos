@@ -7,11 +7,14 @@ import Compiler.Driver
     , CompileOptions (..)
     , CompileSummary (..)
     , EmitTarget (..)
+    , compileFile
     , emitTargetName
     , parseCompileOptions
     , prepareCompilation
     )
 import qualified Data.Text as Text
+import qualified Data.Text.IO as TextIO
+import System.Directory (doesFileExist, removeFile)
 import Support (assert)
 
 testCompiler :: IO ()
@@ -65,3 +68,55 @@ testCompiler = do
             _ -> False
         )
         "missing file is a module error"
+
+    let temporary = "/tmp/ambiguos-driver-test.lir"
+        cleanup path = doesFileExist path >>= \exists -> if exists then removeFile path else pure ()
+    cleanup temporary
+    emitted <- compileFile (CompileOptions "prelude.amb" (Just temporary) EmitLIR)
+    exists <- doesFileExist temporary
+    contents <- if exists then TextIO.readFile temporary else pure Text.empty
+    assert
+        ( case emitted of
+            Right summary ->
+                summaryOutput summary == Just temporary && summaryTarget summary == EmitLIR && summaryDefinitionCount summary > 0
+            Left _ -> False
+        )
+        "compileFile writes prelude LIR"
+    assert
+        ( exists
+            && all (`Text.isInfixOf` contents) ["constructors:", "decl not =", "con True tag=1 arity=0"]
+            && not (any (`Text.isInfixOf` contents) ["fromList", "LVar", "Identifier {"])
+        )
+        "the LIR artifact is readable text"
+    cleanup temporary
+
+    let defaultSource = "/tmp/ambiguos-driver-default.amb"
+        defaultOutput = "/tmp/ambiguos-driver-default.lir"
+    cleanup defaultOutput
+    TextIO.writeFile defaultSource "import prelude\n\nanswer :: Int\nanswer = 42\n"
+    defaulted <- compileFile (CompileOptions defaultSource Nothing EmitLIR)
+    defaultExists <- doesFileExist defaultOutput
+    assert
+        ( case defaulted of
+            Right summary -> summaryOutput summary == Just defaultOutput && defaultExists
+            Left _ -> False
+        )
+        "the default output replaces the extension with .lir"
+    cleanup defaultOutput
+    cleanup defaultSource
+
+    let unavailable = "/tmp/ambiguos-driver-unavailable.out"
+    cleanup unavailable
+    lcnf <- compileFile (CompileOptions "prelude.amb" (Just unavailable) EmitLCNF)
+    llvm <- compileFile (CompileOptions "prelude.amb" (Just unavailable) EmitLLVM)
+    unavailableExists <- doesFileExist unavailable
+    assert (lcnf == Left (CompileBackendUnavailable EmitLCNF) && llvm == Left (CompileBackendUnavailable EmitLLVM)) "later targets are unavailable"
+    assert (not unavailableExists) "unavailable targets write nothing"
+
+    unwritable <- compileFile (CompileOptions "prelude.amb" (Just "/tmp/ambiguos-no-such-dir-m1/out.lir") EmitLIR)
+    assert
+        ( case unwritable of
+            Left (CompileWriteError _ _) -> True
+            _ -> False
+        )
+        "an unwritable output is a structured error"

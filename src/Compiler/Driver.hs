@@ -7,14 +7,22 @@ module Compiler.Driver
     , CompileError (..)
     , parseCompileOptions
     , prepareCompilation
+    , compileFile
     , emitTargetName
     ) where
 
+import Compiler.LIR (LModule (..))
+import Compiler.LIR.Erase (EraseError, eraseContext)
+import Compiler.LIR.Lint (LintError, lintModule)
+import Compiler.LIR.Pretty (renderLModule)
+import qualified Control.Exception as Exception
 import qualified Data.Map.Strict as Map
 import Data.Maybe (fromMaybe)
 import Data.Text (Text)
 import qualified Data.Text as Text
+import qualified Data.Text.IO as TextIO
 import qualified Module
+import System.FilePath (replaceExtension)
 import TypeChecker (Context (..), Goal, emptyContext)
 
 data EmitTarget = EmitLIR | EmitLCNF | EmitLLVM
@@ -38,6 +46,10 @@ data CompileSummary = CompileSummary
 data CompileError
     = CompileModuleError !Module.ModuleError
     | CompileUnsolvedGoals ![Goal]
+    | CompileErasureErrors ![EraseError]
+    | CompileLintErrors ![LintError]
+    | CompileBackendUnavailable !EmitTarget
+    | CompileWriteError !FilePath !Text
     deriving (Eq, Show)
 
 emitTargetName :: EmitTarget -> Text
@@ -75,18 +87,51 @@ parseCompileOptions = go (ParseState [] Nothing Nothing)
         [input] -> Right (CompileOptions input (parsedOutput state) (fromMaybe EmitLLVM (parsedTarget state)))
         _ -> Left "expected exactly one input file"
 
--- | Runs the verified frontend only; the planned output is not written.
-prepareCompilation :: CompileOptions -> IO (Either CompileError CompileSummary)
-prepareCompilation options = do
+loadFrontend :: CompileOptions -> IO (Either CompileError Context)
+loadFrontend options = do
     result <- Module.loadModuleWithGoals emptyContext (compileInput options)
     pure $ case result of
         Left moduleError -> Left (CompileModuleError moduleError)
         Right (_, goals@(_ : _)) -> Left (CompileUnsolvedGoals goals)
-        Right (context, []) ->
-            Right
-                CompileSummary
-                    { summaryInput = compileInput options
-                    , summaryOutput = compileOutput options
-                    , summaryTarget = compileTarget options
-                    , summaryDefinitionCount = Map.size (contextValues context)
-                    }
+        Right (context, []) -> Right context
+
+-- | Runs the verified frontend only; the planned output is not written.
+prepareCompilation :: CompileOptions -> IO (Either CompileError CompileSummary)
+prepareCompilation options = do
+    frontend <- loadFrontend options
+    pure $ do
+        context <- frontend
+        Right
+            CompileSummary
+                { summaryInput = compileInput options
+                , summaryOutput = compileOutput options
+                , summaryTarget = compileTarget options
+                , summaryDefinitionCount = Map.size (contextValues context)
+                }
+
+-- | Compiles to the selected stage. Only LIR is implemented; later targets
+-- report that they are unavailable and write nothing.
+compileFile :: CompileOptions -> IO (Either CompileError CompileSummary)
+compileFile options = do
+    frontend <- loadFrontend options
+    case frontend of
+        Left failure -> pure (Left failure)
+        Right context -> case compileTarget options of
+            EmitLIR -> case eraseContext context of
+                Left errors -> pure (Left (CompileErasureErrors errors))
+                Right lmodule -> case lintModule lmodule of
+                    Left errors -> pure (Left (CompileLintErrors errors))
+                    Right () -> do
+                        let path = fromMaybe (replaceExtension (compileInput options) "lir") (compileOutput options)
+                        written <- Exception.try (TextIO.writeFile path (renderLModule lmodule))
+                        pure $ case written of
+                            Left failure -> Left (CompileWriteError path (Text.pack (show (failure :: Exception.IOException))))
+                            Right () ->
+                                Right
+                                    CompileSummary
+                                        { summaryInput = compileInput options
+                                        , summaryOutput = Just path
+                                        , summaryTarget = EmitLIR
+                                        , summaryDefinitionCount = Map.size (lmoduleDeclarations lmodule)
+                                        }
+            target -> pure (Left (CompileBackendUnavailable target))
