@@ -144,6 +144,9 @@ typeOf :: Context -> Expression -> EraseM Expression
 typeOf context expression = case unlocated expression of
     Variable name | Just ty <- Map.lookup name (contextTypes context) -> pure ty
     Annotation _ annotation -> pure annotation
+    Lambda visibility name (Just domain) body -> do
+        bodyType <- typeOf (extendContextType name domain context) body
+        pure (Pi visibility name domain bodyType)
     PrimOp operation -> pure (primitiveOpType operation)
     Application _ function argument -> do
         functionType <- typeOf context function
