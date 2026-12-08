@@ -14,6 +14,7 @@ import AST (Identifier, Literal (..))
 import Compiler.LCNF
 import Compiler.LCNF.Lint (LCNFLintError, lintClosedLCNF)
 import Compiler.LCNF.RC (RCLintError, lintRC)
+import Compiler.LCNF.Reuse (reuseConstructors, reusableAlternative)
 import Control.Monad.State.Strict (State, evalState, get, put)
 import qualified Data.Map.Strict as Map
 import Data.Map.Strict (Map)
@@ -72,7 +73,13 @@ analyzeCode tailOwners demands name = go
                 joinDemands = Set.unions [ownerSet param (JoinOwner name join index) | (index, param) <- zip [0 ..] params]
              in Set.unions [joinDemands, go joinAliases rhs, go aliases body]
         CJump join arguments -> consumeWhere aliases (\index -> JoinOwner name join index) arguments
-        CCase _ alternatives -> Set.unions (map (alternative aliases) alternatives)
+        -- A scrutinee a branch could reuse must be owned, or the reuse pass
+        -- (which only reuses owned blocks) could never fire.
+        CCase scrutinee alternatives ->
+            Set.unions
+                ( (if any (reusableAlternative scrutinee) alternatives then variableOwners aliases scrutinee else Set.empty)
+                    : map (alternative aliases) alternatives
+                )
         CInc _ rest -> go aliases rest
         CDec _ rest -> go aliases rest
         CReturn argument -> owners aliases argument
@@ -95,7 +102,7 @@ analyzeCode tailOwners demands name = go
         LValPap _ arguments -> (Set.unions (map (owners aliases) arguments), Set.empty)
         LValCtor _ arguments -> (Set.unions (map (owners aliases) arguments), Set.empty)
         LValReuse token _ arguments -> (Set.unions (variableOwners aliases token : map (owners aliases) arguments), Set.empty)
-        LValReset source -> (variableOwners aliases source, Set.empty)
+        LValReset source _ -> (variableOwners aliases source, Set.empty)
         LValClosure params body ->
             (go (foldr (\param acc -> Map.insert (paramId param) Set.empty acc) aliases params) body, Set.empty)
         LValProj _ _ -> (Set.empty, Set.empty)
@@ -166,7 +173,8 @@ insertReferenceCounts cmodule = do
         name : _ -> Left (OwnershipAlreadyAnnotated name)
         [] -> Right ()
     inferred <- either (Left . OwnershipInvalid) Right (inferBorrowing cmodule)
-    let counted = inferred{cmoduleDeclarations = Map.map (countDeclaration inferred) (cmoduleDeclarations inferred)}
+    let reused = reuseConstructors inferred
+        counted = reused{cmoduleDeclarations = Map.map (countDeclaration reused) (cmoduleDeclarations reused)}
     either (Left . OwnershipInvalid) Right (lintClosedLCNF counted)
     either (Left . OwnershipRCInvalid) Right (lintRC counted)
     pure counted
@@ -317,17 +325,22 @@ insertCounts cmodule = go
         LValDirect target arguments -> [v | (index, AVar v) <- zip [0 ..] arguments, ownedAt target index]
         LValPap _ arguments -> [v | AVar v <- arguments]
         LValCtor _ arguments -> [v | AVar v <- arguments]
-        LValReuse token _ arguments -> token : [v | AVar v <- arguments]
+        LValReuse _ _ arguments -> [v | AVar v <- arguments]
         _ -> []
     boxedOnly env vars = [v | v <- vars, Set.member v (envBoxed env)]
     increments vars code = foldr CInc code vars
     decrements owned code = foldr CDec code (Set.toAscList owned)
     go env code = case code of
         CLet param value rest ->
-            let env' =
+            let moved = case value of
+                    LValReset source _ -> Set.singleton source
+                    LValReuse token _ _ -> Set.singleton token
+                    _ -> Set.empty
+                env0 = env{envOwned = Set.difference (envOwned env) moved}
+                env' =
                     if paramRep param == RBoxed
-                        then env{envBoxed = Set.insert (paramId param) (envBoxed env), envOwned = Set.insert (paramId param) (envOwned env)}
-                        else env
+                        then env0{envBoxed = Set.insert (paramId param) (envBoxed env0), envOwned = Set.insert (paramId param) (envOwned env0)}
+                        else env0
              in increments (boxedOnly env (consumed value)) (CLet param value (go env' rest))
         CLetRec bindings rest -> CLetRec bindings (go env rest)
         CJoin join params rhs body ->

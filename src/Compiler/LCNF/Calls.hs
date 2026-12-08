@@ -264,7 +264,7 @@ renameCode renaming = go
         LValCtor tag arguments -> LValCtor tag (map arg arguments)
         LValProj index source -> LValProj index (var source)
         LValPrim operation arguments -> LValPrim operation (map arg arguments)
-        LValReset source -> LValReset (var source)
+        LValReset source capacity -> LValReset (var source) capacity
         LValReuse token tag arguments -> LValReuse (var token) tag (map arg arguments)
     go code = case code of
         CLet param v rest -> CLet param (value v) (go rest)
