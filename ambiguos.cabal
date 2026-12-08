@@ -61,6 +61,9 @@ library
                     , Compiler.LIR.Lint
                     , Compiler.LIR.Pretty
                     , Core.Check
+                    , Core.Check.Case
+                    , Core.Error
+                    , Core.Term
                     , Core.Lower
                     , Core.Syntax
                     , Core.Validate
