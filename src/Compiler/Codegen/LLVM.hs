@@ -18,10 +18,10 @@ import Control.Monad (forM, forM_, when, zipWithM_)
 import Control.Monad.State.Strict (StateT, evalStateT, get, gets, lift, modify', put)
 import qualified Data.ByteString as ByteString
 import Data.Char (ord, toUpper)
-import qualified Data.Map.Strict as Map
-import qualified Data.Set as Set
 import Data.List (sortOn)
+import qualified Data.Map.Strict as Map
 import Data.Map.Strict (Map)
+import qualified Data.Set as Set
 import Data.Text (Text)
 import qualified Data.Text as Text
 import qualified Data.Text.Encoding as Encoding

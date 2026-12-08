@@ -820,6 +820,9 @@ AmbVal amb_string_to_list(AmbVal value) {
     uint64_t count = amb_text_chars(string);
     AmbVal result = amb_nullary(0);
     if (count > 0) {
+        if (count > SIZE_MAX / sizeof(uint32_t)) {
+            amb_fatal("string size overflow");
+        }
         uint32_t *points = malloc((size_t)count * sizeof(uint32_t));
         if (points == NULL) {
             amb_fatal("out of memory");
