@@ -22,6 +22,7 @@ import CompilerInlineTests (testCompilerInline)
 import CompilerLCNFTests (testCompilerLCNF)
 import CompilerLIRTests (testCompilerLIR)
 import CompilerTests (testCompiler)
+import CoreDataTests (testCoreData)
 import CoreLowerTests (testCoreLowering)
 import CoreTests (testCore)
 import EvaluationTests (testEvaluation)
@@ -55,9 +56,10 @@ main = do
     testCompilerLIR
     testCompilerLCNF
     testCore
-    testCoreLowering
+    testCoreData
     testSyntax
     preludeContext <- testInference
+    testCoreLowering preludeContext
     testCompilerErasure preludeContext
     testCompilerIndex preludeContext
     testCompilerMotives preludeContext
