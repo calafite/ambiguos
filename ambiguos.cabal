@@ -43,6 +43,7 @@ library
                     , Compiler.LCNF.Eval
                     , Compiler.LCNF.Lint
                     , Compiler.LCNF.Lower
+                    , Compiler.LCNF.Ownership
                     , Compiler.LCNF.Pretty
                     , Compiler.LCNF.Reachable
                     , Compiler.LIR
@@ -143,6 +144,7 @@ test-suite ambiguos-test
                     , CompilerErasureTests
                     , CompilerIndexTests
                     , CompilerLCNFLowerTests
+                    , CompilerOwnershipTests
                     , CompilerReachableTests
                     , CompilerLLVMTests
                     , CompilerLCNFTests
