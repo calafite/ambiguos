@@ -183,6 +183,73 @@ testCompilerInline = do
             assert (and [evalLCNF original (ident name) arguments == evalLCNF after (ident name) arguments | (name, arguments) <- checks]) "inlining keeps the meaning"
         Nothing -> assert False "the representative module inlines"
 
+    -- tail calls inside an inlined callee return through the continuation
+    let step = declaration "step" [param 0] (CLet (param 1) (prim IntAdd [local 0, lit 1]) (returning 1))
+        viaTail = declaration "viaTail" [param 0] (CTailCall (ident "step") [local 0])
+        continued = declaration "h" [param 0] (CLet (param 1) (LValDirect (ident "viaTail") [local 0]) (CLet (param 2) (prim IntMul [local 1, lit 2]) (returning 2)))
+    case inlined [step, viaTail, continued] of
+        Just (after, _) -> do
+            assert
+                ( bodyOf after "h"
+                    == Just
+                        ( CJoin (j 0) [param 1] (CLet (param 2) (prim IntMul [local 1, lit 2]) (returning 2))
+                            (CLet (param 3) (LValArg (local 0)) (CLet (param 4) (LValDirect (ident "step") [local 3]) (CJump (j 0) [local 4])))
+                        )
+                )
+                "an inlined tail call feeds the continuation"
+            assert (evalLCNF after (ident "h") [CValLit (LitInt 4)] == Right (CValLit (LitInt 10)) && evalLCNF after (ident "h") [CValLit (LitInt 4)] == evalLCNF (moduleOf [step, viaTail, continued]) (ident "h") [CValLit (LitInt 4)]) "the continuation keeps the meaning"
+        Nothing -> assert False "the tail-calling callee inlines"
+    let branchy = declaration "branchy" [param 0] (CCase (var 0) [AltLit (LitInt 0) (CTailCall (ident "step") [lit 5]), AltDefault (returning 0)])
+        branchCaller = declaration "h" [param 0] (CLet (param 1) (LValDirect (ident "branchy") [local 0]) (returning 1))
+        joined = declaration "joined" [param 0] (CJoin (j 0) [param 1] (CTailCall (ident "step") [local 1]) (CJump (j 0) [local 0]))
+        joinedCaller = declaration "h" [param 0] (CLet (param 1) (LValDirect (ident "joined") [local 0]) (CLet (param 2) (prim IntMul [local 1, lit 2]) (returning 2)))
+        tailCallsIn code = case code of
+            CTailCall _ _ -> 1 :: Int
+            CLet _ _ rest -> tailCallsIn rest
+            CJoin _ _ rhs inner -> tailCallsIn rhs + tailCallsIn inner
+            CCase _ alternatives -> sum [tailCallsIn (alternativeBody alternative) | alternative <- alternatives]
+            _ -> 0
+        alternativeBody alternative = case alternative of
+            AltCtor _ _ inner -> inner
+            AltLit _ inner -> inner
+            AltDefault inner -> inner
+    case inlined [step, branchy, branchCaller] of
+        Just (after, _) ->
+            assert
+                ( bodyOf after "h"
+                    == Just
+                        ( CJoin (j 0) [param 1] (returning 1)
+                            ( CLet (param 2) (LValArg (local 0))
+                                (CCase (var 2) [AltLit (LitInt 0) (CLet (param 3) (LValDirect (ident "step") [lit 5]) (CJump (j 0) [local 3])), AltDefault (CJump (j 0) [local 2])])
+                            )
+                        )
+                )
+                "a tail call under a case branch converts"
+        Nothing -> assert False "the branching callee inlines"
+    case inlined [step, joined, joinedCaller] of
+        Just (after, _) ->
+            assert
+                (fmap tailCallsIn (bodyOf after "h") == Just 0 && evalLCNF after (ident "h") [CValLit (LitInt 4)] == Right (CValLit (LitInt 10)))
+                "a tail call inside an internal join converts"
+        Nothing -> assert False "the joined callee inlines"
+    let tailCaller = declaration "t" [param 0] (CTailCall (ident "viaTail") [local 0])
+    case inlined [step, viaTail, tailCaller] of
+        Just (after, _) ->
+            assert
+                ( bodyOf after "t" == Just (CLet (param 1) (LValArg (local 0)) (CTailCall (ident "step") [local 1]))
+                    && evalLCNF after (ident "t") [CValLit (LitInt 4)] == Right (CValLit (LitInt 5))
+                )
+                "tail-site inlining keeps the tail call"
+        Nothing -> assert False "the tail site inlines"
+    let manyTails :: Int -> FunDecl
+        manyTails n = declarationWith Always "wide" [param 0] (CCase (var 0) ([AltLit (LitInt (toInteger k)) (CTailCall (ident "step") [local 0]) | k <- [0 .. n - 1]] ++ [AltDefault CUnreachable]))
+        wideCaller = declaration "h" [param 0] (CLet (param 1) (LValDirect (ident "wide") [local 0]) (returning 1))
+        wideCost :: Int -> Maybe InlineStats
+        wideCost n = fmap snd (inlined [declarationWith Never "step" [param 0] (CReturn (lit 0)), manyTails n, wideCaller])
+    -- one parameter alias, 2n + 3 code nodes and n converted tail calls: 3n + 4
+    assert (wideCost 84 == Just (InlineStats 1 0 256)) "converted tail calls count toward the inserted nodes"
+    assert (wideCost 85 == Just mempty) "converted tail calls cannot push a site past the node budget"
+
     -- the compiler shape of (40 + 2) * 3 collapses
     let multiply = declaration "lam0" [param 0, param 1] (CLet (param 2) (prim IntMul [local 0, local 1]) (returning 2))
         add = declaration "lam1" [param 4, param 5] (CLet (param 6) (prim IntAdd [local 4, local 5]) (returning 6))
