@@ -52,6 +52,7 @@ library
                     , Compiler.LCNF.RC
                     , Compiler.LCNF.Reuse
                     , Compiler.LCNF.Simplify
+                    , Compiler.LCNF.Specialize
                     , Compiler.LCNF.Reachable
                     , Compiler.LIR
                     , Compiler.LIR.DesugarCase
@@ -160,6 +161,7 @@ test-suite ambiguos-test
                     , CompilerReuseTests
                     , CompilerReachableTests
                     , CompilerSimplifyTests
+                    , CompilerSpecializeTests
                     , CompilerLLVMTests
                     , CompilerLCNFTests
                     , CompilerMotiveTests

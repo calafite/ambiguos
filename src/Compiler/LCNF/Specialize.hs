@@ -1,0 +1,348 @@
+-- | Bounded dictionary specialization. A call to a function whose leading
+-- runtime parameters are dictionaries, made with dictionary arguments that are
+-- pure recipes (calls of nullary or already specialized instance builders),
+-- is redirected to a clone of the callee with those parameters bound to the
+-- rebuilt recipes. Evidence bindings that the rewrite leaves dead are removed.
+-- Later inlining and simplification resolve the selected methods.
+module Compiler.LCNF.Specialize
+    ( SpecializeError (..)
+    , SpecializeStats (..)
+    , specializeDictionaries
+    ) where
+
+import AST (Identifier (..))
+import Compiler.LCNF
+import Compiler.LCNF.ClosureConvert (freeVariablesCode)
+import Compiler.LCNF.Lint (LCNFLintError, lintClosedLCNF)
+import Control.Monad (forM)
+import Control.Monad.State.Strict (State, get, gets, modify', put, runState)
+import qualified Data.Map.Strict as Map
+import Data.Map.Strict (Map)
+import Data.Maybe (fromMaybe)
+import Data.Set (Set)
+import qualified Data.Set as Set
+import qualified Data.Text as Text
+
+data SpecializeError
+    = SpecializeInvalid ![LCNFLintError]
+    | SpecializeInvalidOutput ![LCNFLintError]
+    deriving (Eq, Show)
+
+data SpecializeStats = SpecializeStats
+    { createdDictionarySpecializations :: !Int
+    , rewrittenDictionaryCalls :: !Int
+    , removedDictionaryBindings :: !Int
+    , skippedDictionarySpecializations :: !Int
+    }
+    deriving (Eq, Show)
+
+instance Semigroup SpecializeStats where
+    SpecializeStats a b c d <> SpecializeStats a' b' c' d' = SpecializeStats (a + a') (b + b') (c + c') (d + d')
+
+instance Monoid SpecializeStats where
+    mempty = SpecializeStats 0 0 0 0
+
+maxShapeDepth, maxClonesPerTarget, maxClonesTotal :: Int
+maxShapeDepth = 4
+maxClonesPerTarget = 16
+maxClonesTotal = 128
+
+-- | A pure recipe for a dictionary value.
+data DictShape = DictCall Identifier [DictShape]
+    deriving (Eq, Ord, Show)
+
+depth :: DictShape -> Int
+depth (DictCall _ children) = 1 + maximum (0 : map depth children)
+
+-- | A recipe together with every local variable that builds it.
+data Recipe = Recipe
+    { recipeShape :: !DictShape
+    , recipeEvidence :: !(Set VarId)
+    }
+
+type Env = Map VarId Recipe
+
+data Request = Request !Identifier ![DictShape] !Identifier
+
+data SpecState = SpecState
+    { ssCache :: !(Map (Identifier, [DictShape]) Identifier)
+    , ssCreated :: !(Map Identifier Int)
+    , ssTotal :: !Int
+    , ssQueue :: ![Request]
+    , ssNames :: !(Set Identifier)
+    , ssClones :: !(Map Identifier FunDecl)
+    , ssMarked :: !(Set VarId)
+    , ssStats :: !SpecializeStats
+    }
+
+type Spec = State SpecState
+
+specializeDictionaries :: CModule -> Either SpecializeError (CModule, SpecializeStats)
+specializeDictionaries cmodule = do
+    either (Left . SpecializeInvalid) Right (lintClosedLCNF cmodule)
+    let names = Set.union (Map.keysSet (cmoduleDeclarations cmodule)) (Map.keysSet (cmoduleConstructors cmodule))
+        start = SpecState Map.empty Map.empty 0 [] names Map.empty Set.empty mempty
+        (declarations, final) = runState (run (cmoduleDeclarations cmodule)) start
+        result = cmodule{cmoduleDeclarations = declarations}
+    either (Left . SpecializeInvalidOutput) Right (lintClosedLCNF result)
+    pure (result, ssStats final)
+
+run :: Map Identifier FunDecl -> Spec (Map Identifier FunDecl)
+run originals = do
+    rewritten <- forM (Map.toAscList originals) $ \(name, declaration) -> do
+        body <- processBody originals Map.empty (funBody declaration)
+        pure (name, declaration{funBody = body})
+    drain originals
+    clones <- gets ssClones
+    pure (Map.union (Map.fromList rewritten) clones)
+
+drain :: Map Identifier FunDecl -> Spec ()
+drain originals = do
+    queue <- gets ssQueue
+    case queue of
+        [] -> pure ()
+        Request target shapes name : rest -> do
+            modify' (\state -> state{ssQueue = rest})
+            case Map.lookup target originals of
+                Just original -> buildClone originals original shapes name
+                Nothing -> pure ()
+            drain originals
+
+record :: SpecializeStats -> Spec ()
+record stats = modify' (\state -> state{ssStats = ssStats state <> stats})
+
+-- | Rewrites a body, then removes the evidence bindings the rewrites left dead.
+processBody :: Map Identifier FunDecl -> Env -> Code -> Spec Code
+processBody decls env body = do
+    modify' (\state -> state{ssMarked = Set.empty})
+    rewritten <- rewrite decls env body
+    marked <- gets ssMarked
+    cleanup marked rewritten
+
+buildClone :: Map Identifier FunDecl -> FunDecl -> [DictShape] -> Identifier -> Spec ()
+buildClone decls original shapes name = do
+    let count = funDictArity original
+        dictionaries = map paramId (take count (funParams original))
+        remaining = drop count (funParams original)
+        firstFresh = 1 + maximum (0 : map unVarId (map paramId (funParams original) ++ binderIds (funBody original)))
+        (roots, (_, bindings, recipes)) = runState (mapM materialize shapes) (firstFresh, [], Map.empty)
+        substituted = renameCode (Map.fromList (zip dictionaries roots)) (funBody original)
+        prefixed = foldr (\(v, target, children) acc -> CLet (Param v RBoxed False) (LValDirect target (map AVar children)) acc) substituted bindings
+    body <- processBody decls recipes prefixed
+    let clone =
+            original
+                { funName = name
+                , funParams = remaining
+                , funBody = body
+                , funIsGlobal = null remaining
+                , funDictArity = 0
+                }
+    modify' (\state -> state{ssClones = Map.insert name clone (ssClones state)})
+
+-- | Rebuilds a recipe, children first, returning the root variable.
+materialize :: DictShape -> State (Int, [(VarId, Identifier, [VarId])], Env) VarId
+materialize shape@(DictCall target children) = do
+    childVars <- mapM materialize children
+    (next, bindings, recipes) <- get
+    let v = VarId next
+        evidence = Set.insert v (Set.unions [maybe Set.empty recipeEvidence (Map.lookup c recipes) | c <- childVars])
+    put (next + 1, bindings ++ [(v, target, childVars)], Map.insert v (Recipe shape evidence) recipes)
+    pure v
+
+binderIds :: Code -> [VarId]
+binderIds code = case code of
+    CLet param value rest -> paramId param : valueBinders value ++ binderIds rest
+    CLetRec bindings rest -> concat [paramId param : valueBinders value | (param, value) <- bindings] ++ binderIds rest
+    CJoin _ params rhs body -> map paramId params ++ binderIds rhs ++ binderIds body
+    CCase _ alternatives -> concatMap alternativeBinders alternatives
+    CInc _ rest -> binderIds rest
+    CDec _ rest -> binderIds rest
+    _ -> []
+  where
+    valueBinders value = case value of
+        LValClosure params body -> map paramId params ++ binderIds body
+        _ -> []
+    alternativeBinders alternative = case alternative of
+        AltCtor _ binders body -> binders ++ binderIds body
+        AltLit _ body -> binderIds body
+        AltDefault body -> binderIds body
+
+-- | Replaces variable uses; binders are unique so nothing is captured.
+renameCode :: Map VarId VarId -> Code -> Code
+renameCode variables = go
+  where
+    var v = Map.findWithDefault v v variables
+    arg argument = case argument of
+        AVar v -> AVar (var v)
+        _ -> argument
+    go code = case code of
+        CLet param value rest -> CLet param (renameValue value) (go rest)
+        CLetRec bindings rest -> CLetRec [(param, renameValue value) | (param, value) <- bindings] (go rest)
+        CJoin join params rhs body -> CJoin join params (go rhs) (go body)
+        CJump join arguments -> CJump join (map arg arguments)
+        CCase scrutinee alternatives -> CCase (var scrutinee) (map alternative alternatives)
+        CReturn argument -> CReturn (arg argument)
+        CTailCall target arguments -> CTailCall target (map arg arguments)
+        CInc v rest -> CInc (var v) (go rest)
+        CDec v rest -> CDec (var v) (go rest)
+        CUnreachable -> CUnreachable
+    alternative alt = case alt of
+        AltCtor tag binders body -> AltCtor tag binders (go body)
+        AltLit literal body -> AltLit literal (go body)
+        AltDefault body -> AltDefault (go body)
+    renameValue value = case value of
+        LValArg argument -> LValArg (arg argument)
+        LValApp function arguments -> LValApp (var function) (map arg arguments)
+        LValDirect target arguments -> LValDirect target (map arg arguments)
+        LValPap target arguments -> LValPap target (map arg arguments)
+        LValClosure params body -> LValClosure params (go body)
+        LValCtor tag arguments -> LValCtor tag (map arg arguments)
+        LValProj index source -> LValProj index (var source)
+        LValPrim operation arguments -> LValPrim operation (map arg arguments)
+        LValReset source capacity -> LValReset (var source) capacity
+        LValReuse token tag arguments -> LValReuse (var token) tag (map arg arguments)
+
+lookupRecipe :: Env -> Arg -> Maybe Recipe
+lookupRecipe env argument = case argument of
+    AVar v -> Map.lookup v env
+    _ -> Nothing
+
+-- | Redirects a call at a specializable callee to its clone, dropping the
+-- dictionary arguments.
+-- A partial application keeps its evidence bindings: they run when the
+-- application is built, and moving that into the clone would change when a
+-- failing dictionary builder is noticed.
+specialize :: Bool -> Map Identifier FunDecl -> Env -> Identifier -> [Arg] -> Spec (Maybe (Identifier, [Arg]))
+specialize removesEvidence decls env target arguments = case Map.lookup target decls of
+    Just callee
+        | count > 0
+        , length arguments >= count
+        , Just recipes <- mapM (lookupRecipe env) (take count arguments) -> do
+            let shapes = map recipeShape recipes
+                evidence = Set.unions (map recipeEvidence recipes)
+                succeed name = do
+                    modify' (\state -> if removesEvidence then state{ssMarked = Set.union evidence (ssMarked state)} else state)
+                    record mempty{rewrittenDictionaryCalls = 1}
+                    pure (Just (name, drop count arguments))
+                skip = record mempty{skippedDictionarySpecializations = 1} >> pure Nothing
+            cache <- gets ssCache
+            case Map.lookup (target, shapes) cache of
+                Just name -> succeed name
+                Nothing -> do
+                    created <- gets (Map.findWithDefault 0 target . ssCreated)
+                    total <- gets ssTotal
+                    if any ((> maxShapeDepth) . depth) shapes || created >= maxClonesPerTarget || total >= maxClonesTotal
+                        then skip
+                        else do
+                            name <- freshName target created
+                            modify'
+                                ( \state ->
+                                    state
+                                        { ssCache = Map.insert (target, shapes) name (ssCache state)
+                                        , ssCreated = Map.insert target (created + 1) (ssCreated state)
+                                        , ssTotal = ssTotal state + 1
+                                        , ssQueue = ssQueue state ++ [Request target shapes name]
+                                        , ssNames = Set.insert name (ssNames state)
+                                        }
+                                )
+                            record mempty{createdDictionarySpecializations = 1}
+                            _ <- pure callee
+                            succeed name
+      where
+        count = funDictArity callee
+    _ -> pure Nothing
+
+freshName :: Identifier -> Int -> Spec Identifier
+freshName target start = do
+    names <- gets ssNames
+    let candidates = [Identifier (unIdentifier target <> Text.pack "$dict" <> Text.pack (show index)) | index <- [start ..]]
+    pure (case [candidate | candidate <- candidates, Set.notMember candidate names] of
+        candidate : _ -> candidate
+        [] -> target)
+
+rewrite :: Map Identifier FunDecl -> Env -> Code -> Spec Code
+rewrite decls = go
+  where
+    forget vars env = foldr Map.delete env vars
+    go env code = case code of
+        CLet param value rest -> do
+            (value', recipe) <- step env param value
+            let env' = case recipe of
+                    Just known -> Map.insert (paramId param) known env
+                    Nothing -> Map.delete (paramId param) env
+            CLet param value' <$> go env' rest
+        CLetRec bindings rest -> do
+            let inner = forget (map (paramId . fst) bindings) env
+            bindings' <- mapM (\(param, value) -> (,) param <$> closureOnly value) bindings
+            CLetRec bindings' <$> go inner rest
+        CJoin join params rhs body -> CJoin join params <$> go (forget (map paramId params) env) rhs <*> go env body
+        CCase scrutinee alternatives -> CCase scrutinee <$> mapM (alternative env) alternatives
+        CInc v rest -> CInc v <$> go env rest
+        CDec v rest -> CDec v <$> go env rest
+        CTailCall target arguments -> do
+            result <- specialize True decls env target arguments
+            pure (maybe code (\(target', arguments') -> CTailCall target' arguments') result)
+        _ -> pure code
+    alternative env alt = case alt of
+        AltCtor tag binders body -> AltCtor tag binders <$> go (forget binders env) body
+        AltLit literal body -> AltLit literal <$> go env body
+        AltDefault body -> AltDefault <$> go env body
+    closureOnly value = case value of
+        LValClosure params body -> LValClosure params <$> go Map.empty body
+        _ -> pure value
+    step env param value = case value of
+        LValArg (AGlobal target)
+            | Just callee <- Map.lookup target decls
+            , null (funParams callee) ->
+                pure (value, Just (Recipe (DictCall target []) (Set.singleton (paramId param))))
+        LValArg (AVar source)
+            | Just known <- Map.lookup source env ->
+                pure (value, Just known{recipeEvidence = Set.insert (paramId param) (recipeEvidence known)})
+        LValDirect target arguments -> do
+            result <- specialize True decls env target arguments
+            let (target', arguments') = fromMaybe (target, arguments) result
+            pure (LValDirect target' arguments', recipeOf env param target' arguments')
+        LValPap target captures -> do
+            result <- specialize False decls env target captures
+            let (target', captures') = fromMaybe (target, captures) result
+            pure (LValPap target' captures', Nothing)
+        LValClosure params body -> do
+            body' <- go Map.empty body
+            pure (LValClosure params body', Nothing)
+        _ -> pure (value, Nothing)
+
+-- | A call is a recipe when every argument is one.
+recipeOf :: Env -> Param -> Identifier -> [Arg] -> Maybe Recipe
+recipeOf env param target arguments = do
+    recipes <- mapM (lookupRecipe env) arguments
+    pure (Recipe (DictCall target (map recipeShape recipes)) (Set.insert (paramId param) (Set.unions (map recipeEvidence recipes))))
+
+-- | Drops marked evidence bindings nothing uses any more, bottom-up.
+cleanup :: Set VarId -> Code -> Spec Code
+cleanup marked = go
+  where
+    go code = case code of
+        CLet param value rest -> do
+            rest' <- go rest
+            if Set.member (paramId param) marked && removable value && Set.notMember (paramId param) (freeVariablesCode rest')
+                then record mempty{removedDictionaryBindings = 1} >> pure rest'
+                else do
+                    value' <- cleanValue value
+                    pure (CLet param value' rest')
+        CLetRec bindings rest -> CLetRec <$> mapM (\(param, value) -> (,) param <$> cleanValue value) bindings <*> go rest
+        CJoin join params rhs body -> CJoin join params <$> go rhs <*> go body
+        CCase scrutinee alternatives -> CCase scrutinee <$> mapM alternative alternatives
+        CInc v rest -> CInc v <$> go rest
+        CDec v rest -> CDec v <$> go rest
+        _ -> pure code
+    alternative alt = case alt of
+        AltCtor tag binders body -> AltCtor tag binders <$> go body
+        AltLit literal body -> AltLit literal <$> go body
+        AltDefault body -> AltDefault <$> go body
+    cleanValue value = case value of
+        LValClosure params body -> LValClosure params <$> go body
+        _ -> pure value
+    removable value = case value of
+        LValDirect _ _ -> True
+        LValArg _ -> True
+        _ -> False

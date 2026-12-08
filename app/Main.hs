@@ -135,6 +135,9 @@ runCompileCommand compileArgs = case Compiler.parseCompileOptions compileArgs of
             Left (Compiler.CompileReachabilityError failure) -> do
                 TextIO.putStrLn (red "✗ " <> "compiler entry-point validation failure: " <> Text.pack (show failure))
                 exitFailure
+            Left (Compiler.CompileSpecializeError failure) -> do
+                TextIO.putStrLn (red "✗ " <> "compiler internal validation failure: dictionary specialization rejected the program: " <> Text.pack (show failure))
+                exitFailure
             Left (Compiler.CompileCaseOfCaseError failure) -> do
                 TextIO.putStrLn (red "✗ " <> "compiler internal validation failure: case-of-case rejected the program: " <> Text.pack (show failure))
                 exitFailure

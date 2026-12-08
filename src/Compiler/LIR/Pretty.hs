@@ -27,7 +27,7 @@ renderLModule lmodule =
             ++ [indent 1 ("con " <> unIdentifier name <> " " <> tagText tag) | (name, tag) <- Map.toAscList (lmoduleConstructors lmodule)]
             ++ [""]
             ++ concat
-                [ ["decl " <> unIdentifier name <> " ="] ++ map (indent 1) (block (ldeclBody declaration)) ++ [""]
+                [ ["decl " <> unIdentifier name <> " [dicts=" <> number (ldeclDictArity declaration) <> "] ="] ++ map (indent 1) (block (ldeclBody declaration)) ++ [""]
                 | (name, declaration) <- Map.toAscList (lmoduleDeclarations lmodule)
                 ]
         )

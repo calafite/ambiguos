@@ -32,51 +32,73 @@ validate cmodule = either (Left . CallPassInvalid) Right (lintClosedLCNF cmodule
 rewriteKnownCalls :: CModule -> Either CallPassError CModule
 rewriteKnownCalls cmodule = do
     validate cmodule
-    let rewritten =
-            cmodule
-                { cmoduleDeclarations =
-                    Map.map (\declaration -> declaration{funBody = rewriteCode cmodule Map.empty (funBody declaration)}) (cmoduleDeclarations cmodule)
-                }
+    let rewritten = cmodule{cmoduleDeclarations = Map.map rewriteDeclaration (cmoduleDeclarations cmodule)}
+        rewriteDeclaration declaration =
+            let firstFresh = 1 + maximum (0 : map unVarId (map paramId (funParams declaration) ++ fst (binderIds (funBody declaration))))
+             in declaration{funBody = evalState (rewriteCode cmodule Map.empty (funBody declaration)) firstFresh}
     validate rewritten
     pure rewritten
 
 forget :: [VarId] -> Known -> Known
 forget ids known = foldr Map.delete known ids
 
-rewriteCode :: CModule -> Known -> Code -> Code
+-- | Known calls become direct calls or partial applications. A known call with
+-- more arguments than the declaration takes is split into the saturated direct
+-- call and a dynamic application of its result to the rest.
+rewriteCode :: CModule -> Known -> Code -> State Int Code
 rewriteCode cmodule = go
   where
     declarations = cmoduleDeclarations cmodule
+    go :: Known -> Code -> State Int Code
     go known code = case code of
-        CLet param value rest ->
-            let value' = rewriteValue known value
-                known' = remember param value' (Map.delete (paramId param) known)
-             in CLet param value' (go known' rest)
-        CLetRec bindings rest ->
+        CLet param value rest -> case overapplication known value of
+            Just (target, saturated, remaining) -> do
+                next <- get
+                put (next + 1)
+                let intermediate = Param (VarId next) RBoxed False
+                rest' <- go (Map.delete (paramId param) known) rest
+                pure (CLet intermediate (LValDirect target saturated) (CLet param (LValApp (paramId intermediate) remaining) rest'))
+            Nothing -> do
+                value' <- rewriteValue known value
+                let known' = remember param value' (Map.delete (paramId param) known)
+                CLet param value' <$> go known' rest
+        CLetRec bindings rest -> do
             let inner = forget (map (paramId . fst) bindings) known
-             in CLetRec [(param, rewriteValue inner value) | (param, value) <- bindings] (go inner rest)
+            bindings' <- mapM (\(param, value) -> (,) param <$> rewriteValue inner value) bindings
+            CLetRec bindings' <$> go inner rest
         CJoin join params rhs body ->
-            CJoin join params (go (forget (map paramId params) known) rhs) (go known body)
-        CCase scrutinee alternatives -> CCase scrutinee (map (alternative known) alternatives)
-        CInc v rest -> CInc v (go known rest)
-        CDec v rest -> CDec v (go known rest)
-        _ -> code
+            CJoin join params <$> go (forget (map paramId params) known) rhs <*> go known body
+        CCase scrutinee alternatives -> CCase scrutinee <$> mapM (alternative known) alternatives
+        CInc v rest -> CInc v <$> go known rest
+        CDec v rest -> CDec v <$> go known rest
+        _ -> pure code
+    alternative :: Known -> Alt -> State Int Alt
     alternative known alt = case alt of
-        AltCtor tag binders body -> AltCtor tag binders (go (forget binders known) body)
-        AltLit literal body -> AltLit literal (go known body)
-        AltDefault body -> AltDefault (go known body)
+        AltCtor tag binders body -> AltCtor tag binders <$> go (forget binders known) body
+        AltLit literal body -> AltLit literal <$> go known body
+        AltDefault body -> AltDefault <$> go known body
+    overapplication known value = case value of
+        LValApp function arguments
+            | Just (KnownCallee target captured) <- Map.lookup function known
+            , Just declaration <- Map.lookup target declarations
+            , let everything = captured ++ arguments
+                  arity = length (funParams declaration)
+            , length everything > arity ->
+                Just (target, take arity everything, drop arity everything)
+        _ -> Nothing
+    rewriteValue :: Known -> LetVal -> State Int LetVal
     rewriteValue known value = case value of
         LValApp function arguments
             | Just (KnownCallee target captured) <- Map.lookup function known
             , Just declaration <- Map.lookup target declarations ->
                 let everything = captured ++ arguments
                     arity = length (funParams declaration)
-                 in case compare (length everything) arity of
+                 in pure $ case compare (length everything) arity of
                         EQ | arity > 0 -> LValDirect target everything
                         LT -> LValPap target everything
                         _ -> value
-        LValClosure params body -> LValClosure params (go (forget (map paramId params) known) body)
-        _ -> value
+        LValClosure params body -> LValClosure params <$> go (forget (map paramId params) known) body
+        _ -> pure value
     remember param value known = case value of
         LValArg (AGlobal target) | Map.member target declarations -> Map.insert (paramId param) (KnownCallee target []) known
         LValArg (AVar source) | Just callee <- Map.lookup source known -> Map.insert (paramId param) callee known

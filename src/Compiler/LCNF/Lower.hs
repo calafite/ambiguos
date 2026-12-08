@@ -73,7 +73,7 @@ lowerDeclaration declaration = flip evalStateT (Counters 0 0) $ do
             , funBody = code
             , funIsGlobal = null parameters
             , funInline = Small
-            , funDictArity = 0
+            , funDictArity = ldeclDictArity declaration
             }
   where
     name = ldeclName declaration
