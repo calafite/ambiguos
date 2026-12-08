@@ -416,15 +416,19 @@ testLLVMIO = do
             , ""
             , "main :: IO Unit"
             ]
-        hello = Text.unlines (prelude ++ ["main = primIOPutStrLn \"hello from ambiguos\""])
-        echo = Text.unlines (prelude ++ ["main = primIOBind primIOGetLine (\\line -> primIOBind (primIOPutStr \"got: \") (\\u -> primIOPutStrLn line))"])
+        program =
+            Text.unlines
+                ( prelude
+                    ++ [ "main = primIOBind (primIOPutStrLn \"hello from ambiguos\") (\\a -> primIOBind primIOGetLine (\\line -> primIOBind (primIOPutStr \"got: \") (\\b -> primIOPutStrLn line)))"
+                       ]
+                )
         base = "/tmp/ambiguos-llvm-io"
-        files = [base ++ suffix | suffix <- ["-hello.amb", "-hello.ll", "-hello", "-echo.amb", "-echo.ll", "-echo", "-files.ll"]]
+        files = [base ++ suffix | suffix <- [".amb", ".ll", "", "-files.ll"]]
         cleanup path = doesFileExist path >>= \exists -> when exists (removeFile path)
         run optPath clangPath name source input expected = do
-            let sourcePath = base ++ "-" ++ name ++ ".amb"
-                irPath = base ++ "-" ++ name ++ ".ll"
-                binaryPath = base ++ "-" ++ name
+            let sourcePath = base ++ ".amb"
+                irPath = base ++ ".ll"
+                binaryPath = base
             TextIO.writeFile sourcePath source
             compiled <- compileFile (CompileOptions sourcePath (Just irPath) EmitLLVM)
             assert (either (const False) ((== EmitLLVM) . summaryTarget) compiled) ("the " ++ name ++ " program compiles to LLVM: " ++ show compiled)
@@ -444,8 +448,7 @@ testLLVMIO = do
     case (verifier, clang) of
         (Just optPath, Just clangPath) ->
             ( do
-                run optPath clangPath "hello" hello "" "hello from ambiguos\n"
-                run optPath clangPath "echo" echo "typed line\r\nignored\n" "got: typed line\n"
+                run optPath clangPath "io" program "typed line\r\nignored\n" "hello from ambiguos\ngot: typed line\n"
                 fileText <- either (\failure -> fail ("file module fails to render: " ++ show failure)) pure (renderLLVM fileModule)
                 assert (all (`Text.isInfixOf` fileText) ["call i64 @amb_io_readfile", "call i64 @amb_io_writefile"]) "the file effects call the runtime helpers"
                 TextIO.writeFile (base ++ "-files.ll") fileText
