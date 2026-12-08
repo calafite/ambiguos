@@ -13,6 +13,8 @@ module Compiler.LIR.Erase
     , EraseError (..)
     , eraseExpression
     , eraseSelectedDefinitions
+    , eraseContext
+    , reachableDefinitions
     ) where
 
 import AST (CaseBranch (..), Expression (..), GuardedRhs (..), Identifier (..), Literal (..), Pattern (..), PrimOp (..), Statement (..), UniverseLevel (..), Visibility (..))
@@ -178,6 +180,27 @@ eraseSelectedDefinitions context names = do
         (Just ty, Just value)
             | classifyType context ty /= Computational -> Right Nothing
             | otherwise -> Just . LDecl name <$> evalStateT (eraseAgainst context Map.empty value ty) 0
+
+-- | Erase every definition of a checked context (constructors are skipped).
+eraseContext :: Context -> Either [EraseError] LModule
+eraseContext context = eraseSelectedDefinitions context (Map.keys (contextValues context))
+
+-- | The runtime definitions reachable from the roots through free variables,
+-- in ascending order. Constructors and definitions with erased types are left
+-- out; roots unknown to the context stay so selection reports them.
+reachableDefinitions :: Context -> [Identifier] -> [Identifier]
+reachableDefinitions context roots = Set.toAscList (visit (Set.fromList unknownRoots) roots)
+  where
+    constructors = either (const Map.empty) id (buildConstructorTable context)
+    isConstructor name = Map.member name constructors || Map.member (resolveAlias context name) constructors
+    unknownRoots = [root | root <- roots, Map.notMember root (contextValues context), not (isConstructor root)]
+    visit seen [] = seen
+    visit seen (name : rest)
+        | Set.member name seen || isConstructor name = visit seen rest
+        | otherwise = case (Map.lookup name (contextValues context), Map.lookup name (contextTypes context)) of
+            (Just body, Just ty)
+                | classifyType context ty == Computational -> visit (Set.insert name seen) (Set.toList (freeVariables body) ++ rest)
+            _ -> visit seen rest
 
 eraseAgainst :: Context -> Locals -> Expression -> Expression -> EraseM LExpr
 eraseAgainst context locals expression expected
