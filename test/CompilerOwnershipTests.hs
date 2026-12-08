@@ -164,21 +164,21 @@ testReferenceCountInsertion = do
         ownsArg = declaration "ownsArg" [param 0] (returning 0)
         readsOnly = declaration "readsOnly" [param 0] (CLet (param 1) (LValPrim (LPrimPure IntAdd) [local 0, lit 1]) (returning 1))
 
-    assert (countedBody [ownsArg] "ownsArg" == Just (inc 0 (dec 0 (returning 0)))) "an owned parameter is retained for the result and released at the return"
+    assert (countedBody [ownsArg] "ownsArg" == Just (returning 0)) "an owned parameter is moved into the result"
     assert
-        (countedBody [readsOnly] "readsOnly" == Just (CLet (param 1) (LValPrim (LPrimPure IntAdd) [local 0, lit 1]) (inc 1 (dec 1 (returning 1)))))
-        "a borrowed parameter is never released and its fresh result is balanced"
+        (countedBody [readsOnly] "readsOnly" == Just (CLet (param 1) (LValPrim (LPrimPure IntAdd) [local 0, lit 1]) (returning 1)))
+        "a borrowed parameter is never released and its fresh result is moved out"
 
     let aliasFn = declaration "aliasFn" [param 0] (CLet (param 1) (LValArg (local 0)) (returning 1))
         ctorFn = declaration "ctorFn" [param 0] (CLet (param 1) (LValCtor succTag [local 0]) (returning 1))
-    assert (countedBody [aliasFn] "aliasFn" == Just (inc 0 (CLet (param 1) (LValArg (local 0)) (inc 1 (dec 0 (dec 1 (returning 1))))))) "an alias takes its own reference"
-    assert (countedBody [ctorFn] "ctorFn" == Just (inc 0 (CLet (param 1) (LValCtor succTag [local 0]) (inc 1 (dec 0 (dec 1 (returning 1))))))) "a constructor field takes a reference"
+    assert (countedBody [aliasFn] "aliasFn" == Just (CLet (param 1) (LValArg (local 0)) (returning 1))) "a last-use alias takes over the reference"
+    assert (countedBody [ctorFn] "ctorFn" == Just (CLet (param 1) (LValCtor succTag [local 0]) (returning 1))) "a last-use constructor field moves the reference"
     assert
         ( case countedBody [declaration "papFn" [param 0] (CLet (param 1) (LValPap (ident "pair") [local 0]) (returning 1)), declaration "pair" [param 0, param 1] (CLet (param 2) (LValPrim (LPrimPure IntAdd) [local 0, local 1]) (returning 2))] "papFn" of
-            Just (CInc captured (CLet _ (LValPap _ _) _)) -> captured == v 0
+            Just (CLet _ (LValPap _ [AVar captured]) (CReturn _)) -> captured == v 0
             _ -> False
         )
-        "a partial-application capture takes a reference"
+        "a last-use partial-application capture moves the reference"
 
     let callers =
             [ ownsArg
@@ -191,16 +191,14 @@ testReferenceCountInsertion = do
     assert
         ( countedBody callers "caller"
             == Just
-                ( inc 0
-                    ( CLet (param 2) (LValDirect (ident "ownsArg") [local 0])
-                        (CLet (param 3) (LValDirect (ident "readsOnly") [local 1]) (inc 3 (dec 0 (dec 2 (dec 3 (returning 3))))))
-                    )
+                ( CLet (param 2) (LValDirect (ident "ownsArg") [local 0])
+                    (CLet (param 3) (LValDirect (ident "readsOnly") [local 1]) (dec 2 (returning 3)))
                 )
         )
-        "only owned direct-call positions take references"
+        "only owned direct-call positions give up references"
     assert
         ( countedBody [declaration "applied" [param 0, param 1] (CLet (param 2) (LValApp (var 0) [local 1]) (returning 2))] "applied"
-            == Just (inc 1 (CLet (param 2) (LValApp (var 0) [local 1]) (inc 2 (dec 1 (dec 2 (returning 2))))))
+            == Just (CLet (param 2) (LValApp (var 0) [local 1]) (returning 2))
         )
         "an unknown call hands over its argument but only borrows the function"
 
@@ -209,7 +207,7 @@ testReferenceCountInsertion = do
                 (CCase (var 0) [AltCtor succTag [var 2] (returning 2), AltDefault (returning 1)])
     assert
         ( countedBody [branching] "branching"
-            == Just (CCase (var 0) [AltCtor succTag [var 2] (inc 2 (dec 1 (dec 2 (returning 2)))), AltDefault (inc 1 (dec 1 (returning 1)))])
+            == Just (CCase (var 0) [AltCtor succTag [var 2] (dec 1 (returning 2)), AltDefault (returning 1)])
         )
         "every branch releases the outer and projected owners"
 
@@ -228,10 +226,10 @@ testReferenceCountInsertion = do
             == Just
                 ( CJoin (JoinId 0) [param 2, param 3]
                     ( CCase (var 2)
-                        [ AltLit (LitInt 0) (inc 3 (dec 0 (dec 1 (dec 2 (dec 3 (returning 3))))))
+                        [ AltLit (LitInt 0) (dec 0 (dec 1 (dec 2 (returning 3))))
                         , AltDefault
                             ( CLet (param 4) (LValPrim (LPrimPure IntSub) [local 2, lit 1])
-                                (inc 4 (inc 3 (dec 2 (dec 3 (dec 4 (CJump (JoinId 0) [local 4, local 3]))))))
+                                (dec 2 (CJump (JoinId 0) [local 4, local 3]))
                             )
                         ]
                     )
@@ -244,14 +242,29 @@ testReferenceCountInsertion = do
         stringFn = declaration "stringFn" [param 0] (CLet (param 1) (LValCtor succTag [ALit (LitString "s")]) (returning 1))
     assert
         ( countedBody [floatFn] "floatFn"
-            == Just (CLet (param 2) (LValArg (ALit (LitFloat 1.5))) (CLet (param 1) (LValPrim (LPrimPure FloatAdd) [local 0, local 2]) (inc 1 (dec 1 (dec 2 (returning 1))))))
+            == Just (CLet (param 2) (LValArg (ALit (LitFloat 1.5))) (CLet (param 1) (LValPrim (LPrimPure FloatAdd) [local 0, local 2]) (dec 2 (returning 1))))
         )
         "a float borrowed by a primitive is materialized and released"
     assert
         ( countedBody [stringFn] "stringFn"
-            == Just (CLet (param 2) (LValArg (ALit (LitString "s"))) (inc 2 (CLet (param 1) (LValCtor succTag [local 2]) (inc 1 (dec 1 (dec 2 (returning 1)))))))
+            == Just (CLet (param 2) (LValArg (ALit (LitString "s"))) (CLet (param 1) (LValCtor succTag [local 2]) (returning 1)))
         )
-        "a string stored in a constructor is retained and transferred"
+        "a string stored in a constructor is moved"
+
+    -- multiplicity: the original reference goes to the rightmost occurrence
+    let twice = declaration "twice" [param 0] (CLet (param 1) (LValCtor consTag [local 0, local 0]) (returning 1))
+        twiceLive =
+            declaration "twiceLive" [param 0]
+                (CLet (param 1) (LValCtor consTag [local 0, local 0]) (CLet (param 2) (LValPrim (LPrimPure IntAdd) [local 0, lit 1]) (returning 1)))
+        countedIn declarations name = do
+            after <- either (const Nothing) Just (insertReferenceCounts (reuseModule declarations))
+            funBody <$> Map.lookup (ident name) (cmoduleDeclarations after)
+    assert (countedIn [twice] "twice" == Just (inc 0 (CLet (param 1) (LValCtor consTag [local 0, local 0]) (returning 1)))) "a duplicated last use takes one reference and moves the original"
+    assert
+        ( countedIn [twiceLive] "twiceLive"
+            == Just (inc 0 (inc 0 (CLet (param 1) (LValCtor consTag [local 0, local 0]) (CLet (param 2) (LValPrim (LPrimPure IntAdd) [local 0, lit 1]) (dec 0 (dec 2 (returning 1)))))))
+        )
+        "a duplicated use of a live value takes two references and keeps the original"
 
     let annotated name = declaration name [param 0] (inc 0 (returning 0))
     assert (insertReferenceCounts (moduleOf [annotated "b", annotated "a"]) == Left (OwnershipAlreadyAnnotated (ident "a"))) "annotated input is rejected by declaration order"
