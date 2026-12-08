@@ -820,15 +820,15 @@ static AmbVal amb_num_finish(AmbNum number) {
             return amb_fixnum(-(int64_t)magnitude);
         }
     }
+    if (number.len > UINT32_MAX) {
+        amb_fatal("integer size overflow");
+    }
     AmbBigInt *big = amb_allocate(offsetof(AmbBigInt, limbs), number.len, sizeof(uint32_t));
     big->hdr.rc = 1;
     big->hdr.tag = 0;
     big->hdr.kind = AMB_KIND_BIGINT;
     big->hdr.num_ptrs = 0;
     big->sign = number.sign < 0 ? -1 : 1;
-    if (number.len > UINT32_MAX) {
-        amb_fatal("integer size overflow");
-    }
     big->len = (uint32_t)number.len;
     memcpy(big->limbs, number.limbs, number.len * sizeof(uint32_t));
     amb_num_free(number);
@@ -922,7 +922,7 @@ static void amb_mag_mul_small_add(uint32_t *limbs, size_t *length, uint32_t mult
 static AmbNum amb_mag_shift_left(const uint32_t *a, size_t la, uint64_t bits) {
     uint64_t whole = bits / 32;
     unsigned part = (unsigned)(bits % 32);
-    if (whole > (uint64_t)(SIZE_MAX / sizeof(uint32_t)) - la - 2) {
+    if (whole > (uint64_t)(SIZE_MAX / sizeof(uint32_t)) - 3 || la > SIZE_MAX / sizeof(uint32_t) - (size_t)whole - 3) {
         amb_fatal("integer size overflow");
     }
     size_t length = la + (size_t)whole + 1;
@@ -956,6 +956,9 @@ static void amb_mag_divmod(const uint32_t *a, size_t la, const uint32_t *b, size
         *quotient = amb_num_make(1, copy, la);
         *remainder = amb_num_make(1, rest_limbs, 1);
         return;
+    }
+    if (la > SIZE_MAX / 32) {
+        amb_fatal("integer size overflow");
     }
     uint32_t *q = amb_xalloc(la, sizeof(uint32_t));
     memset(q, 0, la * sizeof(uint32_t));
@@ -1193,26 +1196,30 @@ AmbVal amb_int_pow(AmbVal base, AmbVal exponent) {
         }
         return amb_fixnum(sign < 0 && odd ? -1 : 1);
     }
-    if (e.len > 2) {
-        amb_fatal("integer exponent too large");
+    /* Square-and-multiply over every bit of the exponent, lowest first. */
+    size_t top_limb = e.len - 1;
+    unsigned top_bit = 31;
+    while (((e.limbs[top_limb] >> top_bit) & 1u) == 0) {
+        top_bit--;
     }
-    uint64_t remaining = e.limbs[0] | (e.len == 2 ? (uint64_t)e.limbs[1] << 32 : 0);
-    amb_num_free(e);
     AmbNum result = amb_num_from_i64(1);
     AmbNum factor = b;
-    while (remaining > 0) {
-        if ((remaining & 1u) != 0) {
-            AmbNum next = amb_num_mul(result, factor);
-            amb_num_free(result);
-            result = next;
-        }
-        remaining >>= 1;
-        if (remaining > 0) {
-            AmbNum next = amb_num_mul(factor, factor);
-            amb_num_free(factor);
-            factor = next;
+    for (size_t limb = 0; limb <= top_limb; limb++) {
+        unsigned last = limb == top_limb ? top_bit : 31;
+        for (unsigned bit = 0; bit <= last; bit++) {
+            if (((e.limbs[limb] >> bit) & 1u) != 0) {
+                AmbNum next = amb_num_mul(result, factor);
+                amb_num_free(result);
+                result = next;
+            }
+            if (!(limb == top_limb && bit == top_bit)) {
+                AmbNum next = amb_num_mul(factor, factor);
+                amb_num_free(factor);
+                factor = next;
+            }
         }
     }
+    amb_num_free(e);
     amb_num_free(factor);
     return amb_num_finish(result);
 }
@@ -1288,6 +1295,9 @@ AmbVal amb_int_to_string(AmbVal value) {
         return amb_string_from_c(text);
     }
     AmbNum number = amb_num_of(value);
+    if (number.len > SIZE_MAX / 8) {
+        amb_fatal("integer size overflow");
+    }
     size_t chunks = number.len * 4 / 3 + 2;
     uint32_t *parts = amb_xalloc(chunks, sizeof(uint32_t));
     size_t count = 0;
@@ -1295,6 +1305,9 @@ AmbVal amb_int_to_string(AmbVal value) {
     while (length > 0) {
         parts[count++] = amb_mag_divmod_small(number.limbs, length, 1000000000u);
         length = amb_trim(number.limbs, length);
+    }
+    if (count > (SIZE_MAX - 2) / 9) {
+        amb_fatal("integer size overflow");
     }
     char *text = amb_xalloc(count * 9 + 2, 1);
     size_t written = 0;

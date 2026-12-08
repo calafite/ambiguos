@@ -580,6 +580,11 @@ static void test_big_integers(void) {
     expect_integer(amb_int_pow(amb_fixnum(0), amb_fixnum(0)), "1");
     AmbVal odd_exponent = decimal("100000000000000000001");
     expect_integer(amb_int_pow(amb_fixnum(-1), odd_exponent), "-1");
+    expect_integer(amb_int_pow(amb_fixnum(1), odd_exponent), "1");
+    expect_integer(amb_int_pow(amb_fixnum(0), odd_exponent), "0");
+    AmbVal even_exponent = decimal("100000000000000000000");
+    expect_integer(amb_int_pow(amb_fixnum(-1), even_exponent), "1");
+    amb_dec(even_exponent);
     amb_dec(odd_exponent);
     assert(amb_live_objects() == live);
 
@@ -664,6 +669,40 @@ static void test_big_integers(void) {
     assert(amb_live_objects() == live);
 }
 
+static void test_multi_limb_oracles(void) {
+    static const char *const table[][7] = {
+        {"123456789012345678901234567890123456789", "987654321098765432109876543210987654321",
+         "1111111110111111111011111111101111111110", "-864197532086419753208641975320864197532",
+         "121932631137021795226185032733866788594487120865336229233322374638011112635269", "0",
+         "123456789012345678901234567890123456789"},
+        {"-99999999999999999999999999999999999999", "123456789123456789123456789",
+         "-99999999999876543210876543210876543210", "-100000000000123456789123456789123456788",
+         "-12345678912345678912345678899999999999876543210876543210876543211", "-810000006562",
+         "123449418123449318123449419"},
+        {"170141183460469231731687303715884105727", "-39614081257132168796771987513",
+         "170141183420855150474555134919112118214", "170141183500083312988819472512656093240",
+         "-6739986666787659948666755872147817487862337752057775324068415786951", "-4294967296",
+         "-53021371269121"},
+        {"-314159265358979323846264338327950288419716939937510", "271828182845904523536028747135266249775724709369995",
+         "-42331082513074800310235591192684038643992230567515", "-585987448204883847382293085463216538195441649307505",
+         "-85397342226735670654635508695465744950348885357650690581833014653136349617576232159238592126769012450", "-2",
+         "229497100332829723225793155942582211131732478802480"},
+    };
+    uint64_t live = amb_live_objects();
+    for (size_t row = 0; row < sizeof table / sizeof table[0]; row++) {
+        AmbVal a = decimal(table[row][0]);
+        AmbVal b = decimal(table[row][1]);
+        expect_integer(amb_int_add(a, b), table[row][2]);
+        expect_integer(amb_int_sub(a, b), table[row][3]);
+        expect_integer(amb_int_mul(a, b), table[row][4]);
+        expect_integer(amb_int_div(a, b), table[row][5]);
+        expect_integer(amb_int_mod(a, b), table[row][6]);
+        amb_dec(a);
+        amb_dec(b);
+        assert(amb_live_objects() == live);
+    }
+}
+
 static AmbVal sum3_slow(AmbPap *pap, AmbVal argument) {
     if (amb_pap_count(pap) == 2) {
         return amb_fixnum(amb_unfixnum(amb_pap_arg(pap, 0)) + amb_unfixnum(amb_pap_arg(pap, 1)) + amb_unfixnum(argument));
@@ -738,6 +777,7 @@ int main(void) {
     test_power();
     test_comparisons();
     test_big_integers();
+    test_multi_limb_oracles();
     test_floats();
     test_strings();
     test_effects();
