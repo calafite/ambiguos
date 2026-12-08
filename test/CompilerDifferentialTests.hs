@@ -4,13 +4,15 @@ module CompilerDifferentialTests (testCompilerDifferential) where
 
 import AST (Expression (..), Identifier (..), Literal (..), PrimOp (..), Visibility (..))
 import Compiler.LIR (LConTag (..), LModule)
-import Compiler.LIR.Erase (eraseContext, eraseExpression)
+import Compiler.LIR.Erase (eraseCheckedExpression, eraseContext, eraseExpression)
 import Compiler.LIR.Eval (LValue (..), evalExpression)
 import Compiler.LIR.Lint (lintModule)
 import Evaluation (normalize)
 import Generator (Generator, Seed (..), chooseInt, frequency, resize, runGenerator, sized)
-import Support (assert)
+import Parser (parseExpressionWith)
+import Support (assert, defineOrDie)
 import TypeChecker (Context (..), synthesize)
+import qualified Data.Text as Text
 
 testCompilerDifferential :: Context -> IO ()
 testCompilerDifferential context = do
@@ -30,6 +32,53 @@ testCompilerDifferential context = do
     assert
         (null booleanFailures)
         ("NbE and LIR agree on generated Bool terms" ++ renderFailures booleanFailures)
+
+    regressionContext <-
+        defineOrDie context $
+            Text.unlines
+                [ "diffNested :: Maybe (Maybe Int) -> Int"
+                , "diffNested value = case value of"
+                , "    Just (Just n) -> n + 1"
+                , "    _ -> 0"
+                , "diffGuard :: Int -> Int"
+                , "diffGuard n = case n of"
+                , "    x | x > 10 -> 1"
+                , "      | x > 5 -> 2"
+                , "    _ -> 3"
+                , "diffWhere :: Maybe Int -> Int"
+                , "diffWhere value = case value of"
+                , "    Just n -> result"
+                , "      where result = n * 2"
+                , "    Nothing -> 0"
+                ]
+    regressionModule <- case eraseContext regressionContext of
+        Left errors -> fail ("regression differential setup failed to erase: " ++ show errors)
+        Right result -> pure result
+    let regressionTerms =
+            [ "not True"
+            , "length [1, 2, 3]"
+            , "map (\\x -> x + 1) [1, 2, 3]"
+            , "filter even [1, 2, 3, 4]"
+            , "show (Just 3)"
+            , "addition (Succ (Succ Zero)) (Succ Zero)"
+            , "primIntFold 5 0 (\\i acc -> i + acc)"
+            , "diffNested (Just (Just 4))"
+            , "diffNested (Just Nothing)"
+            , "diffGuard 11"
+            , "diffGuard 7"
+            , "diffGuard 1"
+            , "diffWhere (Just 4)"
+            , "diffWhere Nothing"
+            ]
+        regressionFailures =
+            [ (source, result)
+            | source <- regressionTerms
+            , let result = compareWithNormalForm regressionContext regressionModule source
+            , result /= Right ()
+            ]
+    assert
+        (null regressionFailures)
+        ("NbE normal forms and LIR agree on regression terms: " ++ show regressionFailures)
 
 compareTerms ::
     (Eq observation, Show observation) =>
@@ -84,6 +133,20 @@ normalizeChecked context term =
     case synthesize context term of
         Left diagnostic -> Left ("type checking failed: " ++ show diagnostic)
         Right (elaborated, _, _) -> Right (normalize (contextEnv context) elaborated)
+
+compareWithNormalForm :: Context -> LModule -> Text.Text -> Either String ()
+compareWithNormalForm context lmodule source = do
+    parsed <- either (Left . show) Right (parseExpressionWith (contextFixities context) source)
+    (elaborated, ty, _) <- either (Left . show) Right (synthesize context parsed)
+    original <- either (Left . show) Right (eraseCheckedExpression context elaborated ty)
+    normalized <-
+        either (Left . show) Right
+            (eraseCheckedExpression context (normalize (contextEnv context) elaborated) ty)
+    originalValue <- either (Left . show) Right (evalExpression lmodule original)
+    normalizedValue <- either (Left . show) Right (evalExpression lmodule normalized)
+    if originalValue == normalizedValue
+        then Right ()
+        else Left ("source=" ++ Text.unpack source ++ ", LIR=" ++ show originalValue ++ ", NbE=" ++ show normalizedValue)
 
 integerTerm :: Generator Expression
 integerTerm = sized build
