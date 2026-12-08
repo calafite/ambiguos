@@ -2,7 +2,7 @@
 
 module CompilerErasureTests (testCompilerErasure) where
 
-import AST (CaseBranch (..), Expression (..), GuardedRhs (..), Identifier (..), Literal (..), Pattern (..), PrimOp (..), PrimType (..), UniverseLevel (..), Visibility (..))
+import AST (CaseBranch (..), Expression (..), GuardedRhs (..), Identifier (..), Literal (..), Pattern (..), PrimOp (..), PrimType (..), Statement (..), UniverseLevel (..), Visibility (..))
 import Compiler.LIR (LAlt (..), LConTag (..), LDecl (..), LExpr (..), LModule (..), LPrimOp (..))
 import Compiler.LIR.Erase
     ( ConstructorTableError (..)
@@ -377,6 +377,46 @@ testFlatCases prelude = do
                 , "    m | m > 10 -> 1"
                 , "      | m > 5 -> 2"
                 , "    _ -> 3"
+                , "whereValue :: Maybe Int -> Int"
+                , "whereValue m = case m of"
+                , "    Just v -> w"
+                , "      where w = v + 1"
+                , "    Nothing -> 0"
+                , "nestedWhere :: Maybe (Pair Nat Int) -> Int"
+                , "nestedWhere m = case m of"
+                , "    Just (Pair _ y) -> w"
+                , "      where w = y + 1"
+                , "    _ -> 0"
+                , "eqWhere :: Int -> Int"
+                , "eqWhere x = y + 1"
+                , "  where"
+                , "    y = x * 2"
+                , "depOrder :: Int -> Int"
+                , "depOrder n = result"
+                , "  where"
+                , "    result = helper n"
+                , "    helper :: Int -> Int"
+                , "    helper x = x + 1"
+                , "recWhere :: Nat -> Nat"
+                , "recWhere n = go n"
+                , "  where"
+                , "    go :: Nat -> Nat"
+                , "    go Zero = Zero"
+                , "    go (Succ m) = go m"
+                , "mutualWhere :: Nat -> Bool"
+                , "mutualWhere n = isE n"
+                , "  where"
+                , "    isE :: Nat -> Bool"
+                , "    isE Zero = True"
+                , "    isE (Succ k) = isO k"
+                , "    isO :: Nat -> Bool"
+                , "    isO Zero = False"
+                , "    isO (Succ k) = isE k"
+                , "erasedWhere :: Int -> Int"
+                , "erasedWhere x = x"
+                , "  where"
+                , "    proof :: Id Nat Zero Zero"
+                , "    proof = Refl Nat Zero"
                 , "whereCase :: Int -> Int"
                 , "whereCase x = case x of"
                 , "    0 -> k"
@@ -396,9 +436,6 @@ testFlatCases prelude = do
         global = LGlobal . Identifier
         int n = LLit (LitInt n)
         run lmodule expression = evalExpression lmodule expression
-        branchError result = case result of
-            Left [UnsupportedErasureBranch _] -> True
-            _ -> False
 
     assert
         ( case linted ["not"] of
@@ -454,7 +491,6 @@ testFlatCases prelude = do
             Nothing -> False
         )
         "Refl binds the computational endpoint"
-    assert (branchError (select ["whereCase"])) "where blocks stay unsupported"
 
     assert
         ( case linted ["proofMaybe", "proofMaybeCase"] of
@@ -658,3 +694,79 @@ testFlatCases prelude = do
             Nothing -> False
         )
         "multiple guards keep their order and no holes remain"
+
+    assert
+        ( case linted ["whereCase"] of
+            Just m -> call m "whereCase" (int 0) == Right (LValLit (LitInt 5)) && call m "whereCase" (int 3) == Right (LValLit (LitInt 3))
+            Nothing -> False
+        )
+        "branch where definitions erase"
+    assert
+        ( case linted ["whereValue"] of
+            Just m -> call m "whereValue" (just m (int 4)) == Right (LValLit (LitInt 5)) && call m "whereValue" (nothing m) == Right (LValLit (LitInt 0))
+            Nothing -> False
+        )
+        "where definitions see constructor fields"
+    assert
+        ( case linted ["nestedWhere"] of
+            Just m ->
+                call m "nestedWhere" (just m (constructor m "Pair" [zeroC m, int 4])) == Right (LValLit (LitInt 5))
+                    && call m "nestedWhere" (nothing m) == Right (LValLit (LitInt 0))
+            Nothing -> False
+        )
+        "where definitions see nested pattern fields"
+    assert
+        ( case linted ["eqWhere"] of
+            Just m -> call m "eqWhere" (int 4) == Right (LValLit (LitInt 9))
+            Nothing -> False
+        )
+        "equation where definitions erase"
+    assert
+        ( case linted ["depOrder"] of
+            Just m -> case declBody m "depOrder" of
+                Just (LLam _ (LLet _ _ (LCase _ [LAltDefault (LLet helper _ (LLet result (LApp (LVarRef helper') _) (LVarRef result')))])))
+                    -> helper == helper' && result == result' && call m "depOrder" (int 4) == Right (LValLit (LitInt 5))
+                _ -> False
+            Nothing -> False
+        )
+        "dependencies are bound outside their dependents"
+    assert
+        ( case linted ["recWhere"] of
+            Just m ->
+                "LLetRec" `isInfixOf` maybe "" show (declBody m "recWhere")
+                    && call m "recWhere" (succC m (succC m (zeroC m))) == Right (zeroV m)
+            Nothing -> False
+        )
+        "a recursive where function becomes a letrec"
+    assert
+        ( case linted ["mutualWhere"] of
+            Just m ->
+                call m "mutualWhere" (succC m (succC m (zeroC m))) == Right (valueOf m "True" [])
+                    && call m "mutualWhere" (succC m (zeroC m)) == Right (valueOf m "False" [])
+            Nothing -> False
+        )
+        "mutually recursive where functions share one letrec"
+    assert
+        ( case linted ["erasedWhere"] of
+            Just m -> case declBody m "erasedWhere" of
+                Just (LLam x (LLet _ _ (LCase _ [LAltDefault (LVarRef x')]))) -> x == x'
+                _ -> False
+            Nothing -> False
+        )
+        "erased where definitions leave no runtime binding"
+    let strayWhere = Identifier "strayWhere"
+        strayContext =
+            prelude
+                { contextTypes = Map.insert strayWhere (PrimType PTInt) (contextTypes prelude)
+                , contextValues =
+                    Map.insert
+                        strayWhere
+                        (Case (Literal (LitInt 0)) Nothing [CaseBranch PatWild [GuardedRhs [] (Literal (LitInt 1))] [Evaluation (Literal (LitInt 1))]])
+                        (contextValues prelude)
+                }
+    assert
+        ( case eraseSelectedDefinitions strayContext [strayWhere] of
+            Left [UnsupportedErasureStatement _] -> True
+            _ -> False
+        )
+        "an unexpected where statement is rejected"
