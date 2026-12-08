@@ -105,8 +105,10 @@ testCompilerOwnership = do
                     )
                     (CJump (JoinId 0) [local 0, local 1])
                 )
-    assert (joinFlags [looping] "looping" == Just [True, False]) "a recursive join keeps a read-only parameter borrowed and owns the returned one"
-    assert (borrowedFlags [looping] "looping" == Just [True, False]) "join ownership propagates to the function's parameters"
+    assert (joinFlags [looping] "looping" == Just [False, False]) "a jump transfers control for good, so both boxed join parameters are owned"
+    assert (borrowedFlags [looping] "looping" == Just [False, False]) "the initial jump passes ownership from the function's parameters"
+    let erasedJoin = declaration "erasedJoin" [param 0] (CJoin (JoinId 0) [Param (var 1) RErased False] (returning 1) (CJump (JoinId 0) [AErased]))
+    assert (joinFlags [erasedJoin] "erasedJoin" == Just [True]) "an erased join parameter stays borrowed"
 
     let erased = declaration "erased" [Param (var 0) RErased False] (returning 0)
     assert (borrowedFlags [erased] "erased" == Just [True]) "an erased parameter is always borrowed"
