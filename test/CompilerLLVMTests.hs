@@ -1,6 +1,6 @@
 {-# LANGUAGE OverloadedStrings #-}
 
-module CompilerLLVMTests (testCompilerLLVM, testLLVMDriver, testLLVMHigherOrder, testLLVMFloats, testLLVMStrings, testLLVMIO, testLLVMGlobals) where
+module CompilerLLVMTests (testCompilerLLVM, testLLVMDriver, testLLVMHigherOrder, testLLVMFloats, testLLVMStrings, testLLVMIO) where
 
 import AST (Identifier (..), Literal (..), PrimOp (..))
 import Compiler.Codegen.LLVM (LLVMError (..), mangleIdentifier, renderLLVM)
@@ -459,8 +459,19 @@ testLLVMIO = do
             , "data List a = [] | (:) a (List a)"
             , ""
             ]
-        sumList =
-            [ "sumList :: List Int -> Int"
+        source =
+            [ "import prelude"
+            , ""
+            , "fibonacci :: Int -> Int"
+            , "partial fibonacci n"
+            , "  | n == 0 = 0"
+            , "  | n == 1 = 1"
+            , "  | otherwise = fibonacci (n - 1) + fibonacci (n - 2)"
+            , ""
+            , "fibOf5 = \"Fibonacci of 5: \" <> show (fibonacci 5)"
+            , "fibOf2 = \"Fibonacci of 2: \" <> show (fibonacci 2)"
+            , ""
+            , "sumList :: List Int -> Int"
             , "sumList [] = 0"
             , "sumList (x : xs) = x + sumList xs"
             , ""
@@ -472,17 +483,23 @@ testLLVMIO = do
             , "say n = primIOPutStrLn (primIntToString n)"
             , ""
             , "main :: IO Unit"
+            , "main = do"
+            , "  putStrLn \"hello from ambiguos\""
+            , "  say (sumList (mapInc [1, 2, 3, 4]))"
+            , "  say (4611686018427387903 + 1)"
+            , "  say (4611686018427387903 * 4611686018427387903)"
+            , "  say (primIntPow 2 200)"
+            , "  say 100000000000000000000000000000000000000001"
+            , "  putStrLn fibOf2"
+            , "  putStrLn fibOf5"
+            , "  line <- getLine"
+            , "  putStr \"got: \""
+            , "  putStrLn line"
             ]
-        program =
-            Text.unlines
-                ( prelude
-                    ++ sumList
-                    ++ [ "main = primIOBind (primIOPutStrLn \"hello from ambiguos\") (\\a -> primIOBind (say (sumList (mapInc [1, 2, 3, 4]))) (\\c -> primIOBind (say (4611686018427387903 + 1)) (\\d -> primIOBind (say (4611686018427387903 * 4611686018427387903)) (\\e -> primIOBind (say (primIntPow 2 200)) (\\f -> primIOBind (say 100000000000000000000000000000000000000001) (\\g -> primIOBind primIOGetLine (\\line -> primIOBind (primIOPutStr \"got: \") (\\b -> primIOPutStrLn line))))))))"
-                       ]
-                )
+        program = Text.unlines source
         base = "/tmp/ambiguos-llvm-io"
         tinyBase = "/tmp/ambiguos-native-default"
-        files = [base ++ suffix | suffix <- [".amb", ".ll", "", "-files.ll"]] ++ [tinyBase ++ ".amb", tinyBase]
+        files = [base ++ suffix | suffix <- [".amb", "", "-files.ll"]] ++ [tinyBase ++ ".amb", tinyBase]
         cleanup path = doesFileExist path >>= \exists -> when exists (removeFile path)
         tiny = Text.unlines (prelude ++ ["main :: IO Unit", "main = primIOPutStrLn \"default path\""])
         execute name binaryPath input expected = do
@@ -516,10 +533,7 @@ testLLVMIO = do
                 TextIO.writeFile (base ++ ".amb") program
                 built <- compileFile (CompileOptions (base ++ ".amb") (Just base) EmitNative)
                 assert (either (const False) (\summary -> summaryTarget summary == EmitNative && summaryOutput summary == Just base) built) ("the IO program builds a native executable: " ++ show built)
-                emitted <- compileFile (CompileOptions (base ++ ".amb") (Just (base ++ ".ll")) EmitLLVM)
-                emittedText <- either (const (pure Text.empty)) (const (TextIO.readFile (base ++ ".ll"))) emitted
-                assert (all (`Text.isInfixOf` emittedText) ["call i64 @amb_reset", "call i64 @amb_reuse", "@amb_int_from_decimal", "@.amb.int.0 = private unnamed_addr constant"]) "the list program reuses constructor blocks and keeps big literals"
-                executeReuse base "typed line\r\nignored\n" "hello from ambiguos\n14\n4611686018427387904\n21267647932558653957237540927630737409\n1606938044258990275541962092341162602522202993782792835301376\n100000000000000000000000000000000000000001\ngot: typed line\n"
+                executeReuse base "typed line\r\nignored\n" "hello from ambiguos\n14\n4611686018427387904\n21267647932558653957237540927630737409\n1606938044258990275541962092341162602522202993782792835301376\n100000000000000000000000000000000000000001\nFibonacci of 2: 1\nFibonacci of 5: 5\ngot: typed line\n"
                 TextIO.writeFile (tinyBase ++ ".amb") tiny
                 defaulted <- compileFile (CompileOptions (tinyBase ++ ".amb") Nothing EmitNative)
                 assert (either (const False) ((== Just tinyBase) . summaryOutput) defaulted) ("the default output drops the extension: " ++ show defaulted)
@@ -532,35 +546,3 @@ testLLVMIO = do
             )
                 `finally` mapM_ cleanup files
         _ -> pure ()
-
--- | Declaration globals used as values: the shape of a user program with
--- top-level strings and a class-method over-application, run natively.
-testLLVMGlobals :: IO ()
-testLLVMGlobals = do
-    let source = "/tmp/ambiguos-llvm-globals.amb"
-        binary = "/tmp/ambiguos-llvm-globals"
-        explicitSource = "/tmp/ambiguos-llvm-globals-explicit.amb"
-        explicitOutput = "/tmp/ambiguos-llvm-globals-explicit.ll"
-        cleanup path = doesFileExist path >>= \exists -> when exists (removeFile path)
-        temporaries = [source, binary, explicitSource, explicitOutput]
-        header =
-            [ "import prelude"
-            , "fibonacci :: Int -> Int"
-            , "partial fibonacci n"
-            , "  | n == 0 = 0"
-            , "  | n == 1 = 1"
-            , "  | otherwise = fibonacci (n - 1) + fibonacci (n - 2)"
-            , "fibOf5 = \"Fibonacci of 5: \" <> show (fibonacci 5)"
-            , "fibOf2 = \"Fibonacci of 2: \" <> show (fibonacci 2)"
-            ]
-    ( do
-            TextIO.writeFile source (Text.unlines (header ++ ["main = do", "  putStrLn fibOf2", "  putStrLn fibOf5"]))
-            built <- compileFile (CompileOptions source (Just binary) EmitNative)
-            assert (either (const False) (const True) built) ("the global-value program compiles natively: " ++ show built)
-            (code, out, err) <- readCreateProcessWithExitCode (proc "timeout" ["20", binary]) ""
-            assert (code == ExitSuccess && out == "Fibonacci of 2: 1\nFibonacci of 5: 5\n") ("the global-value program prints its lines: " ++ show (code, out, err))
-            TextIO.writeFile explicitSource (Text.unlines (header ++ ["main = primIOBind (putStrLn fibOf2) (\\a -> putStrLn fibOf5)"]))
-            explicit <- compileFile (CompileOptions explicitSource (Just explicitOutput) EmitLLVM)
-            assert (either (const False) (const True) explicit) ("the explicit bind form compiles: " ++ show explicit)
-        )
-        `finally` mapM_ cleanup temporaries

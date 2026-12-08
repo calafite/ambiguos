@@ -12,7 +12,7 @@ import CompilerOwnershipTests (testCompilerOwnership)
 import CompilerRCTests (testCompilerRC)
 import CompilerReachableTests (testCompilerReachable)
 import CompilerSimplifyTests (testCompilerSimplify)
-import CompilerLLVMTests (testCompilerLLVM, testLLVMDriver, testLLVMFloats, testLLVMHigherOrder, testLLVMGlobals, testLLVMIO, testLLVMStrings)
+import CompilerLLVMTests (testCompilerLLVM, testLLVMDriver, testLLVMFloats, testLLVMHigherOrder, testLLVMIO, testLLVMStrings)
 import CompilerInlineTests (testCompilerInline)
 import CompilerLCNFTests (testCompilerLCNF)
 import CompilerLIRTests (testCompilerLIR)
@@ -37,7 +37,6 @@ main = do
     testLLVMFloats
     testLLVMStrings
     testLLVMIO
-    testLLVMGlobals
     testCompilerReachable
     testCompilerSimplify
     testCompilerInline
