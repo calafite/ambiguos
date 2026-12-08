@@ -1,6 +1,6 @@
 {-# LANGUAGE OverloadedStrings #-}
 
-module CompilerLLVMTests (testCompilerLLVM, testLLVMDriver, testLLVMHigherOrder, testLLVMFloats, testLLVMStrings, testLLVMIO) where
+module CompilerLLVMTests (testCompilerLLVM, testLLVMDriver, testLLVMHigherOrder, testLLVMFloats, testLLVMStrings, testLLVMIO, testLLVMGlobals) where
 
 import AST (Identifier (..), Literal (..), PrimOp (..))
 import Compiler.Codegen.LLVM (LLVMError (..), mangleIdentifier, renderLLVM)
@@ -186,6 +186,14 @@ testCompilerLLVM = do
         )
         "a structural IO primitive is rejected"
     assert (rejected [declaration "f" [param 0] (CReturn (AGlobal (ident "g"))), declaration "g" [param 0] (returning 0)] (LLVMUnsupportedArgument (ident "f") (AGlobal (ident "g")))) "a first-class global is unsupported"
+    assert
+        ( case prepareCalls (moduleOf [declaration "f" [param 0] (CReturn (AGlobal (ident "g"))), declaration "g" [param 0] (returning 0)]) of
+            Right prepared' -> case renderLLVM prepared' of
+                Right ir -> all (`Text.isInfixOf` ir) ["call i64 @amb_alloc_pap", "ret i64"]
+                Left _ -> False
+            Left _ -> False
+        )
+        "a prepared first-class global renders as a partial application"
     assert
         ( case rendersTo [declaration "bad" [param 0] (returning 9)] of
             Left (LLVMInvalidInput (_ : _)) -> True
@@ -524,3 +532,35 @@ testLLVMIO = do
             )
                 `finally` mapM_ cleanup files
         _ -> pure ()
+
+-- | Declaration globals used as values: the shape of a user program with
+-- top-level strings and a class-method over-application, run natively.
+testLLVMGlobals :: IO ()
+testLLVMGlobals = do
+    let source = "/tmp/ambiguos-llvm-globals.amb"
+        binary = "/tmp/ambiguos-llvm-globals"
+        explicitSource = "/tmp/ambiguos-llvm-globals-explicit.amb"
+        explicitOutput = "/tmp/ambiguos-llvm-globals-explicit.ll"
+        cleanup path = doesFileExist path >>= \exists -> when exists (removeFile path)
+        temporaries = [source, binary, explicitSource, explicitOutput]
+        header =
+            [ "import prelude"
+            , "fibonacci :: Int -> Int"
+            , "partial fibonacci n"
+            , "  | n == 0 = 0"
+            , "  | n == 1 = 1"
+            , "  | otherwise = fibonacci (n - 1) + fibonacci (n - 2)"
+            , "fibOf5 = \"Fibonacci of 5: \" <> show (fibonacci 5)"
+            , "fibOf2 = \"Fibonacci of 2: \" <> show (fibonacci 2)"
+            ]
+    ( do
+            TextIO.writeFile source (Text.unlines (header ++ ["main = do", "  putStrLn fibOf2", "  putStrLn fibOf5"]))
+            built <- compileFile (CompileOptions source (Just binary) EmitNative)
+            assert (either (const False) (const True) built) ("the global-value program compiles natively: " ++ show built)
+            (code, out, err) <- readCreateProcessWithExitCode (proc "timeout" ["20", binary]) ""
+            assert (code == ExitSuccess && out == "Fibonacci of 2: 1\nFibonacci of 5: 5\n") ("the global-value program prints its lines: " ++ show (code, out, err))
+            TextIO.writeFile explicitSource (Text.unlines (header ++ ["main = primIOBind (putStrLn fibOf2) (\\a -> putStrLn fibOf5)"]))
+            explicit <- compileFile (CompileOptions explicitSource (Just explicitOutput) EmitLLVM)
+            assert (either (const False) (const True) explicit) ("the explicit bind form compiles: " ++ show explicit)
+        )
+        `finally` mapM_ cleanup temporaries
