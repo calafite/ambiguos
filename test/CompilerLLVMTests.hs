@@ -140,7 +140,12 @@ testCompilerLLVM = do
         , "call i64 @amb_con_get", "call zeroext i16 @amb_value_tag", "and i64", "or i1", "call i64 @amb_int_add", "icmp eq i64", "br i1", "unreachable"
         ]
 
-    assert (rejected [declaration "f" [param 0] (CLet (param 1) (LValPap (ident "g") [local 0]) (returning 1)), declaration "g" [param 0, param 1] (returning 0)] (LLVMUnsupportedValue (ident "f") (LValPap (ident "g") [local 0]))) "partial applications are unsupported"
+    assert
+        ( case rendersTo [declaration "f" [param 0] (CLet (param 1) (LValPap (ident "g") []) (returning 1)), declaration "g" [] (CReturn (lit 1))] of
+            Left (LLVMInvalidInput (_ : _)) -> True
+            _ -> False
+        )
+        "a partial application of a zero-arity target is rejected"
     assert (rejected [declaration "f" [param 0] (CLet (param 1) (LValArg (ALit (LitString "s"))) (returning 1))] (LLVMUnsupportedLiteral (ident "f") (LitString "s"))) "strings are unsupported"
     assert (rejected [declaration "f" [param 0] (CLet (param 1) (LValArg (ALit (LitFloat 1.5))) (returning 1))] (LLVMUnsupportedLiteral (ident "f") (LitFloat 1.5))) "floats are unsupported"
     assert (rejected [declaration "f" [param 0] (CLet (param 1) (LValArg (lit (2 ^ (62 :: Int)))) (returning 1))] (LLVMUnsupportedLiteral (ident "f") (LitInt (2 ^ (62 :: Int))))) "big literals are unsupported"
