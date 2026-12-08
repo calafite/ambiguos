@@ -60,7 +60,8 @@ returning = CReturn . local
 
 baselineDeclarations :: [FunDecl]
 baselineDeclarations =
-    [ declaration "counted" [param 0] (CInc (var 0) (CDec (var 0) (returning 0)))
+    [ declaration "borrowedPair" [Param (var 0) RBoxed True, Param (var 1) RBoxed True] (CLet (param 2) (prim IntAdd [local 0, local 1]) (returning 2))
+    , declaration "counted" [param 0] (CInc (var 0) (CDec (var 0) (returning 0)))
     , declaration "addmul" [param 0, param 1]
         (CLet (param 2) (prim IntAdd [local 0, local 1]) (CLet (param 3) (prim IntMul [local 2, lit 3]) (returning 3)))
     , declaration "lessThan" [param 0, param 1] (CLet (param 2) (prim IntLt [local 0, local 1]) (returning 2))
@@ -136,6 +137,14 @@ testCompilerLLVM = do
         Left failure -> fail ("baseline module fails to render: " ++ show failure)
     assert (renderLLVM prepared == Right text) "rendering is deterministic"
     assert (not (any (`Text.isInfixOf` text) ["fromList", "VarId", "Param {", "CtorTag"])) "the IR has no derived Show noise"
+    let slowEntryOf symbol = fst (Text.breakOn "\n}" (snd (Text.breakOn ("define i64 @" <> symbol <> "(ptr %pap") text)))
+        borrowedSlow = slowEntryOf "amb_borrowedPair_clos"
+        ownedSlow = slowEntryOf "amb_addmul_clos"
+        before needle haystack other = Text.length (fst (Text.breakOn needle haystack)) < Text.length (fst (Text.breakOn other haystack))
+    assert (not ("call void @amb_inc" `Text.isInfixOf` borrowedSlow) && "call void @amb_dec(i64 %arg)" `Text.isInfixOf` borrowedSlow) "a borrowed target takes no capture references and releases its consumed argument"
+    assert (before "call fastcc" borrowedSlow "call void @amb_dec(i64 %arg)") "the consumed argument is released after the call"
+    assert ("call void @amb_inc(i64 %a0)" `Text.isInfixOf` ownedSlow && not ("call void @amb_dec(i64 %arg)" `Text.isInfixOf` ownedSlow)) "an owned target takes capture references and keeps the argument"
+    assert (before "call void @amb_inc(i64 %a0)" ownedSlow "call fastcc") "capture references are taken before the call"
     let countedBody = snd (Text.breakOn "define fastcc i64 @amb_counted_fast" text)
     assert (Text.length (fst (Text.breakOn "call void @amb_inc" countedBody)) < Text.length (fst (Text.breakOn "call void @amb_dec" countedBody))) "reference counts are emitted in source order"
     mapM_

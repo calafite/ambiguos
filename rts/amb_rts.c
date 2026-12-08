@@ -204,7 +204,6 @@ AmbVal amb_pap_extend(AmbPap *pap, AmbVal argument) {
         amb_inc(captures[index]);
     }
     captures[pap->n_args] = argument;
-    amb_inc(argument);
     AmbVal extended = amb_alloc_pap(pap->fn_fast, pap->fn_clos, pap->arity, count, captures);
     free(captures);
     return extended;

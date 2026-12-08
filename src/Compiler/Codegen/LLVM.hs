@@ -193,15 +193,15 @@ renderFunction cmodule pool declaration = do
             , "}"
             , ""
             ]
-    slow <- slowEntry name (length params)
+    slow <- slowEntry declaration
     pure (fast ++ [""] ++ wrapper ++ slow)
   where
     parameterList' params = Text.intercalate ", " ["i64 " <> varName (paramId p) | p <- params]
 
 -- | The closure-calling entry of a declaration: saturates the partial
 -- application with its captures and the new argument, or extends it.
-slowEntry :: Identifier -> Int -> Either LLVMError [Text]
-slowEntry name arity
+slowEntry :: FunDecl -> Either LLVMError [Text]
+slowEntry declaration
     | arity == 0 = Right []
     | arity > 65535 = Left (LLVMInvalidCase name)
     | otherwise =
@@ -216,14 +216,20 @@ slowEntry name arity
                 ++ [ "  %a" <> Text.pack (show index) <> " = call i64 @amb_pap_arg(ptr %pap, i16 " <> Text.pack (show index) <> ")"
                    | index <- [0 .. arity - 2]
                    ]
-                ++ [ "  %result = call fastcc i64 @" <> fastSymbol name <> "(" <> Text.intercalate ", " (["i64 %a" <> Text.pack (show index) | index <- [0 .. arity - 2]] ++ ["i64 %arg"]) <> ")"
-                   , "  ret i64 %result"
+                ++ [ "  call void @amb_inc(i64 %a" <> Text.pack (show index) <> ")" | (index, param) <- zip [0 :: Int ..] (take (arity - 1) params), not (paramBorrowed param)]
+                ++ [ "  %result = call fastcc i64 @" <> fastSymbol name <> "(" <> Text.intercalate ", " (["i64 %a" <> Text.pack (show index) | index <- [0 .. arity - 2]] ++ ["i64 %arg"]) <> ")" ]
+                ++ [ "  call void @amb_dec(i64 %arg)" | paramBorrowed (last params) ]
+                ++ [ "  ret i64 %result"
                    , "extend:"
                    , "  %extended = call i64 @amb_pap_extend(ptr %pap, i64 %arg)"
                    , "  ret i64 %extended"
                    , "}"
                    , ""
                    ]
+  where
+    name = funName declaration
+    params = funParams declaration
+    arity = length params
 
 renderBlock :: Block -> [Text]
 renderBlock block = [blockLabel block <> ":"] ++ map ("  " <>) (blockInstructions block ++ [blockTerminator block])
