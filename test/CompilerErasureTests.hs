@@ -18,6 +18,7 @@ import Compiler.LIR.Lint (lintModule)
 import Data.List (isInfixOf)
 import qualified Data.Map.Strict as Map
 import qualified Data.Text as Text
+import Parser (parseExpressionWith)
 import Support (assert, defineOrDie)
 import TypeChecker (Context (..), DataInfo (..), emptyContext)
 import TypeChecker.Types (extendContextType)
@@ -770,3 +771,58 @@ testFlatCases prelude = do
             _ -> False
         )
         "an unexpected where statement is rejected"
+
+    let wholePrelude = eraseSelectedDefinitions prelude (Map.keys (contextValues prelude))
+        parsedAndErased source = case parseExpressionWith (contextFixities prelude) source of
+            Right expression -> eraseExpression prelude expression
+            Left _ -> Left (UnsupportedErasureExpression (Variable (Identifier source)))
+    assert
+        ( case wholePrelude of
+            Right m ->
+                lintModule m == Right ()
+                    && all (`Map.notMember` lmoduleDeclarations m) (Map.keys (lmoduleConstructors m))
+                    && (case parsedAndErased "not True" of
+                            Right e -> evalExpression m e == Right (valueOf m "False" [])
+                            Left _ -> False)
+                    && (case parsedAndErased "addition (Succ Zero) (Succ Zero)" of
+                            Right e -> evalExpression m e == Right (valueOf m "Succ" [valueOf m "Succ" [valueOf m "Zero" []]])
+                            Left _ -> False)
+                    && (case parsedAndErased "compare 1 2" of
+                            Right e -> evalExpression m e == Right (valueOf m "LT" [])
+                            Left _ -> False)
+            Left _ -> False
+        )
+        "selecting every prelude definition omits constructors and evaluates"
+
+    let mixed m = constructor m ":" [LLit (LitChar 'a'), constructor m ":" [LLit (LitChar 'b'), LLit (LitString "cd")]]
+    assert
+        ( case wholePrelude of
+            Right m ->
+                run m (LPrim (LPrimPure StringEq) [mixed m, LLit (LitString "abcd")]) == Right (valueOf m "True" [])
+                    && run m (LPrim (LPrimPure StringEq) [LLit (LitString "abcd"), mixed m]) == Right (valueOf m "True" [])
+                    && run m (LPrim (LPrimPure StringEq) [mixed m, LLit (LitString "abc")]) == Right (valueOf m "False" [])
+                    && run m (LPrim (LPrimPure StringLength) [mixed m]) == Right (LValLit (LitInt 4))
+                    && run m (LPrim (LPrimPure StringAppend) [mixed m, LLit (LitString "!")]) == Right (LValLit (LitString "abcd!"))
+                    && (case parsedAndErased "show (Just 3) == \"Just 3\"" of
+                            Right e -> run m e == Right (valueOf m "True" [])
+                            Left _ -> False)
+            Left _ -> False
+        )
+        "string primitives accept mixed list and literal strings"
+
+    let inlineHead = Lambda Implicit (Identifier "a") (Just typeUniverse) (Lambda Explicit (Identifier "x") (Just (PrimType PTInt)) (Variable (Identifier "x")))
+        nestedHead =
+            Lambda Explicit (Identifier "p") (Just (PrimType PTInt)) $
+                Lambda Explicit (Identifier "q") (Just (PrimType PTInt)) (Variable (Identifier "q"))
+    assert
+        ( case eraseExpression prelude (Application Explicit (Application Implicit inlineHead (PrimType PTInt)) (Literal (LitInt 5))) of
+            Right e -> evalExpression (LModule Map.empty Map.empty) e == Right (LValLit (LitInt 5))
+            Left _ -> False
+        )
+        "an inline lambda head with an implicit parameter erases"
+    assert
+        ( case eraseExpression prelude (Application Explicit (Application Explicit nestedHead (Literal (LitInt 1))) (Literal (LitInt 2))) of
+            Right e -> evalExpression (LModule Map.empty Map.empty) e == Right (LValLit (LitInt 2))
+            Left _ -> False
+        )
+        "a nested annotated lambda head is typed structurally"
