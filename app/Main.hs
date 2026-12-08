@@ -135,6 +135,9 @@ runCompileCommand compileArgs = case Compiler.parseCompileOptions compileArgs of
             Left (Compiler.CompileReachabilityError failure) -> do
                 TextIO.putStrLn (red "✗ " <> "compiler entry-point validation failure: " <> Text.pack (show failure))
                 exitFailure
+            Left (Compiler.CompileDeadArgumentError failure) -> do
+                TextIO.putStrLn (red "✗ " <> "compiler internal validation failure: dead-argument elimination rejected the program: " <> Text.pack (show failure))
+                exitFailure
             Left (Compiler.CompileInlineError failure) -> do
                 TextIO.putStrLn (red "✗ " <> "compiler internal validation failure: inlining rejected the program: " <> Text.pack (show failure))
                 exitFailure
