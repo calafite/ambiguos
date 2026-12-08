@@ -82,8 +82,8 @@ rewriteCode cmodule = go
 prepareCalls :: CModule -> Either CallPassError CModule
 prepareCalls cmodule = rewriteKnownCalls cmodule >>= loopifyTailCalls >>= eliminateDeadAliases
 
--- | Drops @let x = arg@ bindings whose variable is never used. Only plain
--- aliases are eligible; every other right-hand side stays.
+-- | Drops @let x = arg@ and partial-application bindings whose variable is
+-- never used. Every other right-hand side stays.
 eliminateDeadAliases :: CModule -> Either CallPassError CModule
 eliminateDeadAliases cmodule = do
     validate cmodule
@@ -91,11 +91,19 @@ eliminateDeadAliases cmodule = do
     validate cleaned
     pure cleaned
 
+-- | Aliases and partial applications are pure, so unused ones can go.
+isAdministrative :: LetVal -> Bool
+isAdministrative value = case value of
+    LValArg _ -> True
+    LValPap _ _ -> True
+    _ -> False
+
 cleanAliases :: Code -> Code
 cleanAliases code = case code of
-    CLet param (LValArg argument) rest ->
-        let rest' = cleanAliases rest
-         in if Set.member (paramId param) (freeVariablesCode rest') then CLet param (LValArg argument) rest' else rest'
+    CLet param value rest
+        | isAdministrative value ->
+            let rest' = cleanAliases rest
+             in if Set.member (paramId param) (freeVariablesCode rest') then CLet param value rest' else rest'
     CLet param value rest -> CLet param (mapValueCode cleanAliases value) (cleanAliases rest)
     CLetRec bindings rest -> CLetRec [(param, mapValueCode cleanAliases value) | (param, value) <- bindings] (cleanAliases rest)
     CJoin join params rhs body -> CJoin join params (cleanAliases rhs) (cleanAliases body)
