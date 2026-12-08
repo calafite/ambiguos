@@ -5,12 +5,13 @@ module CoreLowerTests (testCoreLowering) where
 import AST (Identifier (..), Literal (..), PrimType (..), UniverseLevel (..), Visibility (..))
 import qualified AST
 import Core.Check (CoreError (..))
-import Core.Lower (LowerError (..), lowerGlobalEnv, lowerTerm)
+import Core.Lower (LowerError (..), lowerDataDeclarations, lowerGlobalEnv, lowerTerm)
 import qualified Core.Syntax as Core
-import Core.Validate (ValidationError (..), validateGlobalEnv)
+import Core.Validate (GlobalNamespace (..), ValidationError (..), validateGlobalEnv)
 import Diagnostics (SourcePos (..), SourceSpan (..))
 import qualified Data.Map.Strict as Map
 import Support (assert)
+import TypeChecker (Context (..), DataInfo (..))
 
 var :: Identifier -> AST.Expression
 var = AST.Variable
@@ -18,8 +19,8 @@ var = AST.Variable
 typeUniverse :: AST.Expression
 typeUniverse = AST.Universe (UFixed (-1))
 
-testCoreLowering :: IO ()
-testCoreLowering = do
+testCoreLowering :: Context -> IO ()
+testCoreLowering prelude = do
     let x = Identifier "x"
         a = Identifier "A"
         lower = lowerTerm []
@@ -105,3 +106,45 @@ testCoreLowering = do
             _ -> False
         )
         "definition that does not match its type is rejected"
+
+    -- data declarations of a checked context
+    assert (fmap Core.globalDataDeclarations (lowered [] []) == Right Map.empty) "global lowering carries no data declarations"
+    let builtin = Identifier "Void"
+        preludeData = Map.delete builtin (contextData prelude)
+    case lowerDataDeclarations prelude of
+        Right declarations -> do
+            assert (Map.keys declarations == Map.keys preludeData) "every prelude datatype is lowered, builtin Void excepted"
+            assert
+                ( and
+                    [ Core.coreDataParameterCount declaration == length (dataParams info)
+                        && Map.keys (Core.coreDataConstructors declaration) == Map.keys (Map.fromList (dataConstructors info))
+                    | (name, info) <- Map.toList preludeData
+                    , Just declaration <- [Map.lookup name declarations]
+                    ]
+                )
+                "parameter counts and constructor ownership are exact"
+            let ordinary name = case (Map.lookup name (contextTypes prelude), Map.lookup name (contextValues prelude)) of
+                    (Just ty, Just value) -> either (const []) (\(loweredType, loweredValue) -> [(loweredType, loweredValue)]) ((,) <$> lowerTerm [] ty <*> lowerTerm [] value)
+                    _ -> []
+                stringEntry = ordinary (Identifier "String")
+                -- Pair and Unit name both a type and its constructor, which one flat
+                -- Core namespace cannot hold, so they are validated separately.
+                clashing = [name | (name, declaration) <- Map.toList declarations, Map.member name (Core.coreDataConstructors declaration)]
+                environment = Core.emptyGlobalEnv{Core.globalDataDeclarations = declarations}
+            assert (clashing == [Identifier "Pair", Identifier "Unit"]) "only Pair and Unit reuse a constructor name"
+            assert (validateGlobalEnv environment == Left (DuplicateGlobalName (Identifier "Pair") [DataType, DataConstructor])) "a datatype named like its constructor is rejected"
+            assert
+                ( validateGlobalEnv
+                    environment
+                        { Core.globalDataDeclarations = foldr Map.delete declarations clashing
+                        , Core.globalTypes = Map.fromList [(Identifier "String", ty) | (ty, _) <- stringEntry]
+                        , Core.globalDefinitions = Map.fromList [(Identifier "String", value) | (_, value) <- stringEntry]
+                        }
+                    == Right ()
+                )
+                "the remaining prelude data declarations validate with the String alias"
+        Left failure -> assert False ("the prelude data lowers: " ++ show failure)
+    let nat = Identifier "Nat"
+        succ' = Identifier "Succ"
+    assert (lowerDataDeclarations prelude{contextTypes = Map.delete nat (contextTypes prelude)} == Left (MissingDataType nat)) "a missing datatype type is reported"
+    assert (lowerDataDeclarations prelude{contextTypes = Map.delete succ' (contextTypes prelude)} == Left (MissingConstructorType nat succ')) "a missing constructor type is reported"

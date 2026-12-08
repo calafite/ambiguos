@@ -6,6 +6,7 @@ module Core.Check
     , check
     , inferSort
     , convertible
+    , weakHeadNormalize
     , shift
     , substituteTop
     ) where
@@ -16,7 +17,7 @@ import Control.Monad.State.Strict (StateT (..), evalStateT, get, put)
 import qualified Data.Map.Strict as Map
 import Data.Set (Set)
 import qualified Data.Set as Set
-import Core.Syntax (GlobalEnv (..), Term (..))
+import Core.Syntax (GlobalEnv (..), Term (..), globalTypeOf)
 
 data CoreError
     = UnboundBound !Int
@@ -128,12 +129,16 @@ convertible env left right = runNormalize $ do
 whnfPure :: GlobalEnv -> Term -> Either CoreError Term
 whnfPure env term = fst <$> runNormalize (whnf env Set.empty term)
 
+-- | Weak-head normal form under the global definitions.
+weakHeadNormalize :: GlobalEnv -> Term -> Either CoreError Term
+weakHeadNormalize = whnfPure
+
 infer :: GlobalEnv -> [Term] -> Term -> Either CoreError Term
 infer env locals term = case term of
     Bound i
         | i >= 0, i < length locals -> Right (shift (i + 1) 0 (locals !! i))
         | otherwise -> Left (UnboundBound i)
-    Global name -> maybe (Left (UnboundGlobal name)) Right (Map.lookup name (globalTypes env))
+    Global name -> maybe (Left (UnboundGlobal name)) Right (globalTypeOf env name)
     Sort level
         | level >= -1 -> Right (Sort (level + 1))
         | otherwise -> Left (ExpectedSort term)
