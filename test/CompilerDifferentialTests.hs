@@ -1,0 +1,134 @@
+{-# LANGUAGE OverloadedStrings #-}
+
+module CompilerDifferentialTests (testCompilerDifferential) where
+
+import AST (Expression (..), Identifier (..), Literal (..), PrimOp (..), Visibility (..))
+import Compiler.LIR (LConTag (..), LModule)
+import Compiler.LIR.Erase (eraseContext, eraseExpression)
+import Compiler.LIR.Eval (LValue (..), evalExpression)
+import Compiler.LIR.Lint (lintModule)
+import Evaluation (normalize)
+import Generator (Generator, Seed (..), chooseInt, frequency, resize, runGenerator, sized)
+import Support (assert)
+import TypeChecker (Context (..), synthesize)
+
+testCompilerDifferential :: Context -> IO ()
+testCompilerDifferential context = do
+    lmodule <- case eraseContext context of
+        Left errors -> fail ("differential setup failed to erase: " ++ show errors)
+        Right result -> pure result
+    assert (lintModule lmodule == Right ()) "differential LIR module lints"
+
+    let integerTerms = samples 240 6 (Seed 0xA11CE) integerTerm
+        booleanTerms = samples 160 5 (Seed 0xB001) booleanTerm
+        integerFailures = compareTerms context lmodule observeSurfaceInt observeLirInt integerTerms
+        booleanFailures = compareTerms context lmodule observeSurfaceBool observeLirBool booleanTerms
+
+    assert
+        (null integerFailures)
+        ("NbE and LIR agree on generated Int terms" ++ renderFailures integerFailures)
+    assert
+        (null booleanFailures)
+        ("NbE and LIR agree on generated Bool terms" ++ renderFailures booleanFailures)
+
+compareTerms ::
+    (Eq observation, Show observation) =>
+    Context ->
+    LModule ->
+    (Context -> Expression -> Either String observation) ->
+    (Context -> LModule -> Expression -> Either String observation) ->
+    [Expression] ->
+    [(Expression, Either String observation, Either String observation)]
+compareTerms context lmodule observeSurface observeLir =
+    foldr compareOne []
+  where
+    compareOne term failures =
+        let surface = observeSurface context term
+            lir = observeLir context lmodule term
+         in if surface == lir then failures else (term, surface, lir) : failures
+
+observeSurfaceInt :: Context -> Expression -> Either String Integer
+observeSurfaceInt context term = do
+    normalized <- normalizeChecked context term
+    case normalized of
+        Literal (LitInt value) -> Right value
+        other -> Left ("NbE returned non-Int normal form: " ++ show other)
+
+observeLirInt :: Context -> LModule -> Expression -> Either String Integer
+observeLirInt context lmodule term = do
+    expression <- either (Left . show) Right (eraseExpression context term)
+    value <- either (Left . show) Right (evalExpression lmodule expression)
+    case value of
+        LValLit (LitInt result) -> Right result
+        other -> Left ("LIR returned non-Int value: " ++ show other)
+
+observeSurfaceBool :: Context -> Expression -> Either String Bool
+observeSurfaceBool context term = do
+    normalized <- normalizeChecked context term
+    case normalized of
+        Variable (Identifier "True") -> Right True
+        Variable (Identifier "False") -> Right False
+        other -> Left ("NbE returned non-Bool normal form: " ++ show other)
+
+observeLirBool :: Context -> LModule -> Expression -> Either String Bool
+observeLirBool context lmodule term = do
+    expression <- either (Left . show) Right (eraseExpression context term)
+    value <- either (Left . show) Right (evalExpression lmodule expression)
+    case value of
+        LValCon tag [] | conName tag == Identifier "True" -> Right True
+        LValCon tag [] | conName tag == Identifier "False" -> Right False
+        other -> Left ("LIR returned non-Bool value: " ++ show other)
+
+normalizeChecked :: Context -> Expression -> Either String Expression
+normalizeChecked context term =
+    case synthesize context term of
+        Left diagnostic -> Left ("type checking failed: " ++ show diagnostic)
+        Right (elaborated, _, _) -> Right (normalize (contextEnv context) elaborated)
+
+integerTerm :: Generator Expression
+integerTerm = sized build
+  where
+    build size
+        | size <= 0 = Literal . LitInt . fromIntegral <$> chooseInt (-20) 20
+        | otherwise =
+            frequency
+                [ (4, build 0)
+                , (3, binary IntAdd)
+                , (3, binary IntSub)
+                , (2, binary IntMul)
+                , (1, unary IntNeg)
+                ]
+      where
+        smallerTerm = resize (size `div` 2) integerTerm
+        unary operation = apply (PrimOp operation) <$> smallerTerm
+        binary operation = apply2 (PrimOp operation) <$> smallerTerm <*> smallerTerm
+
+booleanTerm :: Generator Expression
+booleanTerm = sized $ \size -> do
+    let operand = resize (max 0 (size - 1)) integerTerm
+    operation <- frequency [(1, pure IntEq), (1, pure IntLt), (1, pure IntLe), (1, pure IntGt), (1, pure IntGe)]
+    apply2 (PrimOp operation) <$> operand <*> operand
+
+samples :: Int -> Int -> Seed -> Generator a -> [a]
+samples count size = go count
+  where
+    go remaining seed generator
+        | remaining <= 0 = []
+        | otherwise =
+            let (value, nextSeed) = runGenerator (resize size generator) size seed
+             in value : go (remaining - 1) nextSeed generator
+
+apply :: Expression -> Expression -> Expression
+apply = Application Explicit
+
+apply2 :: Expression -> Expression -> Expression -> Expression
+apply2 function first second = apply (apply function first) second
+
+renderFailures :: Show observation => [(Expression, Either String observation, Either String observation)] -> String
+renderFailures [] = ""
+renderFailures failures =
+    "\nfirst failures:\n"
+        ++ unlines
+            [ "  " ++ show term ++ "\n    NbE: " ++ show surface ++ "\n    LIR: " ++ show lir
+            | (term, surface, lir) <- take 5 failures
+            ]

@@ -1,5 +1,6 @@
 module Main (main) where
 
+import CompilerDifferentialTests (testCompilerDifferential)
 import CompilerErasureTests (testCompilerErasure)
 import CompilerIndexTests (testCompilerIndex)
 import CompilerLIRTests (testCompilerLIR)
@@ -22,6 +23,7 @@ main = do
     preludeContext <- testInference
     testCompilerErasure preludeContext
     testCompilerIndex preludeContext
+    testCompilerDifferential preludeContext
     testEvaluation
     testParser
     testRegressions preludeContext
