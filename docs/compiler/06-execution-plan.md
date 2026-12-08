@@ -312,13 +312,19 @@ Implemented:
   `Zero` and `VCons` at `Succ n`). Iota reduction substitutes the fields in
   conversion. This is hand-built Core only: surface `Case` lowering remains
   explicitly unsupported;
+- literal/default and equality-proof cases: a literal case needs exactly one
+  default, rejects overlapping patterns with runtime semantics (NaN matches
+  nothing, the two zeros match), checks patterns against the scrutinee type
+  (strings included), and reduces on literal scrutinees; a `Refl` case is
+  J-style elimination with the motive `(right :: A) -> (proof :: Id A left
+  right) -> Type u` and reduces on `Refl A x`, adding no axiom;
 
 Current limitation: the type-oriented context adapter resolves a same-spelled
 data/constructor name to the datatype. Full definition lowering needs
 elaborator-resolved global tags for same-spelled constructor values in
 dependent indices.
 
-Remaining: literal and `Refl` cases, surface `Case` lowering, full definition lowering, independent
+Remaining: surface `Case` lowering, full definition lowering, independent
 termination certificates, and enabling `check --core` by default.
 
 ### P8 — Modules, Packages, FFI, and Separate Compilation

@@ -17,9 +17,9 @@ import Control.Monad.State.Strict (StateT (..), evalStateT, get, put)
 import qualified Data.Map.Strict as Map
 import Data.Set (Set)
 import qualified Data.Set as Set
-import Core.Check.Case (CaseOps (..), inferCase, reduceConstructorCase)
+import Core.Check.Case (CaseOps (..), inferCase, reduceCase)
 import Core.Error (CoreError (..))
-import Core.Syntax (CaseAlt (..), GlobalEnv (..), GlobalRef (..), Term (..), globalTypeOf)
+import Core.Syntax (GlobalEnv (..), GlobalRef (..), Term (..), alternativeBody, globalTypeOf, withAlternativeBody)
 import Core.Term (shift, substituteTop)
 
 
@@ -55,7 +55,7 @@ whnf env unfolding term = tick >> case term of
             whnf env (Set.insert name unfolding) definition
     Case scrutinee motive alternatives -> do
         (scrutinee', unfolding') <- whnf env unfolding scrutinee
-        case reduceConstructorCase env scrutinee' alternatives of
+        case reduceCase env scrutinee' alternatives of
             Just reduced -> whnf env unfolding' reduced
             Nothing -> pure (Case scrutinee' motive alternatives, unfolding')
     _ -> pure (term, unfolding)
@@ -70,7 +70,7 @@ normalize env unfolding term = do
         Pi v d b -> Pi v <$> go d <*> go b
         Application v f a -> Application v <$> go f <*> go a
         Case scrutinee motive alternatives ->
-            Case <$> go scrutinee <*> go motive <*> mapM (\(ConstructorAlt reference count body) -> ConstructorAlt reference count <$> go body) alternatives
+            Case <$> go scrutinee <*> go motive <*> mapM (\alternative -> withAlternativeBody alternative <$> go (alternativeBody alternative)) alternatives
         _ -> pure head'
 
 convertible :: GlobalEnv -> Term -> Term -> Either CoreError Bool

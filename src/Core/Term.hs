@@ -8,7 +8,7 @@ module Core.Term
     ) where
 
 import AST (Visibility)
-import Core.Syntax (CaseAlt (..), Term (..))
+import Core.Syntax (Term (..), alternativeBinders, alternativeBody, withAlternativeBody)
 
 -- | Add @amount@ to every index at or above @cutoff@.
 shift :: Int -> Int -> Term -> Term
@@ -21,7 +21,7 @@ shift amount cutoff term = case term of
     Pi v d b -> Pi v (shift amount cutoff d) (shift amount (cutoff + 1) b)
     Let t v b -> Let (shift amount cutoff t) (shift amount cutoff v) (shift amount (cutoff + 1) b)
     Case scrutinee motive alternatives ->
-        Case (shift amount cutoff scrutinee) (shift amount cutoff motive) [ConstructorAlt reference count (shift amount (cutoff + count) body) | ConstructorAlt reference count body <- alternatives]
+        Case (shift amount cutoff scrutinee) (shift amount cutoff motive) [withAlternativeBody alternative (shift amount (cutoff + alternativeBinders alternative) (alternativeBody alternative)) | alternative <- alternatives]
     Global _ -> term
     Sort _ -> term
     Literal _ -> term
@@ -45,7 +45,7 @@ substitute depth replacement term = case term of
     Pi v d b -> Pi v (go d) (under b)
     Let t v b -> Let (go t) (go v) (under b)
     Case scrutinee motive alternatives ->
-        Case (go scrutinee) (go motive) [ConstructorAlt reference count (substitute (depth + count) (shift count 0 replacement) body) | ConstructorAlt reference count body <- alternatives]
+        Case (go scrutinee) (go motive) [withAlternativeBody alternative (substitute (depth + alternativeBinders alternative) (shift (alternativeBinders alternative) 0 replacement) (alternativeBody alternative)) | alternative <- alternatives]
     Global _ -> term
     Sort _ -> term
     Literal _ -> term

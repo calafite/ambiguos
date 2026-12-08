@@ -1,7 +1,7 @@
 module Core.Error (CoreError (..)) where
 
-import AST (Identifier, Visibility)
-import Core.Syntax (GlobalRef, Term)
+import AST (Identifier, Literal, Visibility)
+import Core.Syntax (CaseAlt, GlobalRef, Term)
 
 data CoreError
     = UnboundBound !Int
@@ -22,4 +22,11 @@ data CoreError
     | DuplicateCaseAlternative !GlobalRef
     | MissingCaseAlternatives !Identifier ![GlobalRef]
     | CaseBinderCount !GlobalRef !Int !Int
+    | CaseAlternativeForm !CaseAlt
+    | DuplicateLiteralAlternative !Literal
+    | LiteralAlternativeType !Literal !Term !Term
+    | MissingDefaultAlternative !Term
+    | MultipleDefaultAlternatives
+    | MissingReflAlternative
+    | DuplicateReflAlternative
     deriving (Eq, Show)
