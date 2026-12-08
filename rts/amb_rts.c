@@ -1,6 +1,7 @@
 #include "amb_rts.h"
 
 #include <stdio.h>
+#include <math.h>
 #include <stdlib.h>
 
 #if !defined(__GNUC__) && !defined(__clang__)
@@ -126,6 +127,9 @@ void amb_free_slow(AmbObj *object) {
         size = offsetof(AmbPap, args) + (size_t)pap->n_args * sizeof(AmbVal);
         break;
     }
+    case AMB_KIND_FLOAT:
+        size = sizeof(AmbFloat);
+        break;
     default:
         amb_fatal("freeing an object kind that has no layout yet");
     }
@@ -360,4 +364,105 @@ AmbVal amb_int_gt(AmbVal left, AmbVal right) {
 
 AmbVal amb_int_ge(AmbVal left, AmbVal right) {
     return amb_bool(amb_fixnum_operand(left) >= amb_fixnum_operand(right));
+}
+
+AmbVal amb_float_new(double value) {
+    AmbFloat *box = amb_allocate(sizeof(AmbFloat), 0, 0);
+    box->hdr.rc = 1;
+    box->hdr.tag = 0;
+    box->hdr.kind = AMB_KIND_FLOAT;
+    box->hdr.num_ptrs = 0;
+    box->value = value;
+    return (AmbVal)box;
+}
+
+double amb_float_value(AmbVal value) {
+    if (!amb_is_heap(value) || amb_object(value)->kind != AMB_KIND_FLOAT) {
+        amb_fatal("expected a float");
+    }
+    return ((AmbFloat *)value)->value;
+}
+
+AmbVal amb_float_add(AmbVal left, AmbVal right) {
+    return amb_float_new(amb_float_value(left) + amb_float_value(right));
+}
+
+AmbVal amb_float_sub(AmbVal left, AmbVal right) {
+    return amb_float_new(amb_float_value(left) - amb_float_value(right));
+}
+
+AmbVal amb_float_mul(AmbVal left, AmbVal right) {
+    return amb_float_new(amb_float_value(left) * amb_float_value(right));
+}
+
+AmbVal amb_float_div(AmbVal left, AmbVal right) {
+    return amb_float_new(amb_float_value(left) / amb_float_value(right));
+}
+
+AmbVal amb_float_neg(AmbVal value) {
+    return amb_float_new(-amb_float_value(value));
+}
+
+AmbVal amb_float_eq(AmbVal left, AmbVal right) {
+    return amb_bool(amb_float_value(left) == amb_float_value(right));
+}
+
+AmbVal amb_float_lt(AmbVal left, AmbVal right) {
+    return amb_bool(amb_float_value(left) < amb_float_value(right));
+}
+
+AmbVal amb_float_le(AmbVal left, AmbVal right) {
+    return amb_bool(amb_float_value(left) <= amb_float_value(right));
+}
+
+AmbVal amb_float_gt(AmbVal left, AmbVal right) {
+    return amb_bool(amb_float_value(left) > amb_float_value(right));
+}
+
+AmbVal amb_float_ge(AmbVal left, AmbVal right) {
+    return amb_bool(amb_float_value(left) >= amb_float_value(right));
+}
+
+AmbVal amb_float_sqrt(AmbVal value) {
+    return amb_float_new(sqrt(amb_float_value(value)));
+}
+
+AmbVal amb_float_sin(AmbVal value) {
+    return amb_float_new(sin(amb_float_value(value)));
+}
+
+AmbVal amb_float_cos(AmbVal value) {
+    return amb_float_new(cos(amb_float_value(value)));
+}
+
+AmbVal amb_float_exp(AmbVal value) {
+    return amb_float_new(exp(amb_float_value(value)));
+}
+
+AmbVal amb_float_log(AmbVal value) {
+    return amb_float_new(log(amb_float_value(value)));
+}
+
+AmbVal amb_int_to_float(AmbVal value) {
+    return amb_float_new((double)amb_fixnum_operand(value));
+}
+
+static AmbVal amb_float_to_fixnum(double integral) {
+    if (!isfinite(integral)) {
+        return amb_fixnum(0);
+    }
+    if (integral < -4611686018427387904.0 || integral >= 4611686018427387904.0) {
+        amb_fatal("big integer support is not implemented");
+    }
+    return amb_fixnum((int64_t)integral);
+}
+
+AmbVal amb_float_to_int(AmbVal value) {
+    double number = amb_float_value(value);
+    return amb_float_to_fixnum(isfinite(number) ? nearbyint(number) : number);
+}
+
+AmbVal amb_float_truncate(AmbVal value) {
+    double number = amb_float_value(value);
+    return amb_float_to_fixnum(isfinite(number) ? trunc(number) : number);
 }

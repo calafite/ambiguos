@@ -15,7 +15,7 @@ compileArguments :: [String] -> FilePath -> [String]
 compileArguments extra output =
     ["-std=c99", "-Wall", "-Wextra", "-Werror", "-pedantic", "-DAMB_DEBUG"]
         ++ extra
-        ++ ["-Irts", "test/runtime_abi_test.c", "rts/amb_rts.c", "-o", output]
+        ++ ["-Irts", "test/runtime_abi_test.c", "rts/amb_rts.c", "-lm", "-o", output]
 
 -- | Compiles the C ABI fixture with clang and runs it; a second build with
 -- the sanitizers is only compiled, since sanitizer binaries do not fit the
