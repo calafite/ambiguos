@@ -200,24 +200,30 @@ eraseAgainst context locals expression expected
                     v <- fresh
                     LLet v erasedValue <$> eraseAgainst context' (Map.insert name (RuntimeLocal v) locals) body expected
         Case target motive branches -> eraseCase context locals expression expected target motive branches
-        application@(Application _ function argument) -> case spine application [] of
-            (Abort, [_, _]) -> pure LUnreachable
-            (J, [_, _, _, base, _, _]) -> do
-                baseType <- typeOf context base
-                eraseAgainst context locals base baseType
-            _ -> do
-                functionType <- typeOf context function
-                case unlocated (weakHeadNormalType context functionType) of
-                    Pi _ _ domain _
-                        | classifyType context domain /= Computational -> eraseAgainst context locals function functionType
-                        | otherwise ->
-                            LApp <$> eraseAgainst context locals function functionType <*> eraseAgainst context locals argument domain
-                    _ -> failWith (ExpectedFunctionType functionType)
+        application@(Application _ function argument) ->
+            let generic = do
+                    functionType <- typeOf context function
+                    case unlocated (weakHeadNormalType context functionType) of
+                        Pi _ _ domain _
+                            | classifyType context domain /= Computational -> eraseAgainst context locals function functionType
+                            | otherwise ->
+                                LApp <$> eraseAgainst context locals function functionType <*> eraseAgainst context locals argument domain
+                        _ -> failWith (ExpectedFunctionType functionType)
+             in case spine application [] of
+                    (Abort, [_, _]) -> pure LUnreachable
+                    (J, [_, _, _, (_, base), _, _]) -> do
+                        baseType <- typeOf context base
+                        eraseAgainst context locals base baseType
+                    (Variable name, arguments)
+                        | Map.notMember name locals -> do
+                            saturated <- eraseSaturatedConstructor context locals expression name arguments
+                            maybe generic pure saturated
+                    _ -> generic
         _ -> unsupported
   where
     unsupported = failWith (UnsupportedErasureExpression expression)
     spine term arguments = case unlocated term of
-        Application _ function argument -> spine function (argument : arguments)
+        Application visibility function argument -> spine function ((visibility, argument) : arguments)
         other -> (other, arguments)
 
 -- | A first-class primitive becomes a runtime lambda over its computational
@@ -394,3 +400,40 @@ eraseIdentityCase context locals expected targetType branches = case branches of
         Application _ function argument -> identityArguments (unlocated function) (argument : arguments)
         Identity | [a, l, r] <- arguments -> Just (a, l, r)
         _ -> Nothing
+
+-- | A fully applied constructor keeps the runtime layout fixed by its neutral
+-- type: a field is stored iff it is explicit and computational for a neutral
+-- instantiation, even when this application instantiates it with an erased
+-- type or proof. Partial applications are left to generic lowering.
+eraseSaturatedConstructor :: Context -> Locals -> Expression -> Identifier -> [(Visibility, Expression)] -> EraseM (Maybe LExpr)
+eraseSaturatedConstructor context locals expression name arguments = do
+    table <- either (failWith . ConstructorTableFailure) pure (buildConstructorTable context)
+    let canonical = resolveAlias context name
+    case (Map.lookup canonical table, Map.lookup canonical (contextTypes context)) of
+        (Just tag, Just fullType) -> do
+            mask <- neutralMask context fullType
+            instantiated <- instantiate context fullType arguments
+            case instantiated of
+                Nothing -> pure Nothing
+                Just fields
+                    | length fields /= length mask -> pure Nothing
+                    | otherwise -> do
+                        runtime <- sequence [eraseAgainst context locals argument domain | (True, (domain, argument)) <- zip mask fields]
+                        if length runtime == conArity tag
+                            then pure (Just (LCon tag runtime))
+                            else failWith (InconsistentConstructorArity tag (length runtime))
+        _ -> pure Nothing
+  where
+    neutralMask ctx ty = case unlocated (weakHeadNormalType ctx ty) of
+        Pi visibility binder domain codomain -> do
+            fresh' <- freshName
+            let retained = visibility == Explicit && classifyType ctx domain == Computational
+            (retained :) <$> neutralMask (extendContextType fresh' domain ctx) (substitute binder (Variable fresh') codomain)
+        _ -> pure []
+    instantiate ctx ty remaining = case unlocated (weakHeadNormalType ctx ty) of
+        Pi visibility binder domain codomain -> case remaining of
+            [] -> pure Nothing
+            (given, argument) : rest
+                | given /= visibility -> failWith (UnsupportedErasureExpression expression)
+                | otherwise -> fmap ((domain, argument) :) <$> instantiate ctx (substitute binder argument codomain) rest
+        _ -> pure (if null remaining then Just [] else Nothing)
