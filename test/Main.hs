@@ -16,11 +16,13 @@ import EvaluationTests (testEvaluation)
 import InferenceTests (testInference)
 import PropertyTests (testProperties)
 import Regressions (testRegressions)
+import RuntimeTests (testRuntimeABI)
 import SyntaxTests (testParser, testSyntax)
 
 main :: IO ()
 main = do
     testCompiler
+    testRuntimeABI
     testCompilerLIR
     testCompilerLCNF
     testCore
