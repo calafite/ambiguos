@@ -84,8 +84,9 @@ usage =
         [ "Usage:"
         , "  ambiguos [file.amb]              start the REPL (optionally loading a file)"
         , "  ambiguos check <file.amb>...     typecheck files without starting the REPL"
-        , "  ambiguos compile <file.amb> [-o out] [--emit-lir|--emit-lcnf|--emit-ll]"
-        , "                                   --emit-lir/--emit-lcnf write textual IR; --emit-ll is reserved"
+        , "  ambiguos compile <file.amb> [-o out] [--emit-lir|--emit-lcnf|--emit-closed-lcnf|--emit-ll]"
+        , "                                   --emit-lir, --emit-lcnf and --emit-closed-lcnf write textual IR stages"
+        , "                                   (LIR, ANF, and closure-converted ANF); --emit-ll is reserved"
         , "  ambiguos format <file.amb>       print formatted source to stdout"
         , "  ambiguos run <file.amb>          typecheck and execute main :: IO a"
         , "  ambiguos --help                  show this help"
@@ -122,8 +123,12 @@ runCompileCommand compileArgs = case Compiler.parseCompileOptions compileArgs of
                 TextIO.putStrLn (red "✗ " <> "compiler internal validation failure: LCNF lowering rejected the program:")
                 TextIO.putStrLn ("  " <> Text.pack (show failure))
                 exitFailure
+            Left (Compiler.CompileClosureError failure) -> do
+                TextIO.putStrLn (red "✗ " <> "compiler internal validation failure: closure conversion rejected the program:")
+                TextIO.putStrLn ("  " <> Text.pack (show failure))
+                exitFailure
             Left (Compiler.CompileBackendUnavailable target) -> do
-                TextIO.putStrLn (red "✗ " <> "the " <> Compiler.emitTargetName target <> " stage is not implemented yet; use --emit-lir or --emit-lcnf")
+                TextIO.putStrLn (red "✗ " <> "the " <> Compiler.emitTargetName target <> " stage is not implemented yet; use --emit-lir, --emit-lcnf or --emit-closed-lcnf")
                 exitFailure
             Left (Compiler.CompileWriteError path reason) -> do
                 TextIO.putStrLn (red "✗ " <> "could not write " <> Text.pack path <> ": " <> reason)
