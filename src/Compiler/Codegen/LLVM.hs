@@ -17,13 +17,14 @@ import Compiler.LIR (LPrimOp (..))
 import Control.Monad (forM, forM_, when, zipWithM_)
 import Control.Monad.State.Strict (StateT, evalStateT, get, gets, lift, modify', put)
 import qualified Data.ByteString as ByteString
-import Data.Char (ord)
+import Data.Char (ord, toUpper)
 import qualified Data.Map.Strict as Map
 import Data.Map.Strict (Map)
 import Data.Text (Text)
 import qualified Data.Text as Text
 import qualified Data.Text.Encoding as Encoding
 import Data.Word (Word8)
+import GHC.Float (castDoubleToWord64)
 import Numeric (showHex)
 
 data LLVMError
@@ -101,12 +102,15 @@ declarations =
     , "declare i64 @amb_alloc_pap(ptr, ptr, i16 zeroext, i16 zeroext, ptr)"
     , "declare i64 @amb_apply1(i64, i64)"
     , "declare void @amb_dec(i64)"
+    , "declare i64 @amb_float_new(double)"
     , "declare zeroext i16 @amb_pap_count(ptr)"
     , "declare i64 @amb_pap_arg(ptr, i16 zeroext)"
     , "declare i64 @amb_pap_extend(ptr, i64)"
     ]
         ++ [ "declare i64 @" <> helper <> "(i64, i64)" | helper <- ["amb_int_add", "amb_int_sub", "amb_int_mul", "amb_int_div", "amb_int_mod", "amb_int_pow", "amb_int_eq", "amb_int_ne", "amb_int_lt", "amb_int_le", "amb_int_gt", "amb_int_ge"]]
-        ++ ["declare i64 @amb_int_neg(i64)", ""]
+        ++ [ "declare i64 @" <> helper <> "(i64, i64)" | helper <- ["amb_float_add", "amb_float_sub", "amb_float_mul", "amb_float_div", "amb_float_eq", "amb_float_lt", "amb_float_le", "amb_float_gt", "amb_float_ge"]]
+        ++ [ "declare i64 @" <> helper <> "(i64)" | helper <- ["amb_int_neg", "amb_float_neg", "amb_float_sqrt", "amb_float_sin", "amb_float_cos", "amb_float_exp", "amb_float_log", "amb_int_to_float", "amb_float_to_int", "amb_float_truncate"]]
+        ++ [""]
 
 varName :: VarId -> Text
 varName (VarId n) = "%v" <> Text.pack (show n)
@@ -221,10 +225,20 @@ argument cmodule name env arg = case arg of
         | n >= -(2 ^ (62 :: Int)) && n <= 2 ^ (62 :: Int) - 1 -> pure (Text.pack (show (n * 2 + 1)))
         | otherwise -> failWith (LLVMUnsupportedLiteral name (LitInt n))
     ALit (LitChar c) -> pure (Text.pack (show (ord c * 256 + 6)))
+    ALit (LitFloat number) -> do
+        boxed <- freshTemp
+        emit (boxed <> " = call i64 @amb_float_new(double " <> doubleBits number <> ")")
+        pure boxed
     ALit literal -> failWith (LLVMUnsupportedLiteral name literal)
     AGlobal target -> case Map.lookup target (cmoduleConstructors cmodule) of
         Just tag | ctorArity tag == 0 -> pure (Text.pack (show (ctorIndex tag * 256 + 2)))
         _ -> failWith (LLVMUnsupportedArgument name arg)
+
+-- | The exact IEEE bits as an LLVM hexadecimal double constant.
+doubleBits :: Double -> Text
+doubleBits number =
+    let digits = map toUpper (showHex (castDoubleToWord64 number) "")
+     in Text.pack ("0x" ++ replicate (16 - length digits) '0' ++ digits)
 
 arguments :: CModule -> Identifier -> Env -> [Arg] -> Gen [Text]
 arguments cmodule name env = mapM (argument cmodule name env)
@@ -313,6 +327,10 @@ compileCode cmodule name arity = go
             startBlock next
             compileAlternatives env scrutinee rest
         AltLit literal body : rest -> do
+            case literal of
+                LitInt _ -> pure ()
+                LitChar _ -> pure ()
+                _ -> failWith (LLVMUnsupportedLiteral name literal)
             encoded <- argument cmodule name env (ALit literal)
             test <- freshTemp
             emit (test <> " = icmp eq i64 " <> scrutinee <> ", " <> encoded)
@@ -400,4 +418,22 @@ primitiveHelper operation = case operation of
     IntLe -> Just "amb_int_le"
     IntGt -> Just "amb_int_gt"
     IntGe -> Just "amb_int_ge"
+    FloatAdd -> Just "amb_float_add"
+    FloatSub -> Just "amb_float_sub"
+    FloatMul -> Just "amb_float_mul"
+    FloatDiv -> Just "amb_float_div"
+    FloatNeg -> Just "amb_float_neg"
+    FloatEq -> Just "amb_float_eq"
+    FloatLt -> Just "amb_float_lt"
+    FloatLe -> Just "amb_float_le"
+    FloatGt -> Just "amb_float_gt"
+    FloatGe -> Just "amb_float_ge"
+    FloatSqrt -> Just "amb_float_sqrt"
+    FloatSin -> Just "amb_float_sin"
+    FloatCos -> Just "amb_float_cos"
+    FloatExp -> Just "amb_float_exp"
+    FloatLog -> Just "amb_float_log"
+    IntToFloat -> Just "amb_int_to_float"
+    FloatToInt -> Just "amb_float_to_int"
+    FloatTruncate -> Just "amb_float_truncate"
     _ -> Nothing
