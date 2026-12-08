@@ -63,6 +63,18 @@ typedef struct {
     double value;
 } AmbFloat;
 
+/* UTF-8 text. A nonempty string is either self-owned (its bytes follow the
+ * header) or a slice into a root string that it keeps alive through owner. The
+ * empty string is the immediate nullary tag 0, the same value as the empty
+ * list, so strings and lists of characters stay interchangeable. */
+typedef struct {
+    AmbObj hdr; /* kind STRING; tag 1 when nonempty */
+    uint64_t byte_len;
+    uint64_t char_len;
+    const char *data;
+    AmbObj *owner;
+} AmbString;
+
 AMB_STATIC_ASSERT(sizeof(AmbObj) == 8, object_header_is_eight_bytes);
 AMB_STATIC_ASSERT(sizeof(AmbVal) == 8, values_are_eight_bytes);
 AMB_STATIC_ASSERT(sizeof(AmbVal) == sizeof(void *), values_are_pointer_wide);
@@ -189,6 +201,24 @@ AmbVal amb_float_log(AmbVal value);
 AmbVal amb_int_to_float(AmbVal value);
 AmbVal amb_float_to_int(AmbVal value);
 AmbVal amb_float_truncate(AmbVal value);
+
+/* Strings. Arguments are borrowed and results owned. Primitives accept packed
+ * strings and ordinary Nil/Cons lists of characters alike; amb_con_get on a
+ * nonempty string returns the head character and an owned O(1) tail slice.
+ * Invalid UTF-8 decodes as U+FFFD, one byte at a time. */
+AmbVal amb_string_new(const char *utf8, uint64_t byte_len);
+const char *amb_string_data(AmbVal value);
+uint64_t amb_string_byte_len(AmbVal value);
+AmbVal amb_string_append(AmbVal left, AmbVal right);
+AmbVal amb_string_length(AmbVal value);
+AmbVal amb_string_eq(AmbVal left, AmbVal right);
+AmbVal amb_string_index(AmbVal value, AmbVal index);
+AmbVal amb_string_slice(AmbVal value, AmbVal start);
+AmbVal amb_string_to_list(AmbVal value);
+AmbVal amb_list_to_string(AmbVal value);
+AmbVal amb_int_to_string(AmbVal value);
+AmbVal amb_float_to_string(AmbVal value);
+AmbVal amb_char_to_string(AmbVal value);
 
 uint64_t amb_live_objects(void);
 uint64_t amb_total_allocs(void);

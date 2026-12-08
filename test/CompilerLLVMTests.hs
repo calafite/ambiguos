@@ -1,6 +1,6 @@
 {-# LANGUAGE OverloadedStrings #-}
 
-module CompilerLLVMTests (testCompilerLLVM, testLLVMDriver, testLLVMHigherOrder, testLLVMFloats) where
+module CompilerLLVMTests (testCompilerLLVM, testLLVMDriver, testLLVMHigherOrder, testLLVMFloats, testLLVMStrings) where
 
 import AST (Identifier (..), Literal (..), PrimOp (..))
 import Compiler.Codegen.LLVM (LLVMError (..), mangleIdentifier, renderLLVM)
@@ -147,7 +147,7 @@ testCompilerLLVM = do
             _ -> False
         )
         "a partial application of a zero-arity target is rejected"
-    assert (rejected [declaration "f" [param 0] (CLet (param 1) (LValArg (ALit (LitString "s"))) (returning 1))] (LLVMUnsupportedLiteral (ident "f") (LitString "s"))) "strings are unsupported"
+    assert (rejected [declaration "f" [param 0] (CCase (var 0) [AltLit (LitString "s") (returning 0), AltDefault (returning 0)])] (LLVMUnsupportedLiteral (ident "f") (LitString "s"))) "string case alternatives are unsupported"
     assert (rejected [declaration "f" [param 0] (CCase (var 0) [AltLit (LitFloat 1.5) (returning 0), AltDefault (returning 0)])] (LLVMUnsupportedLiteral (ident "f") (LitFloat 1.5))) "float case alternatives are unsupported"
     assert (rejected [declaration "f" [param 0] (CLet (param 1) (LValArg (lit (2 ^ (62 :: Int)))) (returning 1))] (LLVMUnsupportedLiteral (ident "f") (LitInt (2 ^ (62 :: Int))))) "big literals are unsupported"
     assert (rejected [declaration "f" [param 0] (CLet (param 1) (LValPrim (LPrimIO IOGetLine) [AErased]) (returning 1))] (LLVMUnsupportedValue (ident "f") (LValPrim (LPrimIO IOGetLine) [AErased]))) "IO is unsupported"
@@ -330,6 +330,65 @@ testLLVMFloats = do
                 assert (buildCode == ExitSuccess) ("clang links the float IR: " ++ buildOut ++ buildErr)
                 (runCode, runOut, runErr) <- readCreateProcessWithExitCode (proc binaryPath []) ""
                 assert (runCode == ExitSuccess && "llvm float ok" `Text.isInfixOf` Text.pack runOut) ("the native float program passes: " ++ runOut ++ runErr)
+            )
+                `finally` mapM_ cleanup [irPath, binaryPath]
+        _ -> pure ()
+
+nilTag, consTag :: CtorTag
+nilTag = CtorTag 0 (Identifier "[]") 0 False
+consTag = CtorTag 1 (Identifier ":") 2 False
+
+stringDeclarations :: [FunDecl]
+stringDeclarations =
+    [ declaration "sAscii" [param 0] (CLet (param 1) (LValArg (ALit (LitString "hello"))) (returning 1))
+    , declaration "sUni" [param 0] (CLet (param 1) (LValArg (ALit (LitString "h\233llo\128512"))) (returning 1))
+    , declaration "sEmpty" [param 0] (CLet (param 1) (LValArg (ALit (LitString ""))) (returning 1))
+    , declaration "sAppend" [param 0, param 1] (CLet (param 2) (prim StringAppend [local 0, local 1]) (returning 2))
+    , declaration "sLen" [param 0] (CLet (param 1) (prim StringLength [local 0]) (returning 1))
+    , declaration "sEq" [param 0, param 1] (CLet (param 2) (prim StringEq [local 0, local 1]) (returning 2))
+    , declaration "sIndex" [param 0, param 1] (CLet (param 2) (prim StringIndex [local 0, local 1]) (returning 2))
+    , declaration "sSlice" [param 0, param 1] (CLet (param 2) (prim StringSlice [local 0, local 1]) (returning 2))
+    , declaration "sToList" [param 0] (CLet (param 1) (prim StringToList [local 0]) (returning 1))
+    , declaration "sFromList" [param 0] (CLet (param 1) (prim ListToString [local 0]) (returning 1))
+    , declaration "sInt" [param 0] (CLet (param 1) (prim IntToString [local 0]) (returning 1))
+    , declaration "sFloat" [param 0] (CLet (param 1) (prim FloatToString [local 0]) (returning 1))
+    , declaration "sChar" [param 0] (CLet (param 1) (prim CharToString [local 0]) (returning 1))
+    , declaration "sTail" [param 0] (CCase (var 0) [AltCtor nilTag [] (returning 0), AltCtor consTag [var 1, var 2] (returning 2)])
+    ]
+
+-- | UTF-8 strings through LLVM, executed natively.
+testLLVMStrings :: IO ()
+testLLVMStrings = do
+    let stringModule = (moduleOf stringDeclarations){cmoduleConstructors = Map.fromList [(ctorName t, t) | t <- [nilTag, consTag]]}
+    text <- either (\failure -> fail ("string module fails to render: " ++ show failure)) pure (renderLLVM stringModule)
+    assert (renderLLVM stringModule == Right text) "string rendering is deterministic"
+    mapM_
+        (\fragment -> assert (fragment `Text.isInfixOf` text) ("the string IR contains " ++ Text.unpack fragment))
+        [ "@.amb.str.0 = private unnamed_addr constant [0 x i8] zeroinitializer"
+        , "@.amb.str.1 = private unnamed_addr constant [5 x i8] c\"\\68\\65\\6C\\6C\\6F\""
+        , "@.amb.str.2 = private unnamed_addr constant [10 x i8] c\"\\68\\C3\\A9\\6C\\6C\\6F\\F0\\9F\\98\\80\""
+        , "call i64 @amb_string_new(ptr @.amb.str.1, i64 5)"
+        , "call i64 @amb_string_new(ptr @.amb.str.2, i64 10)"
+        , "call i64 @amb_string_new(ptr @.amb.str.0, i64 0)"
+        , "call i64 @amb_string_append", "call i64 @amb_string_slice", "call i64 @amb_list_to_string", "call i64 @amb_char_to_string", "call i64 @amb_con_get"
+        ]
+    verifier <- findExecutable "opt"
+    clang <- findExecutable "clang"
+    assert (verifier /= Nothing && clang /= Nothing) "opt and clang are required for the native string test"
+    let irPath = "/tmp/ambiguos-llvm-string.ll"
+        binaryPath = "/tmp/ambiguos-llvm-string"
+        cleanup path = doesFileExist path >>= \exists -> when exists (removeFile path)
+    case (verifier, clang) of
+        (Just optPath, Just clangPath) ->
+            ( do
+                TextIO.writeFile irPath text
+                (verifyCode, verifyOut, verifyErr) <- readCreateProcessWithExitCode (proc optPath ["-passes=verify", "-disable-output", irPath]) ""
+                assert (verifyCode == ExitSuccess) ("opt accepts the string IR: " ++ verifyOut ++ verifyErr)
+                (buildCode, buildOut, buildErr) <-
+                    readCreateProcessWithExitCode (proc clangPath ["-DAMB_DEBUG", "-Irts", "test/llvm_string_harness.c", "rts/amb_rts.c", irPath, "-lm", "-o", binaryPath]) ""
+                assert (buildCode == ExitSuccess) ("clang links the string IR: " ++ buildOut ++ buildErr)
+                (runCode, runOut, runErr) <- readCreateProcessWithExitCode (proc binaryPath []) ""
+                assert (runCode == ExitSuccess && "llvm string ok" `Text.isInfixOf` Text.pack runOut) ("the native string program passes: " ++ runOut ++ runErr)
             )
                 `finally` mapM_ cleanup [irPath, binaryPath]
         _ -> pure ()
