@@ -453,13 +453,16 @@ testLLVMIO = do
             , "mapInc [] = []"
             , "mapInc (x : xs) = (x + 1) : mapInc xs"
             , ""
+            , "say :: Int -> IO Unit"
+            , "say n = primIOPutStrLn (primIntToString n)"
+            , ""
             , "main :: IO Unit"
             ]
         program =
             Text.unlines
                 ( prelude
                     ++ sumList
-                    ++ [ "main = primIOBind (primIOPutStrLn \"hello from ambiguos\") (\\a -> primIOBind (primIOPutStrLn (primIntToString (sumList (mapInc [1, 2, 3, 4])))) (\\c -> primIOBind primIOGetLine (\\line -> primIOBind (primIOPutStr \"got: \") (\\b -> primIOPutStrLn line))))"
+                    ++ [ "main = primIOBind (primIOPutStrLn \"hello from ambiguos\") (\\a -> primIOBind (say (sumList (mapInc [1, 2, 3, 4]))) (\\c -> primIOBind (say (4611686018427387903 + 1)) (\\d -> primIOBind (say (4611686018427387903 * 4611686018427387903)) (\\e -> primIOBind (say (primIntPow 2 200)) (\\f -> primIOBind (say 100000000000000000000000000000000000000001) (\\g -> primIOBind primIOGetLine (\\line -> primIOBind (primIOPutStr \"got: \") (\\b -> primIOPutStrLn line))))))))"
                        ]
                 )
         base = "/tmp/ambiguos-llvm-io"
@@ -500,8 +503,8 @@ testLLVMIO = do
                 assert (either (const False) (\summary -> summaryTarget summary == EmitNative && summaryOutput summary == Just base) built) ("the IO program builds a native executable: " ++ show built)
                 emitted <- compileFile (CompileOptions (base ++ ".amb") (Just (base ++ ".ll")) EmitLLVM)
                 emittedText <- either (const (pure Text.empty)) (const (TextIO.readFile (base ++ ".ll"))) emitted
-                assert (all (`Text.isInfixOf` emittedText) ["call i64 @amb_reset", "call i64 @amb_reuse"]) "the list program reuses constructor blocks"
-                executeReuse base "typed line\r\nignored\n" "hello from ambiguos\n14\ngot: typed line\n"
+                assert (all (`Text.isInfixOf` emittedText) ["call i64 @amb_reset", "call i64 @amb_reuse", "@amb_int_from_decimal", "@.amb.int.0 = private unnamed_addr constant"]) "the list program reuses constructor blocks and keeps big literals"
+                executeReuse base "typed line\r\nignored\n" "hello from ambiguos\n14\n4611686018427387904\n21267647932558653957237540927630737409\n1606938044258990275541962092341162602522202993782792835301376\n100000000000000000000000000000000000000001\ngot: typed line\n"
                 TextIO.writeFile (tinyBase ++ ".amb") tiny
                 defaulted <- compileFile (CompileOptions (tinyBase ++ ".amb") Nothing EmitNative)
                 assert (either (const False) ((== Just tinyBase) . summaryOutput) defaulted) ("the default output drops the extension: " ++ show defaulted)
