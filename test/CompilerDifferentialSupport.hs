@@ -94,4 +94,3 @@ probeSource =
         , "probe26 :: [Int]"
         , "probe26 = filter (\\x -> x > 1) [1, 2, 3]"
         ]
-

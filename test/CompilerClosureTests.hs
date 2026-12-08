@@ -5,18 +5,17 @@ module CompilerClosureTests (testCompilerClosures) where
 import AST (Identifier (..), Literal (..), PrimOp (..))
 import Compiler.LCNF
 import Compiler.LCNF.ClosureConvert (ClosureConvertError (..), closureConvert, freeVariablesCode, liftNonRecursiveClosures)
-import Compiler.LCNF.Eval (evalLCNF)
-import qualified Compiler.LIR.Eval as E
-import CompilerDifferentialSupport (probeNames, probeSource, toCValue)
+import Compiler.LCNF.Eval (CValue (..), evalLCNF)
 import Compiler.LCNF.Lint (LCNFLintError (..), lintClosedLCNF, lintLCNF)
 import Compiler.LCNF.Lower (lowerLIR)
 import Compiler.LIR (LPrimOp (..))
+import qualified Compiler.LIR.Eval as E
+import CompilerDifferentialSupport (probeNames, probeSource, toCValue)
 import Compiler.LIR.Erase (eraseContext)
 import qualified Data.Map.Lazy as Lazy
 import qualified Data.Map.Strict as Map
 import qualified Data.Set as Set
 import qualified Data.Text as Text
-import Compiler.LCNF.Eval (CValue (..))
 import Support (assert, defineOrDie)
 import TypeChecker (Context)
 
