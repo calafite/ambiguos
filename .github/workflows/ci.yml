@@ -19,6 +19,11 @@ jobs:
           ghc-version: '9.10.3'
           cabal-version: 'latest'
 
+      - name: Install native compiler tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install --yes clang llvm
+
       - name: Cache Cabal store and build artifacts
         uses: actions/cache@v4
         with:
