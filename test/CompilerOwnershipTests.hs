@@ -111,9 +111,20 @@ testCompilerOwnership = do
     let erased = declaration "erased" [Param (var 0) RErased False] (returning 0)
     assert (borrowedFlags [erased] "erased" == Just [True]) "an erased parameter is always borrowed"
 
+    let erasedForward = declaration "erasedForward" [param 0] (CLet (param 1) (LValDirect (ident "erased") [local 0]) (returning 1))
+        erasedChain = declaration "erasedChain" [Param (var 0) RErased False] (CLet (param 1) (LValDirect (ident "erased") [local 0]) (returning 1))
+        erasedProgram = [erased, erasedForward, erasedChain]
+    assert (borrowedFlags erasedProgram "erasedForward" == Just [True]) "passing a boxed value to an erased parameter does not own it"
+    assert (borrowedFlags erasedProgram "erasedChain" == Just [True]) "an erased parameter forwarded to an erased parameter stays borrowed"
+    assert
+        ( case inferBorrowing (moduleOf erasedProgram) of
+            Right inferred -> inferBorrowing inferred == Right inferred
+            Left _ -> False
+        )
+        "erased-only inference is idempotent"
+
     let broken = moduleOf [declaration "broken" [param 0] (returning 9)]
     assert (inferBorrowing broken == Left (either id (const []) (lintClosedLCNF broken))) "malformed input returns the lint errors"
-    assert (either (const False) (const True) (inferBorrowing broken) == False) "malformed input is not rewritten"
 
     let representative = moduleOf [applied, looping, chainA, chainB, chainC, readOnly]
     assert

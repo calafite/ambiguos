@@ -40,7 +40,7 @@ analyzeDeclaration :: Demands -> FunDecl -> Demands
 analyzeDeclaration demands declaration =
     analyzeCode demands (funName declaration) entry (funBody declaration)
   where
-    entry = Map.fromList [(paramId param, Set.singleton (FunctionOwner (funName declaration) index)) | (index, param) <- zip [0 ..] (funParams declaration)]
+    entry = Map.fromList [(paramId param, ownerSet param (FunctionOwner (funName declaration) index)) | (index, param) <- zip [0 ..] (funParams declaration)]
 
 -- | The owners newly demanded by a piece of code.
 analyzeCode :: Demands -> Identifier -> Aliases -> Code -> Demands
@@ -54,7 +54,7 @@ analyzeCode demands name = go
             let inner = foldr (\(param, _) acc -> Map.insert (paramId param) Set.empty acc) aliases bindings
              in Set.unions (go inner rest : [fst (analyzeValue inner value) | (_, value) <- bindings])
         CJoin join params rhs body ->
-            let joinAliases = foldr (\(index, param) acc -> Map.insert (paramId param) (Set.singleton (JoinOwner name join index)) acc) aliases (zip [0 ..] params)
+            let joinAliases = foldr (\(index, param) acc -> Map.insert (paramId param) (ownerSet param (JoinOwner name join index)) acc) aliases (zip [0 ..] params)
              in Set.union (go joinAliases rhs) (go aliases body)
         CJump join arguments -> consumeWhere aliases (\index -> JoinOwner name join index) arguments
         CCase _ alternatives -> Set.unions (map (alternative aliases) alternatives)
@@ -81,6 +81,10 @@ analyzeCode demands name = go
     -- Only arguments passed to a parameter that is currently owned are consumed.
     consumeWhere aliases ownerAt arguments =
         Set.unions [owners aliases argument | (index, argument) <- zip [0 ..] arguments, Set.member (ownerAt index) demands]
+
+-- | Only boxed values carry ownership; erased and unboxed ones never do.
+ownerSet :: Param -> Owner -> Set Owner
+ownerSet param owner = if paramRep param == RBoxed then Set.singleton owner else Set.empty
 
 owners :: Aliases -> Arg -> Set Owner
 owners aliases argument = case argument of
