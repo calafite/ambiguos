@@ -126,6 +126,90 @@ static void test_pap(void) {
     assert(amb_live_objects() == live);
 }
 
+static void expect_int(AmbVal value, int64_t expected) {
+    assert(amb_is_fixnum(value));
+    assert(amb_unfixnum(value) == expected);
+}
+
+static void test_constructor_access(void) {
+    uint64_t live = amb_live_objects();
+    assert(amb_value_tag(amb_nullary(9)) == 9);
+    assert(amb_value_tag(amb_bool(false)) == 0);
+    assert(amb_value_tag(amb_bool(true)) == 1);
+    AmbVal child = amb_alloc_con(5, 1);
+    amb_con_set(child, 0, amb_fixnum(8));
+    AmbVal parent = amb_alloc_con(6, 2);
+    assert(amb_value_tag(parent) == 6);
+    amb_con_set(parent, 0, child);
+    amb_con_set(parent, 1, AMB_ERASED_UNIT);
+    assert(amb_con_get(parent, 0) == child && amb_con_get(parent, 1) == AMB_ERASED_UNIT);
+    assert(((AmbObj *)child)->rc == 1);
+    expect_int(amb_con_get(child, 0), 8);
+    amb_dec(parent);
+    assert(amb_live_objects() == live);
+}
+
+static void test_arithmetic(void) {
+    expect_int(amb_int_add(amb_fixnum(2), amb_fixnum(3)), 5);
+    expect_int(amb_int_add(amb_fixnum(AMB_FIXNUM_MAX), amb_fixnum(-1)), AMB_FIXNUM_MAX - 1);
+    expect_int(amb_int_add(amb_fixnum(AMB_FIXNUM_MIN), amb_fixnum(1)), AMB_FIXNUM_MIN + 1);
+    expect_int(amb_int_sub(amb_fixnum(2), amb_fixnum(5)), -3);
+    expect_int(amb_int_sub(amb_fixnum(AMB_FIXNUM_MIN), amb_fixnum(-1)), AMB_FIXNUM_MIN + 1);
+    expect_int(amb_int_sub(amb_fixnum(-1), amb_fixnum(AMB_FIXNUM_MAX)), AMB_FIXNUM_MIN);
+    expect_int(amb_int_mul(amb_fixnum(-6), amb_fixnum(7)), -42);
+    expect_int(amb_int_mul(amb_fixnum(AMB_FIXNUM_MIN), amb_fixnum(1)), AMB_FIXNUM_MIN);
+    expect_int(amb_int_mul(amb_fixnum(AMB_FIXNUM_MAX), amb_fixnum(0)), 0);
+    expect_int(amb_int_neg(amb_fixnum(5)), -5);
+    expect_int(amb_int_neg(amb_fixnum(AMB_FIXNUM_MAX)), -AMB_FIXNUM_MAX);
+    expect_int(amb_int_neg(amb_fixnum(0)), 0);
+}
+
+static void test_division(void) {
+    struct { int64_t a, b, quotient, remainder; } table[] = {
+        {7, 3, 2, 1},   {-7, 3, -3, 2}, {7, -3, -3, -2}, {-7, -3, 2, -1},
+        {6, 3, 2, 0},   {-6, 3, -2, 0}, {0, 5, 0, 0},    {1, -1, -1, 0},
+        {AMB_FIXNUM_MIN, 2, AMB_FIXNUM_MIN / 2, 0},
+        {AMB_FIXNUM_MAX, -1, -AMB_FIXNUM_MAX, 0},
+        {AMB_FIXNUM_MIN, 1, AMB_FIXNUM_MIN, 0},
+        {AMB_FIXNUM_MIN, -3, 1537228672809129301, -1},
+    };
+    for (size_t index = 0; index < sizeof table / sizeof table[0]; index++) {
+        expect_int(amb_int_div(amb_fixnum(table[index].a), amb_fixnum(table[index].b)), table[index].quotient);
+        expect_int(amb_int_mod(amb_fixnum(table[index].a), amb_fixnum(table[index].b)), table[index].remainder);
+    }
+    expect_int(amb_int_div(amb_fixnum(5), amb_fixnum(0)), 0);
+    expect_int(amb_int_mod(amb_fixnum(5), amb_fixnum(0)), 0);
+    expect_int(amb_int_div(amb_fixnum(-5), amb_fixnum(0)), 0);
+    expect_int(amb_int_mod(amb_fixnum(AMB_FIXNUM_MIN), amb_fixnum(-1)), 0);
+}
+
+static void test_power(void) {
+    expect_int(amb_int_pow(amb_fixnum(2), amb_fixnum(10)), 1024);
+    expect_int(amb_int_pow(amb_fixnum(-2), amb_fixnum(3)), -8);
+    expect_int(amb_int_pow(amb_fixnum(-2), amb_fixnum(4)), 16);
+    expect_int(amb_int_pow(amb_fixnum(0), amb_fixnum(0)), 1);
+    expect_int(amb_int_pow(amb_fixnum(0), amb_fixnum(5)), 0);
+    expect_int(amb_int_pow(amb_fixnum(7), amb_fixnum(0)), 1);
+    expect_int(amb_int_pow(amb_fixnum(7), amb_fixnum(-1)), 0);
+    expect_int(amb_int_pow(amb_fixnum(0), amb_fixnum(-3)), 0);
+    expect_int(amb_int_pow(amb_fixnum(1), amb_fixnum(1000000)), 1);
+    expect_int(amb_int_pow(amb_fixnum(-1), amb_fixnum(1000001)), -1);
+    expect_int(amb_int_pow(amb_fixnum(2), amb_fixnum(61)), (int64_t)1 << 61);
+    expect_int(amb_int_pow(amb_fixnum(-2), amb_fixnum(61)), -((int64_t)1 << 61));
+}
+
+static void test_comparisons(void) {
+    AmbVal low = amb_fixnum(-3);
+    AmbVal high = amb_fixnum(4);
+    assert(amb_int_eq(low, low) == amb_bool(true) && amb_int_eq(low, high) == amb_bool(false));
+    assert(amb_int_ne(low, high) == amb_bool(true) && amb_int_ne(low, low) == amb_bool(false));
+    assert(amb_int_lt(low, high) == amb_bool(true) && amb_int_lt(high, low) == amb_bool(false) && amb_int_lt(low, low) == amb_bool(false));
+    assert(amb_int_le(low, high) == amb_bool(true) && amb_int_le(low, low) == amb_bool(true) && amb_int_le(high, low) == amb_bool(false));
+    assert(amb_int_gt(high, low) == amb_bool(true) && amb_int_gt(low, low) == amb_bool(false));
+    assert(amb_int_ge(high, low) == amb_bool(true) && amb_int_ge(low, low) == amb_bool(true) && amb_int_ge(low, high) == amb_bool(false));
+    assert(amb_int_lt(amb_fixnum(AMB_FIXNUM_MIN), amb_fixnum(AMB_FIXNUM_MAX)) == amb_bool(true));
+}
+
 int main(void) {
     test_layout();
     test_fixnums();
@@ -135,6 +219,11 @@ int main(void) {
     test_nested_ownership();
     test_immortal();
     test_pap();
+    test_constructor_access();
+    test_arithmetic();
+    test_division();
+    test_power();
+    test_comparisons();
     assert(amb_live_objects() == 0);
     assert(amb_total_allocs() == amb_total_frees());
     printf("allocs=%llu frees=%llu live=%llu\n", (unsigned long long)amb_total_allocs(), (unsigned long long)amb_total_frees(), (unsigned long long)amb_live_objects());
