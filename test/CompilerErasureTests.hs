@@ -145,7 +145,12 @@ testTermErasure prelude = do
         baseCase = applyTo (var (Identifier "Succ")) zero
         jTerm = foldl applyTo J [nat, zero, motive, baseCase, zero, refl]
         abortTerm = Lambda Explicit (Identifier "v") (Just VoidType) (applyTo (applyTo Abort int) (var (Identifier "v")))
-    assert (erase jTerm == Right (LApp (LGlobal (Identifier "Succ")) (LGlobal (Identifier "Zero")))) "J erases to its base case"
+    assert
+        ( case erase jTerm of
+            Right (LCon tag [LGlobal zeroName]) -> conName tag == Identifier "Succ" && zeroName == Identifier "Zero"
+            _ -> False
+        )
+        "J erases to its base case"
     assert (erase abortTerm == Right LUnreachable) "Abort erases to unreachable"
 
     assert
@@ -274,6 +279,30 @@ testFlatCases prelude = do
                 , "    Just x | x > 0 -> x"
                 , "           | otherwise -> 0"
                 , "    _ -> 1"
+                , "proofMaybe :: Maybe (Id Nat Zero Zero)"
+                , "proofMaybe = Just (Refl Nat Zero)"
+                , "proofMaybeCase :: Nat"
+                , "proofMaybeCase = case proofMaybe of"
+                , "    Just _ -> Succ Zero"
+                , "    Nothing -> Zero"
+                , "intMaybe :: Maybe Int"
+                , "intMaybe = Just 7"
+                , "intMaybeCase :: Int"
+                , "intMaybeCase = case intMaybe of"
+                , "    Just n -> n"
+                , "    Nothing -> 0"
+                , "data Tagged = Tagged (Id Nat Zero Zero) Int"
+                , "taggedValue :: Tagged"
+                , "taggedValue = Tagged (Refl Nat Zero) 5"
+                , "taggedCase :: Int"
+                , "taggedCase = case taggedValue of"
+                , "    Tagged _ n -> n"
+                , "justFn :: Int -> Maybe Int"
+                , "justFn = Just"
+                , "justFnUse :: Int"
+                , "justFnUse = case justFn 4 of"
+                , "    Just n -> n"
+                , "    Nothing -> 0"
                 , "whereCase :: Int -> Int"
                 , "whereCase x = case x of"
                 , "    0 -> k"
@@ -359,3 +388,34 @@ testFlatCases prelude = do
         "nested patterns stay unsupported"
     assert (branchError (select ["guardedCase"])) "guarded branches stay unsupported"
     assert (branchError (select ["whereCase"])) "where blocks stay unsupported"
+
+    assert
+        ( case linted ["proofMaybe", "proofMaybeCase"] of
+            Just m ->
+                fmap ldeclBody (Map.lookup (Identifier "proofMaybe") (lmoduleDeclarations m)) == Just (constructor m "Just" [LUnitErased])
+                    && evalModule m (Identifier "proofMaybeCase") == Right (valueOf m "Succ" [valueOf m "Zero" []])
+            Nothing -> False
+        )
+        "a proof instantiation keeps the uniform Just layout"
+    assert
+        ( case linted ["intMaybe", "intMaybeCase"] of
+            Just m ->
+                fmap ldeclBody (Map.lookup (Identifier "intMaybe") (lmoduleDeclarations m)) == Just (constructor m "Just" [int 7])
+                    && evalModule m (Identifier "intMaybeCase") == Right (LValLit (LitInt 7))
+            Nothing -> False
+        )
+        "a computational instantiation is unchanged"
+    assert
+        ( case linted ["taggedValue", "taggedCase"] of
+            Just m ->
+                fmap ldeclBody (Map.lookup (Identifier "taggedValue") (lmoduleDeclarations m)) == Just (constructor m "Tagged" [int 5])
+                    && evalModule m (Identifier "taggedCase") == Right (LValLit (LitInt 5))
+            Nothing -> False
+        )
+        "an explicit proof field is not stored"
+    assert
+        ( case linted ["justFn", "justFnUse"] of
+            Just m -> evalModule m (Identifier "justFnUse") == Right (LValLit (LitInt 4))
+            Nothing -> False
+        )
+        "a partial constructor still works"
