@@ -104,7 +104,7 @@ testCompiler = do
         "compileFile writes LIR"
     assert
         ( exists
-            && all (`Text.isInfixOf` contents) ["constructors:", "decl apply =", "decl answer ="]
+            && all (`Text.isInfixOf` contents) ["constructors:", "decl apply [dicts=0] =", "decl answer [dicts=0] ="]
             && not (any (`Text.isInfixOf` contents) ["fromList", "LVar", "Identifier {"])
         )
         "the LIR artifact is readable text"

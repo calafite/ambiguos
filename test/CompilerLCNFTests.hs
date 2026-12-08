@@ -47,6 +47,7 @@ testCompilerLCNF :: IO ()
 testCompilerLCNF = do
     testRender
     testReferenceCounts
+    testDictionaryArityLint
     let f = Identifier "f"
         x0 = param 0
 
@@ -407,3 +408,12 @@ testReferenceCounts = do
         position fragment = Text.length (fst (Text.breakOn fragment rendered))
     assert ("inc %0" `Text.isInfixOf` rendered && "dec %0" `Text.isInfixOf` rendered) "reference counts render"
     assert (position "inc %0" < position "ctor Succ" && position "ctor Succ" < position "dec %0") "reference counts keep their order"
+
+testDictionaryArityLint :: IO ()
+testDictionaryArityLint = do
+    let f = Identifier "f"
+        withArity count = (declaration f [Param (VarId 0) RBoxed False] RBoxed (CReturn (AVar (VarId 0)))){funDictArity = count}
+        lintArity count = lintLCNF (moduleOf [withArity count])
+    assert (lintArity 0 == Right () && lintArity 1 == Right ()) "a dictionary arity within the parameters lints"
+    assert (lintArity (-1) == Left [LCNFInvalidDictionaryArity f (-1) 1]) "a negative dictionary arity is rejected"
+    assert (lintArity 2 == Left [LCNFInvalidDictionaryArity f 2 1]) "a dictionary arity beyond the parameters is rejected"

@@ -234,13 +234,29 @@ Implemented:
   nodes, at most 256 inserted nodes, and no recursive continuation; rejected
   candidates are counted and left byte-for-byte unchanged. Known-constructor
   producers then collapse to direct branch results after simplification, and
-  calls stay at their original jump points.
+  calls stay at their original jump points;
+- runtime dictionary arity is preserved from erasure through LIR and LCNF
+  (`ldeclDictArity`/`funDictArity`), with lint rejecting inconsistent counts,
+  and known over-applications are split into a saturated direct call plus an
+  application so selector calls become visible;
+- bounded dictionary specialization: calls whose leading dictionary arguments
+  are pure recipes (nullary or already specialized instance-builder calls) go to
+  deterministic clones `<name>$dict<N>`, with recursive calls resolved through
+  the cache, nested instance shapes, partial-application captures, and removal of
+  the dictionary evidence bindings left dead. Bounds: shape depth 4, 16 clones
+  per target, 128 per module, rejected sites counted. Tests cover recursion, two
+  dictionaries, nested shapes, shared and distinct keys, the bounds, and the
+  inline/simplify path leaving no dynamic method call;
+  specialized partial applications deliberately keep building their evidence
+  eagerly to preserve divergence and strictness, even though the clone rebuilds
+  the evidence when invoked (an accepted current cost).
 
 Remaining:
 
 - case-of-case for continuations that are not a bare case on the join result
   (calls or bindings before the case), and for multi-parameter joins;
-- dictionary/HKT specialization;
+- specialization of dictionaries built by constructors or partial applications,
+  dynamic applications, and higher-kinded dictionaries;
 - worker/wrapper unboxing and CPR;
 - stable optimization size/time benchmarks for the full prelude.
 
@@ -297,12 +313,10 @@ Exit gate:
 
 ## 4. Immediate PR Queue
 
-1. **Dictionary specialization:** specialize concrete type-class and HKT calls
-   with memoization and fuel.
-2. **Worker/wrapper:** unbox scalar workers and flat constructed results.
-3. **Core data/case checking:** complete constructor telescopes, dependent motives,
+1. **Worker/wrapper:** unbox scalar workers and flat constructed results.
+2. **Core data/case checking:** complete constructor telescopes, dependent motives,
    positivity, and termination certificates.
-4. **Arrays:** add owned array layout and copy-on-write updates after the ownership
+3. **Arrays:** add owned array layout and copy-on-write updates after the ownership
    conventions are stable.
 
 ## 5. Progress Accounting

@@ -24,6 +24,7 @@ import Compiler.LCNF.Ownership (OwnershipError, insertReferenceCounts)
 import Compiler.LCNF.Pretty (renderCModule)
 import Compiler.LCNF.Reachable (ReachabilityError, retainReachable)
 import Compiler.LCNF.Simplify (SimplifyError, simplifyLCNF)
+import Compiler.LCNF.Specialize (SpecializeError, specializeDictionaries)
 import Compiler.LIR (LModule (..))
 import Compiler.LIR.Erase (EraseError, eraseContext)
 import Compiler.LIR.Lint (LintError, lintModule)
@@ -75,6 +76,7 @@ data CompileError
     | CompileInlineError !InlineError
     | CompileDeadArgumentError !DeadArgumentError
     | CompileCaseOfCaseError !CaseOfCaseError
+    | CompileSpecializeError !SpecializeError
     | CompileCodegenError !LLVMError
     | CompileInvalidMainType !(Maybe Expression)
     | CompileNativeToolMissing !Text
@@ -172,6 +174,8 @@ compileFile options = do
     preparedLCNF cmodule = either (Left . CompileCallError) Right (prepareCalls cmodule)
     simplifiedLCNF cmodule = either (Left . CompileSimplifyError) (Right . fst) (simplifyLCNF cmodule)
     inlinedLCNF cmodule = either (Left . CompileInlineError) (Right . fst) (inlineLCNF cmodule)
+    specializedLCNF cmodule =
+        either (Left . CompileSpecializeError) (Right . fst) (specializeDictionaries cmodule)
     caseJoinsLCNF cmodule =
         either (Left . CompileCaseOfCaseError) (Right . fst) (caseOfCaseLCNF cmodule)
     deadArgumentLCNF cmodule =
@@ -180,6 +184,7 @@ compileFile options = do
         closedLCNF cmodule
             >>= simplifiedLCNF
             >>= preparedLCNF
+            >>= specializedLCNF
             >>= inlinedLCNF
             >>= simplifiedLCNF
             >>= preparedLCNF
