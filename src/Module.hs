@@ -27,6 +27,7 @@ data ModuleError
     | CircularImport [FilePath]
     | ModuleParseError FilePath ParseError
     | ModuleTypeError FilePath TypeDiagnostic
+    | ModuleUnsolvedGoals FilePath [Goal]
     deriving (Eq, Show)
 
 type ModuleCache = Map.Map FilePath Context
@@ -37,8 +38,12 @@ loadModule :: FilePath -> IO (Either ModuleError Context)
 loadModule = loadModuleWithContext emptyContext
 
 loadModuleWithContext :: Context -> FilePath -> IO (Either ModuleError Context)
-loadModuleWithContext initialCtx entry =
-    fmap fst <$> loadModuleWithGoals initialCtx entry
+loadModuleWithContext initialCtx entry = do
+    result <- loadModuleWithGoals initialCtx entry
+    pure $ case result of
+        Right (ctx, []) -> Right ctx
+        Right (_, goals) -> Left (ModuleUnsolvedGoals entry goals)
+        Left err -> Left err
 
 loadModuleWithGoals :: Context -> FilePath -> IO (Either ModuleError (Context, [Goal]))
 loadModuleWithGoals initialCtx entry =
