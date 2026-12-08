@@ -3,6 +3,10 @@
 #include <stdio.h>
 #include <stdlib.h>
 
+#if !defined(__GNUC__) && !defined(__clang__)
+#error "amb_rts.c needs __builtin_*_overflow (GCC or clang) for checked integer arithmetic"
+#endif
+
 static uint64_t total_allocs = 0;
 static uint64_t total_frees = 0;
 
@@ -159,4 +163,159 @@ uint64_t amb_total_allocs(void) {
 
 uint64_t amb_total_frees(void) {
     return total_frees;
+}
+
+uint16_t amb_value_tag(AmbVal value) {
+    if (amb_is_immediate(value) && (value & 0xffu) == 0x02u) {
+        return amb_nullary_tag(value);
+    }
+    if (amb_is_heap(value) && amb_object(value)->kind == AMB_KIND_CON) {
+        return amb_object(value)->tag;
+    }
+    amb_fatal("value has no constructor tag");
+    return 0;
+}
+
+static AmbCon *amb_con_checked(AmbVal value, uint8_t index) {
+    if (!amb_is_heap(value) || amb_object(value)->kind != AMB_KIND_CON) {
+        amb_fatal("constructor access on a non-constructor value");
+    }
+    AmbCon *con = (AmbCon *)value;
+    if (index >= con->hdr.num_ptrs) {
+        amb_fatal("constructor field index out of range");
+    }
+    return con;
+}
+
+AmbVal amb_con_get(AmbVal value, uint8_t index) {
+    return amb_con_checked(value, index)->fields[index];
+}
+
+void amb_con_set(AmbVal value, uint8_t index, AmbVal field) {
+    amb_con_checked(value, index)->fields[index] = field;
+}
+
+AmbVal amb_bool(bool value) {
+    return amb_nullary(value ? 1 : 0);
+}
+
+static int64_t amb_fixnum_operand(AmbVal value) {
+    if (!amb_is_fixnum(value)) {
+        amb_fatal("big integer support is not implemented");
+    }
+    return amb_unfixnum(value);
+}
+
+static AmbVal amb_fixnum_result(int64_t number) {
+    if (number < AMB_FIXNUM_MIN || number > AMB_FIXNUM_MAX) {
+        amb_fatal("big integer support is not implemented");
+    }
+    return amb_fixnum(number);
+}
+
+AmbVal amb_int_add(AmbVal left, AmbVal right) {
+    int64_t result;
+    if (__builtin_add_overflow(amb_fixnum_operand(left), amb_fixnum_operand(right), &result)) {
+        amb_fatal("big integer support is not implemented");
+    }
+    return amb_fixnum_result(result);
+}
+
+AmbVal amb_int_sub(AmbVal left, AmbVal right) {
+    int64_t result;
+    if (__builtin_sub_overflow(amb_fixnum_operand(left), amb_fixnum_operand(right), &result)) {
+        amb_fatal("big integer support is not implemented");
+    }
+    return amb_fixnum_result(result);
+}
+
+static int64_t amb_checked_mul(int64_t left, int64_t right) {
+    int64_t result;
+    if (__builtin_mul_overflow(left, right, &result) || result < AMB_FIXNUM_MIN || result > AMB_FIXNUM_MAX) {
+        amb_fatal("big integer support is not implemented");
+    }
+    return result;
+}
+
+AmbVal amb_int_mul(AmbVal left, AmbVal right) {
+    return amb_fixnum(amb_checked_mul(amb_fixnum_operand(left), amb_fixnum_operand(right)));
+}
+
+AmbVal amb_int_neg(AmbVal value) {
+    int64_t result;
+    if (__builtin_sub_overflow((int64_t)0, amb_fixnum_operand(value), &result)) {
+        amb_fatal("big integer support is not implemented");
+    }
+    return amb_fixnum_result(result);
+}
+
+/* Fixnums fit in 63 bits, so the C operators below never overflow int64. */
+AmbVal amb_int_div(AmbVal left, AmbVal right) {
+    int64_t dividend = amb_fixnum_operand(left);
+    int64_t divisor = amb_fixnum_operand(right);
+    if (divisor == 0) {
+        return amb_fixnum(0);
+    }
+    int64_t quotient = dividend / divisor;
+    int64_t remainder = dividend % divisor;
+    if (remainder != 0 && ((remainder < 0) != (divisor < 0))) {
+        quotient -= 1;
+    }
+    return amb_fixnum_result(quotient);
+}
+
+AmbVal amb_int_mod(AmbVal left, AmbVal right) {
+    int64_t dividend = amb_fixnum_operand(left);
+    int64_t divisor = amb_fixnum_operand(right);
+    if (divisor == 0) {
+        return amb_fixnum(0);
+    }
+    int64_t remainder = dividend % divisor;
+    if (remainder != 0 && ((remainder < 0) != (divisor < 0))) {
+        remainder += divisor;
+    }
+    return amb_fixnum_result(remainder);
+}
+
+AmbVal amb_int_pow(AmbVal base, AmbVal exponent) {
+    int64_t factor = amb_fixnum_operand(base);
+    int64_t remaining = amb_fixnum_operand(exponent);
+    if (remaining < 0) {
+        return amb_fixnum(0);
+    }
+    int64_t result = 1;
+    while (remaining > 0) {
+        if ((remaining & 1) != 0) {
+            result = amb_checked_mul(result, factor);
+        }
+        remaining >>= 1;
+        if (remaining > 0) {
+            factor = amb_checked_mul(factor, factor);
+        }
+    }
+    return amb_fixnum(result);
+}
+
+AmbVal amb_int_eq(AmbVal left, AmbVal right) {
+    return amb_bool(amb_fixnum_operand(left) == amb_fixnum_operand(right));
+}
+
+AmbVal amb_int_ne(AmbVal left, AmbVal right) {
+    return amb_bool(amb_fixnum_operand(left) != amb_fixnum_operand(right));
+}
+
+AmbVal amb_int_lt(AmbVal left, AmbVal right) {
+    return amb_bool(amb_fixnum_operand(left) < amb_fixnum_operand(right));
+}
+
+AmbVal amb_int_le(AmbVal left, AmbVal right) {
+    return amb_bool(amb_fixnum_operand(left) <= amb_fixnum_operand(right));
+}
+
+AmbVal amb_int_gt(AmbVal left, AmbVal right) {
+    return amb_bool(amb_fixnum_operand(left) > amb_fixnum_operand(right));
+}
+
+AmbVal amb_int_ge(AmbVal left, AmbVal right) {
+    return amb_bool(amb_fixnum_operand(left) >= amb_fixnum_operand(right));
 }
