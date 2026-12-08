@@ -15,6 +15,7 @@ import CompilerRCTests (testCompilerRC)
 import CompilerReuseTests (testCompilerReuse)
 import CompilerReachableTests (testCompilerReachable)
 import CompilerSimplifyTests (testCompilerSimplify)
+import CompilerSpecializeTests (testCompilerSpecialize)
 import CompilerLLVMTests (testCompilerLLVM, testLLVMDriver, testLLVMFloats, testLLVMHigherOrder, testLLVMIO, testLLVMStrings)
 import CompilerDeadArgumentTests (testCompilerDeadArguments)
 import CompilerInlineTests (testCompilerInline)
@@ -44,6 +45,7 @@ main = do
     testCompilerReachable
     testCompilerSimplify
     testCompilerInline
+    testCompilerSpecialize
     testCompilerDeadArguments
     testCompilerCaseOfCase
     testCompilerOwnership

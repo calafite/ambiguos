@@ -41,6 +41,7 @@ data LCNFLintError
     | LCNFInvalidLetRecRhs !Identifier !VarId
     | LCNFPrematurePerceus !Identifier
     | LCNFResetCapacity !Identifier !Int
+    | LCNFInvalidDictionaryArity !Identifier !Int !Int
     | LCNFUnliftedClosure !Identifier
     | LCNFDirectCallArity !Identifier !Identifier !Int !Int
     | LCNFPapArity !Identifier !Identifier !Int !Int
@@ -77,6 +78,7 @@ lintWith perceus cmodule = concatMap lintDeclaration (Map.elems (cmoduleDeclarat
                     , envPerceus = perceus
                     }
          in ssaErrors name declaration
+                ++ [LCNFInvalidDictionaryArity name (funDictArity declaration) (length (funParams declaration)) | funDictArity declaration < 0 || funDictArity declaration > length (funParams declaration)]
                 ++ concatMap (checkParam name) (funParams declaration)
                 ++ checkRep name (funRetRep declaration)
                 ++ lintCode env (funBody declaration)
