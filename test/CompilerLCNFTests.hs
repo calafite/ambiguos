@@ -219,7 +219,7 @@ testCompilerLCNF = do
         )
         "a letrec value must be a closure"
     assert
-        ( rejects [x0] (CLet (param 1) (LValReset (var 0)) (CReturn (AVar (var 1)))) [LCNFPrematurePerceus f]
+        ( rejects [x0] (CLet (param 1) (LValReset (var 0) 1) (CReturn (AVar (var 1)))) [LCNFPrematurePerceus f]
         )
         "reset is premature"
     assert

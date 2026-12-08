@@ -234,7 +234,8 @@ AmbVal amb_io_readfile(AmbVal path, AmbVal world);
 AmbVal amb_io_writefile(AmbVal path, AmbVal contents, AmbVal world);
 /* Runs an IO action: obtains it from entry_fn, applies it to the world token,
  * releases both, flushes the standard streams, and returns 0 iff no object is
- * left alive. */
+ * left alive. When AMB_RTS_REPORT_REUSE is set it first prints one line,
+ * "amb_rts: reuse hits=<n> misses=<n>", to stderr. */
 int amb_run_main(AmbVal (*entry_fn)(void));
 
 /* Constructor reuse. amb_reset CONSUMES one owned reference. If the value is a

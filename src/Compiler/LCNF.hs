@@ -70,7 +70,7 @@ data LetVal
     | LValCtor !CtorTag ![Arg]
     | LValProj !Int !VarId
     | LValPrim !LPrimOp ![Arg]
-    | LValReset !VarId
+    | LValReset !VarId !Int
     | LValReuse !VarId !CtorTag ![Arg]
     deriving (Eq, Show)
 
