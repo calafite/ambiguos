@@ -88,6 +88,14 @@ baselineDeclarations =
                 )
             ]
         )
+    , declaration "mixed" [param 0]
+        ( CCase (var 0)
+            [ AltCtor nothingTag [] (CReturn (lit 100))
+            , AltLit (LitInt 7) (CReturn (lit 200))
+            , AltLit (LitChar 'a') (CReturn (lit 300))
+            , AltDefault (CReturn (lit 400))
+            ]
+        )
     , declaration "evenP" [param 0]
         ( CCase (var 0)
             [ AltLit (LitInt 0) (CLet (param 1) (LValCtor trueTag []) (returning 1))
@@ -128,7 +136,7 @@ testCompilerLLVM = do
     mapM_
         (\fragment -> assert (fragment `Text.isInfixOf` text) ("the IR contains " ++ Text.unpack fragment))
         [ "phi i64", "musttail call fastcc", "define fastcc i64 @amb_addmul_fast", "define i64 @amb_addmul(", "call i64 @amb_alloc_con", "call void @amb_con_set"
-        , "call i64 @amb_con_get", "call zeroext i16 @amb_value_tag", "call i64 @amb_int_add", "icmp eq i64", "br i1", "unreachable"
+        , "call i64 @amb_con_get", "call zeroext i16 @amb_value_tag", "and i64", "or i1", "call i64 @amb_int_add", "icmp eq i64", "br i1", "unreachable"
         ]
 
     assert (rejected [declaration "f" [param 0] (CLet (param 1) (LValPap (ident "g") [local 0]) (returning 1)), declaration "g" [param 0, param 1] (returning 0)] (LLVMUnsupportedValue (ident "f") (LValPap (ident "g") [local 0]))) "partial applications are unsupported"
