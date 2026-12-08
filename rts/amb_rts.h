@@ -58,6 +58,11 @@ struct AmbPap {
     AmbVal args[];
 };
 
+typedef struct {
+    AmbObj hdr;
+    double value;
+} AmbFloat;
+
 AMB_STATIC_ASSERT(sizeof(AmbObj) == 8, object_header_is_eight_bytes);
 AMB_STATIC_ASSERT(sizeof(AmbVal) == 8, values_are_eight_bytes);
 AMB_STATIC_ASSERT(sizeof(AmbVal) == sizeof(void *), values_are_pointer_wide);
@@ -159,6 +164,31 @@ AmbVal amb_int_lt(AmbVal left, AmbVal right);
 AmbVal amb_int_le(AmbVal left, AmbVal right);
 AmbVal amb_int_gt(AmbVal left, AmbVal right);
 AmbVal amb_int_ge(AmbVal left, AmbVal right);
+
+/* Boxed IEEE doubles. Every operation borrows its operands and returns an
+ * owned value; comparisons follow C semantics (false for NaN). Conversions to
+ * integers return 0 for NaN and infinities and abort when the result leaves
+ * the fixnum range. amb_float_to_int rounds to nearest, ties to even. */
+AmbVal amb_float_new(double value);
+double amb_float_value(AmbVal value);
+AmbVal amb_float_add(AmbVal left, AmbVal right);
+AmbVal amb_float_sub(AmbVal left, AmbVal right);
+AmbVal amb_float_mul(AmbVal left, AmbVal right);
+AmbVal amb_float_div(AmbVal left, AmbVal right);
+AmbVal amb_float_neg(AmbVal value);
+AmbVal amb_float_eq(AmbVal left, AmbVal right);
+AmbVal amb_float_lt(AmbVal left, AmbVal right);
+AmbVal amb_float_le(AmbVal left, AmbVal right);
+AmbVal amb_float_gt(AmbVal left, AmbVal right);
+AmbVal amb_float_ge(AmbVal left, AmbVal right);
+AmbVal amb_float_sqrt(AmbVal value);
+AmbVal amb_float_sin(AmbVal value);
+AmbVal amb_float_cos(AmbVal value);
+AmbVal amb_float_exp(AmbVal value);
+AmbVal amb_float_log(AmbVal value);
+AmbVal amb_int_to_float(AmbVal value);
+AmbVal amb_float_to_int(AmbVal value);
+AmbVal amb_float_truncate(AmbVal value);
 
 uint64_t amb_live_objects(void);
 uint64_t amb_total_allocs(void);

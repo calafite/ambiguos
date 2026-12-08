@@ -169,7 +169,7 @@ testCompilerLLVM = do
                 assert (verifyCode == ExitSuccess) ("opt accepts the emitted IR: " ++ verifyOut ++ verifyErr)
                 (buildCode, buildOut, buildErr) <-
                     readCreateProcessWithExitCode
-                        (proc clangPath ["-DAMB_DEBUG", "-Irts", "test/llvm_baseline_harness.c", "rts/amb_rts.c", irPath, "-o", binaryPath])
+                        (proc clangPath ["-DAMB_DEBUG", "-Irts", "test/llvm_baseline_harness.c", "rts/amb_rts.c", irPath, "-lm", "-o", binaryPath])
                         ""
                 assert (buildCode == ExitSuccess) ("clang links the emitted IR: " ++ buildOut ++ buildErr)
                 (runCode, runOut, runErr) <- readCreateProcessWithExitCode (proc binaryPath []) ""
@@ -220,7 +220,7 @@ testLLVMDriver = do
                     (verifyCode, verifyOut, verifyErr) <- readCreateProcessWithExitCode (proc optPath ["-passes=verify", "-disable-output", explicitOutput]) ""
                     assert (verifyCode == ExitSuccess) ("opt accepts the driver IR: " ++ verifyOut ++ verifyErr)
                     (buildCode, buildOut, buildErr) <-
-                        readCreateProcessWithExitCode (proc clangPath ["-DAMB_DEBUG", "-Irts", "test/llvm_driver_harness.c", "rts/amb_rts.c", explicitOutput, "-o", binary]) ""
+                        readCreateProcessWithExitCode (proc clangPath ["-DAMB_DEBUG", "-Irts", "test/llvm_driver_harness.c", "rts/amb_rts.c", explicitOutput, "-lm", "-o", binary]) ""
                     assert (buildCode == ExitSuccess) ("clang links the driver IR: " ++ buildOut ++ buildErr)
                     (runCode, runOut, runErr) <- readCreateProcessWithExitCode (proc binary []) ""
                     assert (runCode == ExitSuccess && "llvm driver ok" `Text.isInfixOf` Text.pack runOut) ("the native driver program passes: " ++ runOut ++ runErr)
@@ -278,7 +278,7 @@ testLLVMHigherOrder = do
                 (verifyCode, verifyOut, verifyErr) <- readCreateProcessWithExitCode (proc optPath ["-passes=verify", "-disable-output", irPath]) ""
                 assert (verifyCode == ExitSuccess) ("opt accepts the higher-order IR: " ++ verifyOut ++ verifyErr)
                 (buildCode, buildOut, buildErr) <-
-                    readCreateProcessWithExitCode (proc clangPath ["-DAMB_DEBUG", "-Irts", "test/llvm_higher_order_harness.c", "rts/amb_rts.c", irPath, "-o", binaryPath]) ""
+                    readCreateProcessWithExitCode (proc clangPath ["-DAMB_DEBUG", "-Irts", "test/llvm_higher_order_harness.c", "rts/amb_rts.c", irPath, "-lm", "-o", binaryPath]) ""
                 assert (buildCode == ExitSuccess) ("clang links the higher-order IR: " ++ buildOut ++ buildErr)
                 (runCode, runOut, runErr) <- readCreateProcessWithExitCode (proc binaryPath []) ""
                 assert (runCode == ExitSuccess && "llvm higher-order ok" `Text.isInfixOf` Text.pack runOut) ("the higher-order program passes: " ++ runOut ++ runErr)
