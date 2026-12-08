@@ -1,6 +1,6 @@
 {-# LANGUAGE OverloadedStrings #-}
 
-module CompilerLLVMTests (testCompilerLLVM, testLLVMDriver) where
+module CompilerLLVMTests (testCompilerLLVM, testLLVMDriver, testLLVMHigherOrder) where
 
 import AST (Identifier (..), Literal (..), PrimOp (..))
 import Compiler.Codegen.LLVM (LLVMError (..), mangleIdentifier, renderLLVM)
@@ -227,3 +227,61 @@ testLLVMDriver = do
                 _ -> pure ()
         )
         `finally` mapM_ cleanup temporaries
+
+higherOrderDeclarations :: [FunDecl]
+higherOrderDeclarations =
+    [ declaration "add2" [param 0, param 1] (CLet (param 2) (prim IntAdd [local 0, local 1]) (returning 2))
+    , declaration "add3" [param 0, param 1, param 2]
+        (CLet (param 3) (prim IntAdd [local 0, local 1]) (CLet (param 4) (prim IntAdd [local 3, local 2]) (returning 4)))
+    , declaration "mkAdd" [param 0] (CLet (param 1) (LValPap (ident "add2") [local 0]) (returning 1))
+    , declaration "mkAdd3" [param 0] (CLet (param 1) (LValPap (ident "add3") []) (returning 1))
+    , declaration "mkAddRef" [param 0] (CLet (param 1) (LValPap (ident "mkAdd") []) (returning 1))
+    , declaration "applyOnce" [param 0, param 1] (CLet (param 2) (LValApp (var 0) [local 1]) (returning 2))
+    , declaration "applyTwo" [param 0, param 1, param 2] (CLet (param 3) (LValApp (var 0) [local 1, local 2]) (returning 3))
+    ]
+
+-- | Partial applications and generic application, executed natively.
+testLLVMHigherOrder :: IO ()
+testLLVMHigherOrder = do
+    text <- case prepareCalls (moduleOf higherOrderDeclarations) >>= \prepared -> Right prepared of
+        Right prepared -> either (\failure -> fail ("higher-order module fails to render: " ++ show failure)) pure (renderLLVM prepared)
+        Left failure -> fail ("higher-order module fails call preparation: " ++ show failure)
+    mapM_
+        (\fragment -> assert (fragment `Text.isInfixOf` text) ("the higher-order IR contains " ++ Text.unpack fragment))
+        [ "@amb_add3_clos", "define i64 @amb_add2_clos(ptr %pap, i64 %arg)", "call i64 @amb_alloc_pap", "call i64 @amb_apply1", "call void @amb_dec", "entry:\n  %scratch", "alloca [1 x i64]", "call i64 @amb_pap_extend" ]
+    assert
+        ( rejected [declaration "f" [param 0] (CLet (param 1) (LValApp (var 0) []) (returning 1))] (LLVMUnsupportedValue (ident "f") (LValApp (var 0) []))
+        )
+        "an empty generic application is rejected"
+    assert
+        ( case rendersTo [declaration "f" [param 0] (CLet (param 1) (LValPap (ident "add2") [local 0, local 0]) (returning 1)), declaration "add2" [param 0, param 1] (returning 0)] of
+            Left (LLVMInvalidInput (_ : _)) -> True
+            _ -> False
+        )
+        "a saturated partial application is rejected"
+    assert
+        ( case rendersTo [declaration "f" [param 0] (CLet (param 1) (LValPap (ident "missing") []) (returning 1))] of
+            Left (LLVMInvalidInput (_ : _)) -> True
+            _ -> False
+        )
+        "an unknown partial application target is rejected"
+    verifier <- findExecutable "opt"
+    clang <- findExecutable "clang"
+    assert (verifier /= Nothing && clang /= Nothing) "opt and clang are required for the higher-order LLVM test"
+    let irPath = "/tmp/ambiguos-llvm-higher-order.ll"
+        binaryPath = "/tmp/ambiguos-llvm-higher-order"
+        cleanup path = doesFileExist path >>= \exists -> when exists (removeFile path)
+    case (verifier, clang) of
+        (Just optPath, Just clangPath) ->
+            ( do
+                TextIO.writeFile irPath text
+                (verifyCode, verifyOut, verifyErr) <- readCreateProcessWithExitCode (proc optPath ["-passes=verify", "-disable-output", irPath]) ""
+                assert (verifyCode == ExitSuccess) ("opt accepts the higher-order IR: " ++ verifyOut ++ verifyErr)
+                (buildCode, buildOut, buildErr) <-
+                    readCreateProcessWithExitCode (proc clangPath ["-DAMB_DEBUG", "-Irts", "test/llvm_higher_order_harness.c", "rts/amb_rts.c", irPath, "-o", binaryPath]) ""
+                assert (buildCode == ExitSuccess) ("clang links the higher-order IR: " ++ buildOut ++ buildErr)
+                (runCode, runOut, runErr) <- readCreateProcessWithExitCode (proc binaryPath []) ""
+                assert (runCode == ExitSuccess && "llvm higher-order ok" `Text.isInfixOf` Text.pack runOut) ("the higher-order program passes: " ++ runOut ++ runErr)
+            )
+                `finally` mapM_ cleanup [irPath, binaryPath]
+        _ -> pure ()
