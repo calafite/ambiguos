@@ -1,6 +1,6 @@
 {-# LANGUAGE OverloadedStrings #-}
 
-module CompilerLLVMTests (testCompilerLLVM, testLLVMDriver, testLLVMHigherOrder) where
+module CompilerLLVMTests (testCompilerLLVM, testLLVMDriver, testLLVMHigherOrder, testLLVMFloats) where
 
 import AST (Identifier (..), Literal (..), PrimOp (..))
 import Compiler.Codegen.LLVM (LLVMError (..), mangleIdentifier, renderLLVM)
@@ -10,6 +10,7 @@ import Compiler.LCNF.Calls (prepareCalls)
 import Compiler.LIR (LPrimOp (..))
 import Control.Exception (finally)
 import Control.Monad (when)
+import GHC.Float (castWord64ToDouble)
 import qualified Data.Map.Strict as Map
 import Data.List (nub)
 import qualified Data.Text as Text
@@ -147,7 +148,7 @@ testCompilerLLVM = do
         )
         "a partial application of a zero-arity target is rejected"
     assert (rejected [declaration "f" [param 0] (CLet (param 1) (LValArg (ALit (LitString "s"))) (returning 1))] (LLVMUnsupportedLiteral (ident "f") (LitString "s"))) "strings are unsupported"
-    assert (rejected [declaration "f" [param 0] (CLet (param 1) (LValArg (ALit (LitFloat 1.5))) (returning 1))] (LLVMUnsupportedLiteral (ident "f") (LitFloat 1.5))) "floats are unsupported"
+    assert (rejected [declaration "f" [param 0] (CCase (var 0) [AltLit (LitFloat 1.5) (returning 0), AltDefault (returning 0)])] (LLVMUnsupportedLiteral (ident "f") (LitFloat 1.5))) "float case alternatives are unsupported"
     assert (rejected [declaration "f" [param 0] (CLet (param 1) (LValArg (lit (2 ^ (62 :: Int)))) (returning 1))] (LLVMUnsupportedLiteral (ident "f") (LitInt (2 ^ (62 :: Int))))) "big literals are unsupported"
     assert (rejected [declaration "f" [param 0] (CLet (param 1) (LValPrim (LPrimIO IOGetLine) [AErased]) (returning 1))] (LLVMUnsupportedValue (ident "f") (LValPrim (LPrimIO IOGetLine) [AErased]))) "IO is unsupported"
     assert (rejected [declaration "f" [param 0] (CReturn (AGlobal (ident "g"))), declaration "g" [param 0] (returning 0)] (LLVMUnsupportedArgument (ident "f") (AGlobal (ident "g")))) "a first-class global is unsupported"
@@ -169,7 +170,7 @@ testCompilerLLVM = do
                 assert (verifyCode == ExitSuccess) ("opt accepts the emitted IR: " ++ verifyOut ++ verifyErr)
                 (buildCode, buildOut, buildErr) <-
                     readCreateProcessWithExitCode
-                        (proc clangPath ["-DAMB_DEBUG", "-Irts", "test/llvm_baseline_harness.c", "rts/amb_rts.c", irPath, "-o", binaryPath])
+                        (proc clangPath ["-DAMB_DEBUG", "-Irts", "test/llvm_baseline_harness.c", "rts/amb_rts.c", irPath, "-lm", "-o", binaryPath])
                         ""
                 assert (buildCode == ExitSuccess) ("clang links the emitted IR: " ++ buildOut ++ buildErr)
                 (runCode, runOut, runErr) <- readCreateProcessWithExitCode (proc binaryPath []) ""
@@ -220,7 +221,7 @@ testLLVMDriver = do
                     (verifyCode, verifyOut, verifyErr) <- readCreateProcessWithExitCode (proc optPath ["-passes=verify", "-disable-output", explicitOutput]) ""
                     assert (verifyCode == ExitSuccess) ("opt accepts the driver IR: " ++ verifyOut ++ verifyErr)
                     (buildCode, buildOut, buildErr) <-
-                        readCreateProcessWithExitCode (proc clangPath ["-DAMB_DEBUG", "-Irts", "test/llvm_driver_harness.c", "rts/amb_rts.c", explicitOutput, "-o", binary]) ""
+                        readCreateProcessWithExitCode (proc clangPath ["-DAMB_DEBUG", "-Irts", "test/llvm_driver_harness.c", "rts/amb_rts.c", explicitOutput, "-lm", "-o", binary]) ""
                     assert (buildCode == ExitSuccess) ("clang links the driver IR: " ++ buildOut ++ buildErr)
                     (runCode, runOut, runErr) <- readCreateProcessWithExitCode (proc binary []) ""
                     assert (runCode == ExitSuccess && "llvm driver ok" `Text.isInfixOf` Text.pack runOut) ("the native driver program passes: " ++ runOut ++ runErr)
@@ -278,10 +279,57 @@ testLLVMHigherOrder = do
                 (verifyCode, verifyOut, verifyErr) <- readCreateProcessWithExitCode (proc optPath ["-passes=verify", "-disable-output", irPath]) ""
                 assert (verifyCode == ExitSuccess) ("opt accepts the higher-order IR: " ++ verifyOut ++ verifyErr)
                 (buildCode, buildOut, buildErr) <-
-                    readCreateProcessWithExitCode (proc clangPath ["-DAMB_DEBUG", "-Irts", "test/llvm_higher_order_harness.c", "rts/amb_rts.c", irPath, "-o", binaryPath]) ""
+                    readCreateProcessWithExitCode (proc clangPath ["-DAMB_DEBUG", "-Irts", "test/llvm_higher_order_harness.c", "rts/amb_rts.c", irPath, "-lm", "-o", binaryPath]) ""
                 assert (buildCode == ExitSuccess) ("clang links the higher-order IR: " ++ buildOut ++ buildErr)
                 (runCode, runOut, runErr) <- readCreateProcessWithExitCode (proc binaryPath []) ""
                 assert (runCode == ExitSuccess && "llvm higher-order ok" `Text.isInfixOf` Text.pack runOut) ("the higher-order program passes: " ++ runOut ++ runErr)
+            )
+                `finally` mapM_ cleanup [irPath, binaryPath]
+        _ -> pure ()
+
+floatDeclarations :: [FunDecl]
+floatDeclarations =
+    [ declaration "fLit" [param 0] (CLet (param 1) (LValArg (ALit (LitFloat 1.5))) (returning 1))
+    , declaration "fNegZero" [param 0] (CLet (param 1) (LValArg (ALit (LitFloat (-0.0)))) (returning 1))
+    , declaration "fNan" [param 0] (CLet (param 1) (LValArg (ALit (LitFloat (castWord64ToDouble 0x7FF8000000000000)))) (returning 1))
+    , declaration "fInf" [param 0] (CLet (param 1) (LValArg (ALit (LitFloat (castWord64ToDouble 0x7FF0000000000000)))) (returning 1))
+    , declaration "fAdd" [param 0, param 1] (CLet (param 2) (prim FloatAdd [local 0, local 1]) (returning 2))
+    , declaration "fMul" [param 0, param 1] (CLet (param 2) (prim FloatMul [local 0, local 1]) (returning 2))
+    , declaration "fNeg" [param 0] (CLet (param 1) (prim FloatNeg [local 0]) (returning 1))
+    , declaration "fSqrt" [param 0] (CLet (param 1) (prim FloatSqrt [local 0]) (returning 1))
+    , declaration "fLt" [param 0, param 1] (CLet (param 2) (prim FloatLt [local 0, local 1]) (returning 2))
+    , declaration "fEq" [param 0, param 1] (CLet (param 2) (prim FloatEq [local 0, local 1]) (returning 2))
+    , declaration "fToInt" [param 0] (CLet (param 1) (prim FloatToInt [local 0]) (returning 1))
+    , declaration "fTrunc" [param 0] (CLet (param 1) (prim FloatTruncate [local 0]) (returning 1))
+    , declaration "fFromInt" [param 0] (CLet (param 1) (prim IntToFloat [local 0]) (returning 1))
+    ]
+
+-- | Boxed floats through LLVM, executed natively.
+testLLVMFloats :: IO ()
+testLLVMFloats = do
+    text <- either (\failure -> fail ("float module fails to render: " ++ show failure)) pure (rendersTo floatDeclarations)
+    mapM_
+        (\fragment -> assert (fragment `Text.isInfixOf` text) ("the float IR contains " ++ Text.unpack fragment))
+        [ "call i64 @amb_float_new(double 0x3FF8000000000000)", "double 0x8000000000000000", "double 0x7FF8000000000000", "double 0x7FF0000000000000"
+        , "call i64 @amb_float_add", "call i64 @amb_float_sqrt", "call i64 @amb_float_to_int", "call i64 @amb_float_truncate", "call i64 @amb_int_to_float", "call i64 @amb_float_lt"
+        ]
+    verifier <- findExecutable "opt"
+    clang <- findExecutable "clang"
+    assert (verifier /= Nothing && clang /= Nothing) "opt and clang are required for the native float test"
+    let irPath = "/tmp/ambiguos-llvm-float.ll"
+        binaryPath = "/tmp/ambiguos-llvm-float"
+        cleanup path = doesFileExist path >>= \exists -> when exists (removeFile path)
+    case (verifier, clang) of
+        (Just optPath, Just clangPath) ->
+            ( do
+                TextIO.writeFile irPath text
+                (verifyCode, verifyOut, verifyErr) <- readCreateProcessWithExitCode (proc optPath ["-passes=verify", "-disable-output", irPath]) ""
+                assert (verifyCode == ExitSuccess) ("opt accepts the float IR: " ++ verifyOut ++ verifyErr)
+                (buildCode, buildOut, buildErr) <-
+                    readCreateProcessWithExitCode (proc clangPath ["-DAMB_DEBUG", "-Irts", "test/llvm_float_harness.c", "rts/amb_rts.c", irPath, "-lm", "-o", binaryPath]) ""
+                assert (buildCode == ExitSuccess) ("clang links the float IR: " ++ buildOut ++ buildErr)
+                (runCode, runOut, runErr) <- readCreateProcessWithExitCode (proc binaryPath []) ""
+                assert (runCode == ExitSuccess && "llvm float ok" `Text.isInfixOf` Text.pack runOut) ("the native float program passes: " ++ runOut ++ runErr)
             )
                 `finally` mapM_ cleanup [irPath, binaryPath]
         _ -> pure ()
