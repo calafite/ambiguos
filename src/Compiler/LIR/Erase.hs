@@ -15,7 +15,7 @@ module Compiler.LIR.Erase
     , eraseSelectedDefinitions
     ) where
 
-import AST (CaseBranch (..), Expression (..), GuardedRhs (..), Identifier (..), Pattern (..), PrimOp, UniverseLevel (..), Visibility (..))
+import AST (CaseBranch (..), Expression (..), GuardedRhs (..), Identifier (..), Literal (..), Pattern (..), PrimOp (..), UniverseLevel (..), Visibility (..))
 import Compiler.LIR (LAlt (..), LConTag (..), LDecl (..), LExpr (..), LModule (..), LPrimOp (..), LVar (..))
 import Compiler.LIR.Lint (primRuntimeArity)
 import Control.Monad (foldM)
@@ -106,6 +106,7 @@ data EraseError
     | UnsupportedErasurePattern !Pattern
     | UnsupportedErasureBranch !CaseBranch
     | InconsistentConstructorArity !LConTag !Int
+    | InconsistentPrimitiveArity !PrimOp !Int !Int
     | ConstructorTableFailure !ConstructorTableError
     deriving (Eq, Show)
 
@@ -227,24 +228,52 @@ eraseAgainst context locals expression expected
         other -> (other, arguments)
 
 -- | A first-class primitive becomes a runtime lambda over its computational
--- operands, ending in a saturated primitive call.
+-- operands; the body is built from those operands per operation.
 erasePrimitive :: Context -> PrimOp -> Expression -> EraseM LExpr
-erasePrimitive context operation expectedType =
-    case primRuntimeArity (LPrimPure operation) of
-        Nothing -> failWith (UnsupportedErasurePrimitive operation)
-        Just arity -> walk arity context expectedType []
+erasePrimitive context operation expectedType = walk context expectedType []
   where
-    walk arity ctx ty arguments = case unlocated (weakHeadNormalType ctx ty) of
+    walk ctx ty arguments = case unlocated (weakHeadNormalType ctx ty) of
         Pi _ binder domain codomain -> do
             let ctx' = extendContextType binder domain ctx
             if classifyType ctx domain /= Computational
-                then walk arity ctx' codomain arguments
+                then walk ctx' codomain arguments
                 else do
                     v <- fresh
-                    LLam v <$> walk arity ctx' codomain (arguments ++ [LVarRef v])
-        _
+                    LLam v <$> walk ctx' codomain (arguments ++ [LVarRef v])
+        _ -> primitiveBody context operation arguments
+
+primitiveBody :: Context -> PrimOp -> [LExpr] -> EraseM LExpr
+primitiveBody context operation arguments = case operation of
+    IntFold -> case arguments of
+        [limit, start, step] -> do
+            (trueTag, falseTag) <- booleanTags context
+            loop <- fresh
+            index <- fresh
+            accumulator <- fresh
+            let next = LPrim (LPrimPure IntAdd) [LVarRef index, LLit (LitInt 1)]
+                stepped = LApp (LApp step (LVarRef index)) (LVarRef accumulator)
+                body =
+                    LCase
+                        (LPrim (LPrimPure IntGe) [LVarRef index, limit])
+                        [ LAltCon trueTag [] (LVarRef accumulator)
+                        , LAltCon falseTag [] (LApp (LApp (LVarRef loop) next) stepped)
+                        , LAltDefault LUnreachable
+                        ]
+            pure (LLetRec [(loop, LLam index (LLam accumulator body))] (LApp (LApp (LVarRef loop) (LLit (LitInt 0))) start))
+        _ -> arityError 3
+    _ -> case primRuntimeArity (LPrimPure operation) of
+        Just arity
             | length arguments == arity -> pure (LPrim (LPrimPure operation) arguments)
-            | otherwise -> failWith (UnsupportedErasurePrimitive operation)
+            | otherwise -> arityError arity
+        Nothing -> failWith (UnsupportedErasurePrimitive operation)
+  where
+    arityError expected = failWith (InconsistentPrimitiveArity operation expected (length arguments))
+
+booleanTags :: Context -> EraseM (LConTag, LConTag)
+booleanTags context = do
+    table <- either (failWith . ConstructorTableFailure) pure (buildConstructorTable context)
+    let tagNamed name = maybe (failWith (ConstructorTableFailure (MissingConstructorType name))) pure (Map.lookup name table)
+    (,) <$> tagNamed (Identifier "True") <*> tagNamed (Identifier "False")
 
 freshName :: EraseM Identifier
 freshName = do

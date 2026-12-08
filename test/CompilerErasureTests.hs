@@ -15,6 +15,7 @@ import Compiler.LIR.Erase
     )
 import Compiler.LIR.Eval (LValue (..), evalExpression, evalModule)
 import Compiler.LIR.Lint (lintModule)
+import Data.List (isInfixOf)
 import qualified Data.Map.Strict as Map
 import qualified Data.Text as Text
 import Support (assert, defineOrDie)
@@ -159,7 +160,12 @@ testTermErasure prelude = do
             _ -> False
         )
         "a flat constructor case erases with a trailing unreachable default"
-    assert (unsupportedPrimitive IntFold (erase (PrimOp IntFold))) "IntFold is unsupported"
+    assert
+        ( case erase (PrimOp IntFold) of
+            Right (LLam _ (LLam _ (LLam _ (LLetRec _ _)))) -> True
+            _ -> False
+        )
+        "bare IntFold eta-expands over limit, start and step"
     assert (unsupportedPrimitive IOPure (erase (PrimOp IOPure))) "IOPure is unsupported"
     assert (unsupportedPrimitive IOPutStr (erase (PrimOp IOPutStr))) "IOPutStr is unsupported"
 
@@ -323,6 +329,8 @@ testFlatCases prelude = do
                 , "partialProof = pairArgs (Refl Nat Zero)"
                 , "partialUse :: Int"
                 , "partialUse = partialProof 5"
+                , "sumTo :: Int -> Int"
+                , "sumTo n = primIntFold n 0 (\\i acc -> acc + i)"
                 , "whereCase :: Int -> Int"
                 , "whereCase x = case x of"
                 , "    0 -> k"
@@ -478,3 +486,17 @@ testFlatCases prelude = do
         )
         "a partial polymorphic application is a closure of the remaining arity"
     assert (linted ["transport"] /= Nothing) "J applied to extra arguments still erases"
+
+    assert
+        ( case linted ["sumTo"] of
+            Just m ->
+                let call n = run m (LApp (global "sumTo") (int n))
+                    rendered = maybe "" show (fmap ldeclBody (Map.lookup (Identifier "sumTo") (lmoduleDeclarations m)))
+                 in call 5 == Right (LValLit (LitInt 10))
+                        && call 0 == Right (LValLit (LitInt 0))
+                        && call (-3) == Right (LValLit (LitInt 0))
+                        && "LLetRec" `isInfixOf` rendered
+                        && not ("IntFold" `isInfixOf` rendered)
+            Nothing -> False
+        )
+        "IntFold lowers to a recursive loop"
