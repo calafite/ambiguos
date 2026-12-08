@@ -227,7 +227,9 @@ testLLVMDriver = do
         explicitOutput = "/tmp/ambiguos-llvm-driver-explicit.ll"
         binary = "/tmp/ambiguos-llvm-driver-bin"
         cleanup path = doesFileExist path >>= \exists -> when exists (removeFile path)
-        temporaries = [source, defaultOutput, explicitOutput, binary]
+        foldSource = "/tmp/ambiguos-llvm-fold.amb"
+        foldOutput = "/tmp/ambiguos-llvm-fold.ll"
+        temporaries = [source, defaultOutput, explicitOutput, binary, foldSource, foldOutput]
     ( do
             TextIO.writeFile source (Text.unlines ["data Bool :: Type where", "    False :: Bool", "    True :: Bool", "", "helper :: Int -> Int", "helper x = x", "", "identity :: Int -> Int", "identity x = helper x + helper x", "", "main :: Int", "main = identity 21"])
             explicit <- compileFile (CompileOptions source (Just explicitOutput) EmitLLVM)
@@ -238,15 +240,20 @@ testLLVMDriver = do
                 ( case (explicit, defaulted) of
                     (Right e, Right d) ->
                         summaryOutput e == Just explicitOutput && summaryOutput d == Just defaultOutput
-                            && summaryTarget e == EmitLLVM && summaryDefinitionCount e == 4 && summaryDefinitionCount d == 4
+                            && summaryTarget e == EmitLLVM && summaryDefinitionCount e == 3 && summaryDefinitionCount d == 3
                     _ -> False
                 )
-                "the LLVM driver reports its output and its four retained definitions"
+                "the LLVM driver reports its output and its three retained definitions"
             assert (text == defaultText) "the explicit and default outputs are identical"
             mapM_
                 (\fragment -> assert (fragment `Text.isInfixOf` text) ("the driver IR contains " ++ Text.unpack fragment))
                 ["define fastcc i64 @amb_main_fast", "define i64 @amb_main()", "i64 43", "call void @amb_inc", "call void @amb_dec"]
             assert (not (any (`Text.isInfixOf` text) ["fromList", "VarId", "Param {"])) "the driver IR has no derived Show noise"
+            TextIO.writeFile foldSource (Text.unlines ["data Bool :: Type where", "    False :: Bool", "    True :: Bool", "", "main :: Int", "main = (40 + 2) * 3"])
+            folded <- compileFile (CompileOptions foldSource (Just foldOutput) EmitLLVM)
+            foldedText <- either (const (pure Text.empty)) (const (TextIO.readFile foldOutput)) folded
+            let mainBody = fst (Text.breakOn "\n}" (snd (Text.breakOn "define fastcc i64 @amb_main_fast" foldedText)))
+            assert ("ret i64 253" `Text.isInfixOf` mainBody && not ("call i64 @amb_int_" `Text.isInfixOf` mainBody)) "constant arithmetic in main is folded away"
             verifier <- findExecutable "opt"
             clang <- findExecutable "clang"
             assert (verifier /= Nothing && clang /= Nothing) "opt and clang are required for the native LLVM driver test"

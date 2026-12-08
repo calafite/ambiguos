@@ -203,7 +203,7 @@ testCompiler = do
         "compileFile writes closed LCNF"
     assert
         ( not (Text.null closedContents)
-            && all (`Text.isInfixOf` closedContents) ["constructors:", "_lam_", "pap @", "call @"]
+            && all (`Text.isInfixOf` closedContents) ["constructors:", "_lam_", "apply %", "tailcall @"]
             && not (any (`Text.isInfixOf` closedContents) ["closure (", "fromList", "VarId", "Param {"])
             && closedAgain == closed
             && closedRepeat == closedContents

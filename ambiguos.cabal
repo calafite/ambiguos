@@ -41,6 +41,7 @@ library
                     , Compiler.LCNF.Calls
                     , Compiler.LCNF.ClosureConvert
                     , Compiler.LCNF.Eval
+                    , Compiler.LCNF.Inline
                     , Compiler.LCNF.Lint
                     , Compiler.LCNF.Lower
                     , Compiler.LCNF.Ownership
@@ -142,6 +143,7 @@ test-suite ambiguos-test
     other-modules:    CompilerLIRTests
                     , CompilerCallTests
                     , CompilerClosureTests
+                    , CompilerInlineTests
                     , CompilerDifferentialSupport
                     , CompilerDifferentialTests
                     , CompilerErasureTests
