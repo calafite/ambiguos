@@ -17,8 +17,9 @@ import qualified Data.Text as Text
 import qualified Data.Text.IO as TextIO
 import Support (assert)
 import System.Directory (doesFileExist, findExecutable, removeFile)
+import System.Environment (getEnvironment)
 import System.Exit (ExitCode (..))
-import System.Process (proc, readCreateProcessWithExitCode)
+import System.Process (CreateProcess (..), proc, readCreateProcessWithExitCode)
 
 var :: Int -> VarId
 var = VarId
@@ -60,7 +61,8 @@ returning = CReturn . local
 
 baselineDeclarations :: [FunDecl]
 baselineDeclarations =
-    [ declaration "borrowedPair" [Param (var 0) RBoxed True, Param (var 1) RBoxed True] (CLet (param 2) (prim IntAdd [local 0, local 1]) (returning 2))
+    [ declaration "reuseCell" [param 0] (CLet (param 1) (LValReset (var 0) 2) (CLet (param 2) (LValReuse (var 1) pairTag [lit 1, lit 2]) (returning 2)))
+    , declaration "borrowedPair" [Param (var 0) RBoxed True, Param (var 1) RBoxed True] (CLet (param 2) (prim IntAdd [local 0, local 1]) (returning 2))
     , declaration "counted" [param 0] (CInc (var 0) (CDec (var 0) (returning 0)))
     , declaration "addmul" [param 0, param 1]
         (CLet (param 2) (prim IntAdd [local 0, local 1]) (CLet (param 3) (prim IntMul [local 2, lit 3]) (returning 3)))
@@ -149,7 +151,7 @@ testCompilerLLVM = do
     assert (Text.length (fst (Text.breakOn "call void @amb_inc" countedBody)) < Text.length (fst (Text.breakOn "call void @amb_dec" countedBody))) "reference counts are emitted in source order"
     mapM_
         (\fragment -> assert (fragment `Text.isInfixOf` text) ("the IR contains " ++ Text.unpack fragment))
-        [ "call void @amb_inc(i64 %v0)", "call void @amb_dec(i64 %v0)", "phi i64", "musttail call fastcc", "define fastcc i64 @amb_addmul_fast", "define i64 @amb_addmul(", "call i64 @amb_alloc_con", "call void @amb_con_set"
+        [ "call i64 @amb_reset(i64 %v0, i8 2)", "call i64 @amb_reuse(i64 %v1, i16 0, i8 2)", "call void @amb_inc(i64 %v0)", "call void @amb_dec(i64 %v0)", "phi i64", "musttail call fastcc", "define fastcc i64 @amb_addmul_fast", "define i64 @amb_addmul(", "call i64 @amb_alloc_con", "call void @amb_con_set"
         , "call i64 @amb_con_get", "call zeroext i16 @amb_value_tag", "and i64", "or i1", "call i64 @amb_int_add", "icmp eq i64", "br i1", "unreachable"
         ]
 
@@ -432,22 +434,30 @@ testLLVMIO = do
             , "sumList [] = 0"
             , "sumList (x : xs) = x + sumList xs"
             , ""
+            , "mapInc :: List Int -> List Int"
+            , "mapInc [] = []"
+            , "mapInc (x : xs) = (x + 1) : mapInc xs"
+            , ""
             , "main :: IO Unit"
             ]
         program =
             Text.unlines
                 ( prelude
                     ++ sumList
-                    ++ [ "main = primIOBind (primIOPutStrLn \"hello from ambiguos\") (\\a -> primIOBind (primIOPutStrLn (primIntToString (sumList [1, 2, 3, 4]))) (\\c -> primIOBind primIOGetLine (\\line -> primIOBind (primIOPutStr \"got: \") (\\b -> primIOPutStrLn line))))"
+                    ++ [ "main = primIOBind (primIOPutStrLn \"hello from ambiguos\") (\\a -> primIOBind (primIOPutStrLn (primIntToString (sumList (mapInc [1, 2, 3, 4])))) (\\c -> primIOBind primIOGetLine (\\line -> primIOBind (primIOPutStr \"got: \") (\\b -> primIOPutStrLn line))))"
                        ]
                 )
         base = "/tmp/ambiguos-llvm-io"
         tinyBase = "/tmp/ambiguos-native-default"
-        files = [base ++ suffix | suffix <- [".amb", "", "-files.ll"]] ++ [tinyBase ++ ".amb", tinyBase]
+        files = [base ++ suffix | suffix <- [".amb", ".ll", "", "-files.ll"]] ++ [tinyBase ++ ".amb", tinyBase]
         cleanup path = doesFileExist path >>= \exists -> when exists (removeFile path)
         tiny = Text.unlines (prelude ++ ["main :: IO Unit", "main = primIOPutStrLn \"default path\""])
         execute name binaryPath input expected = do
-            (runCode, runOut, runErr) <- readCreateProcessWithExitCode (proc binaryPath []) input
+            environment <- getEnvironment
+            run name input expected (proc binaryPath [])
+            run (name ++ " with reuse disabled") input expected ((proc binaryPath []){env = Just (("AMB_RTS_FORCE_SHARE", "1") : environment)})
+        run name input expected process = do
+            (runCode, runOut, runErr) <- readCreateProcessWithExitCode process input
             assert (runCode == ExitSuccess) ("the " ++ name ++ " executable exits cleanly with no leaked objects: " ++ runErr)
             assert (runOut == expected) ("the " ++ name ++ " executable prints " ++ show expected ++ " but printed " ++ show runOut)
         fileModule =
@@ -461,7 +471,10 @@ testLLVMIO = do
                 TextIO.writeFile (base ++ ".amb") program
                 built <- compileFile (CompileOptions (base ++ ".amb") (Just base) EmitNative)
                 assert (either (const False) (\summary -> summaryTarget summary == EmitNative && summaryOutput summary == Just base) built) ("the IO program builds a native executable: " ++ show built)
-                execute "io" base "typed line\r\nignored\n" "hello from ambiguos\n10\ngot: typed line\n"
+                emitted <- compileFile (CompileOptions (base ++ ".amb") (Just (base ++ ".ll")) EmitLLVM)
+                emittedText <- either (const (pure Text.empty)) (const (TextIO.readFile (base ++ ".ll"))) emitted
+                assert (all (`Text.isInfixOf` emittedText) ["call i64 @amb_reset", "call i64 @amb_reuse"]) "the list program reuses constructor blocks"
+                execute "io" base "typed line\r\nignored\n" "hello from ambiguos\n14\ngot: typed line\n"
                 TextIO.writeFile (tinyBase ++ ".amb") tiny
                 defaulted <- compileFile (CompileOptions (tinyBase ++ ".amb") Nothing EmitNative)
                 assert (either (const False) ((== Just tinyBase) . summaryOutput) defaulted) ("the default output drops the extension: " ++ show defaulted)
