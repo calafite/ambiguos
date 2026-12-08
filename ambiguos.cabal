@@ -24,6 +24,7 @@ library
                     , Automata.Types
                     , Compiler.Driver
                     , Compiler.LCNF
+                    , Compiler.LCNF.Eval
                     , Compiler.LCNF.Lint
                     , Compiler.LIR
                     , Compiler.LIR.DesugarCase
