@@ -86,6 +86,8 @@ data Code
     | CJoin !JoinId ![Param] !Code !Code
     | CJump !JoinId ![Arg]
     | CCase !VarId ![Alt]
+    | CInc !VarId !Code
+    | CDec !VarId !Code
     | CReturn !Arg
     | CTailCall !Identifier ![Arg]
     | CUnreachable

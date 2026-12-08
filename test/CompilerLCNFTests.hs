@@ -45,6 +45,7 @@ rejects params body expected = lintBody params body == Left expected
 testCompilerLCNF :: IO ()
 testCompilerLCNF = do
     testRender
+    testReferenceCounts
     let f = Identifier "f"
         x0 = param 0
 
@@ -382,3 +383,17 @@ testRender = do
         , "con Succ tag=1 arity=1 enum=false"
         ]
     assert (not (any (`Text.isInfixOf` rendered) ["fromList", "VarId", "Param {", "CtorTag {"])) "rendering has no derived Show noise"
+
+testReferenceCounts :: IO ()
+testReferenceCounts = do
+    let f = Identifier "f"
+        x0 = param 0
+        balanced = CInc (var 0) (CLet (param 1) (LValCtor succTag [AVar (var 0)]) (CDec (var 0) (CReturn (AVar (var 1)))))
+    assert (lintBody [x0] balanced == Right ()) "bound reference-count operations lint"
+    assert (rejects [x0] (CInc (var 9) (CReturn (AVar (var 0)))) [LCNFUnboundVar f (var 9)]) "an unbound inc operand is rejected"
+    assert (rejects [x0] (CDec (var 9) (CReturn (AVar (var 0)))) [LCNFUnboundVar f (var 9)]) "an unbound dec operand is rejected"
+    assert (rejects [x0] (CInc (var 1) (CLet (param 1) (LValArg (AVar (var 0))) (CReturn (AVar (var 1))))) [LCNFUnboundVar f (var 1)]) "an inc cannot see a later binder"
+    let rendered = renderCModule (moduleOf [declaration f [x0] RBoxed balanced])
+        position fragment = Text.length (fst (Text.breakOn fragment rendered))
+    assert ("inc %0" `Text.isInfixOf` rendered && "dec %0" `Text.isInfixOf` rendered) "reference counts render"
+    assert (position "inc %0" < position "ctor Succ" && position "ctor Succ" < position "dec %0") "reference counts keep their order"

@@ -44,6 +44,8 @@ freeVariablesCode code = case code of
     CJump _ arguments -> freeArguments arguments
     CCase scrutinee alternatives ->
         Set.insert scrutinee (Set.unions (map freeAlternative alternatives))
+    CInc v rest -> Set.insert v (freeVariablesCode rest)
+    CDec v rest -> Set.insert v (freeVariablesCode rest)
     CReturn argument -> freeArgument argument
     CTailCall _ arguments -> freeArguments arguments
     CUnreachable -> Set.empty
@@ -137,6 +139,8 @@ liftCode recursive originals enclosing = go
             rhs' <- go rhs
             CJoin join params rhs' <$> go body
         CCase scrutinee alternatives -> CCase scrutinee <$> mapM liftAlternative alternatives
+        CInc v rest -> CInc v <$> go rest
+        CDec v rest -> CDec v <$> go rest
         _ -> pure code
     -- An immediate letrec closure stays, but its body is still converted.
     liftRecursive value = case value of

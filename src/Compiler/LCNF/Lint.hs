@@ -94,6 +94,8 @@ closuresIn code = case code of
     CLetRec bindings rest -> concatMap (valueClosures . snd) bindings ++ closuresIn rest
     CJoin _ _ rhs body -> closuresIn rhs ++ closuresIn body
     CCase _ alternatives -> concatMap alternativeClosures alternatives
+    CInc _ rest -> closuresIn rest
+    CDec _ rest -> closuresIn rest
     _ -> []
   where
     valueClosures value = case value of
@@ -122,6 +124,8 @@ codeBinders code = case code of
         foldr (\(param, value) acc -> combine ([paramId param], []) (valueBinders value) acc) (codeBinders rest) bindings
     CJoin j params rhs body -> combine (map paramId params, [j]) (codeBinders rhs) (codeBinders body)
     CCase _ alternatives -> foldr (combine ([], []) . altBinders) ([], []) alternatives
+    CInc _ rest -> codeBinders rest
+    CDec _ rest -> codeBinders rest
     _ -> ([], [])
   where
     combine (a, b) (c, d) (e, f) = (a ++ c ++ e, b ++ d ++ f)
@@ -159,6 +163,8 @@ lintCode env code = case code of
     CJump j arguments -> jump j arguments
     CCase scrutinee alternatives ->
         variable env scrutinee ++ caseShape name alternatives ++ concatMap (lintAlternative env) alternatives
+    CInc v rest -> variable env v ++ lintCode env rest
+    CDec v rest -> variable env v ++ lintCode env rest
     CReturn argument -> argumentErrors env argument
     CTailCall target arguments -> declarationRef env target ++ directArity env target arguments ++ concatMap (argumentErrors env) arguments
     CUnreachable -> []

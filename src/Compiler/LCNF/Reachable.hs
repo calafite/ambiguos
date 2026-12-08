@@ -45,6 +45,8 @@ references declarations = code
         CJoin _ _ rhs body -> Set.union (code rhs) (code body)
         CJump _ arguments -> args arguments
         CCase _ alternatives -> Set.unions (map alternative alternatives)
+        CInc _ rest -> code rest
+        CDec _ rest -> code rest
         CReturn argument -> arg argument
         CTailCall target arguments -> Set.union (named target) (args arguments)
         CUnreachable -> Set.empty

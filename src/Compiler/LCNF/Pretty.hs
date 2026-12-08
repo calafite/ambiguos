@@ -133,6 +133,8 @@ codeLines code = case code of
     CJump join arguments -> ["jump " <> joinText join <> argsText arguments]
     CCase scrutinee alternatives ->
         ["case " <> varText scrutinee <> " of"] ++ concatMap (map (indent 1) . alternativeLines) alternatives
+    CInc v rest -> ("inc " <> varText v) : codeLines rest
+    CDec v rest -> ("dec " <> varText v) : codeLines rest
     CReturn argument -> ["return " <> argText argument]
     CTailCall target arguments -> ["tailcall @" <> unIdentifier target <> argsText arguments]
     CUnreachable -> ["unreachable"]

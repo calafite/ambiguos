@@ -17,6 +17,7 @@ import Compiler.LCNF (CModule (..))
 import Compiler.LCNF.Calls (CallPassError, prepareCalls)
 import Compiler.LCNF.ClosureConvert (ClosureConvertError, closureConvert)
 import Compiler.LCNF.Lower (LowerError, lowerLIR)
+import Compiler.LCNF.Ownership (OwnershipError, insertReferenceCounts)
 import Compiler.LCNF.Pretty (renderCModule)
 import Compiler.LCNF.Reachable (ReachabilityError, retainReachable)
 import Compiler.LIR (LModule (..))
@@ -65,6 +66,7 @@ data CompileError
     | CompileClosureError !ClosureConvertError
     | CompileCallError !CallPassError
     | CompileReachabilityError !ReachabilityError
+    | CompileOwnershipError !OwnershipError
     | CompileCodegenError !LLVMError
     | CompileInvalidMainType !(Maybe Expression)
     | CompileNativeToolMissing !Text
@@ -161,7 +163,8 @@ compileFile options = do
     closedLCNF cmodule = either (Left . CompileClosureError) Right (closureConvert cmodule)
     preparedLCNF cmodule = either (Left . CompileCallError) Right (prepareCalls cmodule)
     reachableLCNF cmodule = either (Left . CompileReachabilityError) Right (retainReachable [Identifier "main"] cmodule)
-    retainedMain context = validatedLIR context >>= loweredLCNF >>= closedLCNF >>= preparedLCNF >>= reachableLCNF
+    countedLCNF cmodule = either (Left . CompileOwnershipError) Right (insertReferenceCounts cmodule)
+    retainedMain context = validatedLIR context >>= loweredLCNF >>= closedLCNF >>= preparedLCNF >>= reachableLCNF >>= countedLCNF
     llvmArtifact cmodule = do
         rendered <- either (Left . CompileCodegenError) Right (renderLLVM cmodule)
         pure (rendered, Map.size (cmoduleDeclarations cmodule))

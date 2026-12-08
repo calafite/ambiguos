@@ -5,12 +5,15 @@
 -- callee, or passing it to a parameter that is itself owned. Everything else
 -- stays borrowed. The result is the least fixed point over the whole module.
 module Compiler.LCNF.Ownership
-    ( inferBorrowing
+    ( OwnershipError (..)
+    , inferBorrowing
+    , insertReferenceCounts
     ) where
 
-import AST (Identifier)
+import AST (Identifier, Literal (..))
 import Compiler.LCNF
 import Compiler.LCNF.Lint (LCNFLintError, lintClosedLCNF)
+import Control.Monad.State.Strict (State, evalState, get, put)
 import qualified Data.Map.Strict as Map
 import Data.Map.Strict (Map)
 import Data.Set (Set)
@@ -69,6 +72,8 @@ analyzeCode tailOwners demands name = go
              in Set.unions [joinDemands, go joinAliases rhs, go aliases body]
         CJump join arguments -> consumeWhere aliases (\index -> JoinOwner name join index) arguments
         CCase _ alternatives -> Set.unions (map (alternative aliases) alternatives)
+        CInc _ rest -> go aliases rest
+        CDec _ rest -> go aliases rest
         CReturn argument -> owners aliases argument
         -- A returning call lets the caller release a borrowed argument
         -- afterwards. A tail call has no such point, so every boxed parameter
@@ -132,6 +137,8 @@ rewriteCode demands name = go
         CJoin join params rhs body ->
             CJoin join [setBorrowed (not (Set.member (JoinOwner name join index) demands)) param | (index, param) <- zip [0 ..] params] (go rhs) (go body)
         CCase scrutinee alternatives -> CCase scrutinee (map alternative alternatives)
+        CInc v rest -> CInc v (go rest)
+        CDec v rest -> CDec v (go rest)
         _ -> code
     alternative alt = case alt of
         AltCtor tag binders body -> AltCtor tag binders (go body)
@@ -140,3 +147,209 @@ rewriteCode demands name = go
     rewriteValue value = case value of
         LValClosure params body -> LValClosure params (go body)
         _ -> value
+
+data OwnershipError
+    = OwnershipInvalid ![LCNFLintError]
+    | OwnershipAlreadyAnnotated !Identifier
+    deriving (Eq, Show)
+
+-- | Conservative reference counting. Every owned variable is retained until
+-- its scope exits (a terminal, or a jump that leaves the scope), and every
+-- consuming use first takes a second reference. Heap literals are bound to
+-- variables first so they can be released. The input must be closed,
+-- call-prepared and free of reference counts.
+insertReferenceCounts :: CModule -> Either OwnershipError CModule
+insertReferenceCounts cmodule = do
+    case [funName declaration | declaration <- Map.elems (cmoduleDeclarations cmodule), hasReferenceCounts (funBody declaration)] of
+        name : _ -> Left (OwnershipAlreadyAnnotated name)
+        [] -> Right ()
+    inferred <- either (Left . OwnershipInvalid) Right (inferBorrowing cmodule)
+    let counted = inferred{cmoduleDeclarations = Map.map (countDeclaration inferred) (cmoduleDeclarations inferred)}
+    either (Left . OwnershipInvalid) Right (lintClosedLCNF counted)
+    pure counted
+
+hasReferenceCounts :: Code -> Bool
+hasReferenceCounts code = case code of
+    CInc _ _ -> True
+    CDec _ _ -> True
+    CLet _ value rest -> valueHas value || hasReferenceCounts rest
+    CLetRec bindings rest -> any (valueHas . snd) bindings || hasReferenceCounts rest
+    CJoin _ _ rhs body -> hasReferenceCounts rhs || hasReferenceCounts body
+    CCase _ alternatives -> any (hasReferenceCounts . altCode) alternatives
+    _ -> False
+  where
+    valueHas value = case value of
+        LValClosure _ body -> hasReferenceCounts body
+        _ -> False
+
+altCode :: Alt -> Code
+altCode alternative = case alternative of
+    AltCtor _ _ body -> body
+    AltLit _ body -> body
+    AltDefault body -> body
+
+countDeclaration :: CModule -> FunDecl -> FunDecl
+countDeclaration cmodule declaration =
+    declaration{funBody = insertCounts cmodule entry materialized}
+  where
+    params = funParams declaration
+    firstFresh = 1 + maximum (0 : map unVarId (map paramId params ++ binderVarIds (funBody declaration)))
+    materialized = evalState (materializeLiterals (funBody declaration)) firstFresh
+    entry =
+        CountEnv
+            { envBoxed = Set.fromList [paramId param | param <- params, paramRep param == RBoxed]
+            , envOwned = Set.fromList [paramId param | param <- params, paramRep param == RBoxed, not (paramBorrowed param)]
+            , envJoins = Map.empty
+            }
+
+binderVarIds :: Code -> [VarId]
+binderVarIds code = case code of
+    CLet param value rest -> paramId param : valueIds value ++ binderVarIds rest
+    CLetRec bindings rest -> concat [paramId param : valueIds value | (param, value) <- bindings] ++ binderVarIds rest
+    CJoin _ params rhs body -> map paramId params ++ binderVarIds rhs ++ binderVarIds body
+    CCase _ alternatives -> concatMap alternativeIds alternatives
+    CInc _ rest -> binderVarIds rest
+    CDec _ rest -> binderVarIds rest
+    _ -> []
+  where
+    valueIds value = case value of
+        LValClosure params body -> map paramId params ++ binderVarIds body
+        _ -> []
+    alternativeIds alternative = case alternative of
+        AltCtor _ binders body -> binders ++ binderVarIds body
+        AltLit _ body -> binderVarIds body
+        AltDefault body -> binderVarIds body
+
+-- | Literals that allocate at run time: floats, strings and big integers.
+isHeapLiteral :: Arg -> Bool
+isHeapLiteral argument = case argument of
+    ALit (LitFloat _) -> True
+    ALit (LitString _) -> True
+    ALit (LitInt n) -> n < -(2 ^ (62 :: Int)) || n > 2 ^ (62 :: Int) - 1
+    _ -> False
+
+type Fresh = State Int
+
+-- | Binds each heap literal in an argument list to a fresh boxed variable.
+bindLiterals :: [Arg] -> Fresh ([(Param, Arg)], [Arg])
+bindLiterals arguments = do
+    results <- mapM bind arguments
+    pure (concatMap fst results, map snd results)
+  where
+    bind :: Arg -> Fresh ([(Param, Arg)], Arg)
+    bind argument
+        | isHeapLiteral argument = do
+            next <- get
+            put (next + 1)
+            let param = Param (VarId next) RBoxed False
+            pure ([(param, argument)], AVar (VarId next))
+        | otherwise = pure ([], argument)
+
+withBindings :: [(Param, Arg)] -> Code -> Code
+withBindings bindings code = foldr (\(param, literal) inner -> CLet param (LValArg literal) inner) code bindings
+
+materializeLiterals :: Code -> Fresh Code
+materializeLiterals code = case code of
+    CLet param value rest -> do
+        (bindings, value') <- materializeValue value
+        rest' <- materializeLiterals rest
+        pure (withBindings bindings (CLet param value' rest'))
+    CLetRec bindings rest -> CLetRec bindings <$> materializeLiterals rest
+    CJoin join params rhs body -> CJoin join params <$> materializeLiterals rhs <*> materializeLiterals body
+    CJump join arguments -> do
+        (bindings, arguments') <- bindLiterals arguments
+        pure (withBindings bindings (CJump join arguments'))
+    CCase scrutinee alternatives -> CCase scrutinee <$> mapM (materializeAlternative) alternatives
+    CReturn argument -> do
+        (bindings, arguments') <- bindLiterals [argument]
+        pure (withBindings bindings (CReturn (head' arguments' argument)))
+    CTailCall target arguments -> do
+        (bindings, arguments') <- bindLiterals arguments
+        pure (withBindings bindings (CTailCall target arguments'))
+    CInc v rest -> CInc v <$> materializeLiterals rest
+    CDec v rest -> CDec v <$> materializeLiterals rest
+    CUnreachable -> pure CUnreachable
+  where
+    head' arguments fallback = case arguments of
+        argument : _ -> argument
+        [] -> fallback
+    materializeAlternative alternative = case alternative of
+        AltCtor tag binders body -> AltCtor tag binders <$> materializeLiterals body
+        AltLit literal body -> AltLit literal <$> materializeLiterals body
+        AltDefault body -> AltDefault <$> materializeLiterals body
+
+materializeValue :: LetVal -> Fresh ([(Param, Arg)], LetVal)
+materializeValue value = case value of
+    LValApp function arguments -> rebuild arguments (LValApp function)
+    LValDirect target arguments -> rebuild arguments (LValDirect target)
+    LValPap target arguments -> rebuild arguments (LValPap target)
+    LValCtor tag arguments -> rebuild arguments (LValCtor tag)
+    LValPrim operation arguments -> rebuild arguments (LValPrim operation)
+    LValReuse token tag arguments -> rebuild arguments (LValReuse token tag)
+    _ -> pure ([], value)
+  where
+    rebuild arguments build = do
+        (bindings, arguments') <- bindLiterals arguments
+        pure (bindings, build arguments')
+
+data CountEnv = CountEnv
+    { envBoxed :: !(Set VarId)
+    , envOwned :: !(Set VarId)
+    , envJoins :: !(Map JoinId (Set VarId, [Bool]))
+    }
+
+insertCounts :: CModule -> CountEnv -> Code -> Code
+insertCounts cmodule = go
+  where
+    declarations = cmoduleDeclarations cmodule
+    ownedAt target index = case Map.lookup target declarations of
+        Just declaration -> case drop index (funParams declaration) of
+            param : _ -> paramRep param == RBoxed && not (paramBorrowed param)
+            [] -> False
+        Nothing -> False
+    -- Variables whose reference is handed over, in argument order.
+    consumed value = case value of
+        LValArg (AVar v) -> [v]
+        LValApp _ arguments -> [v | AVar v <- arguments]
+        LValDirect target arguments -> [v | (index, AVar v) <- zip [0 ..] arguments, ownedAt target index]
+        LValPap _ arguments -> [v | AVar v <- arguments]
+        LValCtor _ arguments -> [v | AVar v <- arguments]
+        LValReuse token _ arguments -> token : [v | AVar v <- arguments]
+        _ -> []
+    boxedOnly env vars = [v | v <- vars, Set.member v (envBoxed env)]
+    increments vars code = foldr CInc code vars
+    decrements owned code = foldr CDec code (Set.toAscList owned)
+    go env code = case code of
+        CLet param value rest ->
+            let env' =
+                    if paramRep param == RBoxed
+                        then env{envBoxed = Set.insert (paramId param) (envBoxed env), envOwned = Set.insert (paramId param) (envOwned env)}
+                        else env
+             in increments (boxedOnly env (consumed value)) (CLet param value (go env' rest))
+        CLetRec bindings rest -> CLetRec bindings (go env rest)
+        CJoin join params rhs body ->
+            let preserved = envOwned env
+                boxedFlags = [paramRep param == RBoxed | param <- params]
+                ownedParams = Set.fromList [paramId param | param <- params, paramRep param == RBoxed]
+                joined = env{envJoins = Map.insert join (preserved, boxedFlags) (envJoins env)}
+                rhsEnv = joined{envBoxed = Set.union (envBoxed env) ownedParams, envOwned = Set.union preserved ownedParams}
+             in CJoin join params (go rhsEnv rhs) (go joined body)
+        CJump join arguments -> case Map.lookup join (envJoins env) of
+            Nothing -> code
+            Just (preserved, flags) ->
+                let handed = [v | (flag, AVar v) <- zip flags arguments, flag, Set.member v (envBoxed env)]
+                 in increments handed (decrements (Set.difference (envOwned env) preserved) code)
+        CCase scrutinee alternatives -> CCase scrutinee (map (alternative env) alternatives)
+        CReturn argument ->
+            increments (boxedOnly env [v | AVar v <- [argument]]) (decrements (envOwned env) code)
+        CTailCall target arguments ->
+            increments (boxedOnly env [v | (index, AVar v) <- zip [0 ..] arguments, ownedAt target index]) (decrements (envOwned env) code)
+        CUnreachable -> decrements (envOwned env) code
+        CInc v rest -> CInc v (go env rest)
+        CDec v rest -> CDec v (go env rest)
+    alternative env alt = case alt of
+        AltCtor tag binders body ->
+            let bound = Set.fromList binders
+             in AltCtor tag binders (go env{envBoxed = Set.union (envBoxed env) bound, envOwned = Set.union (envOwned env) bound} body)
+        AltLit literal body -> AltLit literal (go env body)
+        AltDefault body -> AltDefault (go env body)

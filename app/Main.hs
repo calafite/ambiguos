@@ -135,6 +135,9 @@ runCompileCommand compileArgs = case Compiler.parseCompileOptions compileArgs of
             Left (Compiler.CompileReachabilityError failure) -> do
                 TextIO.putStrLn (red "✗ " <> "compiler entry-point validation failure: " <> Text.pack (show failure))
                 exitFailure
+            Left (Compiler.CompileOwnershipError failure) -> do
+                TextIO.putStrLn (red "✗ " <> "compiler internal validation failure: reference counting rejected the program: " <> Text.pack (show failure))
+                exitFailure
             Left (Compiler.CompileCodegenError failure) -> do
                 TextIO.putStrLn (red "✗ " <> "compiler backend validation failure: " <> Text.pack (show failure))
                 exitFailure

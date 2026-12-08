@@ -60,7 +60,9 @@ returning = CReturn . local
 
 baselineDeclarations :: [FunDecl]
 baselineDeclarations =
-    [ declaration "addmul" [param 0, param 1]
+    [ declaration "borrowedPair" [Param (var 0) RBoxed True, Param (var 1) RBoxed True] (CLet (param 2) (prim IntAdd [local 0, local 1]) (returning 2))
+    , declaration "counted" [param 0] (CInc (var 0) (CDec (var 0) (returning 0)))
+    , declaration "addmul" [param 0, param 1]
         (CLet (param 2) (prim IntAdd [local 0, local 1]) (CLet (param 3) (prim IntMul [local 2, lit 3]) (returning 3)))
     , declaration "lessThan" [param 0, param 1] (CLet (param 2) (prim IntLt [local 0, local 1]) (returning 2))
     , declaration "mkPair" [param 0, param 1] (CLet (param 2) (LValCtor pairTag [local 0, local 1]) (returning 2))
@@ -135,9 +137,19 @@ testCompilerLLVM = do
         Left failure -> fail ("baseline module fails to render: " ++ show failure)
     assert (renderLLVM prepared == Right text) "rendering is deterministic"
     assert (not (any (`Text.isInfixOf` text) ["fromList", "VarId", "Param {", "CtorTag"])) "the IR has no derived Show noise"
+    let slowEntryOf symbol = fst (Text.breakOn "\n}" (snd (Text.breakOn ("define i64 @" <> symbol <> "(ptr %pap") text)))
+        borrowedSlow = slowEntryOf "amb_borrowedPair_clos"
+        ownedSlow = slowEntryOf "amb_addmul_clos"
+        before needle haystack other = Text.length (fst (Text.breakOn needle haystack)) < Text.length (fst (Text.breakOn other haystack))
+    assert (not ("call void @amb_inc" `Text.isInfixOf` borrowedSlow) && "call void @amb_dec(i64 %arg)" `Text.isInfixOf` borrowedSlow) "a borrowed target takes no capture references and releases its consumed argument"
+    assert (before "call fastcc" borrowedSlow "call void @amb_dec(i64 %arg)") "the consumed argument is released after the call"
+    assert ("call void @amb_inc(i64 %a0)" `Text.isInfixOf` ownedSlow && not ("call void @amb_dec(i64 %arg)" `Text.isInfixOf` ownedSlow)) "an owned target takes capture references and keeps the argument"
+    assert (before "call void @amb_inc(i64 %a0)" ownedSlow "call fastcc") "capture references are taken before the call"
+    let countedBody = snd (Text.breakOn "define fastcc i64 @amb_counted_fast" text)
+    assert (Text.length (fst (Text.breakOn "call void @amb_inc" countedBody)) < Text.length (fst (Text.breakOn "call void @amb_dec" countedBody))) "reference counts are emitted in source order"
     mapM_
         (\fragment -> assert (fragment `Text.isInfixOf` text) ("the IR contains " ++ Text.unpack fragment))
-        [ "phi i64", "musttail call fastcc", "define fastcc i64 @amb_addmul_fast", "define i64 @amb_addmul(", "call i64 @amb_alloc_con", "call void @amb_con_set"
+        [ "call void @amb_inc(i64 %v0)", "call void @amb_dec(i64 %v0)", "phi i64", "musttail call fastcc", "define fastcc i64 @amb_addmul_fast", "define i64 @amb_addmul(", "call i64 @amb_alloc_con", "call void @amb_con_set"
         , "call i64 @amb_con_get", "call zeroext i16 @amb_value_tag", "and i64", "or i1", "call i64 @amb_int_add", "icmp eq i64", "br i1", "unreachable"
         ]
 
@@ -200,7 +212,7 @@ testLLVMDriver = do
         cleanup path = doesFileExist path >>= \exists -> when exists (removeFile path)
         temporaries = [source, defaultOutput, explicitOutput, binary]
     ( do
-            TextIO.writeFile source (Text.unlines ["data Bool :: Type where", "    False :: Bool", "    True :: Bool", "", "main :: Int", "main = 42"])
+            TextIO.writeFile source (Text.unlines ["data Bool :: Type where", "    False :: Bool", "    True :: Bool", "", "identity :: Int -> Int", "identity x = x", "", "main :: Int", "main = identity 42"])
             explicit <- compileFile (CompileOptions source (Just explicitOutput) EmitLLVM)
             defaulted <- compileFile (CompileOptions source Nothing EmitLLVM)
             text <- TextIO.readFile explicitOutput
@@ -209,14 +221,14 @@ testLLVMDriver = do
                 ( case (explicit, defaulted) of
                     (Right e, Right d) ->
                         summaryOutput e == Just explicitOutput && summaryOutput d == Just defaultOutput
-                            && summaryTarget e == EmitLLVM && summaryDefinitionCount e == 1 && summaryDefinitionCount d == 1
+                            && summaryTarget e == EmitLLVM && summaryDefinitionCount e == 2 && summaryDefinitionCount d == 2
                     _ -> False
                 )
-                "the LLVM driver reports its output and one retained definition"
+                "the LLVM driver reports its output and both retained definitions"
             assert (text == defaultText) "the explicit and default outputs are identical"
             mapM_
                 (\fragment -> assert (fragment `Text.isInfixOf` text) ("the driver IR contains " ++ Text.unpack fragment))
-                ["define fastcc i64 @amb_main_fast", "define i64 @amb_main()", "ret i64 85"]
+                ["define fastcc i64 @amb_main_fast", "define i64 @amb_main()", "i64 85", "call void @amb_inc", "call void @amb_dec"]
             assert (not (any (`Text.isInfixOf` text) ["fromList", "VarId", "Param {"])) "the driver IR has no derived Show noise"
             verifier <- findExecutable "opt"
             clang <- findExecutable "clang"
@@ -414,19 +426,26 @@ testLLVMIO = do
             , ""
             , "data List a = [] | (:) a (List a)"
             , ""
+            ]
+        sumList =
+            [ "sumList :: List Int -> Int"
+            , "sumList [] = 0"
+            , "sumList (x : xs) = x + sumList xs"
+            , ""
             , "main :: IO Unit"
             ]
         program =
             Text.unlines
                 ( prelude
-                    ++ [ "main = primIOBind (primIOPutStrLn \"hello from ambiguos\") (\\a -> primIOBind primIOGetLine (\\line -> primIOBind (primIOPutStr \"got: \") (\\b -> primIOPutStrLn line)))"
+                    ++ sumList
+                    ++ [ "main = primIOBind (primIOPutStrLn \"hello from ambiguos\") (\\a -> primIOBind (primIOPutStrLn (primIntToString (sumList [1, 2, 3, 4]))) (\\c -> primIOBind primIOGetLine (\\line -> primIOBind (primIOPutStr \"got: \") (\\b -> primIOPutStrLn line))))"
                        ]
                 )
         base = "/tmp/ambiguos-llvm-io"
         tinyBase = "/tmp/ambiguos-native-default"
         files = [base ++ suffix | suffix <- [".amb", "", "-files.ll"]] ++ [tinyBase ++ ".amb", tinyBase]
         cleanup path = doesFileExist path >>= \exists -> when exists (removeFile path)
-        tiny = Text.unlines (prelude ++ ["main = primIOPutStrLn \"default path\""])
+        tiny = Text.unlines (prelude ++ ["main :: IO Unit", "main = primIOPutStrLn \"default path\""])
         execute name binaryPath input expected = do
             (runCode, runOut, runErr) <- readCreateProcessWithExitCode (proc binaryPath []) input
             assert (runCode == ExitSuccess) ("the " ++ name ++ " executable exits cleanly with no leaked objects: " ++ runErr)
@@ -442,7 +461,7 @@ testLLVMIO = do
                 TextIO.writeFile (base ++ ".amb") program
                 built <- compileFile (CompileOptions (base ++ ".amb") (Just base) EmitNative)
                 assert (either (const False) (\summary -> summaryTarget summary == EmitNative && summaryOutput summary == Just base) built) ("the IO program builds a native executable: " ++ show built)
-                execute "io" base "typed line\r\nignored\n" "hello from ambiguos\ngot: typed line\n"
+                execute "io" base "typed line\r\nignored\n" "hello from ambiguos\n10\ngot: typed line\n"
                 TextIO.writeFile (tinyBase ++ ".amb") tiny
                 defaulted <- compileFile (CompileOptions (tinyBase ++ ".amb") Nothing EmitNative)
                 assert (either (const False) ((== Just tinyBase) . summaryOutput) defaulted) ("the default output drops the extension: " ++ show defaulted)
