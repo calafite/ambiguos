@@ -519,6 +519,24 @@ testLLVMIO = do
             , "mapInc [] = []"
             , "mapInc (x : xs) = (x + 1) : mapInc xs"
             , ""
+            , "filterNonZero :: List Int -> List Int"
+            , "filterNonZero [] = []"
+            , "filterNonZero (x : xs)"
+            , "  | primIntEq x 0 = filterNonZero xs"
+            , "  | otherwise = x : filterNonZero xs"
+            , ""
+            , "data Tree = Leaf | Node Int Tree Tree"
+            , ""
+            , "updateTree :: Int -> Int -> Tree -> Tree"
+            , "updateTree target replacement Leaf = Leaf"
+            , "updateTree target replacement (Node key left right)"
+            , "  | primIntEq target key = Node replacement left right"
+            , "  | otherwise = Node key (updateTree target replacement left) right"
+            , ""
+            , "sumTree :: Tree -> Int"
+            , "sumTree Leaf = 0"
+            , "sumTree (Node key left right) = key + sumTree left + sumTree right"
+            , ""
             , "say :: Int -> IO Unit"
             , "say n = primIOPutStrLn (primIntToString n)"
             , ""
@@ -530,6 +548,8 @@ testLLVMIO = do
             , "  say (4611686018427387903 * 4611686018427387903)"
             , "  say (primIntPow 2 200)"
             , "  say 100000000000000000000000000000000000000001"
+            , "  say (sumList (filterNonZero [0, 1, 0, 2]))"
+            , "  say (sumTree (updateTree 2 9 (Node 0 (Node 2 Leaf Leaf) Leaf)))"
             , "  putStrLn fibOf2"
             , "  putStrLn fibOf5"
             , "  line <- getLine"
@@ -573,7 +593,7 @@ testLLVMIO = do
                 TextIO.writeFile (base ++ ".amb") program
                 built <- compileFile (CompileOptions (base ++ ".amb") (Just base) EmitNative)
                 assert (either (const False) (\summary -> summaryTarget summary == EmitNative && summaryOutput summary == Just base) built) ("the IO program builds a native executable: " ++ show built)
-                executeReuse base "typed line\r\nignored\n" "hello from ambiguos\n14\n4611686018427387904\n21267647932558653957237540927630737409\n1606938044258990275541962092341162602522202993782792835301376\n100000000000000000000000000000000000000001\nFibonacci of 2: 1\nFibonacci of 5: 5\ngot: typed line\n"
+                executeReuse base "typed line\r\nignored\n" "hello from ambiguos\n14\n4611686018427387904\n21267647932558653957237540927630737409\n1606938044258990275541962092341162602522202993782792835301376\n100000000000000000000000000000000000000001\n3\n9\nFibonacci of 2: 1\nFibonacci of 5: 5\ngot: typed line\n"
                 TextIO.writeFile (tinyBase ++ ".amb") tiny
                 defaulted <- compileFile (CompileOptions (tinyBase ++ ".amb") Nothing EmitNative)
                 assert (either (const False) ((== Just tinyBase) . summaryOutput) defaulted) ("the default output drops the extension: " ++ show defaulted)

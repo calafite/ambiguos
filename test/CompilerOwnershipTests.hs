@@ -347,9 +347,19 @@ testConstructorReuse = do
                     , AltDefault (CReturn (lit 0))
                     ]
                 )
+        joined =
+            declaration "joined" [owned 0]
+                ( CCase (var 0)
+                    [ AltCtor consTag [var 1, var 2]
+                        (CJoin (JoinId 0) [param 4] (returning 4) (CLet (param 3) (LValCtor consTag [local 1, local 2]) (CJump (JoinId 0) [local 3])))
+                    , AltDefault (CReturn (lit 0))
+                    ]
+                )
     mapM_
         (\(name, d) -> assert (reuseConstructors (reuseModule [d]) == reuseModule [d]) (name ++ " is not transformed"))
-        [("a branch that still uses the scrutinee", stillUsed), ("a constructor too large for the block", tooSmall), ("an allocation under nested control", nested)]
+        [("a branch that still uses the scrutinee", stillUsed), ("a constructor too large for the block", tooSmall), ("an allocation beneath a join", joined)]
+    let nestedReused = reuseConstructors (reuseModule [nested])
+    assert (count isReset nestedReused == 1 && count isReuse nestedReused == 1 && reuseConstructors nestedReused == nestedReused) "an allocation under a nested case is reused once, idempotently"
 
     let twoAllocations =
             declaration "two" [owned 0]

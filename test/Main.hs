@@ -11,6 +11,7 @@ import CompilerNativeDifferentialTests (testCompilerNativeDifferential)
 import CompilerLCNFLowerTests (testCompilerLCNFLower)
 import CompilerOwnershipTests (testCompilerOwnership)
 import CompilerRCTests (testCompilerRC)
+import CompilerReuseTests (testCompilerReuse)
 import CompilerReachableTests (testCompilerReachable)
 import CompilerSimplifyTests (testCompilerSimplify)
 import CompilerLLVMTests (testCompilerLLVM, testLLVMDriver, testLLVMFloats, testLLVMHigherOrder, testLLVMIO, testLLVMStrings)
@@ -46,6 +47,7 @@ main = do
     testCompilerOwnership
     testCompilerRC
     testCompilerHeap
+    testCompilerReuse
     testCompilerLIR
     testCompilerLCNF
     testCore
