@@ -6,9 +6,10 @@ import CompilerDifferentialTests (testCompilerDifferential)
 import CompilerErasureTests (testCompilerErasure)
 import CompilerIndexTests (testCompilerIndex)
 import CompilerMotiveTests (testCompilerMotives)
+import CompilerNativeDifferentialTests (testCompilerNativeDifferential)
 import CompilerLCNFLowerTests (testCompilerLCNFLower)
 import CompilerReachableTests (testCompilerReachable)
-import CompilerLLVMTests (testCompilerLLVM, testLLVMDriver)
+import CompilerLLVMTests (testCompilerLLVM, testLLVMDriver, testLLVMHigherOrder)
 import CompilerLCNFTests (testCompilerLCNF)
 import CompilerLIRTests (testCompilerLIR)
 import CompilerTests (testCompiler)
@@ -26,7 +27,9 @@ main = do
     testCompiler
     testRuntimeABI
     testCompilerLLVM
+    testCompilerNativeDifferential
     testLLVMDriver
+    testLLVMHigherOrder
     testCompilerReachable
     testCompilerLIR
     testCompilerLCNF

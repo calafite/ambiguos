@@ -210,6 +210,52 @@ static void test_comparisons(void) {
     assert(amb_int_lt(amb_fixnum(AMB_FIXNUM_MIN), amb_fixnum(AMB_FIXNUM_MAX)) == amb_bool(true));
 }
 
+static AmbVal sum3_slow(AmbPap *pap, AmbVal argument) {
+    if (amb_pap_count(pap) == 2) {
+        return amb_fixnum(amb_unfixnum(amb_pap_arg(pap, 0)) + amb_unfixnum(amb_pap_arg(pap, 1)) + amb_unfixnum(argument));
+    }
+    return amb_pap_extend(pap, argument);
+}
+
+static void test_pap_extension(int free_original_first) {
+    uint64_t live = amb_live_objects();
+    AmbVal heap = amb_alloc_con(2, 1);
+    amb_con_set(heap, 0, amb_fixnum(4));
+    AmbVal captures[] = {amb_fixnum(1)};
+    AmbVal original = amb_alloc_pap(NULL, sum3_slow, 3, 1, captures);
+    AmbPap *pap = (AmbPap *)original;
+    assert(amb_pap_count(pap) == 1 && amb_pap_arg(pap, 0) == amb_fixnum(1));
+
+    amb_inc(heap);
+    AmbVal heap_capture[] = {heap};
+    AmbVal holding = amb_alloc_pap(NULL, sum3_slow, 3, 1, heap_capture);
+    AmbVal extended_heap = amb_apply1(holding, amb_fixnum(5));
+    assert(((AmbObj *)heap)->rc == 3);
+    assert(amb_pap_count((AmbPap *)extended_heap) == 2 && amb_pap_arg((AmbPap *)extended_heap, 0) == heap);
+
+    AmbVal extended = amb_apply1(original, amb_fixnum(2));
+    assert(extended != original && amb_pap_count((AmbPap *)extended) == 2);
+    assert(amb_pap_count(pap) == 1);
+    assert(amb_pap_arg((AmbPap *)extended, 0) == amb_fixnum(1) && amb_pap_arg((AmbPap *)extended, 1) == amb_fixnum(2));
+    assert(amb_unfixnum(amb_apply1(extended, amb_fixnum(3))) == 6);
+
+    if (free_original_first) {
+        amb_dec(original);
+        amb_dec(extended);
+        amb_dec(holding);
+        amb_dec(extended_heap);
+    } else {
+        amb_dec(extended_heap);
+        amb_dec(holding);
+        amb_dec(extended);
+        amb_dec(original);
+    }
+    assert(amb_live_objects() == live + 1);
+    assert(((AmbObj *)heap)->rc == 1);
+    amb_dec(heap);
+    assert(amb_live_objects() == live);
+}
+
 int main(void) {
     test_layout();
     test_fixnums();
@@ -224,6 +270,8 @@ int main(void) {
     test_division();
     test_power();
     test_comparisons();
+    test_pap_extension(1);
+    test_pap_extension(0);
     assert(amb_live_objects() == 0);
     assert(amb_total_allocs() == amb_total_frees());
     printf("allocs=%llu frees=%llu live=%llu\n", (unsigned long long)amb_total_allocs(), (unsigned long long)amb_total_frees(), (unsigned long long)amb_live_objects());

@@ -144,6 +144,7 @@ testCompilerCalls prelude = do
             _ -> False
         )
         "invalid input is rejected"
+    testDeadAliases
     testTailLoops prelude
 
 countCalls :: CModule -> (Int, Int, Int)
@@ -321,3 +322,49 @@ testTailLoops prelude = do
   where
     countSelfTails cmodule = let (_, _, tails) = countCalls cmodule in tails
     moduleOfPrepared extra = moduleOf (extra ++ callees)
+
+testDeadAliases :: IO ()
+testDeadAliases = do
+    let returning n = CReturn (AVar (var n))
+        global name = AGlobal (ident name)
+        cleaned body = do
+            after <- either (const Nothing) Just (prepareCalls (moduleOf (declaration "caller" [param 0] body : callees)))
+            funBody <$> Map.lookup (ident "caller") (cmoduleDeclarations after)
+    assert
+        ( cleaned (CLet (param 1) (LValArg (global "callee1")) (CLet (param 2) (LValApp (var 1) [lit 1]) (returning 2)))
+            == Just (CTailCall (ident "callee1") [lit 1])
+        )
+        "a dead global alias disappears after the call becomes direct"
+    let liveGlobal = CLet (param 1) (LValArg (global "callee1")) (CReturn (AVar (var 1)))
+    assert (cleaned liveGlobal == Just liveGlobal) "a live global alias stays"
+    let liveVariable = CLet (param 1) (LValArg (AVar (var 0))) (returning 1)
+    assert (cleaned liveVariable == Just liveVariable) "a live variable alias stays"
+    let liveLiteral = CLet (param 1) (LValArg (lit 3)) (returning 1)
+    assert (cleaned liveLiteral == Just liveLiteral) "a live literal alias stays"
+    let deadPrim = CLet (param 1) (LValPrim (LPrimPure IntAdd) [lit 1, lit 2]) (returning 0)
+    assert (cleaned deadPrim == Just deadPrim) "a dead primitive stays"
+    let deadCtor = CLet (param 1) (LValCtor zeroTag []) (returning 0)
+    assert (cleaned deadCtor == Just deadCtor) "a dead constructor stays"
+    assert (cleaned (CLet (param 1) (LValPap (ident "callee2") [lit 1]) (returning 0)) == Just (returning 0)) "a dead partial application is dropped"
+    let livePap = CLet (param 1) (LValPap (ident "callee2") [lit 1]) (returning 1)
+    assert (cleaned livePap == Just livePap) "a live partial application stays"
+    assert
+        ( cleaned (CLet (param 1) (LValArg (lit 3)) (CLet (param 2) (LValArg (AVar (var 1))) (returning 0)))
+            == Just (returning 0)
+        )
+        "a chain of dead aliases disappears"
+    assert
+        ( cleaned
+            ( CCase (var 0)
+                [ AltCtor zeroTag [] (CLet (param 1) (LValArg (lit 1)) (returning 0))
+                , AltDefault (CJoin (JoinId 0) [param 2] (CLet (param 3) (LValArg (lit 2)) (returning 2)) (CJump (JoinId 0) [lit 5]))
+                ]
+            )
+            == Just
+                ( CCase (var 0)
+                    [ AltCtor zeroTag [] (returning 0)
+                    , AltDefault (CJoin (JoinId 0) [param 2] (returning 2) (CJump (JoinId 0) [lit 5]))
+                    ]
+                )
+        )
+        "cleanup recurses through cases and joins"
