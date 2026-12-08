@@ -4,6 +4,7 @@ import CompilerCallTests (testCompilerCalls)
 import CompilerClosureTests (testCompilerClosures)
 import CompilerDifferentialTests (testCompilerDifferential)
 import CompilerErasureTests (testCompilerErasure)
+import CompilerHeapTests (testCompilerHeap)
 import CompilerIndexTests (testCompilerIndex)
 import CompilerMotiveTests (testCompilerMotives)
 import CompilerNativeDifferentialTests (testCompilerNativeDifferential)
@@ -44,6 +45,7 @@ main = do
     testCompilerDeadArguments
     testCompilerOwnership
     testCompilerRC
+    testCompilerHeap
     testCompilerLIR
     testCompilerLCNF
     testCore

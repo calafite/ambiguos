@@ -1,0 +1,310 @@
+# 06 — Execution Plan to a Production-Grade Compiled Language
+
+## 1. Definition of Done
+
+Ambiguos is a full compiled language when a user can:
+
+1. build a multi-module package from source to a standalone native executable;
+2. rely on the independent Core checker to reject invalid elaborator output;
+3. use algebraic data types, dependent indices, type classes, records, higher-order
+   functions, recursion, strings, files, and interactive IO in compiled code;
+4. obtain deterministic diagnostics, artifacts, interfaces, and incremental builds;
+5. link safe C FFI declarations and distribute packages reproducibly;
+6. debug failures through source locations rather than generated IR;
+7. trust differential, sanitizer, memory, and kernel-validation gates at every stage.
+
+Passing a toy arithmetic program is not sufficient. The release gate is the checked
+prelude, regression corpus, representative IO applications, and multi-module stress
+programs running through the same public compiler command.
+
+## 2. Non-Negotiable Invariants
+
+- The surface elaborator, eraser, optimizer, and code generator are untrusted.
+- Elaborated declarations must pass the independent Core checker before native code
+  is emitted once Core coverage is complete.
+- Every IR transition has a structural linter and a reference evaluator where
+  practical.
+- Compiler stages never emit artifacts after parse, type, goal, erasure, lint, or
+  lowering failure.
+- Runtime representation decisions are explicit metadata, not inferred again in
+  LLVM emission.
+- Effectful operations remain ordered and cannot be removed as dead pure code.
+- Every merge is warning-free and runs under the repository memory and timeout caps.
+- Features land as small commits and focused PRs with executable exit gates.
+
+## 3. Delivery Sequence
+
+### P0 — Frontend Correctness Baseline — Complete
+
+The module driver, strict unsolved-goal behavior, independent Core foundation,
+compiler driver, executable LIR, case lowering, primitive lowering, indexed-family
+runtime relevance, and NbE/LIR differential tests are present.
+
+Remaining foundation work is tracked in P7 rather than blocking the native backend:
+full Core data/case checking, positivity, and termination certificates.
+
+### P1 — Erased Runtime IR (`LIR`) — Complete with Explicit Limits
+
+Exit evidence:
+
+- the checked prelude erases to 270 runtime declarations;
+- `lintLIR` passes;
+- generated and regression NbE/LIR comparisons pass;
+- flat explicit dependent motives distinguish runtime and erased branches.
+
+Open limits:
+
+- nested/guarded dependent motives and dependent `Refl` motives are rejected;
+- constructor metadata does not yet retain datatype grouping for enum classification.
+
+### P2 — ANF and Join-Point IR (`LCNF`) — Complete
+
+Exit evidence:
+
+- all 270 prelude declarations lower to ANF LCNF;
+- every lowered module passes `lintLCNF`;
+- cases share continuations through join points;
+- 26 closed ground probes agree between LIR and LCNF;
+- `ambiguos compile --emit-lcnf` writes deterministic textual output.
+
+### P3 — Closure Conversion and Calling Conventions — Complete
+
+Deliver in this order:
+
+1. exact free-variable analysis and non-recursive lambda lifting;
+2. recursive SCC lambda lifting for `CLetRec`;
+3. post-conversion closedness mode in `lintLCNF`;
+4. rewrite known saturated calls to `LValDirect`;
+5. retain `LValPap` only for genuine partial applications and captured closures;
+6. introduce fast entry metadata and the generic slow apply path;
+7. loopify self-tail calls and preserve mutual tail calls explicitly;
+8. run the three-way differential suite before and after conversion.
+
+Exit gate:
+
+- zero `LValClosure` nodes remain;
+- every lifted function is closed except for globals;
+- the complete prelude and regression corpus evaluate identically before and after
+  closure conversion;
+- call arities and PAP missing-arity metadata lint exactly.
+
+Exit evidence:
+
+- all 159 local prelude closures are lifted into 429 closed declarations;
+- recursive closure groups use deterministic captures and contain no residual
+  `LValClosure` nodes;
+- call preparation emits direct calls, proper PAPs, tail calls, and loopified
+  self recursion while preserving the 26-probe differential corpus;
+- LLVM emits fast entries and generic slow entries with explicit ownership
+  conventions.
+
+### P4 — Baseline Native Backend — Complete
+
+Split into reviewable slices:
+
+1. define the 64-bit `AmbVal` tagged representation and constructor/PAP layouts;
+2. add `rts/amb_rts.h` and `rts/amb_rts.c` with allocation, apply, primitive, string,
+   BigInt, and IO entry points;
+3. emit deterministic LLVM 21 opaque-pointer IR for declarations and control flow;
+4. lower constructors, cases, joins, direct calls, closures/PAPs, and all primitives;
+5. emit a native `main` wrapper that executes the suspended world-token closure;
+6. invoke `clang` through an argument-vector process API, never a shell command;
+7. support `--emit-ll`, `-c`, executable output, and explicit toolchain diagnostics.
+
+Exit gate:
+
+- `opt -passes=verify` accepts every generated module;
+- standalone arithmetic, ADT, higher-order, recursive, string, BigInt, Float, and IO
+  programs run;
+- NbE, LIR, LCNF, and native results agree on the differential corpus;
+- all total primitive edge cases match documented semantics.
+
+Exit evidence:
+
+- LLVM 21 IR covers integers within the fixnum range, constructors, cases, joins,
+  PAPs, higher-order application, floats, UTF-8 strings, and IO;
+- `ambiguos compile` links a standalone executable by default through `clang -O2`
+  and the packaged C99 runtime;
+- `opt -passes=verify`, native differential programs, exact stdin/stdout programs,
+  and runtime sanitizer fixtures run in CI;
+- native `main :: IO a` executes through `amb_run_main` and rejects invalid entry
+  points before linking.
+
+Additional evidence:
+
+- arbitrary-precision signed integers use canonical base-2^32 limbs and
+  normalize back to fixnums whenever possible;
+- native literals, mixed-representation arithmetic, floor division/modulo,
+  arbitrary-width exponentiation, formatting, comparisons, and IEEE-double
+  conversions pass exact multi-limb oracle tests;
+- public native programs execute values beyond 63 bits without wrapping and
+  release all temporary big integers.
+
+### P5 — Ownership and Memory Safety — In Progress
+
+Implement Perceus after baseline code generation so ownership bugs are isolated from
+calling-convention bugs:
+
+1. backward liveness and ownership environments;
+2. interprocedural borrowed-parameter fixpoint;
+3. `inc`/`dec` insertion and `lintRC`;
+4. immortal literals and nullary constructors;
+5. `reset`/`reuse` and constructor-shape validation;
+6. debug runtime counters, forced sharing, and deterministic heap simulation.
+
+Exit gate:
+
+- `AMB_RTS_DEBUG=1` reports zero live objects;
+- ASan and UBSan pass;
+- forced-share tests cannot trigger reuse aliasing;
+- `map`, `filter`, and tree updates demonstrate verified reuse.
+
+Implemented:
+
+- whole-module borrowed-parameter inference with owned join and tail-call
+  conventions;
+- explicit LCNF `inc`/`dec`, last-use moves, allocating-literal materialization,
+  and generated LLVM reference counting;
+- an independent `lintRC` abstract verifier for borrows, moves, leaks,
+  use-after-consume, joins, and non-boxed values;
+- owned constructor projections and consuming generic-application ABI;
+- runtime `reset`/`reuse` tokens, capacity and uniqueness checks, forced sharing,
+  hit/miss counters, and debug poisoning;
+- local straight-line constructor reuse: native `mapInc` records four in-place
+  hits on a four-cell list, while forced sharing records zero hits and the same
+  observable result;
+- a deterministic pure Haskell heap simulator that first runs `lintRC`, models
+  owned and borrowed entry arguments, projection retains, recursive release,
+  direct calls and joins, and the exact constructor `reset`/`reuse` contract;
+- independent simulator probes show four `mapInc` reuse hits with four
+  allocations normally, zero hits and eight allocations under forced sharing,
+  identical results, and balanced heaps in both modes;
+- strict C99, ASan/UBSan, zero-live-object, and normal/forced-share native gates.
+
+Remaining:
+
+- broader reuse across nested control flow and verified reuse probes for
+  `filter` and tree updates;
+- extend heap simulation to PAPs, boxed literals and heap-producing primitives;
+- immortal static string/float literals rather than allocating each occurrence;
+- larger heap-heavy differential and forced-sharing corpora.
+
+### P6 — Optimization Without Semantic Drift
+
+Land each pass independently behind lint and differential gates:
+
+1. constant folding and known-constructor case reduction;
+2. dead binding/argument removal with effect awareness;
+3. shrinking and bounded inlining with SCC loop breakers;
+4. case-of-case through join points;
+5. dictionary and higher-kinded specialization with a fuel budget;
+6. worker/wrapper scalar unboxing and CPR;
+7. closed `Nat` optimization where representation escape analysis permits it.
+
+Exit gate:
+
+- optimized and unoptimized LCNF evaluate identically;
+- native outputs remain identical;
+- IR-shape tests prove intended allocation and indirect-call elimination;
+- compile time and generated code size stay within recorded budgets.
+
+Implemented:
+
+- bounded platform-independent primitive folding through the independent LIR
+  evaluator;
+- transitive atomic constant propagation, known projection/case reduction, and
+  effect-aware dead pure binding removal;
+- whole-module dead-argument elimination for exact direct and tail calls,
+  including cascading fixed-point removal, dictionary-arity updates, and
+  first-class escape guards;
+- complete alias resolution with deterministic/idempotent output;
+- capture-free inlining of small non-recursive direct and tail calls, bounded to
+  eight sites and 256 inserted nodes per caller;
+- SCC, inline-hint, and code-size guards, including continuation preservation
+  when an inlined non-tail callee ends in a tail call;
+- public `(40 + 2) * 3` compilation reduces to a single native constant return.
+
+Remaining:
+
+- case-of-case beyond known-value reduction;
+- dictionary/HKT specialization;
+- worker/wrapper unboxing and CPR;
+- stable optimization size/time benchmarks for the full prelude.
+
+### P7 — Trusted Dependent Core Completion
+
+Complete the trusted-language path in parallel with backend hardening:
+
+1. global namespaces and deterministic environment validation;
+2. dependent data declarations and constructor telescopes;
+3. explicit Core `Case` with motives and branch refinement;
+4. positivity checking;
+5. termination certificates checked independently of the elaborator;
+6. full surface-to-Core lowering for definitions, data, records, instances, and
+   generated deriving helpers;
+7. make `check --core` complete, then enable it by default after measuring cost.
+
+Exit gate:
+
+- every checked prelude declaration lowers and rechecks;
+- deliberately corrupted elaborator outputs are rejected;
+- the trusted checker remains independent of surface evaluation and elaboration.
+
+### P8 — Modules, Packages, FFI, and Separate Compilation
+
+1. explicit export lists and private declarations;
+2. `ambiguos.toml`, lockfiles, source roots, dependency graph, and cycle diagnostics;
+3. content-addressed `.ambi` interfaces separating public and implementation hashes;
+4. object-per-module compilation and deterministic symbol mangling;
+5. safe and unsafe C FFI declarations with representation checks;
+6. minimal package build, test, run, and clean commands.
+
+Exit gate:
+
+- changing a private body rebuilds only affected objects;
+- changing a public signature rebuilds reverse dependencies;
+- a multi-package application links reproducibly;
+- FFI mismatch probes fail before linking.
+
+### P9 — Tooling and Release Engineering
+
+1. trivia-preserving CST and formatter stability;
+2. incremental LSP diagnostics, hover, definition, references, rename, and holes;
+3. source maps/debug locations in LLVM;
+4. structured machine-readable diagnostics;
+5. cross-platform CI, release archives, versioned interfaces, and migration policy;
+6. benchmark dashboard for frontend, backend, runtime, memory, and artifact size.
+
+Exit gate:
+
+- editor operations remain responsive on the large-program corpus;
+- formatting is idempotent;
+- release artifacts reproduce from a clean checkout;
+- compatibility failures produce actionable version diagnostics.
+
+## 4. Immediate PR Queue
+
+1. **Reuse coverage:** extend safe reuse through nested control flow and add
+   `filter` and tree-update hit/forced-share probes.
+2. **Case-of-case:** remove intermediate control traffic through join points
+   under code-size and effect-ordering budgets.
+3. **Dictionary specialization:** specialize concrete type-class and HKT calls
+   with memoization and fuel.
+4. **Worker/wrapper:** unbox scalar workers and flat constructed results.
+5. **Core data/case checking:** complete constructor telescopes, dependent motives,
+   positivity, and termination certificates.
+6. **Arrays:** add owned array layout and copy-on-write updates after the ownership
+   conventions are stable.
+
+## 5. Progress Accounting
+
+Each phase records:
+
+- source and generated declaration counts;
+- remaining unsupported syntax;
+- linter and differential probe counts;
+- native verifier/sanitizer status;
+- peak memory, compile time, executable size, and runtime for stable benchmarks.
+
+A phase is complete only when its exit gate is automated. A passing hand-written
+example is progress evidence, not completion.
