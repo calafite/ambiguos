@@ -1,5 +1,6 @@
 module Core.Syntax
     ( Term (..)
+    , CaseAlt (..)
     , DataDecl (..)
     , GlobalRef (..)
     , GlobalEnv (..)
@@ -29,6 +30,13 @@ data Term
     | J
     | Void
     | Abort
+    | Case !Term !Term ![CaseAlt] -- scrutinee, explicit motive, alternatives
+    deriving (Eq, Show)
+
+-- | A constructor alternative: the constructor, how many constructor-field
+-- binders scope over the body, and the body.
+data CaseAlt
+    = ConstructorAlt !GlobalRef !Int !Term
     deriving (Eq, Show)
 
 -- | An inductive family: its closed type, how many leading arguments of that
