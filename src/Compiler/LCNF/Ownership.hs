@@ -55,7 +55,12 @@ analyzeCode demands name = go
              in Set.unions (go inner rest : [fst (analyzeValue inner value) | (_, value) <- bindings])
         CJoin join params rhs body ->
             let joinAliases = foldr (\(index, param) acc -> Map.insert (paramId param) (ownerSet param (JoinOwner name join index)) acc) aliases (zip [0 ..] params)
-             in Set.union (go joinAliases rhs) (go aliases body)
+                -- A join always owns its boxed parameters. A call returns, so a
+                -- borrowed argument stays alive in the caller; a jump never comes
+                -- back, so the predecessor's scope cannot keep a value alive for
+                -- the join, and one flag cannot describe mixed incoming edges.
+                joinDemands = Set.unions [ownerSet param (JoinOwner name join index) | (index, param) <- zip [0 ..] params]
+             in Set.unions [joinDemands, go joinAliases rhs, go aliases body]
         CJump join arguments -> consumeWhere aliases (\index -> JoinOwner name join index) arguments
         CCase _ alternatives -> Set.unions (map (alternative aliases) alternatives)
         CReturn argument -> owners aliases argument
