@@ -83,7 +83,7 @@ usage =
         , "  ambiguos [file.amb]              start the REPL (optionally loading a file)"
         , "  ambiguos check <file.amb>...     typecheck files without starting the REPL"
         , "  ambiguos compile <file.amb> [-o out] [--emit-lir|--emit-lcnf|--emit-ll]"
-        , "                                   verify and prepare the selected pipeline (no artifacts yet)"
+        , "                                   --emit-lir writes textual LIR; other targets are reserved"
         , "  ambiguos format <file.amb>       print formatted source to stdout"
         , "  ambiguos run <file.amb>          typecheck and execute main :: IO a"
         , "  ambiguos --help                  show this help"
@@ -99,7 +99,7 @@ runCompileCommand compileArgs = case Compiler.parseCompileOptions compileArgs of
         exitFailure
     Right options -> do
         terminal <- hIsTerminalDevice stdout
-        result <- Compiler.prepareCompilation options
+        result <- Compiler.compileFile options
         case result of
             Left (Compiler.CompileModuleError err) -> do
                 rendered <- renderModuleErrorWithSource (Compiler.compileInput options) err
@@ -108,20 +108,31 @@ runCompileCommand compileArgs = case Compiler.parseCompileOptions compileArgs of
             Left (Compiler.CompileUnsolvedGoals goals) -> do
                 printUnsolvedGoals terminal (Compiler.compileInput options) goals
                 exitFailure
+            Left (Compiler.CompileErasureErrors errors) -> do
+                TextIO.putStrLn (red "✗ " <> "compiler internal validation failure: erasure rejected the program:")
+                mapM_ (TextIO.putStrLn . ("  " <>) . Text.pack . show) errors
+                exitFailure
+            Left (Compiler.CompileLintErrors errors) -> do
+                TextIO.putStrLn (red "✗ " <> "compiler internal validation failure: the generated LIR is malformed:")
+                mapM_ (TextIO.putStrLn . ("  " <>) . Text.pack . show) errors
+                exitFailure
+            Left (Compiler.CompileBackendUnavailable target) -> do
+                TextIO.putStrLn (red "✗ " <> "the " <> Compiler.emitTargetName target <> " stage is not implemented yet; use --emit-lir")
+                exitFailure
+            Left (Compiler.CompileWriteError path reason) -> do
+                TextIO.putStrLn (red "✗ " <> "could not write " <> Text.pack path <> ": " <> reason)
+                exitFailure
             Right summary -> do
-                let planned = maybe "" (\path -> ", planned output " <> Text.pack path) (Compiler.summaryOutput summary)
                 TextIO.putStrLn
                     ( green "✓ "
                         <> Text.pack (Compiler.summaryInput summary)
-                        <> ": verified for "
+                        <> ": "
                         <> Compiler.emitTargetName (Compiler.summaryTarget summary)
                         <> " ("
                         <> Text.pack (show (Compiler.summaryDefinitionCount summary))
-                        <> " definitions"
-                        <> planned
-                        <> ")"
+                        <> " definitions) wrote "
+                        <> maybe "nothing" Text.pack (Compiler.summaryOutput summary)
                     )
-                TextIO.putStrLn (dim "Backend emission starts in compiler milestone M1.")
 
 checkFile :: Bool -> FilePath -> IO Bool
 checkFile terminal filePath = do
