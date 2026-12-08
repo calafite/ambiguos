@@ -125,6 +125,31 @@ void amb_inc(AmbVal value);
 void amb_dec(AmbVal value);
 void amb_free_slow(AmbObj *object);
 AmbVal amb_apply1(AmbVal function, AmbVal argument);
+/* Constructor access. amb_con_set transfers ownership of the field without
+ * touching reference counts. */
+uint16_t amb_value_tag(AmbVal value);
+AmbVal amb_con_get(AmbVal value, uint8_t index);
+void amb_con_set(AmbVal value, uint8_t index, AmbVal field);
+AmbVal amb_bool(bool value); /* False is tag 0, True is tag 1 */
+
+/* Fixnum primitives. Operands must be fixnums and results must stay in the
+ * fixnum range; anything else aborts, because big integers are not
+ * implemented yet. Division and modulo are floored and total: a zero divisor
+ * yields 0. A negative exponent yields 0. */
+AmbVal amb_int_add(AmbVal left, AmbVal right);
+AmbVal amb_int_sub(AmbVal left, AmbVal right);
+AmbVal amb_int_mul(AmbVal left, AmbVal right);
+AmbVal amb_int_neg(AmbVal value);
+AmbVal amb_int_div(AmbVal left, AmbVal right);
+AmbVal amb_int_mod(AmbVal left, AmbVal right);
+AmbVal amb_int_pow(AmbVal base, AmbVal exponent);
+AmbVal amb_int_eq(AmbVal left, AmbVal right);
+AmbVal amb_int_ne(AmbVal left, AmbVal right);
+AmbVal amb_int_lt(AmbVal left, AmbVal right);
+AmbVal amb_int_le(AmbVal left, AmbVal right);
+AmbVal amb_int_gt(AmbVal left, AmbVal right);
+AmbVal amb_int_ge(AmbVal left, AmbVal right);
+
 uint64_t amb_live_objects(void);
 uint64_t amb_total_allocs(void);
 uint64_t amb_total_frees(void);
