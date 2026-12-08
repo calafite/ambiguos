@@ -27,6 +27,7 @@ library
                     , Compiler.LCNF.Eval
                     , Compiler.LCNF.Lint
                     , Compiler.LCNF.Lower
+                    , Compiler.LCNF.Pretty
                     , Compiler.LIR
                     , Compiler.LIR.DesugarCase
                     , Compiler.LIR.Erase
