@@ -153,6 +153,48 @@ AmbVal amb_apply1(AmbVal function, AmbVal argument) {
     return pap->fn_clos(pap, argument);
 }
 
+static const AmbPap *amb_pap_checked(const AmbPap *pap) {
+    if (pap == NULL) {
+        amb_fatal("partial application access on null");
+    }
+    if (pap->hdr.kind != AMB_KIND_PAP) {
+        amb_fatal("partial application access on a non-PAP object");
+    }
+    return pap;
+}
+
+uint16_t amb_pap_count(const AmbPap *pap) {
+    return amb_pap_checked(pap)->n_args;
+}
+
+AmbVal amb_pap_arg(const AmbPap *pap, uint16_t index) {
+    if (index >= amb_pap_checked(pap)->n_args) {
+        amb_fatal("partial application argument index out of range");
+    }
+    return pap->args[index];
+}
+
+AmbVal amb_pap_extend(AmbPap *pap, AmbVal argument) {
+    amb_pap_checked(pap);
+    if ((uint32_t)pap->n_args + 1 >= pap->arity) {
+        amb_fatal("partial application extension would saturate the function");
+    }
+    uint16_t count = (uint16_t)(pap->n_args + 1);
+    AmbVal *captures = malloc((size_t)count * sizeof(AmbVal));
+    if (captures == NULL) {
+        amb_fatal("out of memory");
+    }
+    for (uint16_t index = 0; index < pap->n_args; index++) {
+        captures[index] = pap->args[index];
+        amb_inc(captures[index]);
+    }
+    captures[pap->n_args] = argument;
+    amb_inc(argument);
+    AmbVal extended = amb_alloc_pap(pap->fn_fast, pap->fn_clos, pap->arity, count, captures);
+    free(captures);
+    return extended;
+}
+
 uint64_t amb_live_objects(void) {
     return total_allocs - total_frees;
 }
