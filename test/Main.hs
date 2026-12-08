@@ -4,6 +4,7 @@ import CompilerDifferentialTests (testCompilerDifferential)
 import CompilerErasureTests (testCompilerErasure)
 import CompilerIndexTests (testCompilerIndex)
 import CompilerMotiveTests (testCompilerMotives)
+import CompilerLCNFTests (testCompilerLCNF)
 import CompilerLIRTests (testCompilerLIR)
 import CompilerTests (testCompiler)
 import CoreLowerTests (testCoreLowering)
@@ -18,6 +19,7 @@ main :: IO ()
 main = do
     testCompiler
     testCompilerLIR
+    testCompilerLCNF
     testCore
     testCoreLowering
     testSyntax

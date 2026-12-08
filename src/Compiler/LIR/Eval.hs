@@ -8,6 +8,7 @@ module Compiler.LIR.Eval
     , EvalError (..)
     , evalModule
     , evalExpression
+    , applyPrimitive
     ) where
 
 import AST (Identifier (..), Literal (..), PrimOp (..))
