@@ -6,6 +6,8 @@ import AST (Identifier (..), Literal (..), PrimOp (..))
 import Compiler.LCNF
 import Compiler.LCNF.Eval (CValue (..), LCNFEvalError (LCNFPrimitiveFailure), evalLCNF)
 import Compiler.LCNF.Lint (LCNFLintError (..), lintLCNF)
+import Compiler.LCNF.Pretty (renderCModule)
+import qualified Data.Text as Text
 import Compiler.LIR (LPrimOp (..))
 import Compiler.LIR.Eval (EvalError (..))
 import qualified Data.Map.Strict as Map
@@ -42,6 +44,7 @@ rejects params body expected = lintBody params body == Left expected
 
 testCompilerLCNF :: IO ()
 testCompilerLCNF = do
+    testRender
     let f = Identifier "f"
         x0 = param 0
 
@@ -320,3 +323,40 @@ testEvaluator = do
     assert
         (evalLCNF cmodule (Identifier "effect") [] == Left (LCNFPrimitiveFailure (UnsupportedPrimitive (LPrimIO IOGetLine))))
         "the pure LCNF evaluator rejects forced IO"
+
+testRender :: IO ()
+testRender = do
+    let body =
+            CLet (param 1) (LValClosure [param 2] (CLet (param 3) (LValPrim (LPrimPure IntAdd) [AVar (var 0), AVar (var 2)]) (CReturn (AVar (var 3)))))
+                ( CLetRec [(param 4, LValClosure [param 5] (CLet (param 6) (LValApp (var 4) [AVar (var 5)]) (CReturn (AVar (var 6)))))]
+                    ( CJoin (JoinId 0) [param 7] (CReturn (AVar (var 7)))
+                        ( CCase (var 0)
+                            [ AltCtor succTag [var 8] (CJump (JoinId 0) [AVar (var 8)])
+                            , AltLit (LitInt 0) (CTailCall (Identifier "g") [AErased, ALit (LitString "s")])
+                            , AltDefault CUnreachable
+                            ]
+                        )
+                    )
+                )
+        cmodule = moduleOf [declaration (Identifier "second") [x0Param] RBoxed CUnreachable, declaration (Identifier "first") [x0Param] RBoxed body]
+        x0Param = param 0
+        rendered = renderCModule cmodule
+        position fragment = Text.length (fst (Text.breakOn fragment rendered))
+    assert (position "fun first" < position "fun second") "declarations render in ascending order"
+    assert (renderCModule cmodule == rendered) "rendering is deterministic"
+    mapM_
+        (\fragment -> assert (fragment `Text.isInfixOf` rendered) ("rendering contains " ++ Text.unpack fragment))
+        [ "fun first(%0:boxed) -> boxed"
+        , "let %1:boxed = closure (%2:boxed) {"
+        , "prim IntAdd(%0, %2)"
+        , "letrec %4:boxed = closure"
+        , "join j0(%7:boxed) = {"
+        , "case %0 of"
+        , "Succ#1/1 %8 ->"
+        , "jump j0(%8)"
+        , "tailcall @g(erased, \"s\")"
+        , "_ ->"
+        , "unreachable"
+        , "con Succ tag=1 arity=1 enum=false"
+        ]
+    assert (not (any (`Text.isInfixOf` rendered) ["fromList", "VarId", "Param {", "CtorTag {"])) "rendering has no derived Show noise"
