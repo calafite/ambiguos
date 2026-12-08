@@ -144,6 +144,9 @@ typeOf :: Context -> Expression -> EraseM Expression
 typeOf context expression = case unlocated expression of
     Variable name | Just ty <- Map.lookup name (contextTypes context) -> pure ty
     Annotation _ annotation -> pure annotation
+    Lambda visibility name (Just domain) body -> do
+        bodyType <- typeOf (extendContextType name domain context) body
+        pure (Pi visibility name domain bodyType)
     PrimOp operation -> pure (primitiveOpType operation)
     Application _ function argument -> do
         functionType <- typeOf context function
@@ -166,7 +169,10 @@ eraseSelectedDefinitions context names = do
         errors -> Left errors
   where
     dedupe = foldr (\name rest -> name : filter (/= name) rest) []
+    isConstructor name = Map.member name tableOf || Map.member (resolveAlias context name) tableOf
+    tableOf = either (const Map.empty) id (buildConstructorTable context)
     eraseDefinition name = case (Map.lookup name (contextTypes context), Map.lookup name (contextValues context)) of
+        _ | isConstructor name -> Right Nothing
         (Nothing, _) -> Left (MissingDefinitionType name)
         (_, Nothing) -> Left (MissingDefinitionValue name)
         (Just ty, Just value)
