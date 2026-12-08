@@ -10,6 +10,7 @@ build-type:         Simple
 extra-source-files: rts/amb_rts.h
                     rts/amb_rts.c
                     test/runtime_abi_test.c
+                    test/llvm_baseline_harness.c
 extra-doc-files:    CHANGELOG.md
                     README.md
                     docs/repl-showcase.jpg
@@ -25,6 +26,7 @@ library
                     , Automata.NFA
                     , Automata.Parser
                     , Automata.Types
+                    , Compiler.Codegen.LLVM
                     , Compiler.Driver
                     , Compiler.LCNF
                     , Compiler.LCNF.Calls
@@ -90,6 +92,7 @@ library
                     , containers
                     , directory
                     , filepath
+                    , bytestring
     default-language: Haskell2010
 
 executable ambiguos
@@ -127,6 +130,7 @@ test-suite ambiguos-test
                     , CompilerErasureTests
                     , CompilerIndexTests
                     , CompilerLCNFLowerTests
+                    , CompilerLLVMTests
                     , CompilerLCNFTests
                     , CompilerMotiveTests
                     , CompilerTests
