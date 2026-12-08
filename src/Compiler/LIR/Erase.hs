@@ -261,6 +261,20 @@ primitiveBody context operation arguments = case operation of
                         ]
             pure (LLetRec [(loop, LLam index (LLam accumulator body))] (LApp (LApp (LVarRef loop) (LLit (LitInt 0))) start))
         _ -> arityError 3
+    IOPure -> case arguments of
+        [value] -> withWorld (const (pure value))
+        _ -> arityError 1
+    IOBind -> case arguments of
+        [action, continuation] ->
+            withWorld $ \world -> do
+                temporary <- fresh
+                pure (LLet temporary (LApp action (LVarRef world)) (LApp (LApp continuation (LVarRef temporary)) (LVarRef world)))
+        _ -> arityError 2
+    IOPutStr -> effect 1
+    IOPutStrLn -> effect 1
+    IOGetLine -> effect 0
+    IOReadFile -> effect 1
+    IOWriteFile -> effect 2
     _ -> case primRuntimeArity (LPrimPure operation) of
         Just arity
             | length arguments == arity -> pure (LPrim (LPrimPure operation) arguments)
@@ -268,6 +282,13 @@ primitiveBody context operation arguments = case operation of
         Nothing -> failWith (UnsupportedErasurePrimitive operation)
   where
     arityError expected = failWith (InconsistentPrimitiveArity operation expected (length arguments))
+    -- Every IO value is a closure over a bound world token.
+    withWorld build = do
+        world <- fresh
+        LLam world <$> build world
+    effect expected
+        | length arguments == expected = withWorld (\world -> pure (LPrim (LPrimIO operation) (arguments ++ [LVarRef world])))
+        | otherwise = arityError expected
 
 booleanTags :: Context -> EraseM (LConTag, LConTag)
 booleanTags context = do
