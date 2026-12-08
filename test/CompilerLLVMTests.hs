@@ -61,7 +61,8 @@ returning = CReturn . local
 
 baselineDeclarations :: [FunDecl]
 baselineDeclarations =
-    [ declaration "bigCase" [param 0] (CCase (var 0) [AltLit (LitInt 100000000000000000000) (CReturn (lit 1)), AltDefault (CReturn (lit 2))])
+    [ declaration "stringCase" [param 0] (CCase (var 0) [AltLit (LitString "ab") (CReturn (lit 1)), AltDefault (CReturn (lit 2))])
+    , declaration "bigCase" [param 0] (CCase (var 0) [AltLit (LitInt 100000000000000000000) (CReturn (lit 1)), AltDefault (CReturn (lit 2))])
     , declaration "reuseCell" [param 0] (CLet (param 1) (LValReset (var 0) 2) (CLet (param 2) (LValReuse (var 1) pairTag [lit 1, lit 2]) (returning 2)))
     , declaration "borrowedPair" [Param (var 0) RBoxed True, Param (var 1) RBoxed True] (CLet (param 2) (prim IntAdd [local 0, local 1]) (returning 2))
     , declaration "counted" [param 0] (CInc (var 0) (CDec (var 0) (returning 0)))
@@ -162,8 +163,16 @@ testCompilerLLVM = do
             _ -> False
         )
         "a partial application of a zero-arity target is rejected"
-    assert (rejected [declaration "f" [param 0] (CCase (var 0) [AltLit (LitString "s") (returning 0), AltDefault (returning 0)])] (LLVMUnsupportedLiteral (ident "f") (LitString "s"))) "string case alternatives are unsupported"
-    assert (rejected [declaration "f" [param 0] (CCase (var 0) [AltLit (LitFloat 1.5) (returning 0), AltDefault (returning 0)])] (LLVMUnsupportedLiteral (ident "f") (LitFloat 1.5))) "float case alternatives are unsupported"
+    let literalCase literal = rendersTo [declaration "f" [param 0] (CCase (var 0) [AltLit literal (returning 0), AltDefault (returning 0)])]
+        positions needle haystack = Text.length (fst (Text.breakOn needle haystack))
+        comparesThenReleases ir helper construct =
+            all (`Text.isInfixOf` ir) [construct, "call i64 @" <> helper <> "(i64 %v0, i64 %t", "icmp eq i64 %t", ", 258"]
+                && positions construct ir < positions ("call i64 @" <> helper) ir
+                && positions ("call i64 @" <> helper) ir < positions "call void @amb_dec(i64 %t0)" ir
+                && positions "call void @amb_dec(i64 %t0)" ir < positions "br i1 %t" ir
+    assert (either (const False) (\ir -> comparesThenReleases ir "amb_string_eq" "call i64 @amb_string_new(ptr @.amb.str.0, i64 1)") (literalCase (LitString "s"))) "a string case compares and releases its pattern"
+    assert (either (const False) (\ir -> comparesThenReleases ir "amb_float_eq" "call i64 @amb_float_new(double 0x3FF8000000000000)") (literalCase (LitFloat 1.5))) "a float case compares and releases its pattern"
+    assert (either (const False) (not . ("amb_dec(i64 %v0)" `Text.isInfixOf`)) (literalCase (LitFloat 1.5))) "the borrowed scrutinee is never released"
     let bigModule = rendersTo [declaration "f" [param 0] (CLet (param 1) (LValArg (lit (2 ^ (62 :: Int)))) (CLet (param 2) (LValArg (lit (-(2 ^ (63 :: Int))))) (returning 1)))]
     assert
         ( case bigModule of
@@ -338,7 +347,8 @@ testLLVMHigherOrder = do
 
 floatDeclarations :: [FunDecl]
 floatDeclarations =
-    [ declaration "fLit" [param 0] (CLet (param 1) (LValArg (ALit (LitFloat 1.5))) (returning 1))
+    [ declaration "fCase" [param 0] (CCase (var 0) [AltLit (LitFloat 1.5) (CReturn (lit 1)), AltLit (LitFloat 0.0) (CReturn (lit 2)), AltDefault (CReturn (lit 4))])
+    , declaration "fLit" [param 0] (CLet (param 1) (LValArg (ALit (LitFloat 1.5))) (returning 1))
     , declaration "fNegZero" [param 0] (CLet (param 1) (LValArg (ALit (LitFloat (-0.0)))) (returning 1))
     , declaration "fNan" [param 0] (CLet (param 1) (LValArg (ALit (LitFloat (castWord64ToDouble 0x7FF8000000000000)))) (returning 1))
     , declaration "fInf" [param 0] (CLet (param 1) (LValArg (ALit (LitFloat (castWord64ToDouble 0x7FF0000000000000)))) (returning 1))
@@ -360,7 +370,7 @@ testLLVMFloats = do
     mapM_
         (\fragment -> assert (fragment `Text.isInfixOf` text) ("the float IR contains " ++ Text.unpack fragment))
         [ "call i64 @amb_float_new(double 0x3FF8000000000000)", "double 0x8000000000000000", "double 0x7FF8000000000000", "double 0x7FF0000000000000"
-        , "call i64 @amb_float_add", "call i64 @amb_float_sqrt", "call i64 @amb_float_to_int", "call i64 @amb_float_truncate", "call i64 @amb_int_to_float", "call i64 @amb_float_lt"
+        , "call i64 @amb_float_add", "call i64 @amb_float_sqrt", "call i64 @amb_float_to_int", "call i64 @amb_float_truncate", "call i64 @amb_int_to_float", "call i64 @amb_float_lt", "call i64 @amb_float_eq(i64 %v0"
         ]
     verifier <- findExecutable "opt"
     clang <- findExecutable "clang"
