@@ -223,7 +223,7 @@ eraseSelectedDefinitions context names = do
             | otherwise -> case runEraseM table (eraseDefinitionBody context (Map.findWithDefault [] name table) name ty value) of
                 Left (GhostParameterRead global index) -> Left (UnavailableRuntimeArgument global (GhostParameter global index))
                 Left failure -> Left failure
-                Right body -> Right (Just (LDecl name (min (dictionaryArity context (Map.findWithDefault [] name table) ty) (leadingLambdaCount body)) body))
+                Right body -> Right (Just (LDecl name (dictionaryArity context (Map.findWithDefault [] name table) ty) body))
 
 -- | Which parameters of each reachable definition are read at runtime.
 -- Implicit and instance parameters start irrelevant and become relevant when a
@@ -270,11 +270,6 @@ dictionaryArity context0 policy0 ty0 = go context0 policy0 ty0 0
                     then go context' policy' codomain count
                     else if visibility == Instance then go context' policy' codomain (count + 1) else count
         _ -> count
-
-leadingLambdaCount :: LExpr -> Int
-leadingLambdaCount expression = case expression of
-    LLam _ body -> 1 + leadingLambdaCount body
-    _ -> 0
 
 initialPolicy :: Context -> Expression -> Expression -> [Bool]
 initialPolicy context ty value =
