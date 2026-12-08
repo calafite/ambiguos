@@ -5,9 +5,9 @@ module CoreLowerTests (testCoreLowering) where
 import AST (Identifier (..), Literal (..), PrimType (..), UniverseLevel (..), Visibility (..))
 import qualified AST
 import Core.Check (CoreError (..))
-import Core.Lower (LowerError (..), lowerDataDeclarations, lowerGlobalEnv, lowerTerm)
+import Core.Lower (LowerError (..), lowerContextTerm, lowerDataDeclarations, lowerGlobalEnv, lowerTerm)
 import qualified Core.Syntax as Core
-import Core.Validate (GlobalNamespace (..), ValidationError (..), validateGlobalEnv)
+import Core.Validate (ValidationError (..), validateGlobalEnv)
 import Diagnostics (SourcePos (..), SourceSpan (..))
 import qualified Data.Map.Strict as Map
 import Support (assert)
@@ -48,7 +48,7 @@ testCoreLowering prelude = do
         (lowerTerm [Identifier "y", x] (var x) == Right (Core.Bound 1))
         "outer scope names resolve by position"
 
-    assert (lower (var x) == Right (Core.Global x)) "free variable becomes a global"
+    assert (lower (var x) == Right (Core.Global (Core.DefinitionRef x))) "free variable becomes a definition reference"
     assert (lower (AST.Located span' (AST.Literal (LitInt 1))) == Right (Core.Literal (LitInt 1))) "locations are stripped"
     assert (lower (AST.Annotation (AST.PrimType PTInt) typeUniverse) == Right (Core.PrimitiveType PTInt)) "annotation lowers to its term"
     assert
@@ -124,27 +124,32 @@ testCoreLowering prelude = do
                 )
                 "parameter counts and constructor ownership are exact"
             let ordinary name = case (Map.lookup name (contextTypes prelude), Map.lookup name (contextValues prelude)) of
-                    (Just ty, Just value) -> either (const []) (\(loweredType, loweredValue) -> [(loweredType, loweredValue)]) ((,) <$> lowerTerm [] ty <*> lowerTerm [] value)
+                    (Just ty, Just value) -> either (const []) (\pair -> [pair]) ((,) <$> lowerContextTerm prelude [] ty <*> lowerContextTerm prelude [] value)
                     _ -> []
                 stringEntry = ordinary (Identifier "String")
-                -- Pair and Unit name both a type and its constructor, which one flat
-                -- Core namespace cannot hold, so they are validated separately.
-                clashing = [name | (name, declaration) <- Map.toList declarations, Map.member name (Core.coreDataConstructors declaration)]
-                environment = Core.emptyGlobalEnv{Core.globalDataDeclarations = declarations}
-            assert (clashing == [Identifier "Pair", Identifier "Unit"]) "only Pair and Unit reuse a constructor name"
-            assert (validateGlobalEnv environment == Left (DuplicateGlobalName (Identifier "Pair") [DataType, DataConstructor])) "a datatype named like its constructor is rejected"
-            assert
-                ( validateGlobalEnv
-                    environment
-                        { Core.globalDataDeclarations = foldr Map.delete declarations clashing
+                environment =
+                    Core.emptyGlobalEnv
+                        { Core.globalDataDeclarations = declarations
                         , Core.globalTypes = Map.fromList [(Identifier "String", ty) | (ty, _) <- stringEntry]
                         , Core.globalDefinitions = Map.fromList [(Identifier "String", value) | (_, value) <- stringEntry]
                         }
-                    == Right ()
+            assert (validateGlobalEnv environment == Right ()) "every prelude data declaration validates with the String alias"
+            let reconstructed name = Core.coreDataType <$> Map.lookup (Identifier name) declarations
+            assert (reconstructed "Unit" == Just (Core.Sort (-1))) "Unit is a datatype, not its constructor's type"
+            assert
+                (reconstructed "Pair" == Just (Core.Pi Explicit (Core.Sort (-1)) (Core.Pi Explicit (Core.Sort (-1)) (Core.Sort (-1)))))
+                "Pair is a datatype telescope"
+            assert
+                ( fmap (Map.member (Identifier "Pair") . Core.coreDataConstructors) (Map.lookup (Identifier "Pair") declarations) == Just True
+                    && fmap (Map.member (Identifier "Unit") . Core.coreDataConstructors) (Map.lookup (Identifier "Unit") declarations) == Just True
                 )
-                "the remaining prelude data declarations validate with the String alias"
+                "Pair and Unit keep their same-spelled constructors"
+            assert
+                ( Core.globalTypeOf environment (Core.DataRef (Identifier "Unit")) == reconstructed "Unit"
+                    && Core.globalTypeOf environment (Core.ConstructorRef (Identifier "Unit") (Identifier "Unit")) == Just (Core.Global (Core.DataRef (Identifier "Unit")))
+                )
+                "a datatype and its constructor resolve through distinct references"
         Left failure -> assert False ("the prelude data lowers: " ++ show failure)
     let nat = Identifier "Nat"
         succ' = Identifier "Succ"
-    assert (lowerDataDeclarations prelude{contextTypes = Map.delete nat (contextTypes prelude)} == Left (MissingDataType nat)) "a missing datatype type is reported"
     assert (lowerDataDeclarations prelude{contextTypes = Map.delete succ' (contextTypes prelude)} == Left (MissingConstructorType nat succ')) "a missing constructor type is reported"

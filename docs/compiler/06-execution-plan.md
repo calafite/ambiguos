@@ -291,11 +291,22 @@ Implemented:
   declarations, normalizing through definitions; nested recursion through
   another type constructor (`Rose` through `List`) is rejected until variance
   can be checked independently;
-- lowering of checked-context data metadata from closed full types
-  (`lowerDataDeclarations`), validated against the real prelude. The prelude
-  data `Pair` and `Unit` name both a type and its constructor, which the flat
-  Core namespace rejects, so they need renaming in the adapter before the whole
-  prelude validates; builtin `Void` is the kernel constant and is not lowered.
+- qualified Core globals (`GlobalRef`): definitions, datatypes and
+  owner-qualified constructors are distinct, unambiguous references, so a
+  datatype and its constructor may share a spelling (`Pair`, `Unit`) while
+  ordinary globals still may not reuse either;
+- lowering of checked-context data metadata (`lowerDataDeclarations`):
+  datatype types are rebuilt from the parameters and universe in `DataInfo`
+  (the `contextTypes` entry of a same-spelled datatype is overwritten by its
+  constructor), constructor types come from `contextTypes`, and the full
+  prelude data environment, `Pair` and `Unit` included, lowers and validates
+  with the `String` alias. Builtin `Void` is the kernel constant and is not
+  lowered.
+
+Current limitation: the type-oriented context adapter resolves a same-spelled
+data/constructor name to the datatype. Full definition lowering needs
+elaborator-resolved global tags for same-spelled constructor values in
+dependent indices.
 
 Remaining: Core `Case` with motives, full definition lowering, independent
 termination certificates, and enabling `check --core` by default.

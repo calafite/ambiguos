@@ -4,7 +4,7 @@ module CoreDataTests (testCoreData) where
 
 import AST (Identifier (..), Literal (..), PrimType (..), Visibility (..))
 import Core.Check (CoreError (..), infer)
-import Core.Syntax (DataDecl (..), GlobalEnv (..), Term (..), emptyGlobalEnv, globalTypeOf)
+import Core.Syntax (DataDecl (..), GlobalEnv (..), GlobalRef (..), Term (..), emptyGlobalEnv, globalTypeOf)
 import Core.Validate (GlobalNamespace (..), ValidationError (..), validateGlobalEnv)
 import qualified Data.Map.Strict as Map
 import qualified Data.Text as Text
@@ -19,8 +19,11 @@ typeSort = Sort (-1)
 int :: Term
 int = PrimitiveType PTInt
 
-global :: String -> Term
-global = Global . ident
+dataType :: String -> Term
+dataType = Global . DataRef . ident
+
+constructor :: String -> String -> Term
+constructor owner name = Global (ConstructorRef (ident owner) (ident name))
 
 apply :: Term -> Term -> Term
 apply = Application Explicit
@@ -32,21 +35,21 @@ environment :: [(String, DataDecl)] -> GlobalEnv
 environment declarations = emptyGlobalEnv{globalDataDeclarations = Map.fromList [(ident name, decl) | (name, decl) <- declarations]}
 
 nat, list, vec :: DataDecl
-nat = declaration typeSort 0 [("Zero", global "Nat"), ("Succ", Pi Explicit (global "Nat") (global "Nat"))]
+nat = declaration typeSort 0 [("Zero", dataType "Nat"), ("Succ", Pi Explicit (dataType "Nat") (dataType "Nat"))]
 list =
     declaration (Pi Explicit typeSort typeSort) 1
-        [ ("Nil", Pi Explicit typeSort (apply (global "List") (Bound 0)))
-        , ("Cons", Pi Explicit typeSort (Pi Explicit (Bound 0) (Pi Explicit (apply (global "List") (Bound 1)) (apply (global "List") (Bound 2)))))
+        [ ("Nil", Pi Explicit typeSort (apply (dataType "List") (Bound 0)))
+        , ("Cons", Pi Explicit typeSort (Pi Explicit (Bound 0) (Pi Explicit (apply (dataType "List") (Bound 1)) (apply (dataType "List") (Bound 2)))))
         ]
 vec =
-    declaration (Pi Explicit typeSort (Pi Explicit (global "Nat") typeSort)) 1
-        [ ("VNil", Pi Explicit typeSort (apply (apply (global "Vec") (Bound 0)) (global "Zero")))
+    declaration (Pi Explicit typeSort (Pi Explicit (dataType "Nat") typeSort)) 1
+        [ ("VNil", Pi Explicit typeSort (apply (apply (dataType "Vec") (Bound 0)) (constructor "Nat" "Zero")))
         , ( "VCons"
           , Pi Explicit typeSort
-                ( Pi Explicit (global "Nat")
+                ( Pi Explicit (dataType "Nat")
                     ( Pi Explicit (Bound 1)
-                        ( Pi Explicit (apply (apply (global "Vec") (Bound 2)) (Bound 1))
-                            (apply (apply (global "Vec") (Bound 3)) (apply (global "Succ") (Bound 2)))
+                        ( Pi Explicit (apply (apply (dataType "Vec") (Bound 2)) (Bound 1))
+                            (apply (apply (dataType "Vec") (Bound 3)) (apply (constructor "Nat" "Succ") (Bound 2)))
                         )
                     )
                 )
@@ -64,51 +67,51 @@ testCoreData = do
     assert (validated base == Right ()) "Nat, List and an indexed Vec validate"
     assert (validated base == validated base) "validation is deterministic"
     let env = environment base
-    assert (globalTypeOf env (ident "Succ") == Just (Pi Explicit (global "Nat") (global "Nat"))) "constructors have global types"
-    assert (globalTypeOf env (ident "List") == Just (Pi Explicit typeSort typeSort) && globalTypeOf env (ident "Missing") == Nothing) "data types have global types"
-    assert (infer env [] (apply (global "Succ") (global "Zero")) == Right (global "Nat")) "constructors infer through the data environment"
+    assert (globalTypeOf env (ConstructorRef (ident "Nat") (ident "Succ")) == Just (Pi Explicit (dataType "Nat") (dataType "Nat"))) "constructors have global types"
+    assert (globalTypeOf env (DataRef (ident "List")) == Just (Pi Explicit typeSort typeSort) && globalTypeOf env (DataRef (ident "Missing")) == Nothing) "data types have global types"
+    assert (infer env [] (apply (constructor "Nat" "Succ") (constructor "Nat" "Zero")) == Right (dataType "Nat")) "constructors infer through the data environment"
 
     -- telescopes
     let withNat extra = ("Nat", nat) : extra
         brokenDeclarations name ty parameters constructors = validated (withNat [(name, declaration ty parameters constructors)])
-    assert (brokenDeclarations "D" typeSort 0 [("C", global "Nat")] == Left (ConstructorResultMismatch (ident "D") (ident "C") (global "Nat"))) "a constructor must build its own datatype"
+    assert (brokenDeclarations "D" typeSort 0 [("C", dataType "Nat")] == Left (ConstructorResultMismatch (ident "D") (ident "C") (dataType "Nat"))) "a constructor must build its own datatype"
     assert (validated [("Nat", nat{coreDataParameterCount = 1})] == Left (InvalidDataParameterCount (ident "Nat") 1 0)) "too many parameters are rejected"
     assert (validated [("Nat", nat{coreDataParameterCount = -1})] == Left (InvalidDataParameterCount (ident "Nat") (-1) 0)) "negative parameters are rejected"
     assert
-        ( brokenDeclarations "D" (Pi Explicit typeSort typeSort) 1 [("C", apply (global "D") int)]
+        ( brokenDeclarations "D" (Pi Explicit typeSort typeSort) 1 [("C", apply (dataType "D") int)]
             == Left (ConstructorTelescopeTooShort (ident "D") (ident "C") 0 1)
         )
         "a constructor with fewer binders than parameters is rejected"
     assert
-        ( brokenDeclarations "D" (Pi Explicit typeSort typeSort) 1 [("C", Pi Explicit typeSort (apply (global "D") int))]
+        ( brokenDeclarations "D" (Pi Explicit typeSort typeSort) 1 [("C", Pi Explicit typeSort (apply (dataType "D") int))]
             == Left (NonUniformDataParameter (ident "D") (ident "C") 0 (Bound 0) int)
         )
         "a constructor may not fix a parameter"
     let alias = ident "Alias"
         withAlias declarations = (environment declarations){globalTypes = Map.singleton alias (Sort 0), globalDefinitions = Map.singleton alias (Pi Explicit typeSort typeSort)}
-        aliased constructorType = withAlias [("D", declaration (Global alias) 1 [("C", constructorType)])]
-    assert (validateGlobalEnv (aliased (Pi Explicit typeSort (apply (global "D") (Bound 0)))) == Right ()) "a datatype type behind a definition has its normalized arity"
+        aliased constructorType = withAlias [("D", declaration (Global (DefinitionRef alias)) 1 [("C", constructorType)])]
+    assert (validateGlobalEnv (aliased (Pi Explicit typeSort (apply (dataType "D") (Bound 0)))) == Right ()) "a datatype type behind a definition has its normalized arity"
     assert
-        ( case validateGlobalEnv (aliased (global "D")) of
+        ( case validateGlobalEnv (aliased (dataType "D")) of
             Left (InvalidConstructorType (Identifier "D") (Identifier "C") (ExpectedSort _)) -> True
             _ -> False
         )
         "a constructor returning an unapplied datatype is not a type"
     let constructorAlias = ident "CAlias"
-        hidden = Pi Explicit typeSort (apply (global "D") (Bound 0))
+        hidden = Pi Explicit typeSort (apply (dataType "D") (Bound 0))
         hiddenTelescope definitions constructorType =
             (environment [("D", declaration (Pi Explicit typeSort typeSort) 1 [("C", constructorType)])]){globalTypes = Map.singleton constructorAlias (Sort 0), globalDefinitions = definitions}
-    assert (validateGlobalEnv (hiddenTelescope (Map.singleton constructorAlias hidden) (Global constructorAlias)) == Right ()) "constructor binders are normalized through definitions"
+    assert (validateGlobalEnv (hiddenTelescope (Map.singleton constructorAlias hidden) (Global (DefinitionRef constructorAlias))) == Right ()) "constructor binders are normalized through definitions"
     assert (validateGlobalEnv (hiddenTelescope Map.empty (Let (Sort 0) hidden (Bound 0))) == Right ()) "constructor binders are normalized through a let"
     let fieldAlias = ident "FieldAlias"
         negativeThroughAlias =
-            (environment [("Bad", declaration typeSort 0 [("MkBad", Global fieldAlias)])])
+            (environment [("Bad", declaration typeSort 0 [("MkBad", Global (DefinitionRef fieldAlias))])])
                 { globalTypes = Map.singleton fieldAlias (Sort 0)
-                , globalDefinitions = Map.singleton fieldAlias (Pi Explicit (Pi Explicit (global "Bad") int) (global "Bad"))
+                , globalDefinitions = Map.singleton fieldAlias (Pi Explicit (Pi Explicit (dataType "Bad") int) (dataType "Bad"))
                 }
     assert (validateGlobalEnv negativeThroughAlias == Left (NonStrictlyPositive (ident "Bad") (ident "MkBad") (ident "Bad"))) "positivity sees fields hidden behind a definition"
     assert
-        ( case brokenDeclarations "D" (Pi Implicit typeSort typeSort) 0 [("C", Pi Explicit typeSort (apply (apply (global "D") (Bound 0)) (Bound 0)))] of
+        ( case brokenDeclarations "D" (Pi Implicit typeSort typeSort) 0 [("C", Pi Explicit typeSort (apply (apply (dataType "D") (Bound 0)) (Bound 0)))] of
             Left (InvalidConstructorType _ _ (VisibilityMismatch Implicit Explicit)) -> True
             _ -> False
         )
@@ -119,37 +122,55 @@ testCoreData = do
     -- namespaces
     let nameEnvironment extras = (environment base){globalTypes = Map.fromList [(ident name, ty) | (name, ty) <- extras]}
     assert (validateGlobalEnv (nameEnvironment [("Nat", typeSort)]) == Left (DuplicateGlobalName (ident "Nat") [OrdinaryType, DataType])) "an ordinary type may not reuse a datatype name"
-    assert (validateGlobalEnv (nameEnvironment [("Zero", global "Nat")]) == Left (DuplicateGlobalName (ident "Zero") [OrdinaryType, DataConstructor])) "an ordinary type may not reuse a constructor name"
-    assert (validated (("Zero", declaration typeSort 0 []) : base) == Left (DuplicateGlobalName (ident "Zero") [DataType, DataConstructor])) "a datatype may not reuse a constructor name"
+    assert (validateGlobalEnv (nameEnvironment [("Zero", dataType "Nat")]) == Left (DuplicateGlobalName (ident "Zero") [OrdinaryType, DataConstructor])) "an ordinary type may not reuse a constructor name"
     assert
-        ( validated [("A", declaration typeSort 0 [("C", global "A")]), ("B", declaration typeSort 0 [("C", global "B")])]
+        ( validated [("A", declaration typeSort 0 [("C", dataType "A")]), ("B", declaration typeSort 0 [("C", dataType "B")])]
             == Left (ConstructorInMultipleData (ident "C") [ident "A", ident "B"])
         )
         "a constructor has one owner"
     assert (validateGlobalEnv (environment base){globalDefinitions = Map.singleton (ident "Nat") typeSort} == Left (DefinitionOfDataConstant (ident "Nat"))) "a datatype cannot be defined"
-    assert (validateGlobalEnv (environment base){globalDefinitions = Map.singleton (ident "Zero") (global "Zero")} == Left (DefinitionOfDataConstant (ident "Zero"))) "a constructor cannot be defined"
-    assert (validateGlobalEnv (environment base){globalDefinitions = Map.singleton (ident "f") (global "Zero")} == Left (DefinitionWithoutType (ident "f"))) "a definition needs an ordinary type"
+    assert (validateGlobalEnv (environment base){globalDefinitions = Map.singleton (ident "Zero") (constructor "Nat" "Zero")} == Left (DefinitionOfDataConstant (ident "Zero"))) "a constructor cannot be defined"
+    assert (validateGlobalEnv (environment base){globalDefinitions = Map.singleton (ident "f") (constructor "Nat" "Zero")} == Left (DefinitionWithoutType (ident "f"))) "a definition needs an ordinary type"
 
     -- positivity
-    let bad = declaration typeSort 0 [("MkBad", Pi Explicit (Pi Explicit (global "Bad") int) (global "Bad"))]
-        tree = declaration typeSort 0 [("Leaf", global "Tree"), ("Node", Pi Explicit (global "Tree") (Pi Explicit (global "Tree") (global "Tree"))), ("Wide", Pi Explicit (Pi Explicit (global "Nat") (global "Tree")) (global "Tree"))]
+    let bad = declaration typeSort 0 [("MkBad", Pi Explicit (Pi Explicit (dataType "Bad") int) (dataType "Bad"))]
+        tree = declaration typeSort 0 [("Leaf", dataType "Tree"), ("Node", Pi Explicit (dataType "Tree") (Pi Explicit (dataType "Tree") (dataType "Tree"))), ("Wide", Pi Explicit (Pi Explicit (dataType "Nat") (dataType "Tree")) (dataType "Tree"))]
     assert (validated [("Bad", bad)] == Left (NonStrictlyPositive (ident "Bad") (ident "MkBad") (ident "Bad"))) "a negative occurrence is rejected"
     assert
-        ( validated [("Bad", declaration typeSort 0 [("MkBad", Pi Explicit (Pi Explicit (Pi Explicit (global "Bad") int) int) (global "Bad"))])]
+        ( validated [("Bad", declaration typeSort 0 [("MkBad", Pi Explicit (Pi Explicit (Pi Explicit (dataType "Bad") int) int) (dataType "Bad"))])]
             == Left (NonStrictlyPositive (ident "Bad") (ident "MkBad") (ident "Bad"))
         )
         "a doubly nested occurrence to the left of an arrow is rejected"
     assert (validated (("Tree", tree) : base) == Right ()) "direct and function-result recursion are accepted"
     let mutualBad =
-            [ ("A", declaration typeSort 0 [("MkA", Pi Explicit (Pi Explicit (global "B") int) (global "A"))])
-            , ("B", declaration typeSort 0 [("MkB", Pi Explicit (global "A") (global "B"))])
+            [ ("A", declaration typeSort 0 [("MkA", Pi Explicit (Pi Explicit (dataType "B") int) (dataType "A"))])
+            , ("B", declaration typeSort 0 [("MkB", Pi Explicit (dataType "A") (dataType "B"))])
             ]
         mutualGood =
-            [ ("A", declaration typeSort 0 [("A0", global "A"), ("MkA", Pi Explicit (global "B") (global "A"))])
-            , ("B", declaration typeSort 0 [("MkB", Pi Explicit (global "A") (global "B"))])
+            [ ("A", declaration typeSort 0 [("A0", dataType "A"), ("MkA", Pi Explicit (dataType "B") (dataType "A"))])
+            , ("B", declaration typeSort 0 [("MkB", Pi Explicit (dataType "A") (dataType "B"))])
             ]
     assert (validated mutualBad == Left (NonStrictlyPositive (ident "A") (ident "MkA") (ident "B"))) "mutual negative recursion is rejected"
     assert (validated mutualGood == Right ()) "mutual positive recursion is accepted"
-    let rose = declaration typeSort 0 [("RoseNode", Pi Explicit (apply (global "List") (global "Rose")) (global "Rose"))]
+    let rose = declaration typeSort 0 [("RoseNode", Pi Explicit (apply (dataType "List") (dataType "Rose")) (dataType "Rose"))]
     assert (validated (("Rose", rose) : base) == Left (NonStrictlyPositive (ident "Rose") (ident "RoseNode") (ident "Rose"))) "recursion through another type constructor is conservatively rejected"
     assert (validated (("Tree", tree) : base) == validated (("Tree", tree) : base)) "positivity results are deterministic"
+
+    -- qualified references: a datatype and its constructor may share a spelling
+    let unit = declaration typeSort 0 [("Unit", dataType "Unit")]
+        pair =
+            declaration (Pi Explicit typeSort (Pi Explicit typeSort typeSort)) 2
+                [("Pair", Pi Explicit typeSort (Pi Explicit typeSort (Pi Explicit (Bound 1) (Pi Explicit (Bound 1) (apply (apply (dataType "Pair") (Bound 3)) (Bound 2))))))]
+        sameSpelling = [("Unit", unit), ("Pair", pair)]
+        sameEnvironment = environment sameSpelling
+    assert (validated sameSpelling == Right ()) "a datatype and its constructor may share a spelling"
+    assert (infer sameEnvironment [] (dataType "Unit") == Right typeSort) "the datatype reference has the datatype's type"
+    assert (infer sameEnvironment [] (constructor "Unit" "Unit") == Right (dataType "Unit")) "the constructor reference has the constructor's type"
+    assert (infer sameEnvironment [] (constructor "Pair" "Pair") == Right (Pi Explicit typeSort (Pi Explicit typeSort (Pi Explicit (Bound 1) (Pi Explicit (Bound 1) (apply (apply (dataType "Pair") (Bound 3)) (Bound 2)))))) ) "a parameterized same-spelled constructor infers"
+    assert (infer sameEnvironment [] (constructor "Nat" "Unit") == Left (UnboundGlobal (ConstructorRef (ident "Nat") (ident "Unit")))) "a constructor does not resolve under another owner"
+    assert (infer sameEnvironment [] (Global (DefinitionRef (ident "Unit"))) == Left (UnboundGlobal (DefinitionRef (ident "Unit")))) "a definition reference does not reach datatypes"
+    assert
+        ( validateGlobalEnv (nameEnvironment [("Unit", typeSort)]) {globalDataDeclarations = Map.fromList [(ident "Unit", unit)]}
+            == Left (DuplicateGlobalName (ident "Unit") [OrdinaryType, DataType, DataConstructor])
+        )
+        "an ordinary global may not share a datatype and constructor spelling"
