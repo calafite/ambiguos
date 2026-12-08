@@ -251,7 +251,7 @@ testCompilerLCNFLower prelude = do
     case lowerLIR lirModule of
         Left failure -> assert False ("probe module lowers: " ++ show failure)
         Right cmodule -> do
-            let names = [Identifier (Text.pack ("probe" ++ show n)) | n <- [1 .. 26 :: Int], n /= 24]
+            let names = [Identifier (Text.pack ("probe" ++ show n)) | n <- [1 .. 26 :: Int]]
                 observe name = case E.evalModule lirModule name of
                     Right value | Just expected <- toCValue value -> Just (name, expected, evalLCNF cmodule name [])
                     _ -> Nothing

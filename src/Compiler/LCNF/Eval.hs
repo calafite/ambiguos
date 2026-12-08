@@ -9,7 +9,7 @@ module Compiler.LCNF.Eval
     , evalLCNF
     ) where
 
-import AST (Identifier, Literal)
+import AST (Identifier (..), Literal (..))
 import Compiler.LCNF
 import Compiler.LIR
     ( LConTag (..)
@@ -20,6 +20,7 @@ import qualified Compiler.LIR.Eval as LIR
 import Control.Monad (foldM)
 import qualified Data.Map.Lazy as Lazy
 import qualified Data.Map.Strict as Map
+import qualified Data.Text as Text
 
 type Env = Lazy.Map VarId (Either LCNFEvalError CValue)
 
@@ -207,7 +208,7 @@ applyOne cmodule globals function argument = case function of
 selectAlternative :: CModule -> Globals -> Env -> Joins -> CValue -> [Alt] -> Either LCNFEvalError CValue
 selectAlternative cmodule globals env joins value alternatives = case alternatives of
     [] -> Left (LCNFNoMatchingAlternative value)
-    AltCtor tag binders body : rest -> case value of
+    AltCtor tag binders body : rest -> case stringAsList cmodule value of
         CValCon actual fields
             | actual == tag ->
                 if length binders == length fields
@@ -224,6 +225,21 @@ selectAlternative cmodule globals env joins value alternatives = case alternativ
         CValLit actual | actual == literal -> evalCode cmodule globals env joins body
         _ -> selectAlternative cmodule globals env joins value rest
     AltDefault body : _ -> evalCode cmodule globals env joins body
+
+-- String is represented as a packed literal until constructor matching needs
+-- its list view, matching both NbE and the LIR evaluator.
+stringAsList :: CModule -> CValue -> CValue
+stringAsList cmodule value = case value of
+    CValLit (LitString text) ->
+        case (Map.lookup (Identifier "[]") constructors, Map.lookup (Identifier ":") constructors) of
+            (Just nilTag, Just consTag) -> case Text.uncons text of
+                Nothing -> CValCon nilTag []
+                Just (character, rest) ->
+                    CValCon consTag [CValLit (LitChar character), CValLit (LitString rest)]
+            _ -> value
+    _ -> value
+  where
+    constructors = cmoduleConstructors cmodule
 
 evalPrimitive :: CModule -> LPrimOp -> [CValue] -> Either LCNFEvalError CValue
 evalPrimitive cmodule operation values = do
