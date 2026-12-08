@@ -423,32 +423,30 @@ testLLVMIO = do
                        ]
                 )
         base = "/tmp/ambiguos-llvm-io"
-        files = [base ++ suffix | suffix <- [".amb", ".ll", "", "-files.ll"]]
+        tinyBase = "/tmp/ambiguos-native-default"
+        files = [base ++ suffix | suffix <- [".amb", "", "-files.ll"]] ++ [tinyBase ++ ".amb", tinyBase]
         cleanup path = doesFileExist path >>= \exists -> when exists (removeFile path)
-        run optPath clangPath name source input expected = do
-            let sourcePath = base ++ ".amb"
-                irPath = base ++ ".ll"
-                binaryPath = base
-            TextIO.writeFile sourcePath source
-            compiled <- compileFile (CompileOptions sourcePath (Just irPath) EmitLLVM)
-            assert (either (const False) ((== EmitLLVM) . summaryTarget) compiled) ("the " ++ name ++ " program compiles to LLVM: " ++ show compiled)
-            (verifyCode, verifyOut, verifyErr) <- readCreateProcessWithExitCode (proc optPath ["-passes=verify", "-disable-output", irPath]) ""
-            assert (verifyCode == ExitSuccess) ("opt accepts the " ++ name ++ " IR: " ++ verifyOut ++ verifyErr)
-            (buildCode, buildOut, buildErr) <-
-                readCreateProcessWithExitCode (proc clangPath ["-DAMB_DEBUG", "-Irts", "test/llvm_io_harness.c", "rts/amb_rts.c", irPath, "-lm", "-o", binaryPath]) ""
-            assert (buildCode == ExitSuccess) ("clang links the " ++ name ++ " IR: " ++ buildOut ++ buildErr)
+        tiny = Text.unlines (prelude ++ ["main = primIOPutStrLn \"default path\""])
+        execute name binaryPath input expected = do
             (runCode, runOut, runErr) <- readCreateProcessWithExitCode (proc binaryPath []) input
-            assert (runCode == ExitSuccess) ("the " ++ name ++ " program exits cleanly with no leaked objects: " ++ runErr)
-            assert (runOut == expected) ("the " ++ name ++ " program prints " ++ show expected ++ " but printed " ++ show runOut)
+            assert (runCode == ExitSuccess) ("the " ++ name ++ " executable exits cleanly with no leaked objects: " ++ runErr)
+            assert (runOut == expected) ("the " ++ name ++ " executable prints " ++ show expected ++ " but printed " ++ show runOut)
         fileModule =
             moduleOf
                 [ declaration "readIt" [param 0, param 1] (CLet (param 2) (LValPrim (LPrimIO IOReadFile) [local 0, local 1]) (returning 2))
                 , declaration "writeIt" [param 0, param 1, param 2] (CLet (param 3) (LValPrim (LPrimIO IOWriteFile) [local 0, local 1, local 2]) (returning 3))
                 ]
     case (verifier, clang) of
-        (Just optPath, Just clangPath) ->
+        (Just optPath, Just _) ->
             ( do
-                run optPath clangPath "io" program "typed line\r\nignored\n" "hello from ambiguos\ngot: typed line\n"
+                TextIO.writeFile (base ++ ".amb") program
+                built <- compileFile (CompileOptions (base ++ ".amb") (Just base) EmitNative)
+                assert (either (const False) (\summary -> summaryTarget summary == EmitNative && summaryOutput summary == Just base) built) ("the IO program builds a native executable: " ++ show built)
+                execute "io" base "typed line\r\nignored\n" "hello from ambiguos\ngot: typed line\n"
+                TextIO.writeFile (tinyBase ++ ".amb") tiny
+                defaulted <- compileFile (CompileOptions (tinyBase ++ ".amb") Nothing EmitNative)
+                assert (either (const False) ((== Just tinyBase) . summaryOutput) defaulted) ("the default output drops the extension: " ++ show defaulted)
+                execute "default" tinyBase "" "default path\n"
                 fileText <- either (\failure -> fail ("file module fails to render: " ++ show failure)) pure (renderLLVM fileModule)
                 assert (all (`Text.isInfixOf` fileText) ["call i64 @amb_io_readfile", "call i64 @amb_io_writefile"]) "the file effects call the runtime helpers"
                 TextIO.writeFile (base ++ "-files.ll") fileText
