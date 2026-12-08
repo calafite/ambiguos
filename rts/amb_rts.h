@@ -1,0 +1,136 @@
+/* Runtime ABI for natively compiled Ambiguos programs: tagged values,
+ * constructor and partial-application objects, and reference counting.
+ *
+ * Value encoding (low bits):
+ *   00  heap pointer to an AmbObj (never zero)
+ *   x1  fixnum, a 63-bit signed integer in [-2^62, 2^62-1]
+ *   10  immediate; bits 2..7 select the subkind, the payload starts at bit 8
+ *         nullary constructor  (tag << 8) | 0x02
+ *         character            (code point << 8) | 0x06
+ *         erased token         0x0a
+ */
+#ifndef AMB_RTS_H
+#define AMB_RTS_H
+
+#include <stdbool.h>
+#include <stddef.h>
+#include <stdint.h>
+#include <string.h>
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+#define AMB_STATIC_ASSERT(condition, name) typedef char amb_assert_##name[(condition) ? 1 : -1]
+
+typedef uintptr_t AmbVal;
+
+typedef enum {
+    AMB_KIND_CON = 0,
+    AMB_KIND_PAP = 1,
+    AMB_KIND_FLOAT = 2,
+    AMB_KIND_BIGINT = 3,
+    AMB_KIND_STRING = 4,
+    AMB_KIND_ARRAY = 5
+} AmbKind;
+
+typedef struct {
+    uint32_t rc; /* UINT32_MAX marks an immortal object */
+    uint16_t tag;
+    uint8_t kind;
+    uint8_t num_ptrs;
+} AmbObj;
+
+typedef struct {
+    AmbObj hdr;
+    AmbVal fields[];
+} AmbCon;
+
+typedef struct AmbPap AmbPap;
+typedef AmbVal (*AmbSlowFn)(AmbPap *pap, AmbVal argument);
+
+struct AmbPap {
+    AmbObj hdr;
+    AmbSlowFn fn_clos;
+    void *fn_fast;
+    uint16_t arity;
+    uint16_t n_args;
+    AmbVal args[];
+};
+
+AMB_STATIC_ASSERT(sizeof(AmbObj) == 8, object_header_is_eight_bytes);
+AMB_STATIC_ASSERT(sizeof(AmbVal) == 8, values_are_eight_bytes);
+AMB_STATIC_ASSERT(sizeof(AmbVal) == sizeof(void *), values_are_pointer_wide);
+AMB_STATIC_ASSERT(sizeof(AmbVal) == sizeof(uintptr_t), values_are_uintptr);
+AMB_STATIC_ASSERT(offsetof(AmbCon, fields) == 8, constructor_fields_follow_header);
+
+#define AMB_TAG_MASK ((AmbVal)3)
+#define AMB_HEAP_BITS ((AmbVal)0)
+#define AMB_FIXNUM_BIT ((AmbVal)1)
+#define AMB_IMMEDIATE_BITS ((AmbVal)2)
+#define AMB_IMMORTAL_RC UINT32_MAX
+#define AMB_ERASED_UNIT ((AmbVal)0x0a)
+
+#define AMB_FIXNUM_MIN (-((int64_t)1 << 62))
+#define AMB_FIXNUM_MAX ((((int64_t)1 << 62) - 1))
+
+static inline bool amb_is_heap(AmbVal value) {
+    return (value & AMB_TAG_MASK) == AMB_HEAP_BITS && value != 0;
+}
+
+static inline bool amb_is_fixnum(AmbVal value) {
+    return (value & AMB_FIXNUM_BIT) != 0;
+}
+
+static inline bool amb_is_immediate(AmbVal value) {
+    return (value & AMB_TAG_MASK) == AMB_IMMEDIATE_BITS;
+}
+
+/* Precondition: AMB_FIXNUM_MIN <= number <= AMB_FIXNUM_MAX. */
+static inline AmbVal amb_fixnum(int64_t number) {
+    uint64_t bits;
+    memcpy(&bits, &number, sizeof bits);
+    return (AmbVal)((bits << 1) | 1u);
+}
+
+static inline int64_t amb_unfixnum(AmbVal value) {
+    uint64_t payload = (uint64_t)value >> 1;
+    uint64_t sign = (uint64_t)1 << 62;
+    uint64_t extended = (payload ^ sign) - sign;
+    int64_t number;
+    memcpy(&number, &extended, sizeof number);
+    return number;
+}
+
+static inline AmbVal amb_nullary(uint16_t tag) {
+    return (AmbVal)(((uint64_t)tag << 8) | 0x02u);
+}
+
+static inline uint16_t amb_nullary_tag(AmbVal value) {
+    return (uint16_t)(value >> 8);
+}
+
+static inline AmbVal amb_char(uint32_t code_point) {
+    uint32_t checked = code_point > 0x10ffffu ? 0u : code_point;
+    return (AmbVal)(((uint64_t)checked << 8) | 0x06u);
+}
+
+static inline uint32_t amb_char_codepoint(AmbVal value) {
+    return (uint32_t)(value >> 8);
+}
+
+AmbVal amb_alloc_con(uint16_t tag, uint8_t num_fields);
+AmbVal amb_alloc_pap(void *fn_fast, AmbSlowFn fn_clos, uint16_t arity, uint16_t n_args, const AmbVal *args);
+void amb_inc(AmbVal value);
+void amb_dec(AmbVal value);
+void amb_free_slow(AmbObj *object);
+AmbVal amb_apply1(AmbVal function, AmbVal argument);
+uint64_t amb_live_objects(void);
+uint64_t amb_total_allocs(void);
+uint64_t amb_total_frees(void);
+
+#ifdef __cplusplus
+}
+#endif
+
+#endif
