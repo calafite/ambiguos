@@ -65,7 +65,7 @@ testCompilerNativeDifferential =
         assert (verifyCode == ExitSuccess) ("native differential LLVM verifies: " ++ verifyOut ++ verifyErr)
         (buildCode, buildOut, buildErr) <-
             readCreateProcessWithExitCode
-                (proc clang ["-DAMB_DEBUG", "-Irts", "test/native_differential_harness.c", "rts/amb_rts.c", llvmPath, "-o", binaryPath])
+                (proc clang ["-DAMB_DEBUG", "-Irts", "test/native_differential_harness.c", "rts/amb_rts.c", llvmPath, "-lm", "-o", binaryPath])
                 ""
         assert (buildCode == ExitSuccess) ("native differential executable links: " ++ buildOut ++ buildErr)
         (runCode, runOut, runErr) <- readCreateProcessWithExitCode (proc binaryPath []) ""

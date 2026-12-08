@@ -1,6 +1,7 @@
 #include "amb_rts.h"
 
 #include <assert.h>
+#include <math.h>
 #include <stdio.h>
 
 static AmbVal add_slow(AmbPap *pap, AmbVal argument) {
@@ -210,6 +211,68 @@ static void test_comparisons(void) {
     assert(amb_int_lt(amb_fixnum(AMB_FIXNUM_MIN), amb_fixnum(AMB_FIXNUM_MAX)) == amb_bool(true));
 }
 
+static void expect_float(AmbVal value, double expected) {
+    double actual = amb_float_value(value);
+    assert(fabs(actual - expected) < 1e-12);
+    amb_dec(value);
+}
+
+static void test_floats(void) {
+    uint64_t live = amb_live_objects();
+    AmbVal one = amb_float_new(1.5);
+    AmbVal two = amb_float_new(2.0);
+    assert(amb_is_heap(one) && ((AmbObj *)one)->kind == AMB_KIND_FLOAT && ((AmbObj *)one)->rc == 1);
+    assert(amb_live_objects() == live + 2);
+    expect_float(amb_float_add(one, two), 3.5);
+    expect_float(amb_float_sub(one, two), -0.5);
+    expect_float(amb_float_mul(one, two), 3.0);
+    expect_float(amb_float_div(one, two), 0.75);
+    expect_float(amb_float_neg(one), -1.5);
+    AmbVal zero = amb_float_new(0.0);
+    AmbVal negative_zero = amb_float_neg(zero);
+    assert(signbit(amb_float_value(negative_zero)) && amb_float_value(negative_zero) == 0.0);
+    AmbVal infinite = amb_float_div(one, zero);
+    assert(isinf(amb_float_value(infinite)) && amb_float_value(infinite) > 0);
+    AmbVal not_a_number = amb_float_div(zero, zero);
+    assert(isnan(amb_float_value(not_a_number)));
+    assert(amb_float_eq(not_a_number, not_a_number) == amb_bool(false));
+    assert(amb_float_lt(not_a_number, one) == amb_bool(false) && amb_float_le(not_a_number, one) == amb_bool(false));
+    assert(amb_float_gt(not_a_number, one) == amb_bool(false) && amb_float_ge(not_a_number, one) == amb_bool(false));
+    assert(amb_float_eq(zero, negative_zero) == amb_bool(true));
+    assert(amb_float_lt(one, two) == amb_bool(true) && amb_float_le(two, two) == amb_bool(true));
+    assert(amb_float_gt(two, one) == amb_bool(true) && amb_float_ge(one, two) == amb_bool(false));
+    AmbVal four = amb_float_new(4.0);
+    expect_float(amb_float_sqrt(four), 2.0);
+    expect_float(amb_float_sin(zero), 0.0);
+    expect_float(amb_float_cos(zero), 1.0);
+    expect_float(amb_float_exp(zero), 1.0);
+    AmbVal exponential = amb_float_exp(one);
+    expect_float(amb_float_log(exponential), 1.5);
+    amb_dec(exponential);
+    expect_float(amb_int_to_float(amb_fixnum(-7)), -7.0);
+
+    double rounding[] = {2.5, 3.5, -2.5, -3.5, 2.4, 2.6, -0.4};
+    int64_t rounded[] = {2, 4, -2, -4, 2, 3, 0};
+    int64_t truncated[] = {2, 3, -2, -3, 2, 2, 0};
+    for (size_t index = 0; index < 7; index++) {
+        AmbVal number = amb_float_new(rounding[index]);
+        assert(amb_unfixnum(amb_float_to_int(number)) == rounded[index]);
+        assert(amb_unfixnum(amb_float_truncate(number)) == truncated[index]);
+        amb_dec(number);
+    }
+    assert(amb_float_to_int(infinite) == amb_fixnum(0) && amb_float_truncate(infinite) == amb_fixnum(0));
+    assert(amb_float_to_int(not_a_number) == amb_fixnum(0) && amb_float_truncate(not_a_number) == amb_fixnum(0));
+
+    amb_dec(one);
+    amb_dec(two);
+    amb_dec(zero);
+    amb_dec(negative_zero);
+    amb_dec(infinite);
+    amb_dec(not_a_number);
+    amb_dec(four);
+    assert(amb_live_objects() == live);
+}
+
 static AmbVal sum3_slow(AmbPap *pap, AmbVal argument) {
     if (amb_pap_count(pap) == 2) {
         return amb_fixnum(amb_unfixnum(amb_pap_arg(pap, 0)) + amb_unfixnum(amb_pap_arg(pap, 1)) + amb_unfixnum(argument));
@@ -270,6 +333,7 @@ int main(void) {
     test_division();
     test_power();
     test_comparisons();
+    test_floats();
     test_pap_extension(1);
     test_pap_extension(0);
     assert(amb_live_objects() == 0);
