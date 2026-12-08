@@ -1,6 +1,6 @@
 {-# LANGUAGE OverloadedStrings #-}
 
-module CompilerLLVMTests (testCompilerLLVM, testLLVMDriver, testLLVMHigherOrder, testLLVMFloats, testLLVMStrings) where
+module CompilerLLVMTests (testCompilerLLVM, testLLVMDriver, testLLVMHigherOrder, testLLVMFloats, testLLVMStrings, testLLVMIO) where
 
 import AST (Identifier (..), Literal (..), PrimOp (..))
 import Compiler.Codegen.LLVM (LLVMError (..), mangleIdentifier, renderLLVM)
@@ -150,7 +150,12 @@ testCompilerLLVM = do
     assert (rejected [declaration "f" [param 0] (CCase (var 0) [AltLit (LitString "s") (returning 0), AltDefault (returning 0)])] (LLVMUnsupportedLiteral (ident "f") (LitString "s"))) "string case alternatives are unsupported"
     assert (rejected [declaration "f" [param 0] (CCase (var 0) [AltLit (LitFloat 1.5) (returning 0), AltDefault (returning 0)])] (LLVMUnsupportedLiteral (ident "f") (LitFloat 1.5))) "float case alternatives are unsupported"
     assert (rejected [declaration "f" [param 0] (CLet (param 1) (LValArg (lit (2 ^ (62 :: Int)))) (returning 1))] (LLVMUnsupportedLiteral (ident "f") (LitInt (2 ^ (62 :: Int))))) "big literals are unsupported"
-    assert (rejected [declaration "f" [param 0] (CLet (param 1) (LValPrim (LPrimIO IOGetLine) [AErased]) (returning 1))] (LLVMUnsupportedValue (ident "f") (LValPrim (LPrimIO IOGetLine) [AErased]))) "IO is unsupported"
+    assert
+        ( case rendersTo [declaration "f" [param 0] (CLet (param 1) (LValPrim (LPrimIO IOPure) [AErased]) (returning 1))] of
+            Left (LLVMInvalidInput (_ : _)) -> True
+            _ -> False
+        )
+        "a structural IO primitive is rejected"
     assert (rejected [declaration "f" [param 0] (CReturn (AGlobal (ident "g"))), declaration "g" [param 0] (returning 0)] (LLVMUnsupportedArgument (ident "f") (AGlobal (ident "g")))) "a first-class global is unsupported"
     assert
         ( case rendersTo [declaration "bad" [param 0] (returning 9)] of
@@ -391,4 +396,64 @@ testLLVMStrings = do
                 assert (runCode == ExitSuccess && "llvm string ok" `Text.isInfixOf` Text.pack runOut) ("the native string program passes: " ++ runOut ++ runErr)
             )
                 `finally` mapM_ cleanup [irPath, binaryPath]
+        _ -> pure ()
+
+-- | Effects through the full pipeline: real programs, real stdin and stdout.
+testLLVMIO :: IO ()
+testLLVMIO = do
+    verifier <- findExecutable "opt"
+    clang <- findExecutable "clang"
+    assert (verifier /= Nothing && clang /= Nothing) "opt and clang are required for the native IO test"
+    let prelude =
+            [ "data Bool :: Type where"
+            , "    False :: Bool"
+            , "    True :: Bool"
+            , ""
+            , "data Unit :: Type where"
+            , "    Unit :: Unit"
+            , ""
+            , "data List a = [] | (:) a (List a)"
+            , ""
+            , "main :: IO Unit"
+            ]
+        program =
+            Text.unlines
+                ( prelude
+                    ++ [ "main = primIOBind (primIOPutStrLn \"hello from ambiguos\") (\\a -> primIOBind primIOGetLine (\\line -> primIOBind (primIOPutStr \"got: \") (\\b -> primIOPutStrLn line)))"
+                       ]
+                )
+        base = "/tmp/ambiguos-llvm-io"
+        files = [base ++ suffix | suffix <- [".amb", ".ll", "", "-files.ll"]]
+        cleanup path = doesFileExist path >>= \exists -> when exists (removeFile path)
+        run optPath clangPath name source input expected = do
+            let sourcePath = base ++ ".amb"
+                irPath = base ++ ".ll"
+                binaryPath = base
+            TextIO.writeFile sourcePath source
+            compiled <- compileFile (CompileOptions sourcePath (Just irPath) EmitLLVM)
+            assert (either (const False) ((== EmitLLVM) . summaryTarget) compiled) ("the " ++ name ++ " program compiles to LLVM: " ++ show compiled)
+            (verifyCode, verifyOut, verifyErr) <- readCreateProcessWithExitCode (proc optPath ["-passes=verify", "-disable-output", irPath]) ""
+            assert (verifyCode == ExitSuccess) ("opt accepts the " ++ name ++ " IR: " ++ verifyOut ++ verifyErr)
+            (buildCode, buildOut, buildErr) <-
+                readCreateProcessWithExitCode (proc clangPath ["-DAMB_DEBUG", "-Irts", "test/llvm_io_harness.c", "rts/amb_rts.c", irPath, "-lm", "-o", binaryPath]) ""
+            assert (buildCode == ExitSuccess) ("clang links the " ++ name ++ " IR: " ++ buildOut ++ buildErr)
+            (runCode, runOut, runErr) <- readCreateProcessWithExitCode (proc binaryPath []) input
+            assert (runCode == ExitSuccess) ("the " ++ name ++ " program exits cleanly with no leaked objects: " ++ runErr)
+            assert (runOut == expected) ("the " ++ name ++ " program prints " ++ show expected ++ " but printed " ++ show runOut)
+        fileModule =
+            moduleOf
+                [ declaration "readIt" [param 0, param 1] (CLet (param 2) (LValPrim (LPrimIO IOReadFile) [local 0, local 1]) (returning 2))
+                , declaration "writeIt" [param 0, param 1, param 2] (CLet (param 3) (LValPrim (LPrimIO IOWriteFile) [local 0, local 1, local 2]) (returning 3))
+                ]
+    case (verifier, clang) of
+        (Just optPath, Just clangPath) ->
+            ( do
+                run optPath clangPath "io" program "typed line\r\nignored\n" "hello from ambiguos\ngot: typed line\n"
+                fileText <- either (\failure -> fail ("file module fails to render: " ++ show failure)) pure (renderLLVM fileModule)
+                assert (all (`Text.isInfixOf` fileText) ["call i64 @amb_io_readfile", "call i64 @amb_io_writefile"]) "the file effects call the runtime helpers"
+                TextIO.writeFile (base ++ "-files.ll") fileText
+                (verifyCode, verifyOut, verifyErr) <- readCreateProcessWithExitCode (proc optPath ["-passes=verify", "-disable-output", base ++ "-files.ll"]) ""
+                assert (verifyCode == ExitSuccess) ("opt accepts the file-effect IR: " ++ verifyOut ++ verifyErr)
+            )
+                `finally` mapM_ cleanup files
         _ -> pure ()
