@@ -356,6 +356,27 @@ testFlatCases prelude = do
                 , "writeAct = primIOWriteFile \"p\" \"c\""
                 , "lazyUnused :: IO Int"
                 , "lazyUnused = let unused = primIOPutStrLn \"no\" in primIOPure 7"
+                , "asCase :: Maybe Nat -> Pair (Maybe Nat) Nat"
+                , "asCase m = case m of"
+                , "    j@(Just (Succ n)) -> Pair j n"
+                , "    _ -> Pair Nothing Zero"
+                , "listCase :: [Nat] -> Nat"
+                , "listCase xs = case xs of"
+                , "    [a, b] -> a"
+                , "    _ -> Zero"
+                , "stringCase :: [Char] -> Int"
+                , "stringCase s = case s of"
+                , "    \"ab\" -> 1"
+                , "    _ -> 0"
+                , "patGuardCase :: Maybe Int -> Int"
+                , "patGuardCase m = case m of"
+                , "    Just x | Just y <- (if x > 0 then Just (x + 1) else Nothing) -> y"
+                , "    _ -> 0"
+                , "orderCase :: Int -> Int"
+                , "orderCase n = case n of"
+                , "    m | m > 10 -> 1"
+                , "      | m > 5 -> 2"
+                , "    _ -> 3"
                 , "whereCase :: Int -> Int"
                 , "whereCase x = case x of"
                 , "    0 -> k"
@@ -433,13 +454,6 @@ testFlatCases prelude = do
             Nothing -> False
         )
         "Refl binds the computational endpoint"
-    assert
-        ( case select ["nestedCase"] of
-            Left [UnsupportedErasurePattern _] -> True
-            _ -> False
-        )
-        "nested patterns stay unsupported"
-    assert (branchError (select ["guardedCase"])) "guarded branches stay unsupported"
     assert (branchError (select ["whereCase"])) "where blocks stay unsupported"
 
     assert
@@ -569,3 +583,78 @@ testFlatCases prelude = do
             Nothing -> False
         )
         "an unused effectful action is never forced"
+
+    let just m x = constructor m "Just" [x]
+        nothing m = constructor m "Nothing" []
+        zeroC m = constructor m "Zero" []
+        succC m x = constructor m "Succ" [x]
+        justV m x = valueOf m "Just" [x]
+        zeroV m = valueOf m "Zero" []
+        succV m x = valueOf m "Succ" [x]
+        list m xs = foldr (\x rest -> constructor m ":" [x, rest]) (constructor m "[]" []) xs
+        call m name argument = run m (LApp (global name) argument)
+    assert
+        ( case linted ["nestedCase"] of
+            Just m ->
+                call m "nestedCase" (just m (succC m (succC m (zeroC m)))) == Right (succV m (zeroV m))
+                    && call m "nestedCase" (just m (zeroC m)) == Right (zeroV m)
+                    && call m "nestedCase" (nothing m) == Right (zeroV m)
+            Nothing -> False
+        )
+        "nested constructor patterns erase"
+    assert
+        ( case linted ["listCase"] of
+            Just m ->
+                call m "listCase" (list m [succC m (zeroC m), zeroC m]) == Right (succV m (zeroV m))
+                    && call m "listCase" (list m [zeroC m]) == Right (zeroV m)
+            Nothing -> False
+        )
+        "list patterns erase"
+    assert
+        ( case linted ["stringCase"] of
+            Just m ->
+                call m "stringCase" (LLit (LitString "ab")) == Right (LValLit (LitInt 1))
+                    && call m "stringCase" (LLit (LitString "abc")) == Right (LValLit (LitInt 0))
+                    && call m "stringCase" (LLit (LitString "")) == Right (LValLit (LitInt 0))
+            Nothing -> False
+        )
+        "string patterns erase and match string literals"
+    assert
+        ( case linted ["asCase"] of
+            Just m ->
+                call m "asCase" (just m (succC m (zeroC m)))
+                    == Right (valueOf m "Pair" [justV m (succV m (zeroV m)), zeroV m])
+                    && call m "asCase" (nothing m) == Right (valueOf m "Pair" [valueOf m "Nothing" [], zeroV m])
+            Nothing -> False
+        )
+        "as-patterns bind the whole value and the field"
+    assert
+        ( case linted ["guardedCase"] of
+            Just m ->
+                call m "guardedCase" (just m (int 5)) == Right (LValLit (LitInt 5))
+                    && call m "guardedCase" (just m (int (-2))) == Right (LValLit (LitInt 0))
+                    && call m "guardedCase" (nothing m) == Right (LValLit (LitInt 1))
+            Nothing -> False
+        )
+        "guarded branches erase"
+    assert
+        ( case linted ["patGuardCase"] of
+            Just m ->
+                call m "patGuardCase" (just m (int 3)) == Right (LValLit (LitInt 4))
+                    && call m "patGuardCase" (just m (int 0)) == Right (LValLit (LitInt 0))
+                    && call m "patGuardCase" (nothing m) == Right (LValLit (LitInt 0))
+            Nothing -> False
+        )
+        "pattern guards fall through"
+    assert
+        ( case linted ["orderCase"] of
+            Just m ->
+                let rendered = maybe "" show (declBody m "orderCase")
+                 in call m "orderCase" (int 11) == Right (LValLit (LitInt 1))
+                        && call m "orderCase" (int 7) == Right (LValLit (LitInt 2))
+                        && call m "orderCase" (int 1) == Right (LValLit (LitInt 3))
+                        && "LUnreachable" `isInfixOf` rendered
+                        && not ("Hole" `isInfixOf` rendered || "MetaVar" `isInfixOf` rendered)
+            Nothing -> False
+        )
+        "multiple guards keep their order and no holes remain"
