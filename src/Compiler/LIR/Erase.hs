@@ -33,7 +33,7 @@ import qualified Data.Set as Set
 import qualified Data.Map.Strict as Map
 import Data.Map.Strict (Map)
 import qualified Data.Text as Text
-import Substitution (freeVariables, substitute)
+import Substitution (freshIdentifier, freeVariables, substitute)
 import TypeChecker (TypeDiagnostic, synthesize)
 import TypeChecker.Primitives (primitiveOpType)
 import TypeChecker.Types
@@ -537,7 +537,7 @@ eraseSimpleCase context locals expected target targetType branches = do
 -- anything in the branch body.
 bindFields :: Pattern -> Expression -> Context -> Locals -> Expression -> [Pattern] -> EraseM ([LVar], Context, Locals)
 bindFields pattern targetType context0 locals0 ty0 children0 = do
-    (binders, recorded, resultType, locals', neutralContext) <- go [] [] context0 locals0 ty0 children0
+    (binders, recorded, resultType, locals', neutralContext) <- go [] [] initialUsed context0 locals0 ty0 children0
     let names = map fst recorded
         resultArguments = snd (applicationSpine (unlocated (weakHeadNormalType neutralContext resultType)))
         targetArguments = snd (applicationSpine (unlocated (weakHeadNormalType context0 targetType)))
@@ -549,6 +549,11 @@ bindFields pattern targetType context0 locals0 ty0 children0 = do
         instantiated = foldl (\ctx (n, domain) -> extendContextType n (instantiate domain) ctx) context0 recorded
     pure (binders, instantiated, locals')
   where
+    -- The checker names a branch's implicit constructor binders freshly
+    -- against the locals and the pattern variables; elaborated bodies refer to
+    -- those names, so the same names are reproduced here.
+    explicitNames = [case child of PatVar n -> n; _ -> Identifier (Text.pack ("_pat" ++ show index)) | (index, child) <- zip [0 :: Int ..] children0]
+    initialUsed = Set.fromList (contextLocals context0 ++ explicitNames)
     applicationSpine term = collect term []
       where
         collect expression arguments = case unlocated expression of
@@ -557,11 +562,12 @@ bindFields pattern targetType context0 locals0 ty0 children0 = do
     -- The neutral context decides runtime retention; the recorded neutral
     -- domains are re-typed against the scrutinee's actual type arguments for
     -- the branch body.
-    go binders recorded ctx locals ty children = case unlocated (weakHeadNormalType ctx ty) of
+    go binders recorded used ctx locals ty children = case unlocated (weakHeadNormalType ctx ty) of
         Pi visibility binder domain codomain
             | visibility /= Explicit -> do
-                name <- freshName
-                go binders (recorded ++ [(name, domain)]) (extendContextType name domain ctx) locals (substitute binder (Variable name) codomain) children
+                let impVar = freshIdentifier binder used
+                    binding = if classifyType ctx domain == Computational then GhostLocal (GhostConstructor impVar) else ErasedLocal
+                go binders (recorded ++ [(impVar, domain)]) (Set.insert impVar used) (extendContextType impVar domain ctx) (Map.insert impVar binding locals) (substitute binder (Variable impVar) codomain) children
             | otherwise -> case children of
                 [] -> failWith (UnsupportedErasurePattern pattern)
                 child : rest -> do
@@ -574,18 +580,18 @@ bindFields pattern targetType context0 locals0 ty0 children0 = do
                             if computational
                                 then do
                                     v <- fresh
-                                    go (binders ++ [v]) recorded' ctx' (Map.insert name (RuntimeLocal v) locals) codomain' rest
-                                else go binders recorded' ctx' (Map.insert name ErasedLocal locals) codomain' rest
+                                    go (binders ++ [v]) recorded' used ctx' (Map.insert name (RuntimeLocal v) locals) codomain' rest
+                                else go binders recorded' used ctx' (Map.insert name ErasedLocal locals) codomain' rest
                         PatWild -> do
-                            name <- freshName
+                            let name = Identifier (Text.pack ("_pat" ++ show (length explicitNames - length children)))
                             let ctx' = extendContextType name domain ctx
                                 codomain' = substitute binder (Variable name) codomain
                                 recorded' = recorded ++ [(name, domain)]
                             if computational
                                 then do
                                     v <- fresh
-                                    go (binders ++ [v]) recorded' ctx' locals codomain' rest
-                                else go binders recorded' ctx' locals codomain' rest
+                                    go (binders ++ [v]) recorded' used ctx' locals codomain' rest
+                                else go binders recorded' used ctx' locals codomain' rest
                         _ -> failWith (UnsupportedErasurePattern child)
         _
             | null children -> pure (binders, recorded, ty, locals, ctx)
