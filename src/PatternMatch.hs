@@ -1,5 +1,5 @@
 {-# LANGUAGE OverloadedStrings #-}
-module PatternMatch (compileClauses) where
+module PatternMatch (compileCaseBranches, compileClauses) where
 
 import AST (CaseBranch (..), Clause (..), Expression (..), Guard (..), GuardedRhs (..), Identifier (..), Literal (..), Pattern (..), Statement (..), Visibility (..))
 import Data.List (nub)
@@ -158,21 +158,38 @@ compileMatrix ::
     [Identifier] ->
     [([Pattern], [GuardedRhs], [Statement])] ->
     Expression
-compileMatrix _ [] = Hole Nothing
-compileMatrix [] rows =
-    compileRows [(rhss, wheres) | (_, rhss, wheres) <- rows] (Hole Nothing)
+compileMatrix = compileMatrixWithFallback (Hole Nothing)
 
-compileMatrix (arg : args) rows
-    | all (isVariablePattern . headPattern . rowPatterns) rows =
-        compileMatrix
-            args
-            [ (dropFirstPattern ps, rhss', wheres')
-            | (ps, rhss, wheres) <- rows
-            , let (rhss', wheres') = substInto arg (headPattern ps) rhss wheres
-            ]
-    | otherwise =
-        Case (Variable arg) Nothing
-            (map (makeBranch arg args rows) (constructorPatterns rows) ++ fallbackBranch args arg rows)
+-- | Compile a single-column match over the branches of a @case@. Failing every
+-- branch reaches an empty case on the scrutinee, the explicit unreachable
+-- fallback.
+compileCaseBranches :: Identifier -> [CaseBranch] -> Expression
+compileCaseBranches scrutinee branches =
+    compileMatrixWithFallback
+        (Case (Variable scrutinee) Nothing [])
+        [scrutinee]
+        [([normalizePattern (branchPattern branch)], branchRhss branch, branchWhere branch) | branch <- branches]
+
+compileMatrixWithFallback ::
+    Expression ->
+    [Identifier] ->
+    [([Pattern], [GuardedRhs], [Statement])] ->
+    Expression
+compileMatrixWithFallback fallback args rows = case (args, rows) of
+    (_, []) -> fallback
+    ([], _) -> compileRows [(rhss, wheres) | (_, rhss, wheres) <- rows] fallback
+    (arg : rest, _)
+        | all (isVariablePattern . headPattern . rowPatterns) rows ->
+            compileMatrixWithFallback
+                fallback
+                rest
+                [ (dropFirstPattern ps, rhss', wheres')
+                | (ps, rhss, wheres) <- rows
+                , let (rhss', wheres') = substInto arg (headPattern ps) rhss wheres
+                ]
+        | otherwise ->
+            Case (Variable arg) Nothing
+                (map (makeBranch fallback arg rest rows) (constructorPatterns rows) ++ fallbackBranch fallback rest arg rows)
 
 constructorPatterns :: [([Pattern], [GuardedRhs], [Statement])] -> [Pattern]
 constructorPatterns rows =
@@ -182,13 +199,14 @@ constructorPatterns rows =
         , not (isFallback (headPattern (rowPatterns row)))
         ]
 
-fallbackBranch :: [Identifier] -> Identifier -> [([Pattern], [GuardedRhs], [Statement])] -> [CaseBranch]
-fallbackBranch args scrutinee rows
+fallbackBranch :: Expression -> [Identifier] -> Identifier -> [([Pattern], [GuardedRhs], [Statement])] -> [CaseBranch]
+fallbackBranch fallback args scrutinee rows
     | any (isFallback . headPattern . rowPatterns) rows =
         [ CaseBranch
             PatWild
             [ GuardedRhs []
-                ( compileMatrix
+                ( compileMatrixWithFallback
+                    fallback
                     args
                     [ (dropFirstPattern patterns, updatedRhss, updatedWheres)
                     | (patterns, rhss, wheres) <- rows
@@ -201,21 +219,21 @@ fallbackBranch args scrutinee rows
         ]
     | otherwise = []
 
-makeBranch :: Identifier -> [Identifier] -> [([Pattern], [GuardedRhs], [Statement])] -> Pattern -> CaseBranch
-makeBranch scrutinee args rows pattern =
-    let childArgs = constructorArguments args rows pattern
+makeBranch :: Expression -> Identifier -> [Identifier] -> [([Pattern], [GuardedRhs], [Statement])] -> Pattern -> CaseBranch
+makeBranch fallback scrutinee args rows pattern =
+    let childArgs = constructorArguments scrutinee args rows pattern
         branchPat = branchShape pattern childArgs
         branchRows =
             [ (rest, rhss, wheres)
             | row <- rows
             , Just (rest, rhss, wheres) <- [specialize pattern childArgs row scrutinee]
             ]
-     in CaseBranch branchPat [GuardedRhs [] (compileMatrix (childArgs ++ args) branchRows)] []
+     in CaseBranch branchPat [GuardedRhs [] (compileMatrixWithFallback fallback (childArgs ++ args) branchRows)] []
 
-constructorArguments :: [Identifier] -> [([Pattern], [GuardedRhs], [Statement])] -> Pattern -> [Identifier]
-constructorArguments args rows (PatCon _ patterns) =
-    allocateArgs (Set.unions (Set.fromList args : map rowNames rows)) 0 (length patterns)
-constructorArguments _ _ _ = []
+constructorArguments :: Identifier -> [Identifier] -> [([Pattern], [GuardedRhs], [Statement])] -> Pattern -> [Identifier]
+constructorArguments scrutinee args rows (PatCon _ patterns) =
+    allocateArgs (Set.insert scrutinee (Set.unions (Set.fromList args : map rowNames rows))) 0 (length patterns)
+constructorArguments _ _ _ _ = []
 
 allocateArgs :: Set.Set Identifier -> Int -> Int -> [Identifier]
 allocateArgs used index count
