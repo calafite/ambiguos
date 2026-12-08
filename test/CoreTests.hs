@@ -4,7 +4,7 @@ module CoreTests (testCore) where
 
 import AST (Identifier (..), Literal (..), PrimOp (..), PrimType (..), Visibility (..))
 import Core.Check (CoreError (..), check, convertible, infer)
-import Core.Syntax (GlobalEnv (..), Term (..), emptyGlobalEnv)
+import Core.Syntax (DataDecl (..), GlobalEnv (..), GlobalRef (..), Term (..), emptyGlobalEnv)
 import qualified Data.Map.Strict as Map
 import Support (assert)
 
@@ -42,13 +42,13 @@ allPrimOps =
 signatureEnv :: GlobalEnv
 signatureEnv =
     emptyGlobalEnv
-        { globalTypes =
+        { globalDataDeclarations =
             Map.fromList
-                [ (Identifier "Nat", Sort (-1))
-                , (Identifier "Bool", Sort (-1))
-                , (Identifier "Unit", Sort (-1))
-                , (Identifier "List", Pi Explicit (Sort (-1)) (Sort (-1)))
-                , (Identifier "Maybe", Pi Explicit (Sort (-1)) (Sort (-1)))
+                [ (Identifier "Nat", DataDecl (Sort (-1)) 0 Map.empty)
+                , (Identifier "Bool", DataDecl (Sort (-1)) 0 Map.empty)
+                , (Identifier "Unit", DataDecl (Sort (-1)) 0 Map.empty)
+                , (Identifier "List", DataDecl (Pi Explicit (Sort (-1)) (Sort (-1))) 1 Map.empty)
+                , (Identifier "Maybe", DataDecl (Pi Explicit (Sort (-1)) (Sort (-1))) 1 Map.empty)
                 ]
         }
 
@@ -84,17 +84,17 @@ testCore = do
 
     assert (infers (Let (Sort (-1)) int (Bound 0)) == Right (Sort (-1))) "let infers through substitution"
 
-    assert (convertible withId (Global idName) identityLambda == Right True) "delta unfolds a global definition"
-    assert (convertible withId (Application Explicit (Application Explicit (Global idName) int) (Literal (LitInt 1))) (Literal (LitInt 1)) == Right True)
+    assert (convertible withId (Global (DefinitionRef idName)) identityLambda == Right True) "delta unfolds a global definition"
+    assert (convertible withId (Application Explicit (Application Explicit (Global (DefinitionRef idName)) int) (Literal (LitInt 1))) (Literal (LitInt 1)) == Right True)
         "delta and beta reduce a global application"
     assert (convertible withId int (PrimitiveType PTFloat) == Right False) "distinct primitive types differ"
 
     let loop = Identifier "loop"
-        looping = withId{globalDefinitions = Map.insert loop (Global loop) (globalDefinitions withId)}
-    assert (convertible looping (Global loop) (Global loop) == Right True) "a self-referential global stays neutral"
+        looping = withId{globalDefinitions = Map.insert loop (Global (DefinitionRef loop)) (globalDefinitions withId)}
+    assert (convertible looping (Global (DefinitionRef loop)) (Global (DefinitionRef loop)) == Right True) "a self-referential global stays neutral"
 
     assert (infers (Bound 0) == Left (UnboundBound 0)) "unbound index"
-    assert (infers (Global (Identifier "missing")) == Left (UnboundGlobal (Identifier "missing"))) "unbound global"
+    assert (infers (Global (DefinitionRef (Identifier "missing"))) == Left (UnboundGlobal (DefinitionRef (Identifier "missing")))) "unbound global"
 
     assert (infers reflexivityProof == Right (equalityAt 1 1)) "Refl Int 1 : Id Int 1 1"
     assert (check env [] reflexivityProof (equalityAt 1 1) == Right ()) "Refl checks at Id Int 1 1"
