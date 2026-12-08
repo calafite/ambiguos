@@ -130,6 +130,16 @@ void amb_free_slow(AmbObj *object) {
     case AMB_KIND_FLOAT:
         size = sizeof(AmbFloat);
         break;
+    case AMB_KIND_STRING: {
+        AmbString *string = (AmbString *)object;
+        if (string->owner != NULL) {
+            size = sizeof(AmbString);
+            amb_dec((AmbVal)string->owner);
+        } else {
+            size = sizeof(AmbString) + (size_t)string->byte_len + 1;
+        }
+        break;
+    }
     default:
         amb_fatal("freeing an object kind that has no layout yet");
     }
@@ -211,11 +221,56 @@ uint64_t amb_total_frees(void) {
     return total_frees;
 }
 
+static uint32_t amb_decode_utf8(const char *bytes, uint64_t remaining, uint64_t *consumed) {
+    const unsigned char *p = (const unsigned char *)bytes;
+    unsigned char first = p[0];
+    uint32_t code_point;
+    uint64_t need;
+    uint32_t minimum;
+    if (first < 0x80) {
+        *consumed = 1;
+        return first;
+    }
+    if ((first & 0xE0) == 0xC0) {
+        need = 2;
+        code_point = first & 0x1Fu;
+        minimum = 0x80;
+    } else if ((first & 0xF0) == 0xE0) {
+        need = 3;
+        code_point = first & 0x0Fu;
+        minimum = 0x800;
+    } else if ((first & 0xF8) == 0xF0) {
+        need = 4;
+        code_point = first & 0x07u;
+        minimum = 0x10000;
+    } else {
+        *consumed = 1;
+        return 0xFFFD;
+    }
+    if (remaining < need) {
+        *consumed = 1;
+        return 0xFFFD;
+    }
+    for (uint64_t index = 1; index < need; index++) {
+        if ((p[index] & 0xC0) != 0x80) {
+            *consumed = 1;
+            return 0xFFFD;
+        }
+        code_point = (code_point << 6) | (p[index] & 0x3Fu);
+    }
+    if (code_point < minimum || code_point > 0x10FFFF || (code_point >= 0xD800 && code_point <= 0xDFFF)) {
+        *consumed = 1;
+        return 0xFFFD;
+    }
+    *consumed = need;
+    return code_point;
+}
+
 uint16_t amb_value_tag(AmbVal value) {
     if (amb_is_immediate(value) && (value & 0xffu) == 0x02u) {
         return amb_nullary_tag(value);
     }
-    if (amb_is_heap(value) && amb_object(value)->kind == AMB_KIND_CON) {
+    if (amb_is_heap(value) && (amb_object(value)->kind == AMB_KIND_CON || amb_object(value)->kind == AMB_KIND_STRING)) {
         return amb_object(value)->tag;
     }
     amb_fatal("value has no constructor tag");
@@ -234,6 +289,17 @@ static AmbCon *amb_con_checked(AmbVal value, uint8_t index) {
 }
 
 AmbVal amb_con_get(AmbVal value, uint8_t index) {
+    if (amb_is_heap(value) && amb_object(value)->kind == AMB_KIND_STRING) {
+        const AmbString *string = (const AmbString *)value;
+        if (string->hdr.tag != 1 || index > 1) {
+            amb_fatal("string field access out of range");
+        }
+        if (index == 0) {
+            uint64_t consumed;
+            return amb_char(amb_decode_utf8(string->data, string->byte_len, &consumed));
+        }
+        return amb_string_slice(value, amb_fixnum(1));
+    }
     return amb_con_checked(value, index)->fields[index];
 }
 
@@ -465,4 +531,363 @@ AmbVal amb_float_to_int(AmbVal value) {
 AmbVal amb_float_truncate(AmbVal value) {
     double number = amb_float_value(value);
     return amb_float_to_fixnum(isfinite(number) ? trunc(number) : number);
+}
+
+/* ---- strings ---- */
+
+typedef struct {
+    char *data;
+    uint64_t length;
+    uint64_t capacity;
+} AmbBuffer;
+
+static void amb_buffer_push(AmbBuffer *buffer, const char *bytes, uint64_t count) {
+    if (count > UINT64_MAX - buffer->length - 16 || buffer->length + count + 16 > SIZE_MAX / 2) {
+        amb_fatal("string size overflow");
+    }
+    if (buffer->length + count > buffer->capacity) {
+        uint64_t capacity = buffer->capacity * 2 > buffer->length + count + 16 ? buffer->capacity * 2 : buffer->length + count + 16;
+        char *grown = realloc(buffer->data, (size_t)capacity);
+        if (grown == NULL) {
+            amb_fatal("out of memory");
+        }
+        buffer->data = grown;
+        buffer->capacity = capacity;
+    }
+    if (count > 0) {
+        memcpy(buffer->data + buffer->length, bytes, (size_t)count);
+    }
+    buffer->length += count;
+}
+
+static uint64_t amb_encode_utf8(uint32_t code_point, char out[4]) {
+    if (code_point > 0x10FFFF || (code_point >= 0xD800 && code_point <= 0xDFFF)) {
+        code_point = 0xFFFD;
+    }
+    if (code_point < 0x80) {
+        out[0] = (char)code_point;
+        return 1;
+    }
+    if (code_point < 0x800) {
+        out[0] = (char)(0xC0 | (code_point >> 6));
+        out[1] = (char)(0x80 | (code_point & 0x3F));
+        return 2;
+    }
+    if (code_point < 0x10000) {
+        out[0] = (char)(0xE0 | (code_point >> 12));
+        out[1] = (char)(0x80 | ((code_point >> 6) & 0x3F));
+        out[2] = (char)(0x80 | (code_point & 0x3F));
+        return 3;
+    }
+    out[0] = (char)(0xF0 | (code_point >> 18));
+    out[1] = (char)(0x80 | ((code_point >> 12) & 0x3F));
+    out[2] = (char)(0x80 | ((code_point >> 6) & 0x3F));
+    out[3] = (char)(0x80 | (code_point & 0x3F));
+    return 4;
+}
+
+static uint64_t amb_count_chars(const char *bytes, uint64_t length) {
+    uint64_t count = 0;
+    uint64_t offset = 0;
+    while (offset < length) {
+        uint64_t consumed;
+        amb_decode_utf8(bytes + offset, length - offset, &consumed);
+        offset += consumed;
+        count++;
+    }
+    return count;
+}
+
+static bool amb_is_nil(AmbVal value) {
+    return amb_is_immediate(value) && (value & 0xffu) == 0x02u && amb_nullary_tag(value) == 0;
+}
+
+static bool amb_is_string_object(AmbVal value) {
+    return amb_is_heap(value) && amb_object(value)->kind == AMB_KIND_STRING;
+}
+
+AmbVal amb_string_new(const char *utf8, uint64_t byte_len) {
+    if (byte_len == 0) {
+        return amb_nullary(0);
+    }
+    if (utf8 == NULL) {
+        amb_fatal("string from a null buffer");
+    }
+    if (byte_len > SIZE_MAX / 2) {
+        amb_fatal("string size overflow");
+    }
+    AmbString *string = amb_allocate(sizeof(AmbString), (size_t)byte_len + 1, 1);
+    char *storage = (char *)string + sizeof(AmbString);
+    memcpy(storage, utf8, (size_t)byte_len);
+    storage[byte_len] = '\0';
+    string->hdr.rc = 1;
+    string->hdr.tag = 1;
+    string->hdr.kind = AMB_KIND_STRING;
+    string->hdr.num_ptrs = 0;
+    string->byte_len = byte_len;
+    string->char_len = amb_count_chars(storage, byte_len);
+    string->data = storage;
+    string->owner = NULL;
+    return (AmbVal)string;
+}
+
+/* Appends the bytes of a string or of a Nil/Cons list of characters. */
+static void amb_collect_text(AmbVal value, AmbBuffer *buffer) {
+    for (;;) {
+        if (amb_is_nil(value)) {
+            return;
+        }
+        if (amb_is_string_object(value)) {
+            const AmbString *string = (const AmbString *)value;
+            amb_buffer_push(buffer, string->data, string->byte_len);
+            return;
+        }
+        if (amb_is_heap(value) && amb_object(value)->kind == AMB_KIND_CON && amb_object(value)->tag == 1 && amb_object(value)->num_ptrs == 2) {
+            AmbCon *cell = (AmbCon *)value;
+            AmbVal head = cell->fields[0];
+            if (!amb_is_immediate(head) || (head & 0xffu) != 0x06u) {
+                amb_fatal("list of characters contains a non-character");
+            }
+            char encoded[4];
+            uint64_t count = amb_encode_utf8(amb_char_codepoint(head), encoded);
+            amb_buffer_push(buffer, encoded, count);
+            value = cell->fields[1];
+            continue;
+        }
+        amb_fatal("expected a string or a list of characters");
+    }
+}
+
+typedef struct {
+    AmbVal value;
+    bool owned;
+} AmbText;
+
+static AmbText amb_text_view(AmbVal value) {
+    AmbText view;
+    view.owned = false;
+    view.value = value;
+    if (amb_is_nil(value) || amb_is_string_object(value)) {
+        return view;
+    }
+    AmbBuffer buffer = {NULL, 0, 0};
+    amb_collect_text(value, &buffer);
+    view.value = amb_string_new(buffer.data, buffer.length);
+    view.owned = true;
+    free(buffer.data);
+    return view;
+}
+
+static void amb_text_release(AmbText view) {
+    if (view.owned) {
+        amb_dec(view.value);
+    }
+}
+
+static const AmbString *amb_text_string(AmbText view) {
+    return amb_is_nil(view.value) ? NULL : (const AmbString *)view.value;
+}
+
+static const char *amb_text_data(const AmbString *string) {
+    return string == NULL ? "" : string->data;
+}
+
+static uint64_t amb_text_bytes(const AmbString *string) {
+    return string == NULL ? 0 : string->byte_len;
+}
+
+static uint64_t amb_text_chars(const AmbString *string) {
+    return string == NULL ? 0 : string->char_len;
+}
+
+const char *amb_string_data(AmbVal value) {
+    if (amb_is_nil(value)) {
+        return "";
+    }
+    if (!amb_is_string_object(value)) {
+        amb_fatal("expected a packed string");
+    }
+    return ((const AmbString *)value)->data;
+}
+
+uint64_t amb_string_byte_len(AmbVal value) {
+    if (amb_is_nil(value)) {
+        return 0;
+    }
+    if (!amb_is_string_object(value)) {
+        amb_fatal("expected a packed string");
+    }
+    return ((const AmbString *)value)->byte_len;
+}
+
+AmbVal amb_string_append(AmbVal left, AmbVal right) {
+    AmbText a = amb_text_view(left);
+    AmbText b = amb_text_view(right);
+    const AmbString *sa = amb_text_string(a);
+    const AmbString *sb = amb_text_string(b);
+    AmbBuffer buffer = {NULL, 0, 0};
+    amb_buffer_push(&buffer, amb_text_data(sa), amb_text_bytes(sa));
+    amb_buffer_push(&buffer, amb_text_data(sb), amb_text_bytes(sb));
+    AmbVal result = amb_string_new(buffer.data, buffer.length);
+    free(buffer.data);
+    amb_text_release(a);
+    amb_text_release(b);
+    return result;
+}
+
+AmbVal amb_string_length(AmbVal value) {
+    AmbText view = amb_text_view(value);
+    uint64_t length = amb_text_chars(amb_text_string(view));
+    amb_text_release(view);
+    return amb_fixnum_result((int64_t)length);
+}
+
+AmbVal amb_string_eq(AmbVal left, AmbVal right) {
+    AmbText a = amb_text_view(left);
+    AmbText b = amb_text_view(right);
+    const AmbString *sa = amb_text_string(a);
+    const AmbString *sb = amb_text_string(b);
+    bool equal = amb_text_bytes(sa) == amb_text_bytes(sb) && (amb_text_bytes(sa) == 0 || memcmp(sa->data, sb->data, (size_t)sa->byte_len) == 0);
+    amb_text_release(a);
+    amb_text_release(b);
+    return amb_bool(equal);
+}
+
+/* Byte offset of the character at the given index (index <= char count). */
+static uint64_t amb_char_offset(const AmbString *string, uint64_t index) {
+    uint64_t offset = 0;
+    for (uint64_t seen = 0; seen < index; seen++) {
+        uint64_t consumed;
+        amb_decode_utf8(string->data + offset, string->byte_len - offset, &consumed);
+        offset += consumed;
+    }
+    return offset;
+}
+
+AmbVal amb_string_index(AmbVal value, AmbVal index) {
+    int64_t position = amb_fixnum_operand(index);
+    AmbText view = amb_text_view(value);
+    const AmbString *string = amb_text_string(view);
+    AmbVal result;
+    if (position < 0 || string == NULL || (uint64_t)position >= string->char_len) {
+        result = amb_nullary(0);
+    } else {
+        uint64_t offset = amb_char_offset(string, (uint64_t)position);
+        uint64_t consumed;
+        uint32_t code_point = amb_decode_utf8(string->data + offset, string->byte_len - offset, &consumed);
+        result = amb_alloc_con(1, 1);
+        amb_con_set(result, 0, amb_char(code_point));
+    }
+    amb_text_release(view);
+    return result;
+}
+
+AmbVal amb_string_slice(AmbVal value, AmbVal start) {
+    int64_t requested = amb_fixnum_operand(start);
+    AmbText view = amb_text_view(value);
+    const AmbString *string = amb_text_string(view);
+    AmbVal result;
+    if (string == NULL || (requested > 0 && (uint64_t)requested >= string->char_len)) {
+        result = amb_nullary(0);
+    } else if (requested <= 0) {
+        result = view.value;
+        if (!view.owned) {
+            amb_inc(result);
+        }
+        return result;
+    } else {
+        uint64_t offset = amb_char_offset(string, (uint64_t)requested);
+        AmbObj *root = string->owner != NULL ? string->owner : (AmbObj *)string;
+        AmbString *slice = amb_allocate(sizeof(AmbString), 0, 0);
+        slice->hdr.rc = 1;
+        slice->hdr.tag = 1;
+        slice->hdr.kind = AMB_KIND_STRING;
+        slice->hdr.num_ptrs = 0;
+        slice->byte_len = string->byte_len - offset;
+        slice->char_len = string->char_len - (uint64_t)requested;
+        slice->data = string->data + offset;
+        slice->owner = root;
+        amb_inc((AmbVal)root);
+        result = (AmbVal)slice;
+    }
+    amb_text_release(view);
+    return result;
+}
+
+AmbVal amb_string_to_list(AmbVal value) {
+    AmbText view = amb_text_view(value);
+    const AmbString *string = amb_text_string(view);
+    uint64_t count = amb_text_chars(string);
+    AmbVal result = amb_nullary(0);
+    if (count > 0) {
+        uint32_t *points = malloc((size_t)count * sizeof(uint32_t));
+        if (points == NULL) {
+            amb_fatal("out of memory");
+        }
+        uint64_t offset = 0;
+        for (uint64_t index = 0; index < count; index++) {
+            uint64_t consumed;
+            points[index] = amb_decode_utf8(string->data + offset, string->byte_len - offset, &consumed);
+            offset += consumed;
+        }
+        for (uint64_t index = count; index > 0; index--) {
+            AmbVal cell = amb_alloc_con(1, 2);
+            amb_con_set(cell, 0, amb_char(points[index - 1]));
+            amb_con_set(cell, 1, result);
+            result = cell;
+        }
+        free(points);
+    }
+    amb_text_release(view);
+    return result;
+}
+
+AmbVal amb_list_to_string(AmbVal value) {
+    if (amb_is_nil(value)) {
+        return value;
+    }
+    if (amb_is_string_object(value)) {
+        amb_inc(value);
+        return value;
+    }
+    AmbBuffer buffer = {NULL, 0, 0};
+    amb_collect_text(value, &buffer);
+    AmbVal result = amb_string_new(buffer.data, buffer.length);
+    free(buffer.data);
+    return result;
+}
+
+static AmbVal amb_string_from_c(const char *text) {
+    return amb_string_new(text, (uint64_t)strlen(text));
+}
+
+AmbVal amb_int_to_string(AmbVal value) {
+    char text[32];
+    snprintf(text, sizeof text, "%lld", (long long)amb_fixnum_operand(value));
+    return amb_string_from_c(text);
+}
+
+AmbVal amb_float_to_string(AmbVal value) {
+    double number = amb_float_value(value);
+    if (isnan(number)) {
+        return amb_string_from_c("NaN");
+    }
+    if (isinf(number)) {
+        return amb_string_from_c(number > 0 ? "Infinity" : "-Infinity");
+    }
+    char text[64];
+    snprintf(text, sizeof text, "%.17g", number);
+    if (strchr(text, '.') == NULL && strchr(text, 'e') == NULL) {
+        strncat(text, ".0", sizeof text - strlen(text) - 1);
+    }
+    return amb_string_from_c(text);
+}
+
+AmbVal amb_char_to_string(AmbVal value) {
+    if (!amb_is_immediate(value) || (value & 0xffu) != 0x06u) {
+        amb_fatal("expected a character");
+    }
+    char encoded[4];
+    uint64_t count = amb_encode_utf8(amb_char_codepoint(value), encoded);
+    return amb_string_new(encoded, count);
 }

@@ -3,6 +3,7 @@
 #include <assert.h>
 #include <math.h>
 #include <stdio.h>
+#include <string.h>
 
 static AmbVal add_slow(AmbPap *pap, AmbVal argument) {
     assert(pap->n_args == 1 && pap->arity == 2);
@@ -273,6 +274,152 @@ static void test_floats(void) {
     assert(amb_live_objects() == live);
 }
 
+static AmbVal text(const char *literal) {
+    return amb_string_new(literal, (uint64_t)strlen(literal));
+}
+
+static void expect_text(AmbVal value, const char *expected) {
+    assert(amb_string_byte_len(value) == strlen(expected));
+    assert(memcmp(amb_string_data(value), expected, strlen(expected)) == 0);
+    amb_dec(value);
+}
+
+static AmbVal char_list(const uint32_t *points, size_t count) {
+    AmbVal list = amb_nullary(0);
+    for (size_t index = count; index > 0; index--) {
+        AmbVal cell = amb_alloc_con(1, 2);
+        amb_con_set(cell, 0, amb_char(points[index - 1]));
+        amb_con_set(cell, 1, list);
+        list = cell;
+    }
+    return list;
+}
+
+static void test_strings(void) {
+    uint64_t live = amb_live_objects();
+    uint64_t allocs = amb_total_allocs();
+    assert(amb_string_new("", 0) == amb_nullary(0));
+    assert(amb_total_allocs() == allocs);
+
+    AmbVal ascii = text("hello");
+    AmbVal multibyte = text("h\xc3\xa9llo");
+    AmbVal emoji = text("a\xf0\x9f\x98\x80z");
+    assert(((AmbObj *)ascii)->kind == AMB_KIND_STRING && ((AmbObj *)ascii)->tag == 1 && ((AmbObj *)ascii)->rc == 1);
+    assert(amb_string_byte_len(multibyte) == 6 && amb_string_byte_len(emoji) == 6);
+    assert(amb_string_length(ascii) == amb_fixnum(5));
+    assert(amb_string_length(multibyte) == amb_fixnum(5));
+    assert(amb_string_length(emoji) == amb_fixnum(3));
+    assert(amb_string_length(amb_nullary(0)) == amb_fixnum(0));
+    assert(amb_value_tag(ascii) == 1 && amb_value_tag(amb_nullary(0)) == 0);
+
+    AmbVal invalid = amb_string_new("a\xff\xc3(", 4);
+    assert(amb_string_length(invalid) == amb_fixnum(4));
+    AmbVal bad_head = amb_string_index(invalid, amb_fixnum(1));
+    assert(amb_char_codepoint(amb_con_get(bad_head, 0)) == 0xFFFD);
+    amb_dec(bad_head);
+    amb_dec(invalid);
+    AmbVal truncated = amb_string_new("\xf0\x9f", 2);
+    assert(amb_string_length(truncated) == amb_fixnum(2));
+    amb_dec(truncated);
+
+    AmbVal joined = amb_string_append(ascii, emoji);
+    expect_text(amb_string_append(ascii, amb_nullary(0)), "hello");
+    assert(amb_string_length(joined) == amb_fixnum(8));
+    expect_text(joined, "helloa\xf0\x9f\x98\x80z");
+    assert(amb_string_eq(ascii, ascii) == amb_bool(true));
+    AmbVal other = text("hello");
+    assert(amb_string_eq(ascii, other) == amb_bool(true) && amb_string_eq(ascii, multibyte) == amb_bool(false));
+    assert(amb_string_eq(amb_nullary(0), amb_nullary(0)) == amb_bool(true) && amb_string_eq(ascii, amb_nullary(0)) == amb_bool(false));
+    amb_dec(other);
+
+    AmbVal found = amb_string_index(emoji, amb_fixnum(1));
+    assert(amb_value_tag(found) == 1 && amb_char_codepoint(amb_con_get(found, 0)) == 0x1F600);
+    amb_dec(found);
+    assert(amb_string_index(emoji, amb_fixnum(3)) == amb_nullary(0));
+    assert(amb_string_index(emoji, amb_fixnum(-1)) == amb_nullary(0));
+    assert(amb_string_index(amb_nullary(0), amb_fixnum(0)) == amb_nullary(0));
+
+    /* slices share the root and keep it alive */
+    AmbVal tail = amb_string_slice(emoji, amb_fixnum(1));
+    assert(((AmbObj *)emoji)->rc == 2 && ((AmbString *)tail)->owner == (AmbObj *)emoji);
+    assert(amb_string_length(tail) == amb_fixnum(2) && amb_string_byte_len(tail) == 5);
+    AmbVal deeper = amb_string_slice(tail, amb_fixnum(1));
+    assert(((AmbString *)deeper)->owner == (AmbObj *)emoji && ((AmbObj *)emoji)->rc == 3);
+    expect_text(amb_string_slice(deeper, amb_fixnum(0)), "z");
+    assert(amb_string_slice(deeper, amb_fixnum(1)) == amb_nullary(0));
+    assert(amb_string_slice(emoji, amb_fixnum(3)) == amb_nullary(0));
+    assert(amb_string_slice(emoji, amb_fixnum(99)) == amb_nullary(0));
+    AmbVal whole = amb_string_slice(emoji, amb_fixnum(-4));
+    assert(amb_string_eq(whole, emoji) == amb_bool(true));
+    amb_dec(whole);
+    amb_dec(emoji);
+    assert(((AmbObj *)tail)->rc == 1 && amb_string_length(tail) == amb_fixnum(2));
+    amb_dec(tail);
+    expect_text(deeper, "z");
+
+    /* generic constructor access */
+    AmbVal head_tail = text("xyz");
+    assert(amb_char_codepoint(amb_con_get(head_tail, 0)) == 'x');
+    AmbVal rest = amb_con_get(head_tail, 1);
+    assert(amb_value_tag(rest) == 1 && amb_char_codepoint(amb_con_get(rest, 0)) == 'y');
+    AmbVal last = amb_con_get(rest, 1);
+    AmbVal end = amb_con_get(last, 1);
+    assert(end == amb_nullary(0));
+    amb_dec(last);
+    amb_dec(rest);
+    amb_dec(head_tail);
+
+    /* packed <-> list */
+    AmbVal listed = amb_string_to_list(multibyte);
+    assert(amb_value_tag(listed) == 1 && amb_char_codepoint(amb_con_get(listed, 0)) == 'h');
+    assert(amb_string_length(listed) == amb_fixnum(5));
+    assert(amb_string_eq(listed, multibyte) == amb_bool(true));
+    AmbVal packed = amb_list_to_string(listed);
+    assert(amb_string_eq(packed, multibyte) == amb_bool(true) && ((AmbObj *)packed)->kind == AMB_KIND_STRING);
+    amb_dec(packed);
+    expect_text(amb_string_append(listed, ascii), "h\xc3\xa9llohello");
+    AmbVal sliced = amb_string_slice(listed, amb_fixnum(2));
+    expect_text(sliced, "llo");
+    AmbVal indexed = amb_string_index(listed, amb_fixnum(1));
+    assert(amb_char_codepoint(amb_con_get(indexed, 0)) == 0xE9);
+    amb_dec(indexed);
+    amb_dec(listed);
+    assert(amb_string_to_list(amb_nullary(0)) == amb_nullary(0));
+    assert(amb_list_to_string(amb_nullary(0)) == amb_nullary(0));
+    uint32_t points[] = {'o', 0x1F600, 'k'};
+    AmbVal handmade = char_list(points, 3);
+    assert(amb_string_length(handmade) == amb_fixnum(3));
+    AmbVal handmade_text = amb_list_to_string(handmade);
+    assert(amb_string_byte_len(handmade_text) == 6);
+    amb_dec(handmade_text);
+    amb_dec(handmade);
+    AmbVal string_tailed = amb_alloc_con(1, 2);
+    amb_con_set(string_tailed, 0, amb_char('a'));
+    amb_con_set(string_tailed, 1, text("bc"));
+    expect_text(amb_list_to_string(string_tailed), "abc");
+    amb_dec(string_tailed);
+
+    /* formatting */
+    expect_text(amb_int_to_string(amb_fixnum(-42)), "-42");
+    expect_text(amb_int_to_string(amb_fixnum(0)), "0");
+    expect_text(amb_char_to_string(amb_char(0x20AC)), "\xe2\x82\xac");
+    AmbVal two_and_half = amb_float_new(2.5);
+    AmbVal three = amb_float_new(3.0);
+    AmbVal zero = amb_float_new(0.0);
+    AmbVal infinite = amb_float_div(three, zero);
+    expect_text(amb_float_to_string(two_and_half), "2.5");
+    expect_text(amb_float_to_string(three), "3.0");
+    expect_text(amb_float_to_string(infinite), "Infinity");
+    amb_dec(two_and_half);
+    amb_dec(three);
+    amb_dec(zero);
+    amb_dec(infinite);
+
+    amb_dec(ascii);
+    amb_dec(multibyte);
+    (void)live;
+}
+
 static AmbVal sum3_slow(AmbPap *pap, AmbVal argument) {
     if (amb_pap_count(pap) == 2) {
         return amb_fixnum(amb_unfixnum(amb_pap_arg(pap, 0)) + amb_unfixnum(amb_pap_arg(pap, 1)) + amb_unfixnum(argument));
@@ -334,6 +481,7 @@ int main(void) {
     test_power();
     test_comparisons();
     test_floats();
+    test_strings();
     test_pap_extension(1);
     test_pap_extension(0);
     assert(amb_live_objects() == 0);
