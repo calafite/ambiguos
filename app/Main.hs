@@ -86,7 +86,7 @@ usage =
         , "  ambiguos check <file.amb>...     typecheck files without starting the REPL"
         , "  ambiguos compile <file.amb> [-o out] [--emit-lir|--emit-lcnf|--emit-closed-lcnf|--emit-ll]"
         , "                                   --emit-lir, --emit-lcnf and --emit-closed-lcnf write textual IR stages"
-        , "                                   (LIR, ANF, and closure-converted ANF); --emit-ll is reserved"
+        , "                                   (LIR, ANF, and codegen-ready ANF); --emit-ll is reserved"
         , "  ambiguos format <file.amb>       print formatted source to stdout"
         , "  ambiguos run <file.amb>          typecheck and execute main :: IO a"
         , "  ambiguos --help                  show this help"
@@ -125,6 +125,10 @@ runCompileCommand compileArgs = case Compiler.parseCompileOptions compileArgs of
                 exitFailure
             Left (Compiler.CompileClosureError failure) -> do
                 TextIO.putStrLn (red "✗ " <> "compiler internal validation failure: closure conversion rejected the program:")
+                TextIO.putStrLn ("  " <> Text.pack (show failure))
+                exitFailure
+            Left (Compiler.CompileCallError failure) -> do
+                TextIO.putStrLn (red "✗ " <> "compiler internal validation failure: call preparation rejected the program:")
                 TextIO.putStrLn ("  " <> Text.pack (show failure))
                 exitFailure
             Left (Compiler.CompileBackendUnavailable target) -> do
