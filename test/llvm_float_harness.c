@@ -4,6 +4,7 @@
 #include <math.h>
 #include <stdio.h>
 
+extern uintptr_t amb_fCase(uintptr_t);
 extern uintptr_t amb_fLit(uintptr_t);
 extern uintptr_t amb_fNegZero(uintptr_t);
 extern uintptr_t amb_fNan(uintptr_t);
@@ -56,6 +57,19 @@ int main(void) {
     amb_dec(a);
     amb_dec(b);
     amb_dec(nine);
+    AmbVal one_and_half = amb_float_new(1.5);
+    AmbVal positive_zero = amb_float_new(0.0);
+    AmbVal other = amb_float_new(7.0);
+    assert(amb_fCase(one_and_half) == amb_fixnum(1));
+    AmbVal minus_zero = amb_float_new(-0.0);
+    assert(amb_fCase(positive_zero) == amb_fixnum(2) && amb_fCase(minus_zero) == amb_fixnum(2));
+    amb_dec(minus_zero);
+    AmbVal not_a_number = amb_fNan(AMB_ERASED_UNIT);
+    assert(amb_fCase(not_a_number) == amb_fixnum(4) && amb_fCase(other) == amb_fixnum(4));
+    amb_dec(one_and_half);
+    amb_dec(positive_zero);
+    amb_dec(other);
+    amb_dec(not_a_number);
     amb_dec(half);
     amb_dec(odd);
     amb_dec(negative);

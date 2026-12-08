@@ -8,7 +8,7 @@ module Compiler.LCNF.Lint
     , lintClosedLCNF
     ) where
 
-import AST (Identifier, Literal)
+import AST (Identifier, Literal (..))
 import Compiler.LCNF
 import Compiler.LIR (LPrimOp)
 import Compiler.LIR.Lint (primRuntimeArity)
@@ -204,7 +204,7 @@ lintAlternative env alternative = case alternative of
 caseShape :: Identifier -> [Alt] -> [LCNFLintError]
 caseShape name alternatives =
     [LCNFDuplicateConstructorAlt name tag | tag <- duplicates [tag | AltCtor tag _ _ <- alternatives]]
-        ++ [LCNFDuplicateLiteralAlt name literal | literal <- duplicates [literal | AltLit literal _ <- alternatives]]
+        ++ [LCNFDuplicateLiteralAlt name literal | literal <- overlappingLiterals [literal | AltLit literal _ <- alternatives]]
         ++ defaultErrors
   where
     defaults = length [() | AltDefault _ <- alternatives]
@@ -291,3 +291,13 @@ constructorTag env tag = case Map.lookup (ctorName tag) (cmoduleConstructors (en
         | otherwise -> [LCNFConstructorTagMismatch name registered tag]
   where
     name = envDecl env
+
+-- | Whether two literal patterns can match the same value. IEEE equality is
+-- what the runtime uses: +0 and -0 overlap and a NaN overlaps nothing.
+literalOverlaps :: Literal -> Literal -> Bool
+literalOverlaps (LitFloat a) (LitFloat b) = not (isNaN a || isNaN b) && a == b
+literalOverlaps a b = a == b
+
+-- | Every literal that overlaps an earlier one, once per later occurrence.
+overlappingLiterals :: [Literal] -> [Literal]
+overlappingLiterals literals = [literal | (index, literal) <- zip [0 :: Int ..] literals, any (literalOverlaps literal) (take index literals)]

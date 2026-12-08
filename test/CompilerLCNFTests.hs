@@ -8,6 +8,7 @@ import Compiler.LCNF.Eval (CValue (..), LCNFEvalError (LCNFPrimitiveFailure), ev
 import Compiler.LCNF.Lint (LCNFLintError (..), lintLCNF)
 import Compiler.LCNF.Pretty (renderCModule)
 import qualified Data.Text as Text
+import GHC.Float (castWord64ToDouble)
 import Compiler.LIR (LPrimOp (..))
 import Compiler.LIR.Eval (EvalError (..))
 import qualified Data.Map.Strict as Map
@@ -154,6 +155,15 @@ testCompilerLCNF = do
         ( rejects [x0] (CCase (var 0) [AltLit (LitInt 1) CUnreachable, AltLit (LitInt 1) CUnreachable]) [LCNFDuplicateLiteralAlt f (LitInt 1)]
         )
         "duplicate literal alternatives"
+    let nan = LitFloat (castWord64ToDouble 0x7FF8000000000000)
+        floatCase literals = lintBody [x0] (CCase (var 0) ([AltLit literal CUnreachable | literal <- literals] ++ [AltDefault CUnreachable]))
+    assert (floatCase [nan] == Right () && floatCase [nan, nan] == Right ()) "NaN alternatives never overlap"
+    assert (floatCase [LitFloat 0.0, LitFloat (-0.0)] == Left [LCNFDuplicateLiteralAlt f (LitFloat (-0.0))]) "positive and negative zero overlap, reporting the later literal"
+    assert (floatCase [LitFloat 1.5, LitFloat 2.5] == Right ()) "distinct floats do not overlap"
+    assert
+        ( rejects [x0] (CCase (var 0) [AltLit (LitInt 1) CUnreachable, AltLit (LitInt 1) CUnreachable, AltLit (LitInt 1) CUnreachable]) [LCNFDuplicateLiteralAlt f (LitInt 1), LCNFDuplicateLiteralAlt f (LitInt 1)]
+        )
+        "each later repeat is reported"
     assert
         ( rejects [x0] (CCase (var 0) [AltDefault CUnreachable, AltLit (LitInt 1) CUnreachable]) [LCNFDefaultNotLast f]
         )

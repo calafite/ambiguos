@@ -13,6 +13,7 @@ extern uintptr_t amb_fact(uintptr_t, uintptr_t);
 extern uintptr_t amb_sumTo(uintptr_t, uintptr_t);
 extern uintptr_t amb_mixed(uintptr_t);
 extern uintptr_t amb_bigCase(uintptr_t);
+extern uintptr_t amb_stringCase(uintptr_t);
 extern uintptr_t amb_evenP(uintptr_t);
 extern uintptr_t amb_oddP(uintptr_t);
 
@@ -56,6 +57,12 @@ int main(void) {
     AmbVal different = amb_int_from_decimal("100000000000000000001", 21);
     assert(amb_bigCase(different) == amb_fixnum(2) && amb_bigCase(amb_fixnum(5)) == amb_fixnum(2));
     amb_dec(different);
+
+    AmbVal same = amb_string_new("ab", 2);
+    AmbVal longer = amb_string_new("abc", 3);
+    assert(amb_stringCase(same) == amb_fixnum(1) && amb_stringCase(longer) == amb_fixnum(2) && amb_stringCase(amb_nullary(0)) == amb_fixnum(2));
+    amb_dec(same);
+    amb_dec(longer);
 
     assert(amb_live_objects() == 0);
     assert(amb_total_allocs() == amb_total_frees());
