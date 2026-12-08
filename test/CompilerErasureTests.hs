@@ -6,6 +6,8 @@ import AST (CaseBranch (..), Expression (..), GuardedRhs (..), Identifier (..), 
 import Compiler.LIR (LAlt (..), LConTag (..), LDecl (..), LExpr (..), LModule (..), LPrimOp (..))
 import Compiler.LIR.Erase
     ( ConstructorTableError (..)
+    , eraseContext
+    , reachableDefinitions
     , EraseError (..)
     , ErasureClass (..)
     , buildConstructorTable
@@ -418,6 +420,10 @@ testFlatCases prelude = do
                 , "  where"
                 , "    proof :: Id Nat Zero Zero"
                 , "    proof = Refl Nat Zero"
+                , "closureG :: Int -> Int"
+                , "closureG x = primIntAdd x 1"
+                , "closureF :: Int -> Int"
+                , "closureF x = closureG x"
                 , "whereCase :: Int -> Int"
                 , "whereCase x = case x of"
                 , "    0 -> k"
@@ -826,3 +832,24 @@ testFlatCases prelude = do
             Left _ -> False
         )
         "a nested annotated lambda head is typed structurally"
+
+    let closure = reachableDefinitions context [Identifier "closureF"]
+        constructorNames = maybe [] Map.keys (either (const Nothing) (Just . lmoduleConstructors) (eraseContext prelude))
+    assert
+        ( closure
+            == [Identifier "closureF", Identifier "closureG", Identifier "primIntAdd"]
+        )
+        "reachable closure follows free variables through primitive aliases"
+    assert (all (`notElem` closure) constructorNames) "the closure leaves constructors out"
+    assert
+        ( case (eraseSelectedDefinitions context closure, eraseSelectedDefinitions context [Identifier "closureF"]) of
+            (Right closed, Right bare) -> lintModule closed == Right () && lintModule bare /= Right ()
+            _ -> False
+        )
+        "a closed selection lints where a bare root does not"
+    assert
+        ( case eraseContext prelude of
+            Right m -> lintModule m == Right ()
+            Left _ -> False
+        )
+        "the whole prelude context erases and lints"
