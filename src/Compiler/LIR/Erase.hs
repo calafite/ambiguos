@@ -203,11 +203,17 @@ eraseAgainst context locals expression expected
         application@(Application {}) ->
             let generic = eraseApplicationSpine context locals expression headExpression arguments
                 (headExpression, arguments) = spine application []
+                overApplied count =
+                    let (prefix, rest) = splitAt count arguments
+                        prefixExpression = foldl (\function (visibility, argument) -> Application visibility function argument) headExpression prefix
+                     in eraseApplicationSpine context locals expression prefixExpression rest
              in case (headExpression, arguments) of
                     (Abort, [_, _]) -> pure LUnreachable
                     (J, [_, _, _, (_, base), _, _]) -> do
                         baseType <- typeOf context base
                         eraseAgainst context locals base baseType
+                    (Abort, _ : _ : _ : _) -> overApplied 2
+                    (J, _ : _ : _ : _ : _ : _ : _ : _) -> overApplied 6
                     (Variable name, _)
                         | Map.notMember name locals -> do
                             saturated <- eraseSaturatedConstructor context locals expression name arguments
