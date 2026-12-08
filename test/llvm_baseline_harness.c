@@ -11,6 +11,7 @@ extern uintptr_t amb_unwrapOr(uintptr_t, uintptr_t);
 extern uintptr_t amb_caller(uintptr_t);
 extern uintptr_t amb_fact(uintptr_t, uintptr_t);
 extern uintptr_t amb_sumTo(uintptr_t, uintptr_t);
+extern uintptr_t amb_mixed(uintptr_t);
 extern uintptr_t amb_evenP(uintptr_t);
 extern uintptr_t amb_oddP(uintptr_t);
 
@@ -39,6 +40,14 @@ int main(void) {
     assert(amb_evenP(amb_fixnum(10)) == amb_bool(true));
     assert(amb_evenP(amb_fixnum(7)) == amb_bool(false));
     assert(amb_oddP(amb_fixnum(100001)) == amb_bool(true));
+
+    assert(amb_mixed(amb_nullary(0)) == amb_fixnum(100));
+    assert(amb_mixed(amb_fixnum(7)) == amb_fixnum(200));
+    assert(amb_mixed(amb_char('a')) == amb_fixnum(300));
+    assert(amb_mixed(amb_fixnum(8)) == amb_fixnum(400));
+    assert(amb_mixed(amb_char('b')) == amb_fixnum(400));
+    assert(amb_mixed(AMB_ERASED_UNIT) == amb_fixnum(400));
+    assert(amb_mixed(amb_nullary(1)) == amb_fixnum(400));
 
     assert(amb_live_objects() == 0);
     assert(amb_total_allocs() == amb_total_frees());

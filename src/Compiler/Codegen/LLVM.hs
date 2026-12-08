@@ -239,12 +239,31 @@ compileCode cmodule name arity = go
         AltDefault body : _ -> go env body
         AltCtor tag binders body : rest -> do
             when (ctorIndex tag < 0 || ctorIndex tag > 65535) (failWith (LLVMInvalidConstructorArity name tag (length binders)))
+            -- Only heap objects and immediate nullary constructors have a tag;
+            -- fixnums, characters and the erased token fall through.
+            low2 <- freshTemp
+            zeroLow <- freshTemp
+            nonNull <- freshTemp
+            heap <- freshTemp
+            low8 <- freshTemp
+            immediate <- freshTemp
+            candidate <- freshTemp
+            tagBlock <- freshLabel "tag"
+            arm <- freshLabel "arm"
+            next <- freshLabel "next"
+            emit (low2 <> " = and i64 " <> scrutinee <> ", 3")
+            emit (zeroLow <> " = icmp eq i64 " <> low2 <> ", 0")
+            emit (nonNull <> " = icmp ne i64 " <> scrutinee <> ", 0")
+            emit (heap <> " = and i1 " <> zeroLow <> ", " <> nonNull)
+            emit (low8 <> " = and i64 " <> scrutinee <> ", 255")
+            emit (immediate <> " = icmp eq i64 " <> low8 <> ", 2")
+            emit (candidate <> " = or i1 " <> heap <> ", " <> immediate)
+            finish ("br i1 " <> candidate <> ", label %" <> tagBlock <> ", label %" <> next)
+            startBlock tagBlock
             tagValue <- freshTemp
             test <- freshTemp
             emit (tagValue <> " = call zeroext i16 @amb_value_tag(i64 " <> scrutinee <> ")")
             emit (test <> " = icmp eq i16 " <> tagValue <> ", " <> Text.pack (show (ctorIndex tag)))
-            arm <- freshLabel "arm"
-            next <- freshLabel "next"
             finish ("br i1 " <> test <> ", label %" <> arm <> ", label %" <> next)
             startBlock arm
             fields <- forM (zip [0 :: Int ..] binders) $ \(index, binder) -> do
