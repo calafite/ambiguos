@@ -35,6 +35,7 @@ library
                     , Compiler.LCNF.Lint
                     , Compiler.LCNF.Lower
                     , Compiler.LCNF.Pretty
+                    , Compiler.LCNF.Reachable
                     , Compiler.LIR
                     , Compiler.LIR.DesugarCase
                     , Compiler.LIR.Erase
@@ -130,6 +131,7 @@ test-suite ambiguos-test
                     , CompilerErasureTests
                     , CompilerIndexTests
                     , CompilerLCNFLowerTests
+                    , CompilerReachableTests
                     , CompilerLLVMTests
                     , CompilerLCNFTests
                     , CompilerMotiveTests
