@@ -147,8 +147,13 @@ testCompiler = do
     assert (not nativeExists) "a rejected native build writes nothing"
     pureLLVM <- compileFile (CompileOptions pureMain (Just pureOutput) EmitLLVM)
     assert (either (const False) ((== EmitLLVM) . summaryTarget) pureLLVM) "a pure main still compiles to LLVM"
-    missingDirectory <- compileFile (CompileOptions pureMain (Just "/tmp/ambiguos-no-such-dir-native/out") EmitNative)
-    assert (case missingDirectory of Left (CompileInvalidMainType _) -> True; Left (CompileWriteError _ _) -> True; _ -> False) "a missing output directory is a structured failure"
+    let missingPath = "/tmp/ambiguos-no-such-dir-native/out"
+    missingDirectory <- compileFile (CompileOptions pureMain (Just missingPath) EmitNative)
+    assert (missingDirectory == Left (CompileWriteError missingPath "the output directory does not exist")) "a missing output directory is rejected before the main type"
+    overwrite <- compileFile (CompileOptions pureMain (Just pureMain) EmitNative)
+    assert (overwrite == Left (CompileWriteError pureMain "the output would overwrite the input file")) "the input file is never the native output"
+    stillThere <- TextIO.readFile pureMain
+    assert (not (Text.null stillThere)) "a rejected overwrite leaves the input intact"
     cleanup pureOutput
     cleanup pureMain
 

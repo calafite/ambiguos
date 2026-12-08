@@ -144,11 +144,13 @@ compileFile options = do
             EmitClosedLCNF ->
                 emit "closed.lcnf" (validatedLIR context >>= loweredLCNF >>= closedLCNF >>= preparedLCNF >>= Right . lcnfArtifact)
             EmitLLVM -> emit "ll" (retainedMain context >>= llvmArtifact)
-            EmitNative -> case checkMainType context of
-                Left failure -> pure (Left failure)
-                Right () -> case retainedMain context >>= llvmArtifact of
+            EmitNative -> do
+                destination <- nativeDestination options
+                case destination of
                     Left failure -> pure (Left failure)
-                    Right (llvm, count) -> linkNative options llvm count
+                    Right (path, directory) -> case checkMainType context >> (retainedMain context >>= llvmArtifact) of
+                        Left failure -> pure (Left failure)
+                        Right (llvm, count) -> linkNative options path directory llvm count
   where
     validatedLIR context = do
         lmodule <- either (Left . CompileErasureErrors) Right (eraseContext context)
@@ -211,42 +213,49 @@ runtimeFile name = do
         exists <- doesFileExist candidate
         if exists then pure (Just candidate) else firstExisting rest
 
--- | Links LLVM text with the packaged launcher and runtime into an executable.
--- The artifact is linked under a temporary name beside its destination and
--- moved into place only after a successful link.
-linkNative :: CompileOptions -> Text -> Int -> IO (Either CompileError CompileSummary)
-linkNative options llvm count = do
+-- | The native output path and its parent directory. The destination is
+-- validated before any compilation work: it must not be the input file and
+-- its directory must already exist.
+nativeDestination :: CompileOptions -> IO (Either CompileError (FilePath, FilePath))
+nativeDestination options = do
     let path = fromMaybe (replaceExtension (compileInput options) "") (compileOutput options)
         directory = let parent = takeDirectory path in if null parent then "." else parent
     directoryExists <- doesDirectoryExist directory
-    if path == compileInput options
-        then pure (Left (CompileWriteError path "the output would overwrite the input file"))
-        else
-            if not directoryExists
-                then pure (Left (CompileWriteError path "the output directory does not exist"))
-                else do
-                    compiler <- findExecutable "clang"
-                    launcher <- runtimeFile "amb_main.c"
-                    runtime <- runtimeFile "amb_rts.c"
-                    header <- runtimeFile "amb_rts.h"
-                    case (compiler, launcher, runtime, header) of
-                        (Nothing, _, _, _) -> pure (Left (CompileNativeToolMissing "clang"))
-                        (_, Just launcherPath, Just runtimePath, Just headerPath) | Just clang <- compiler -> do
-                            attempt <- Exception.try (linkWith clang launcherPath runtimePath (takeDirectory headerPath) path directory)
-                            pure $ case attempt of
-                                Left failure -> Left (CompileWriteError path (Text.pack (show (failure :: Exception.IOException))))
-                                Right (Left linkFailure) -> Left linkFailure
-                                Right (Right ()) ->
-                                    Right
-                                        CompileSummary
-                                            { summaryInput = compileInput options
-                                            , summaryOutput = Just path
-                                            , summaryTarget = EmitNative
-                                            , summaryDefinitionCount = count
-                                            }
-                        _ -> pure (Left (CompileNativeToolMissing "the packaged runtime files (rts/amb_main.c, rts/amb_rts.c, rts/amb_rts.h)"))
+    pure $
+        if path == compileInput options
+            then Left (CompileWriteError path "the output would overwrite the input file")
+            else
+                if directoryExists
+                    then Right (path, directory)
+                    else Left (CompileWriteError path "the output directory does not exist")
+
+-- | Links LLVM text with the packaged launcher and runtime into an executable.
+-- The artifact is linked under a temporary name beside its destination and
+-- moved into place only after a successful link.
+linkNative :: CompileOptions -> FilePath -> FilePath -> Text -> Int -> IO (Either CompileError CompileSummary)
+linkNative options path directory llvm count = do
+    compiler <- findExecutable "clang"
+    launcher <- runtimeFile "amb_main.c"
+    runtime <- runtimeFile "amb_rts.c"
+    header <- runtimeFile "amb_rts.h"
+    case (compiler, launcher, runtime, header) of
+        (Nothing, _, _, _) -> pure (Left (CompileNativeToolMissing "clang"))
+        (Just clang, Just launcherPath, Just runtimePath, Just headerPath) -> do
+            attempt <- Exception.try (linkWith clang launcherPath runtimePath (takeDirectory headerPath))
+            pure $ case attempt of
+                Left failure -> Left (CompileWriteError path (Text.pack (show (failure :: Exception.IOException))))
+                Right (Left linkFailure) -> Left linkFailure
+                Right (Right ()) ->
+                    Right
+                        CompileSummary
+                            { summaryInput = compileInput options
+                            , summaryOutput = Just path
+                            , summaryTarget = EmitNative
+                            , summaryDefinitionCount = count
+                            }
+        _ -> pure (Left (CompileNativeToolMissing "the packaged runtime files (rts/amb_main.c, rts/amb_rts.c, rts/amb_rts.h)"))
   where
-    linkWith clang launcherPath runtimePath includeDirectory path directory = do
+    linkWith clang launcherPath runtimePath includeDirectory = do
         temporary <- getTemporaryDirectory
         Exception.bracket (openTempFile temporary "ambiguos-native.ll") (\(file, handle) -> hClose handle >> removeIfPresent file) $ \(irPath, irHandle) -> do
             hClose irHandle
@@ -263,8 +272,8 @@ linkNative options llvm count = do
                     ExitFailure _ -> pure (Left (CompileNativeLinkError (Text.pack (out ++ err))))
     -- A unique name beside the destination; clang creates the file itself so
     -- the executable bits come from the linker.
-    reserveName directory = do
-        (file, handle) <- openTempFile directory ".ambiguos-link"
+    reserveName parent = do
+        (file, handle) <- openTempFile parent ".ambiguos-link"
         hClose handle
         removeFile file
         pure file
