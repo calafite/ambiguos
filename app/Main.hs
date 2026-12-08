@@ -137,9 +137,6 @@ runCompileCommand compileArgs = case Compiler.parseCompileOptions compileArgs of
             Left (Compiler.CompileCodegenError failure) -> do
                 TextIO.putStrLn (red "✗ " <> "compiler backend validation failure: " <> Text.pack (show failure))
                 exitFailure
-            Left (Compiler.CompileBackendUnavailable target) -> do
-                TextIO.putStrLn (red "✗ " <> "the " <> Compiler.emitTargetName target <> " stage is not implemented yet; use --emit-lir, --emit-lcnf or --emit-closed-lcnf")
-                exitFailure
             Left (Compiler.CompileWriteError path reason) -> do
                 TextIO.putStrLn (red "✗ " <> "could not write " <> Text.pack path <> ": " <> reason)
                 exitFailure

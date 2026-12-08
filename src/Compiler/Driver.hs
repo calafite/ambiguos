@@ -11,6 +11,7 @@ module Compiler.Driver
     , emitTargetName
     ) where
 
+import AST (Identifier (..))
 import Compiler.Codegen.LLVM (LLVMError, renderLLVM)
 import Compiler.LCNF (CModule (..))
 import Compiler.LCNF.Calls (CallPassError, prepareCalls)
@@ -18,7 +19,6 @@ import Compiler.LCNF.ClosureConvert (ClosureConvertError, closureConvert)
 import Compiler.LCNF.Lower (LowerError, lowerLIR)
 import Compiler.LCNF.Pretty (renderCModule)
 import Compiler.LCNF.Reachable (ReachabilityError, retainReachable)
-import AST (Identifier (..))
 import Compiler.LIR (LModule (..))
 import Compiler.LIR.Erase (EraseError, eraseContext)
 import Compiler.LIR.Lint (LintError, lintModule)
@@ -61,7 +61,6 @@ data CompileError
     | CompileCallError !CallPassError
     | CompileReachabilityError !ReachabilityError
     | CompileCodegenError !LLVMError
-    | CompileBackendUnavailable !EmitTarget
     | CompileWriteError !FilePath !Text
     deriving (Eq, Show)
 
