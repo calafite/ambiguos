@@ -56,6 +56,8 @@ rewriteCode cmodule = go
         CJoin join params rhs body ->
             CJoin join params (go (forget (map paramId params) known) rhs) (go known body)
         CCase scrutinee alternatives -> CCase scrutinee (map (alternative known) alternatives)
+        CInc v rest -> CInc v (go known rest)
+        CDec v rest -> CDec v (go known rest)
         _ -> code
     alternative known alt = case alt of
         AltCtor tag binders body -> AltCtor tag binders (go (forget binders known) body)
@@ -108,6 +110,8 @@ cleanAliases code = case code of
     CLetRec bindings rest -> CLetRec [(param, mapValueCode cleanAliases value) | (param, value) <- bindings] (cleanAliases rest)
     CJoin join params rhs body -> CJoin join params (cleanAliases rhs) (cleanAliases body)
     CCase scrutinee alternatives -> CCase scrutinee (map (mapAlt cleanAliases) alternatives)
+    CInc v rest -> CInc v (cleanAliases rest)
+    CDec v rest -> CDec v (cleanAliases rest)
     _ -> code
 
 -- | Removes identity joins, turns exact return-calls into tail calls, and
@@ -133,6 +137,8 @@ callsItself name = any (== name) . tailTargets
         CLetRec bindings rest -> concatMap (valueTargets . snd) bindings ++ tailTargets rest
         CJoin _ _ rhs body -> tailTargets rhs ++ tailTargets body
         CCase _ alternatives -> concatMap (tailTargets . altBody) alternatives
+        CInc _ rest -> tailTargets rest
+        CDec _ rest -> tailTargets rest
         _ -> []
     valueTargets value = case value of
         LValClosure _ body -> tailTargets body
@@ -165,6 +171,8 @@ eliminateIdentityJoins code = case code of
     CLet param value rest -> CLet param (mapValueCode eliminateIdentityJoins value) (eliminateIdentityJoins rest)
     CLetRec bindings rest -> CLetRec [(param, mapValueCode eliminateIdentityJoins value) | (param, value) <- bindings] (eliminateIdentityJoins rest)
     CCase scrutinee alternatives -> CCase scrutinee (map (mapAlt eliminateIdentityJoins) alternatives)
+    CInc v rest -> CInc v (eliminateIdentityJoins rest)
+    CDec v rest -> CDec v (eliminateIdentityJoins rest)
     _ -> code
 
 jumpsToReturns :: JoinId -> Code -> Code
@@ -176,6 +184,8 @@ jumpsToReturns target = go
         CLet param value rest -> CLet param value (go rest)
         CLetRec bindings rest -> CLetRec bindings (go rest)
         CCase scrutinee alternatives -> CCase scrutinee (map (mapAlt go) alternatives)
+        CInc v rest -> CInc v (go rest)
+        CDec v rest -> CDec v (go rest)
         _ -> code
 
 -- | @let r = call f(args) in return r@ is a tail call.
@@ -187,6 +197,8 @@ tailCalls code = case code of
     CLetRec bindings rest -> CLetRec [(param, mapValueCode tailCalls value) | (param, value) <- bindings] (tailCalls rest)
     CJoin join params rhs body -> CJoin join params (tailCalls rhs) (tailCalls body)
     CCase scrutinee alternatives -> CCase scrutinee (map (mapAlt tailCalls) alternatives)
+    CInc v rest -> CInc v (tailCalls rest)
+    CDec v rest -> CDec v (tailCalls rest)
     _ -> code
 
 -- | Wraps the body in a recursive join over fresh copies of the parameters and
@@ -208,6 +220,8 @@ binderIds code = case code of
     CLetRec bindings rest -> foldr (\(param, value) acc -> combine ([paramId param], []) (valueIds value) acc) (binderIds rest) bindings
     CJoin join params rhs body -> combine (map paramId params, [join]) (binderIds rhs) (binderIds body)
     CCase _ alternatives -> foldr (combine ([], []) . altIds) ([], []) alternatives
+    CInc _ rest -> binderIds rest
+    CDec _ rest -> binderIds rest
     _ -> ([], [])
   where
     combine (a, b) (c, d) (e, f) = (a ++ c ++ e, b ++ d ++ f)
@@ -228,6 +242,8 @@ selfCallsToJumps name loopJoin = go
         CLetRec bindings rest -> CLetRec [(param, mapValueCode go value) | (param, value) <- bindings] (go rest)
         CJoin join params rhs body -> CJoin join params (go rhs) (go body)
         CCase scrutinee alternatives -> CCase scrutinee (map (mapAlt go) alternatives)
+        CInc v rest -> CInc v (go rest)
+        CDec v rest -> CDec v (go rest)
         _ -> code
 
 -- | Replaces uses of the given variables; binders are untouched because SSA
@@ -256,6 +272,8 @@ renameCode renaming = go
         CJoin join params rhs body -> CJoin join params (go rhs) (go body)
         CJump join arguments -> CJump join (map arg arguments)
         CCase scrutinee alternatives -> CCase (var scrutinee) (map (mapAlt go) alternatives)
+        CInc v rest -> CInc (var v) (go rest)
+        CDec v rest -> CDec (var v) (go rest)
         CReturn argument -> CReturn (arg argument)
         CTailCall target arguments -> CTailCall target (map arg arguments)
         CUnreachable -> CUnreachable

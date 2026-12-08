@@ -69,6 +69,8 @@ analyzeCode tailOwners demands name = go
              in Set.unions [joinDemands, go joinAliases rhs, go aliases body]
         CJump join arguments -> consumeWhere aliases (\index -> JoinOwner name join index) arguments
         CCase _ alternatives -> Set.unions (map (alternative aliases) alternatives)
+        CInc _ rest -> go aliases rest
+        CDec _ rest -> go aliases rest
         CReturn argument -> owners aliases argument
         -- A returning call lets the caller release a borrowed argument
         -- afterwards. A tail call has no such point, so every boxed parameter
@@ -132,6 +134,8 @@ rewriteCode demands name = go
         CJoin join params rhs body ->
             CJoin join [setBorrowed (not (Set.member (JoinOwner name join index) demands)) param | (index, param) <- zip [0 ..] params] (go rhs) (go body)
         CCase scrutinee alternatives -> CCase scrutinee (map alternative alternatives)
+        CInc v rest -> CInc v (go rest)
+        CDec v rest -> CDec v (go rest)
         _ -> code
     alternative alt = case alt of
         AltCtor tag binders body -> AltCtor tag binders (go body)

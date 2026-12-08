@@ -60,6 +60,9 @@ testCompilerClosures prelude = do
         )
         "a nested closure captures through its enclosing closure"
     assert (free (CTailCall (Identifier "f") [AVar (var 3), AGlobal (Identifier "g")]) == vars [3]) "global names are not variables"
+    assert (free (CInc (var 4) (CDec (var 5) (CReturn (lit' 1)))) == vars [4, 5]) "reference-count operands are free"
+    assert (free (CLet (param 4) (LValArg (AVar (var 0))) (CInc (var 4) (CReturn (lit' 1)))) == vars [0]) "a bound reference-count operand is not free"
+    testReferenceCountConversion
 
     testLifting prelude
     testRecursiveGroups prelude
@@ -468,3 +471,27 @@ testThreeStage prelude = do
     assert (length probeNames == 26) "there are twenty-six probes"
     assert (null mismatches) ("LIR, LCNF and closed LCNF agree: " ++ show mismatches)
     assert (countClosures closed == 0 && lintClosedLCNF closed == Right ()) "the converted probe module is closed"
+
+lit' :: Integer -> Arg
+lit' = ALit . LitInt
+
+testReferenceCountConversion :: IO ()
+testReferenceCountConversion = do
+    let counted =
+            declaration "counted" [param 0]
+                ( CLet (param 1) (LValClosure [param 2] (CInc (var 0) (CDec (var 0) (CReturn (AVar (var 2))))))
+                    (CLet (param 3) (LValApp (var 1) [lit' 5]) (CInc (var 3) (CDec (var 3) (CReturn (AVar (var 3))))))
+                )
+        plain = declaration "plain" [param 0] (CInc (var 0) (CDec (var 0) (CReturn (AVar (var 0)))))
+        cmodule = moduleOf [counted, plain]
+    assert
+        ( case closureConvert cmodule of
+            Right converted ->
+                lintClosedLCNF converted == Right ()
+                    && fmap funParams (Map.lookup (ident "counted_lam_0") (cmoduleDeclarations converted)) == Just [param 0, param 2]
+                    && evalLCNF cmodule (ident "counted") [CValLit (LitInt 9)] == Right (CValLit (LitInt 5))
+                    && evalLCNF converted (ident "counted") [CValLit (LitInt 9)] == Right (CValLit (LitInt 5))
+            Left _ -> False
+        )
+        "closure conversion captures a reference-count operand and evaluation ignores the counts"
+    assert (evalLCNF cmodule (ident "plain") [CValLit (LitInt 3)] == Right (CValLit (LitInt 3))) "balanced inc and dec leave the result unchanged"

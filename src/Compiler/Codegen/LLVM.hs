@@ -108,6 +108,8 @@ stringPool cmodule =
         CJoin _ _ rhs body -> codeStrings rhs ++ codeStrings body
         CJump _ args -> concatMap argumentStrings args
         CCase _ alternatives -> concatMap alternativeStrings alternatives
+        CInc _ rest -> codeStrings rest
+        CDec _ rest -> codeStrings rest
         CReturn arg -> argumentStrings arg
         CTailCall _ args -> concatMap argumentStrings args
         CUnreachable -> []
@@ -158,6 +160,7 @@ declarations =
     , "declare zeroext i16 @amb_value_tag(i64)"
     , "declare i64 @amb_alloc_pap(ptr, ptr, i16 zeroext, i16 zeroext, ptr)"
     , "declare i64 @amb_apply1(i64, i64)"
+    , "declare void @amb_inc(i64)"
     , "declare void @amb_dec(i64)"
     , "declare i64 @amb_float_new(double)"
     , "declare i64 @amb_string_new(ptr, i64)"
@@ -330,6 +333,14 @@ compileCode cmodule name arity = go
         CCase scrutinee alternatives -> do
             operand <- lookupVar name env scrutinee
             compileAlternatives env operand alternatives
+        CInc v rest -> do
+            operand <- lookupVar name env v
+            emit ("call void @amb_inc(i64 " <> operand <> ")")
+            go env rest
+        CDec v rest -> do
+            operand <- lookupVar name env v
+            emit ("call void @amb_dec(i64 " <> operand <> ")")
+            go env rest
         CJoin join params rhs body -> do
             label <- freshLabel "join"
             modify' (\state -> state{genPhis = Map.insert join (map (const []) params) (genPhis state), genJoinParams = Map.insert join (map paramId params) (genJoinParams state)})
