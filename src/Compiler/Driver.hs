@@ -11,11 +11,14 @@ module Compiler.Driver
     , emitTargetName
     ) where
 
+import AST (Identifier (..))
+import Compiler.Codegen.LLVM (LLVMError, renderLLVM)
 import Compiler.LCNF (CModule (..))
 import Compiler.LCNF.Calls (CallPassError, prepareCalls)
 import Compiler.LCNF.ClosureConvert (ClosureConvertError, closureConvert)
 import Compiler.LCNF.Lower (LowerError, lowerLIR)
 import Compiler.LCNF.Pretty (renderCModule)
+import Compiler.LCNF.Reachable (ReachabilityError, retainReachable)
 import Compiler.LIR (LModule (..))
 import Compiler.LIR.Erase (EraseError, eraseContext)
 import Compiler.LIR.Lint (LintError, lintModule)
@@ -56,7 +59,8 @@ data CompileError
     | CompileLowerError !LowerError
     | CompileClosureError !ClosureConvertError
     | CompileCallError !CallPassError
-    | CompileBackendUnavailable !EmitTarget
+    | CompileReachabilityError !ReachabilityError
+    | CompileCodegenError !LLVMError
     | CompileWriteError !FilePath !Text
     deriving (Eq, Show)
 
@@ -130,7 +134,7 @@ compileFile options = do
             EmitLCNF -> emit "lcnf" (validatedLIR context >>= loweredLCNF >>= Right . lcnfArtifact)
             EmitClosedLCNF ->
                 emit "closed.lcnf" (validatedLIR context >>= loweredLCNF >>= closedLCNF >>= preparedLCNF >>= Right . lcnfArtifact)
-            target -> pure (Left (CompileBackendUnavailable target))
+            EmitLLVM -> emit "ll" (validatedLIR context >>= loweredLCNF >>= closedLCNF >>= preparedLCNF >>= reachableLCNF >>= llvmArtifact)
   where
     validatedLIR context = do
         lmodule <- either (Left . CompileErasureErrors) Right (eraseContext context)
@@ -140,6 +144,10 @@ compileFile options = do
     loweredLCNF lmodule = either (Left . CompileLowerError) Right (lowerLIR lmodule)
     closedLCNF cmodule = either (Left . CompileClosureError) Right (closureConvert cmodule)
     preparedLCNF cmodule = either (Left . CompileCallError) Right (prepareCalls cmodule)
+    reachableLCNF cmodule = either (Left . CompileReachabilityError) Right (retainReachable [Identifier "main"] cmodule)
+    llvmArtifact cmodule = do
+        rendered <- either (Left . CompileCodegenError) Right (renderLLVM cmodule)
+        pure (rendered, Map.size (cmoduleDeclarations cmodule))
     lcnfArtifact cmodule = (renderCModule cmodule, Map.size (cmoduleDeclarations cmodule))
     emit extension artifact = case artifact of
         Left failure -> pure (Left failure)
