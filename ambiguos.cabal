@@ -25,6 +25,7 @@ library
                     , Automata.NFA
                     , Automata.Parser
                     , Automata.Types
+                    , Compiler.Codegen.LLVM
                     , Compiler.Driver
                     , Compiler.LCNF
                     , Compiler.LCNF.Calls
@@ -90,6 +91,7 @@ library
                     , containers
                     , directory
                     , filepath
+                    , bytestring
     default-language: Haskell2010
 
 executable ambiguos
