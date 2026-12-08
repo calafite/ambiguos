@@ -10,12 +10,13 @@ module Compiler.LCNF.ClosureConvert
     ( ClosureConvertError (..)
     , freeVariablesCode
     , liftNonRecursiveClosures
+    , closureConvert
     ) where
 
 import AST (Identifier (..))
 import Compiler.LCNF
 import Compiler.LCNF.Lint (LCNFLintError, lintLCNF)
-import Control.Monad.State.Strict (State, get, put, runState)
+import Control.Monad.State.Strict (StateT, get, lift, put, runStateT)
 import qualified Data.Map.Strict as Map
 import Data.Map.Strict (Map)
 import Data.Set (Set)
@@ -27,6 +28,7 @@ import qualified Data.Text as Text
 data ClosureConvertError
     = ClosureInputInvalid [LCNFLintError]
     | ClosureNameCollision Identifier
+    | ClosureUnsupportedRecursiveGroup Identifier
     deriving (Eq, Show)
 
 freeVariablesCode :: Code -> Set VarId
@@ -77,17 +79,29 @@ data LiftState = LiftState
     , liftGenerated :: !(Map Identifier FunDecl)
     }
 
-type LiftM = State LiftState
+type LiftM = StateT LiftState (Either ClosureConvertError)
 
+-- | Lifts every closure except immediate recursive-group members, which stay
+-- in place.
 liftNonRecursiveClosures :: CModule -> Either ClosureConvertError CModule
-liftNonRecursiveClosures cmodule = do
+liftNonRecursiveClosures = convertModule False
+
+-- | Lifts every closure, including recursive groups, to top-level functions.
+-- A group's members share one capture list; each lifted body starts by
+-- rebuilding a partial application for every member, so self, mutual and
+-- first-class uses keep working without cyclic environments.
+closureConvert :: CModule -> Either ClosureConvertError CModule
+closureConvert = convertModule True
+
+convertModule :: Bool -> CModule -> Either ClosureConvertError CModule
+convertModule recursive cmodule = do
     either (Left . ClosureInputInvalid) Right (lintLCNF cmodule)
     let originals = cmoduleDeclarations cmodule
-        (rewritten, final) =
-            runState
-                (mapM (liftDeclaration originals) (Map.elems originals))
-                (LiftState 0 Map.empty)
-        generated = liftGenerated final
+    (rewritten, final) <-
+        runStateT
+            (mapM (liftDeclaration recursive originals) (Map.elems originals))
+            (LiftState 0 Map.empty)
+    let generated = liftGenerated final
     case Map.keys (Map.intersection originals generated) of
         collision : _ -> Left (ClosureNameCollision collision)
         [] -> do
@@ -99,21 +113,23 @@ liftNonRecursiveClosures cmodule = do
             either (Left . ClosureInputInvalid) Right (lintLCNF converted)
             pure converted
 
-liftDeclaration :: Map Identifier FunDecl -> FunDecl -> LiftM FunDecl
-liftDeclaration originals declaration = do
-    body <- liftCode originals (funName declaration) (funBody declaration)
+liftDeclaration :: Bool -> Map Identifier FunDecl -> FunDecl -> LiftM FunDecl
+liftDeclaration recursive originals declaration = do
+    body <- liftCode recursive originals (funName declaration) (funBody declaration)
     pure declaration{funBody = body}
 
-liftCode :: Map Identifier FunDecl -> Identifier -> Code -> LiftM Code
-liftCode originals enclosing = go
+liftCode :: Bool -> Map Identifier FunDecl -> Identifier -> Code -> LiftM Code
+liftCode recursive originals enclosing = go
   where
     go code = case code of
         CLet param value rest -> do
-            value' <- liftValue originals enclosing value
+            value' <- liftValue recursive originals enclosing value
             CLet param value' <$> go rest
-        CLetRec bindings rest -> do
-            bindings' <- mapM (\(param, value) -> (,) param <$> liftRecursive value) bindings
-            CLetRec bindings' <$> go rest
+        CLetRec bindings rest
+            | recursive -> liftGroup bindings rest
+            | otherwise -> do
+                bindings' <- mapM (\(param, value) -> (,) param <$> liftRecursive value) bindings
+                CLetRec bindings' <$> go rest
         CJoin join params rhs body -> do
             rhs' <- go rhs
             CJoin join params rhs' <$> go body
@@ -122,16 +138,65 @@ liftCode originals enclosing = go
     -- An immediate letrec closure stays, but its body is still converted.
     liftRecursive value = case value of
         LValClosure params body -> LValClosure params <$> go body
-        _ -> liftValue originals enclosing value
+        _ -> liftValue recursive originals enclosing value
+    -- Names first, then nested closures, one shared capture list, and a
+    -- prefix that rebuilds every member inside every lifted body.
+    liftGroup bindings rest = do
+        names <- mapM (\(_, value) -> memberName value) bindings
+        bodies <- mapM (\(_, value) -> memberBody value) bindings
+        let groupIds = Set.fromList (map (paramId . fst) bindings)
+            captures =
+                Set.toAscList
+                    ( Set.unions
+                        [freeVariablesCode body `Set.difference` Set.fromList (map paramId params) | Just (params, body) <- bodies]
+                        `Set.difference` groupIds
+                    )
+            captureArgs = map AVar captures
+            memberValue (name, (_, value)) = case (name, value) of
+                (Just lifted, LValClosure _ _) -> LValPap lifted captureArgs
+                _ -> value
+            members = [(param, memberValue (name, (param, value))) | (name, (param, value)) <- zip names bindings]
+            prefix body = foldr (\(param, value) inner -> CLet param value inner) body members
+        mapM_ (register captures prefix) (zip names bodies)
+        foldr (\(param, value) inner -> CLet param value <$> inner) (go rest) members
+    memberName value = case value of
+        LValClosure _ _ -> Just <$> freshName originals enclosing
+        LValArg (AGlobal _) -> pure Nothing
+        _ -> lift (Left (ClosureUnsupportedRecursiveGroup enclosing))
+    memberBody value = case value of
+        LValClosure params body -> do
+            body' <- go body
+            pure (Just (params, body'))
+        _ -> pure Nothing
+    register :: [VarId] -> (Code -> Code) -> (Maybe Identifier, Maybe ([Param], Code)) -> LiftM ()
+    register captures prefix (Just name, Just (params, body)) = do
+        state <- get
+        put
+            state
+                { liftGenerated =
+                    Map.insert
+                        name
+                        FunDecl
+                            { funName = name
+                            , funParams = [Param capture RBoxed False | capture <- captures] ++ params
+                            , funRetRep = RBoxed
+                            , funBody = prefix body
+                            , funIsGlobal = False
+                            , funInline = Small
+                            , funDictArity = 0
+                            }
+                        (liftGenerated state)
+                }
+    register _ _ _ = pure ()
     liftAlternative alternative = case alternative of
         AltCtor tag binders body -> AltCtor tag binders <$> go body
         AltLit literal body -> AltLit literal <$> go body
         AltDefault body -> AltDefault <$> go body
 
-liftValue :: Map Identifier FunDecl -> Identifier -> LetVal -> LiftM LetVal
-liftValue originals enclosing value = case value of
+liftValue :: Bool -> Map Identifier FunDecl -> Identifier -> LetVal -> LiftM LetVal
+liftValue recursive originals enclosing value = case value of
     LValClosure params body -> do
-        body' <- liftCode originals enclosing body
+        body' <- liftCode recursive originals enclosing body
         let captures = Set.toAscList (freeVariablesValue (LValClosure params body'))
         name <- freshName originals enclosing
         let hoisted =
