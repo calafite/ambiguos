@@ -499,11 +499,11 @@ static void test_reset_reuse(void) {
         amb_con_set(fresh, 1, amb_fixnum(2));
         amb_dec(fresh);
     } else {
-        assert(token == parent);
+        assert(token == parent && ((AmbObj *)token)->kind == AMB_KIND_REUSE);
         assert(amb_live_objects() == live + 1);
         assert(((AmbCon *)token)->fields[0] == AMB_ERASED_UNIT && ((AmbCon *)token)->fields[1] == AMB_ERASED_UNIT);
         AmbVal reused = amb_reuse(token, 5, 2);
-        assert(reused == parent && amb_value_tag(reused) == 5 && amb_total_allocs() == allocs);
+        assert(reused == parent && ((AmbObj *)reused)->kind == AMB_KIND_CON && amb_value_tag(reused) == 5 && amb_total_allocs() == allocs);
         amb_con_set(reused, 0, amb_fixnum(3));
         amb_con_set(reused, 1, amb_fixnum(4));
         amb_dec(reused);

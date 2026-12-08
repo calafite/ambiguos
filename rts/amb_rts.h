@@ -31,7 +31,8 @@ typedef enum {
     AMB_KIND_FLOAT = 2,
     AMB_KIND_BIGINT = 3,
     AMB_KIND_STRING = 4,
-    AMB_KIND_ARRAY = 5
+    AMB_KIND_ARRAY = 5,
+    AMB_KIND_REUSE = 6 /* a reset constructor block: erased fields, not a value */
 } AmbKind;
 
 typedef struct {
