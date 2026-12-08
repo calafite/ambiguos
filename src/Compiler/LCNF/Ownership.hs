@@ -33,18 +33,24 @@ inferBorrowing cmodule = do
 
 fixedPoint :: CModule -> Demands -> Demands
 fixedPoint cmodule demands =
-    let next = Set.unions (demands : map (analyzeDeclaration demands) (Map.elems (cmoduleDeclarations cmodule)))
+    let tailOwners = Map.map boxedOwners (cmoduleDeclarations cmodule)
+        next = Set.unions (demands : map (analyzeDeclaration tailOwners demands) (Map.elems (cmoduleDeclarations cmodule)))
      in if next == demands then demands else fixedPoint cmodule next
 
-analyzeDeclaration :: Demands -> FunDecl -> Demands
-analyzeDeclaration demands declaration =
-    analyzeCode demands (funName declaration) entry (funBody declaration)
+analyzeDeclaration :: Map Identifier (Set Owner) -> Demands -> FunDecl -> Demands
+analyzeDeclaration tailOwners demands declaration =
+    analyzeCode tailOwners demands (funName declaration) entry (funBody declaration)
   where
     entry = Map.fromList [(paramId param, ownerSet param (FunctionOwner (funName declaration) index)) | (index, param) <- zip [0 ..] (funParams declaration)]
 
+-- | The owners of every boxed parameter of a declaration.
+boxedOwners :: FunDecl -> Set Owner
+boxedOwners declaration =
+    Set.unions [ownerSet param (FunctionOwner (funName declaration) index) | (index, param) <- zip [0 ..] (funParams declaration)]
+
 -- | The owners newly demanded by a piece of code.
-analyzeCode :: Demands -> Identifier -> Aliases -> Code -> Demands
-analyzeCode demands name = go
+analyzeCode :: Map Identifier (Set Owner) -> Demands -> Identifier -> Aliases -> Code -> Demands
+analyzeCode tailOwners demands name = go
   where
     go aliases code = case code of
         CLet param value rest ->
@@ -64,7 +70,12 @@ analyzeCode demands name = go
         CJump join arguments -> consumeWhere aliases (\index -> JoinOwner name join index) arguments
         CCase _ alternatives -> Set.unions (map (alternative aliases) alternatives)
         CReturn argument -> owners aliases argument
-        CTailCall target arguments -> consumeWhere aliases (FunctionOwner target) arguments
+        -- A returning call lets the caller release a borrowed argument
+        -- afterwards. A tail call has no such point, so every boxed parameter
+        -- of its target is owned and the arguments are handed over.
+        CTailCall target arguments ->
+            let forced = Map.findWithDefault Set.empty target tailOwners
+             in Set.union forced (consumeIn (Set.union demands forced) aliases (FunctionOwner target) arguments)
         CUnreachable -> Set.empty
     alternative aliases alt = case alt of
         AltCtor _ binders body -> go (foldr (\binder acc -> Map.insert binder Set.empty acc) aliases binders) body
@@ -84,8 +95,9 @@ analyzeCode demands name = go
         LValProj _ _ -> (Set.empty, Set.empty)
         LValPrim _ _ -> (Set.empty, Set.empty)
     -- Only arguments passed to a parameter that is currently owned are consumed.
-    consumeWhere aliases ownerAt arguments =
-        Set.unions [owners aliases argument | (index, argument) <- zip [0 ..] arguments, Set.member (ownerAt index) demands]
+    consumeWhere = consumeIn demands
+    consumeIn current aliases ownerAt arguments =
+        Set.unions [owners aliases argument | (index, argument) <- zip [0 ..] arguments, Set.member (ownerAt index) current]
 
 -- | Only boxed values carry ownership; erased and unboxed ones never do.
 ownerSet :: Param -> Owner -> Set Owner

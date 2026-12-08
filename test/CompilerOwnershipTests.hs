@@ -110,6 +110,16 @@ testCompilerOwnership = do
     let erasedJoin = declaration "erasedJoin" [param 0] (CJoin (JoinId 0) [Param (var 1) RErased False] (returning 1) (CJump (JoinId 0) [AErased]))
     assert (joinFlags [erasedJoin] "erasedJoin" == Just [True]) "an erased join parameter stays borrowed"
 
+    let tailA = declaration "tailA" [param 0] (CTailCall (ident "tailB") [local 0])
+        tailB = declaration "tailB" [param 0] (CTailCall (ident "readsOnly") [local 0])
+        tailChain = [readsOnly, tailA, tailB]
+    assert (borrowedFlags [readsOnly, forwards] "readsOnly" == Just [True]) "a read-only function stays borrowed under an ordinary call"
+    assert (all (\name -> borrowedFlags tailChain name == Just [False]) ["readsOnly", "tailA", "tailB"]) "a tail call owns its target's boxed parameters and the demand reaches the chain's callers"
+    let erasedSink = declaration "erasedSink" [Param (var 0) RErased False] (CReturn (lit 1))
+        erasedTailer = declaration "erasedTailer" [param 0] (CTailCall (ident "erasedSink") [local 0])
+    assert (borrowedFlags [erasedSink, erasedTailer] "erasedSink" == Just [True]) "an erased tail-call target parameter stays borrowed"
+    assert (borrowedFlags [erasedSink, erasedTailer] "erasedTailer" == Just [True]) "an erased tail-call target does not force the caller's argument owned"
+
     let erased = declaration "erased" [Param (var 0) RErased False] (returning 0)
     assert (borrowedFlags [erased] "erased" == Just [True]) "an erased parameter is always borrowed"
 
