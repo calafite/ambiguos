@@ -11,6 +11,9 @@ module Compiler.Driver
     , emitTargetName
     ) where
 
+import Compiler.LCNF (CModule (..))
+import Compiler.LCNF.Lower (LowerError, lowerLIR)
+import Compiler.LCNF.Pretty (renderCModule)
 import Compiler.LIR (LModule (..))
 import Compiler.LIR.Erase (EraseError, eraseContext)
 import Compiler.LIR.Lint (LintError, lintModule)
@@ -48,6 +51,7 @@ data CompileError
     | CompileUnsolvedGoals ![Goal]
     | CompileErasureErrors ![EraseError]
     | CompileLintErrors ![LintError]
+    | CompileLowerError !LowerError
     | CompileBackendUnavailable !EmitTarget
     | CompileWriteError !FilePath !Text
     deriving (Eq, Show)
@@ -109,29 +113,38 @@ prepareCompilation options = do
                 , summaryDefinitionCount = Map.size (contextValues context)
                 }
 
--- | Compiles to the selected stage. Only LIR is implemented; later targets
--- report that they are unavailable and write nothing.
+-- | Compiles to the selected stage. LIR and LCNF are written as text; LLVM
+-- reports that it is unavailable and writes nothing.
 compileFile :: CompileOptions -> IO (Either CompileError CompileSummary)
 compileFile options = do
     frontend <- loadFrontend options
     case frontend of
         Left failure -> pure (Left failure)
         Right context -> case compileTarget options of
-            EmitLIR -> case eraseContext context of
-                Left errors -> pure (Left (CompileErasureErrors errors))
-                Right lmodule -> case lintModule lmodule of
-                    Left errors -> pure (Left (CompileLintErrors errors))
-                    Right () -> do
-                        let path = fromMaybe (replaceExtension (compileInput options) "lir") (compileOutput options)
-                        written <- Exception.try (TextIO.writeFile path (renderLModule lmodule))
-                        pure $ case written of
-                            Left failure -> Left (CompileWriteError path (Text.pack (show (failure :: Exception.IOException))))
-                            Right () ->
-                                Right
-                                    CompileSummary
-                                        { summaryInput = compileInput options
-                                        , summaryOutput = Just path
-                                        , summaryTarget = EmitLIR
-                                        , summaryDefinitionCount = Map.size (lmoduleDeclarations lmodule)
-                                        }
+            EmitLIR -> emit "lir" (fmap lirArtifact (validatedLIR context))
+            EmitLCNF -> emit "lcnf" (validatedLIR context >>= lcnfArtifact)
             target -> pure (Left (CompileBackendUnavailable target))
+  where
+    validatedLIR context = do
+        lmodule <- either (Left . CompileErasureErrors) Right (eraseContext context)
+        either (Left . CompileLintErrors) Right (lintModule lmodule)
+        pure lmodule
+    lirArtifact lmodule = (renderLModule lmodule, Map.size (lmoduleDeclarations lmodule))
+    lcnfArtifact lmodule = do
+        cmodule <- either (Left . CompileLowerError) Right (lowerLIR lmodule)
+        pure (renderCModule cmodule, Map.size (cmoduleDeclarations cmodule))
+    emit extension artifact = case artifact of
+        Left failure -> pure (Left failure)
+        Right (rendered, count) -> do
+            let path = fromMaybe (replaceExtension (compileInput options) extension) (compileOutput options)
+            written <- Exception.try (TextIO.writeFile path rendered)
+            pure $ case written of
+                Left failure -> Left (CompileWriteError path (Text.pack (show (failure :: Exception.IOException))))
+                Right () ->
+                    Right
+                        CompileSummary
+                            { summaryInput = compileInput options
+                            , summaryOutput = Just path
+                            , summaryTarget = compileTarget options
+                            , summaryDefinitionCount = count
+                            }
