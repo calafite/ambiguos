@@ -9,6 +9,7 @@ category:           Development
 build-type:         Simple
 extra-source-files: rts/amb_rts.h
                     rts/amb_rts.c
+                    rts/amb_main.c
                     test/runtime_abi_test.c
                     test/native_differential_harness.c
                     test/llvm_baseline_harness.c
@@ -16,7 +17,9 @@ extra-source-files: rts/amb_rts.h
                     test/llvm_higher_order_harness.c
                     test/llvm_float_harness.c
                     test/llvm_string_harness.c
-                    test/llvm_io_harness.c
+data-files:         rts/amb_rts.h
+                    rts/amb_rts.c
+                    rts/amb_main.c
 extra-doc-files:    CHANGELOG.md
                     README.md
                     docs/repl-showcase.jpg
@@ -93,6 +96,8 @@ library
                     , TypeChecker.Declarations.Definition
                     , Module
                     , PatternMatch
+    other-modules:    Paths_ambiguos
+    autogen-modules:  Paths_ambiguos
     build-depends:    base ^>=4.20.2.0
                     , text
                     , mtl
@@ -100,6 +105,7 @@ library
                     , directory
                     , filepath
                     , bytestring
+                    , process
     default-language: Haskell2010
 
 executable ambiguos

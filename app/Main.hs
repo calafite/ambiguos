@@ -84,9 +84,10 @@ usage =
         [ "Usage:"
         , "  ambiguos [file.amb]              start the REPL (optionally loading a file)"
         , "  ambiguos check <file.amb>...     typecheck files without starting the REPL"
-        , "  ambiguos compile <file.amb> [-o out] [--emit-lir|--emit-lcnf|--emit-closed-lcnf|--emit-ll]"
+        , "  ambiguos compile <file.amb> [-o out] [--emit-exe|--emit-ll|--emit-lir|--emit-lcnf|--emit-closed-lcnf]"
+        , "                                   by default (--emit-exe) builds a native executable for main :: IO a"
+        , "                                   (needs clang); --emit-ll writes LLVM 21 IR for main;"
         , "                                   --emit-lir, --emit-lcnf and --emit-closed-lcnf write textual IR stages"
-        , "                                   (LIR, ANF, and codegen-ready ANF); --emit-ll writes LLVM 21 IR for main"
         , "  ambiguos format <file.amb>       print formatted source to stdout"
         , "  ambiguos run <file.amb>          typecheck and execute main :: IO a"
         , "  ambiguos --help                  show this help"
@@ -136,6 +137,21 @@ runCompileCommand compileArgs = case Compiler.parseCompileOptions compileArgs of
                 exitFailure
             Left (Compiler.CompileCodegenError failure) -> do
                 TextIO.putStrLn (red "✗ " <> "compiler backend validation failure: " <> Text.pack (show failure))
+                exitFailure
+            Left (Compiler.CompileInvalidMainType found) -> do
+                TextIO.putStrLn
+                    ( red "✗ "
+                        <> "a native executable needs main :: IO a"
+                        <> maybe " but the program defines no main" (\ty -> " but main has type " <> Text.pack (show ty)) found
+                        <> "; use --emit-ll for a pure main"
+                    )
+                exitFailure
+            Left (Compiler.CompileNativeToolMissing tool) -> do
+                TextIO.putStrLn (red "✗ " <> "cannot build a native executable: " <> tool <> " was not found")
+                exitFailure
+            Left (Compiler.CompileNativeLinkError output) -> do
+                TextIO.putStrLn (red "✗ " <> "linking the native executable failed:")
+                TextIO.putStrLn output
                 exitFailure
             Left (Compiler.CompileWriteError path reason) -> do
                 TextIO.putStrLn (red "✗ " <> "could not write " <> Text.pack path <> ": " <> reason)
