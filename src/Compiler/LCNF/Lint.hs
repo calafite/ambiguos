@@ -5,6 +5,7 @@
 module Compiler.LCNF.Lint
     ( LCNFLintError (..)
     , lintLCNF
+    , lintClosedLCNF
     ) where
 
 import AST (Identifier, Literal)
@@ -39,6 +40,7 @@ data LCNFLintError
     | LCNFUnsupportedRepresentation !Identifier !Rep
     | LCNFInvalidLetRecRhs !Identifier !VarId
     | LCNFPrematurePerceus !Identifier
+    | LCNFUnliftedClosure !Identifier
     deriving (Eq, Show)
 
 data Env = Env
@@ -68,6 +70,37 @@ lintLCNF cmodule = case concatMap lintDeclaration (Map.elems (cmoduleDeclaration
                 ++ concatMap (checkParam name) (funParams declaration)
                 ++ checkRep name (funRetRep declaration)
                 ++ lintCode env (funBody declaration)
+
+-- | 'lintLCNF' plus the post-closure-conversion requirement that no local
+-- closure remains anywhere. One error per remaining closure occurrence.
+lintClosedLCNF :: CModule -> Either [LCNFLintError] ()
+lintClosedLCNF cmodule = case structural ++ unlifted of
+    [] -> Right ()
+    errors -> Left errors
+  where
+    structural = either id (const []) (lintLCNF cmodule)
+    unlifted =
+        [ LCNFUnliftedClosure (funName declaration)
+        | declaration <- Map.elems (cmoduleDeclarations cmodule)
+        , _ <- closuresIn (funBody declaration)
+        ]
+
+-- | One entry per closure occurrence, including closures nested in closures.
+closuresIn :: Code -> [()]
+closuresIn code = case code of
+    CLet _ value rest -> valueClosures value ++ closuresIn rest
+    CLetRec bindings rest -> concatMap (valueClosures . snd) bindings ++ closuresIn rest
+    CJoin _ _ rhs body -> closuresIn rhs ++ closuresIn body
+    CCase _ alternatives -> concatMap alternativeClosures alternatives
+    _ -> []
+  where
+    valueClosures value = case value of
+        LValClosure _ body -> () : closuresIn body
+        _ -> []
+    alternativeClosures alternative = case alternative of
+        AltCtor _ _ body -> closuresIn body
+        AltLit _ body -> closuresIn body
+        AltDefault body -> closuresIn body
 
 duplicates :: Eq a => [a] -> [a]
 duplicates items = nub (items \\ nub items)
