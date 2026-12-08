@@ -10,6 +10,7 @@ build-type:         Simple
 extra-source-files: rts/amb_rts.h
                     rts/amb_rts.c
                     test/runtime_abi_test.c
+                    test/llvm_baseline_harness.c
 extra-doc-files:    CHANGELOG.md
                     README.md
                     docs/repl-showcase.jpg
@@ -129,6 +130,7 @@ test-suite ambiguos-test
                     , CompilerErasureTests
                     , CompilerIndexTests
                     , CompilerLCNFLowerTests
+                    , CompilerLLVMTests
                     , CompilerLCNFTests
                     , CompilerMotiveTests
                     , CompilerTests
