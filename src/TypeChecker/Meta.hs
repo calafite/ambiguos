@@ -26,6 +26,7 @@ import AST
     , Guard (..)
     , GuardedRhs (..)
     , Identifier (..)
+    , RecordField (..)
     , Statement (..)
     , UniverseLevel (..)
     , Visibility (..)
@@ -441,8 +442,38 @@ rewriteSelfReferences self replacement = go
         other -> other
     goBranch branch@(CaseBranch pat rhss wheres)
         | self `elem` (patternBindings pat ++ concatMap statementBindings wheres) = branch
-        | otherwise = CaseBranch pat (map goRhs rhss) wheres
-    goGuard guard = case guard of
-        BoolGuard g -> BoolGuard (go g)
-        PatGuard p g -> PatGuard p (go g)
-    goRhs (GuardedRhs gs b) = GuardedRhs (map goGuard gs) (go b)
+        | otherwise = CaseBranch pat (map goRhs rhss) (map goStatement wheres)
+    -- Guards scope left to right: a pattern guard that binds the name hides
+    -- it from the guards after it and from the body.
+    goRhs (GuardedRhs guards body) = goGuards guards body
+    goGuards guards body = case guards of
+        [] -> GuardedRhs [] (go body)
+        BoolGuard condition : rest -> prepend (BoolGuard (go condition)) (goGuards rest body)
+        PatGuard pat scrutinee : rest
+            | self `elem` patternBindings pat -> GuardedRhs (PatGuard pat (go scrutinee) : rest) body
+            | otherwise -> prepend (PatGuard pat (go scrutinee)) (goGuards rest body)
+    prepend guard (GuardedRhs rest body) = GuardedRhs (guard : rest) body
+    goClause clause@(Clause name patterns rhss wheres)
+        | self `elem` (concatMap patternBindings patterns ++ concatMap statementBindings wheres) = clause
+        | otherwise = Clause name patterns (map goRhs rhss) (map goStatement wheres)
+    goTyped (visibility, name, ty) = (visibility, name, go ty)
+    goField (RecordField name ty) = RecordField name (go ty)
+    goMethod (name, clauses) = (name, map goClause clauses)
+    goStatement statement = case statement of
+        TypeSignature name ty -> TypeSignature name (go ty)
+        Definition partial name annotation body -> Definition partial name (fmap go annotation) (go body)
+        FunctionClause clause -> FunctionClause (goClause clause)
+        FunctionDefinition partial name annotation clauses -> FunctionDefinition partial name (fmap go annotation) (map goClause clauses)
+        Evaluation expression -> Evaluation (go expression)
+        DataDeclaration name params kind constructors derived ->
+            DataDeclaration name (map goTyped params) (go kind) [(constructor, go ty) | (constructor, ty) <- constructors] derived
+        TypeAlias name params body -> TypeAlias name (map goTyped params) (go body)
+        RecordDeclaration name params kind fields constructor derived ->
+            RecordDeclaration name (map goTyped params) (go kind) (map goField fields) constructor derived
+        ClassDeclaration name supers params kind fields methods ->
+            ClassDeclaration name (map go supers) [(visibility, parameter, fmap go ty) | (visibility, parameter, ty) <- params] (go kind) (map goField fields) (map goMethod methods)
+        InstanceDeclaration name params instanceHead methods ->
+            InstanceDeclaration name (map goTyped params) (go instanceHead) (map goMethod methods)
+        FixityDeclaration {} -> statement
+        ModuleHeader _ -> statement
+        ImportStmt {} -> statement

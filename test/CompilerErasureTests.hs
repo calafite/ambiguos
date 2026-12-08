@@ -2,7 +2,7 @@
 
 module CompilerErasureTests (testCompilerErasure) where
 
-import AST (CaseBranch (..), Expression (..), Guard (..), GuardedRhs (..), Identifier (..), Literal (..), Pattern (..), PrimOp (..), PrimType (..), Statement (..), UniverseLevel (..), Visibility (..))
+import AST (CaseBranch (..), Clause (..), Expression (..), Guard (..), GuardedRhs (..), Identifier (..), Literal (..), Pattern (..), PrimOp (..), PrimType (..), Statement (..), UniverseLevel (..), Visibility (..))
 import Compiler.LIR (LAlt (..), LConTag (..), LDecl (..), LExpr (..), LModule (..), LPrimOp (..))
 import Compiler.LIR.Erase
     ( ConstructorTableError (..)
@@ -881,12 +881,18 @@ selfSpines self = go
             (head', arguments) -> go head' ++ concatMap (go . snd) arguments
         Lambda _ _ mType body -> maybe [] go mType ++ go body
         Let _ mType definition body -> maybe [] go mType ++ go definition ++ go body
-        Case target _ branches -> go target ++ concat [concatMap goRhs rhss | CaseBranch _ rhss _ <- branches]
+        Case target _ branches -> go target ++ concat [concatMap goRhs rhss ++ concatMap goStatement wheres | CaseBranch _ rhss wheres <- branches]
         Located _ inner -> go inner
         Annotation term annotationType -> go term ++ go annotationType
         Tuple elements -> concatMap go elements
         _ -> []
     goRhs (GuardedRhs guards body) = concatMap goGuard guards ++ go body
+    goClause (Clause _ _ rhss wheres) = concatMap goRhs rhss ++ concatMap goStatement wheres
+    goStatement statement = case statement of
+        FunctionClause clause -> goClause clause
+        FunctionDefinition _ _ _ clauses -> concatMap goClause clauses
+        Definition _ _ _ body -> go body
+        _ -> []
     goGuard guard = case guard of
         BoolGuard condition -> go condition
         PatGuard _ scrutinee -> go scrutinee
@@ -938,6 +944,35 @@ testGeneralizedRecursion prelude = do
             == Case other Nothing [CaseBranch (PatVar self) [GuardedRhs [] (Variable self)] []]
         )
         "a pattern binder shadows its branch"
+
+    -- nested scopes
+    let walkSource = "partial walkAll [] = 0\nwalkAll (x : xs) = helper xs\n  where\n    helper ys = walkAll ys"
+    walkContext <- defineOrDie prelude walkSource
+    case storedValue walkContext "walkAll" of
+        Just value -> case (leadingBinders value, selfSpines (Identifier "walkAll") value) of
+            (binders@(_ : _), spines@(_ : _)) ->
+                assert
+                    (all (\spineArguments -> map (\(visibility, name) -> (visibility, Variable name)) binders == take (length binders) spineArguments) spines)
+                    "a where helper calling the recursive function is specialized"
+            unexpected -> assert False ("walkAll generalizes with a recursive call in its where: " ++ show unexpected)
+        Nothing -> assert False "walkAll is stored"
+    assert (either (const False) (\lir -> lintModule lir == Right ()) (eraseContext walkContext)) "a where helper over a generalized recursive function erases"
+    let helperName = Identifier "helper"
+        branchOf wheres = Case other Nothing [CaseBranch PatWild [GuardedRhs [] (Variable self)] wheres]
+        clauseOf name = FunctionClause (Clause name [] [GuardedRhs [] (Variable self)] [])
+    assert
+        ( rewrite (branchOf [clauseOf helperName])
+            == Case other Nothing [CaseBranch PatWild [GuardedRhs [] replacement] [FunctionClause (Clause helperName [] [GuardedRhs [] replacement] [])]]
+        )
+        "a where helper under another name is rewritten"
+    assert (rewrite (branchOf [clauseOf self]) == branchOf [clauseOf self]) "a where binding named like the function shadows it"
+    assert
+        ( rewrite (Case other Nothing [CaseBranch PatWild [GuardedRhs [BoolGuard (Variable self), PatGuard (PatVar self) (Variable self), BoolGuard (Variable self)] (Variable self)] []])
+            == Case other Nothing [CaseBranch PatWild [GuardedRhs [BoolGuard replacement, PatGuard (PatVar self) replacement, BoolGuard (Variable self)] (Variable self)] []]
+        )
+        "a pattern guard shadows only the guards and body after it"
+    assert (rewrite (Pi Explicit self (Variable self) (Variable self)) == Pi Explicit self replacement (Variable self)) "a Pi binder shadows its codomain"
+    assert (rewrite (Case other (Just (self, Variable self)) []) == Case other (Just (self, Variable self)) []) "a motive binder shadows its type"
 
     -- the whole program erases
     program <- defineOrDie mapContext "sumEach [] = 0\nsumEach (x : xs) = x + sumEach xs\ntotalOfMap = sumEach (mapEach (\\x -> x * 2) [1, 2, 3])"
