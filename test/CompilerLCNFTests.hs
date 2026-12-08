@@ -199,13 +199,13 @@ testCompilerLCNF = do
         )
         "an unboxed return is unsupported for now"
     assert
-        ( rejects [x0] (CLet (param 1) (LValArg AErased) (CReturn (AVar (var 1)))) [LCNFErasedRepMismatch f RBoxed]
+        ( lintBody [x0] (CLet (param 1) (LValArg AErased) (CReturn (AVar (var 1)))) == Right ()
         )
-        "an erased value cannot bind a boxed parameter"
+        "the erased sentinel is a boxed M2 value"
     assert
-        ( lintLCNF (moduleOf [declaration (Identifier "f") [x0] RBoxed (CReturn AErased)]) == Left [LCNFErasedRepMismatch f RBoxed]
+        ( lintLCNF (moduleOf [declaration (Identifier "f") [x0] RBoxed (CReturn AErased)]) == Right ()
         )
-        "an erased value cannot be returned as boxed"
+        "a mixed dependent result may return the boxed erased sentinel"
     assert
         ( lintLCNF (moduleOf [declaration (Identifier "f") [x0] RErased (CReturn AErased)]) == Right ()
         )

@@ -37,7 +37,6 @@ data LCNFLintError
     | LCNFUnboundJoin !Identifier !JoinId
     | LCNFJumpArity !Identifier !JoinId !Int !Int
     | LCNFUnsupportedRepresentation !Identifier !Rep
-    | LCNFErasedRepMismatch !Identifier !Rep
     | LCNFInvalidLetRecRhs !Identifier !VarId
     | LCNFPrematurePerceus !Identifier
     deriving (Eq, Show)
@@ -112,7 +111,6 @@ lintCode env code = case code of
     CLet param value rest ->
         checkParam name param
             ++ lintValue env value
-            ++ erasedBinding name param value
             ++ lintCode (bindVars [paramId param] env) rest
     CLetRec bindings rest ->
         let inner = bindVars (map (paramId . fst) bindings) env
@@ -125,7 +123,7 @@ lintCode env code = case code of
     CJump j arguments -> jump j arguments
     CCase scrutinee alternatives ->
         variable env scrutinee ++ caseShape name alternatives ++ concatMap (lintAlternative env) alternatives
-    CReturn argument -> argumentErrors env argument ++ returnRep argument
+    CReturn argument -> argumentErrors env argument
     CTailCall target arguments -> declarationRef env target ++ concatMap (argumentErrors env) arguments
     CUnreachable -> []
   where
@@ -139,15 +137,6 @@ lintCode env code = case code of
         Just expected ->
             [LCNFJumpArity name j expected (length arguments) | expected /= length arguments]
                 ++ concatMap (argumentErrors env) arguments
-    returnRep argument = case (argument, envReturn env) of
-        (AErased, Just rep) | rep /= RErased -> [LCNFErasedRepMismatch name rep]
-        _ -> []
-
-erasedBinding :: Identifier -> Param -> LetVal -> [LCNFLintError]
-erasedBinding name param value = case value of
-    LValArg AErased | paramRep param /= RErased -> [LCNFErasedRepMismatch name (paramRep param)]
-    _ -> []
-
 bindVars :: [VarId] -> Env -> Env
 bindVars ids env = env{envVars = foldr Set.insert (envVars env) ids}
 
