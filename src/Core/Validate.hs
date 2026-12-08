@@ -11,7 +11,7 @@ module Core.Validate
 
 import AST (Identifier, Visibility)
 import Core.Check (CoreError, check, convertible, inferSort, weakHeadNormalize)
-import Core.Syntax (DataDecl (..), GlobalEnv (..), Term (..))
+import Core.Syntax (DataDecl (..), GlobalEnv (..), GlobalRef (..), Term (..))
 import Data.Graph (SCC (..), stronglyConnComp)
 import Data.List (sort)
 import qualified Data.Map.Strict as Map
@@ -69,7 +69,9 @@ validateNamespaces env = do
                 [OrdinaryType | Map.member name (globalTypes env)]
                     ++ [DataType | Set.member name dataNames]
                     ++ [DataConstructor | Set.member name constructorNames]
-         in if length declared > 1
+         in -- A datatype and a constructor may share a spelling: references
+            -- are qualified, so only an ordinary global may not reuse either.
+            if length declared > 1 && OrdinaryType `elem` declared
                 then Left (DuplicateGlobalName name declared)
                 else
                     if Map.member name (globalDefinitions env) && (Set.member name dataNames || Set.member name constructorNames)
@@ -110,7 +112,7 @@ validateData env (name, declaration) = do
         let binderCount = length binders
         if binderCount < parameters then Left (ConstructorTelescopeTooShort name constructor binderCount parameters) else Right ()
         let (headTerm, arguments) = spine normalized
-        if headTerm /= Global name then Left (ConstructorResultMismatch name constructor normalized) else Right ()
+        if headTerm /= Global (DataRef name) then Left (ConstructorResultMismatch name constructor normalized) else Right ()
         if length arguments /= total then Left (ConstructorResultArity name constructor total (length arguments)) else Right ()
         mapM_
             ( \(position, expected, (actual, _)) ->
@@ -134,7 +136,7 @@ occurrences env = go
     go term = do
         normalized <- weakHeadNormalize env term
         case normalized of
-            Global name -> Right (if Set.member name dataNames then Set.singleton name else Set.empty)
+            Global (DataRef name) -> Right (if Set.member name dataNames then Set.singleton name else Set.empty)
             Pi _ domain codomain -> Set.union <$> go domain <*> go codomain
             Lambda _ domain body -> Set.union <$> go domain <*> go body
             Application _ function argument -> Set.union <$> go function <*> go argument
@@ -185,7 +187,7 @@ validatePositivity env = do
             _ -> do
                 let (headTerm, arguments) = spine normalized
                 case headTerm of
-                    Global name
+                    Global (DataRef name)
                         | Set.member name group -> do
                             argumentOccurs <- Set.unions <$> mapM (found owner constructor . snd) arguments
                             rejectIf group owner constructor argumentOccurs

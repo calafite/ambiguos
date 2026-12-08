@@ -17,11 +17,11 @@ import Control.Monad.State.Strict (StateT (..), evalStateT, get, put)
 import qualified Data.Map.Strict as Map
 import Data.Set (Set)
 import qualified Data.Set as Set
-import Core.Syntax (GlobalEnv (..), Term (..), globalTypeOf)
+import Core.Syntax (GlobalEnv (..), GlobalRef (..), Term (..), globalTypeOf)
 
 data CoreError
     = UnboundBound !Int
-    | UnboundGlobal !Identifier
+    | UnboundGlobal !GlobalRef
     | ExpectedSort !Term
     | ExpectedPi !Term
     | VisibilityMismatch !Visibility !Visibility
@@ -104,7 +104,7 @@ whnf env unfolding term = tick >> case term of
             Lambda _ _ body -> whnf env unfolding' (substituteTop a body)
             _ -> pure (Application v f' a, unfolding')
     Let _ value body -> whnf env unfolding (substituteTop value body)
-    Global name
+    Global (DefinitionRef name)
         | not (Set.member name unfolding)
         , Just definition <- Map.lookup name (globalDefinitions env) ->
             whnf env (Set.insert name unfolding) definition
@@ -201,7 +201,7 @@ typeSort :: Term
 typeSort = Sort (-1)
 
 charList :: Term
-charList = Application Explicit (Global (Identifier "List")) (PrimitiveType PTChar)
+charList = Application Explicit (Global (DataRef (Identifier "List"))) (PrimitiveType PTChar)
 
 identityApplied :: Term -> Term -> Term -> Term
 identityApplied ty left right =
@@ -231,7 +231,7 @@ abortType = Pi Explicit typeSort (Pi Explicit Void (Bound 1))
 
 primitiveOpType :: PrimOp -> Term
 primitiveOpType operation = case operation of
-    NatToInt -> unary (Global (Identifier "Nat")) int
+    NatToInt -> unary (Global (DataRef (Identifier "Nat"))) int
     IntNeg -> unary int int
     FloatNeg -> unary float float
     IntAdd -> binary int int int
@@ -275,7 +275,7 @@ primitiveOpType operation = case operation of
     FloatCos -> unary float float
     FloatExp -> unary float float
     FloatLog -> unary float float
-    StringIndex -> binary charList int (Application Explicit (Global (Identifier "Maybe")) char)
+    StringIndex -> binary charList int (Application Explicit (Global (DataRef (Identifier "Maybe"))) char)
     StringSlice -> binary charList int charList
     IntFold ->
         Pi Implicit typeSort $ -- A
@@ -301,6 +301,6 @@ primitiveOpType operation = case operation of
     int = PrimitiveType PTInt
     float = PrimitiveType PTFloat
     char = PrimitiveType PTChar
-    bool = Global (Identifier "Bool")
-    unit = Global (Identifier "Unit")
+    bool = Global (DataRef (Identifier "Bool"))
+    unit = Global (DataRef (Identifier "Unit"))
     ioOf = Application Explicit (PrimitiveType PTIO)
