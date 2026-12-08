@@ -25,6 +25,7 @@ import qualified Data.Map.Strict as Map
 import Data.Map.Strict (Map)
 import Substitution (substitute)
 import TypeChecker (TypeDiagnostic, synthesize)
+import TypeChecker.Primitives (primitiveOpType)
 import TypeChecker.Types
     ( Context (..)
     , DataInfo (..)
@@ -106,7 +107,9 @@ data EraseError
 
 type EraseM = StateT Int (Either EraseError)
 
-type Locals = Map Identifier LVar
+data LocalBinding = RuntimeLocal !LVar | ErasedLocal
+
+type Locals = Map Identifier LocalBinding
 
 failWith :: EraseError -> EraseM a
 failWith = lift . Left
@@ -123,11 +126,18 @@ synthesizeIn context expression =
         Left diagnostic -> failWith (EraseElaborationError diagnostic)
         Right (elaborated, ty, _) -> pure (elaborated, ty)
 
--- | Variables keep their declared type; synthesizing a bare variable could
--- instantiate its implicit parameters.
+-- | Types of checked terms are computed structurally, so residual metas in
+-- erased arguments are never re-elaborated; synthesis is only a fallback.
 typeOf :: Context -> Expression -> EraseM Expression
 typeOf context expression = case unlocated expression of
     Variable name | Just ty <- Map.lookup name (contextTypes context) -> pure ty
+    Annotation _ annotation -> pure annotation
+    PrimOp operation -> pure (primitiveOpType operation)
+    Application _ function argument -> do
+        functionType <- typeOf context function
+        case unlocated (weakHeadNormalType context functionType) of
+            Pi _ binder _ codomain -> pure (substitute binder argument codomain)
+            _ -> failWith (ExpectedFunctionType functionType)
     other -> snd <$> synthesizeIn context other
 
 eraseExpression :: Context -> Expression -> Either EraseError LExpr
@@ -155,36 +165,36 @@ eraseAgainst :: Context -> Locals -> Expression -> Expression -> EraseM LExpr
 eraseAgainst context locals expression expected
     | classifyType context expected /= Computational = pure LUnitErased
     | otherwise = case unlocated expression of
-        Variable name
-            | Just v <- Map.lookup name locals -> pure (LVarRef v)
-            | name `elem` contextLocals context -> unsupported
-            | Just (PrimOp operation) <- unlocated <$> Map.lookup name (contextValues context) ->
-                erasePrimitive context operation expected
-            | otherwise -> pure (LGlobal name)
+        Variable name -> case Map.lookup name locals of
+            Just (RuntimeLocal v) -> pure (LVarRef v)
+            Just ErasedLocal -> unsupported
+            Nothing
+                | Just (PrimOp operation) <- unlocated <$> Map.lookup name (contextValues context) ->
+                    erasePrimitive context operation expected
+                | otherwise -> pure (LGlobal name)
         Literal literal -> pure (LLit literal)
         Annotation term _ -> eraseAgainst context locals term expected
         PrimOp operation -> erasePrimitive context operation expected
-        Lambda _ name (Just domain) body -> do
-            codomain <- case unlocated (weakHeadNormalType context expected) of
-                Pi _ binder _ cod
-                    | binder == name -> pure cod
-                    | otherwise -> pure (substitute binder (Variable name) cod)
+        Lambda _ name _ body -> do
+            (domain, codomain) <- case unlocated (weakHeadNormalType context expected) of
+                Pi _ binder dom cod
+                    | binder == name -> pure (dom, cod)
+                    | otherwise -> pure (dom, substitute binder (Variable name) cod)
                 _ -> failWith (ExpectedFunctionType expected)
             let context' = extendContextType name domain context
             if classifyType context domain /= Computational
-                then eraseAgainst context' (Map.delete name locals) body codomain
+                then eraseAgainst context' (Map.insert name ErasedLocal locals) body codomain
                 else do
                     v <- fresh
-                    LLam v <$> eraseAgainst context' (Map.insert name v locals) body codomain
+                    LLam v <$> eraseAgainst context' (Map.insert name (RuntimeLocal v) locals) body codomain
         Let name (Just annotation) value body -> do
             let context' = extendContextDefinition name annotation value context
-            (_, bodyType) <- synthesizeIn context' body
             if classifyType context annotation /= Computational
-                then eraseAgainst context' (Map.delete name locals) body bodyType
+                then eraseAgainst context' (Map.insert name ErasedLocal locals) body expected
                 else do
                     erasedValue <- eraseAgainst context locals value annotation
                     v <- fresh
-                    LLet v erasedValue <$> eraseAgainst context' (Map.insert name v locals) body bodyType
+                    LLet v erasedValue <$> eraseAgainst context' (Map.insert name (RuntimeLocal v) locals) body expected
         application@(Application _ function argument) -> case spine application [] of
             (Abort, [_, _]) -> pure LUnreachable
             (J, [_, _, _, base, _, _]) -> do
