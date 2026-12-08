@@ -9,6 +9,7 @@ import Compiler.LIR.Lint (LintError (..), lintModule, primRuntimeArity)
 import Compiler.LIR.Pretty (renderLModule)
 import qualified Data.Map.Strict as Map
 import qualified Data.Text as Text
+import GHC.Float (castWord64ToDouble)
 import Support (assert)
 
 tagFalse, tagTrue, tagZero, tagSucc :: LConTag
@@ -68,6 +69,14 @@ testCompilerLIR = do
             == [LintDuplicateLiteralAlternative d (LitInt 1)]
         )
         "duplicate literal alternative"
+    let nan = LitFloat (castWord64ToDouble 0x7FF8000000000000)
+        floatCase literals = lintErrors (LCase (int 1) [LAltLit literal (int 0) | literal <- literals])
+    assert (floatCase [nan] == [] && floatCase [nan, nan] == []) "NaN alternatives never overlap"
+    assert (floatCase [LitFloat 0.0, LitFloat (-0.0)] == [LintDuplicateLiteralAlternative d (LitFloat (-0.0))]) "positive and negative zero overlap, reporting the later literal"
+    assert (floatCase [LitFloat 1.5, LitFloat 2.5] == []) "distinct floats do not overlap"
+    assert
+        (lintErrors (LCase (int 1) [LAltLit (LitInt 1) (int 0), LAltLit (LitInt 1) (int 1), LAltLit (LitInt 1) (int 2)]) == [LintDuplicateLiteralAlternative d (LitInt 1), LintDuplicateLiteralAlternative d (LitInt 1)])
+        "each later repeat is reported"
 
     assert (lintErrors (LLet x (LVarRef x) (LVarRef x)) == [LintUnboundLocal d x]) "let binder is not in its own value"
     assert (lintErrors (LLetRec [(x, LLam y (LApp (LVarRef x) (LVarRef y)))] (LVarRef x)) == []) "letrec binders see themselves"

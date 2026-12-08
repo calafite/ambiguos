@@ -7,7 +7,7 @@ module Compiler.LIR.Lint
     , primRuntimeArity
     ) where
 
-import AST (Identifier, Literal, PrimOp (..))
+import AST (Identifier, Literal (..), PrimOp (..))
 import Compiler.LIR
     ( LAlt (..)
     , LConTag (..)
@@ -140,7 +140,7 @@ lintModule lmodule = case concatMap lintDeclaration (Map.toAscList (lmoduleDecla
          in [LintDuplicateConstructorAlternative decl tag | tag <- nub (tags \\ nub tags)]
     duplicateLiterals decl alternatives =
         let literals = [literal | LAltLit literal _ <- alternatives]
-         in [LintDuplicateLiteralAlternative decl literal | literal <- nub (literals \\ nub literals)]
+         in [LintDuplicateLiteralAlternative decl literal | literal <- overlappingLiterals literals]
     defaultErrors decl alternatives =
         let defaults = [() | LAltDefault _ <- alternatives]
             lastIsDefault = case reverse alternatives of
@@ -148,3 +148,13 @@ lintModule lmodule = case concatMap lintDeclaration (Map.toAscList (lmoduleDecla
                 _ -> False
          in [LintMultipleDefaults decl | length defaults > 1]
                 ++ [LintDefaultNotLast decl | not (null defaults), not lastIsDefault]
+
+-- | Whether two literal patterns can match the same value. IEEE equality is
+-- what the runtime uses: +0 and -0 overlap and a NaN overlaps nothing.
+literalOverlaps :: Literal -> Literal -> Bool
+literalOverlaps (LitFloat a) (LitFloat b) = not (isNaN a || isNaN b) && a == b
+literalOverlaps a b = a == b
+
+-- | Every literal that overlaps an earlier one, once per later occurrence.
+overlappingLiterals :: [Literal] -> [Literal]
+overlappingLiterals literals = [literal | (index, literal) <- zip [0 :: Int ..] literals, any (literalOverlaps literal) (take index literals)]
