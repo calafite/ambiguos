@@ -24,6 +24,7 @@ library
                     , Automata.Types
                     , Compiler.Driver
                     , Compiler.LCNF
+                    , Compiler.LCNF.Calls
                     , Compiler.LCNF.ClosureConvert
                     , Compiler.LCNF.Eval
                     , Compiler.LCNF.Lint
@@ -116,6 +117,7 @@ test-suite ambiguos-test
     type:             exitcode-stdio-1.0
     main-is:          Main.hs
     other-modules:    CompilerLIRTests
+                    , CompilerCallTests
                     , CompilerClosureTests
                     , CompilerDifferentialSupport
                     , CompilerDifferentialTests

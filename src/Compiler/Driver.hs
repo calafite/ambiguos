@@ -12,6 +12,7 @@ module Compiler.Driver
     ) where
 
 import Compiler.LCNF (CModule (..))
+import Compiler.LCNF.Calls (CallPassError, prepareCalls)
 import Compiler.LCNF.ClosureConvert (ClosureConvertError, closureConvert)
 import Compiler.LCNF.Lower (LowerError, lowerLIR)
 import Compiler.LCNF.Pretty (renderCModule)
@@ -54,6 +55,7 @@ data CompileError
     | CompileLintErrors ![LintError]
     | CompileLowerError !LowerError
     | CompileClosureError !ClosureConvertError
+    | CompileCallError !CallPassError
     | CompileBackendUnavailable !EmitTarget
     | CompileWriteError !FilePath !Text
     deriving (Eq, Show)
@@ -127,7 +129,7 @@ compileFile options = do
             EmitLIR -> emit "lir" (fmap lirArtifact (validatedLIR context))
             EmitLCNF -> emit "lcnf" (validatedLIR context >>= loweredLCNF >>= Right . lcnfArtifact)
             EmitClosedLCNF ->
-                emit "closed.lcnf" (validatedLIR context >>= loweredLCNF >>= closedLCNF >>= Right . lcnfArtifact)
+                emit "closed.lcnf" (validatedLIR context >>= loweredLCNF >>= closedLCNF >>= preparedLCNF >>= Right . lcnfArtifact)
             target -> pure (Left (CompileBackendUnavailable target))
   where
     validatedLIR context = do
@@ -137,6 +139,7 @@ compileFile options = do
     lirArtifact lmodule = (renderLModule lmodule, Map.size (lmoduleDeclarations lmodule))
     loweredLCNF lmodule = either (Left . CompileLowerError) Right (lowerLIR lmodule)
     closedLCNF cmodule = either (Left . CompileClosureError) Right (closureConvert cmodule)
+    preparedLCNF cmodule = either (Left . CompileCallError) Right (prepareCalls cmodule)
     lcnfArtifact cmodule = (renderCModule cmodule, Map.size (cmoduleDeclarations cmodule))
     emit extension artifact = case artifact of
         Left failure -> pure (Left failure)

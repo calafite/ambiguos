@@ -274,6 +274,27 @@ testEvaluator = do
                     (CLet (param 2) (LValPrim (LPrimPure IntAdd) [AVar (var 1), int 1]) (CReturn (AVar (var 2))))
                     (CJump (JoinId 0) [AVar (var 0)])
                 )
+        recursiveJoin =
+            declaration
+                (Identifier "recursiveJoin")
+                [param 0]
+                RBoxed
+                ( CJoin
+                    (JoinId 0)
+                    [param 1]
+                    ( CCase
+                        (var 1)
+                        [ AltLit (LitInt 0) (CReturn (int 0))
+                        , AltDefault
+                            ( CLet
+                                (param 2)
+                                (LValPrim (LPrimPure IntSub) [AVar (var 1), int 1])
+                                (CJump (JoinId 0) [AVar (var 2)])
+                            )
+                        ]
+                    )
+                    (CJump (JoinId 0) [AVar (var 0)])
+                )
         localLoop =
             declaration
                 (Identifier "localLoop")
@@ -308,7 +329,7 @@ testEvaluator = do
                 []
                 RBoxed
                 (CLet (param 0) (LValPrim (LPrimIO IOGetLine) [AErased]) (CReturn (AVar (var 0))))
-        cmodule = moduleOf [addOne, makeAdder, predecessor, throughJoin, localLoop, project, effect]
+        cmodule = moduleOf [addOne, makeAdder, predecessor, throughJoin, recursiveJoin, localLoop, project, effect]
         literal n = CValLit (LitInt n)
         zero = CValCon zeroTag []
         succValue value = CValCon succTag [value]
@@ -318,6 +339,7 @@ testEvaluator = do
     assert (evalLCNF cmodule (Identifier "makeAdder") [literal 4, literal 3] == Right (literal 7)) "LCNF evaluates captured closures and over-application"
     assert (evalLCNF cmodule (Identifier "predecessor") [succValue (succValue zero)] == Right (succValue zero)) "LCNF evaluates constructor cases"
     assert (evalLCNF cmodule (Identifier "throughJoin") [literal 4] == Right (literal 5)) "LCNF evaluates join jumps"
+    assert (evalLCNF cmodule (Identifier "recursiveJoin") [literal 20] == Right (literal 0)) "LCNF evaluates recursive joins"
     assert (evalLCNF cmodule (Identifier "localLoop") [succValue (succValue zero)] == Right zero) "LCNF evaluates recursive local closures"
     assert (evalLCNF cmodule (Identifier "project") [succValue zero] == Right zero) "LCNF evaluates projections"
     assert
