@@ -4,12 +4,13 @@ module CompilerClosureTests (testCompilerClosures) where
 
 import AST (Identifier (..), Literal (..), PrimOp (..))
 import Compiler.LCNF
-import Compiler.LCNF.ClosureConvert (ClosureConvertError (..), freeVariablesCode, liftNonRecursiveClosures)
+import Compiler.LCNF.ClosureConvert (ClosureConvertError (..), closureConvert, freeVariablesCode, liftNonRecursiveClosures)
 import Compiler.LCNF.Eval (evalLCNF)
-import Compiler.LCNF.Lint (lintLCNF)
+import Compiler.LCNF.Lint (LCNFLintError (..), lintClosedLCNF, lintLCNF)
 import Compiler.LCNF.Lower (lowerLIR)
 import Compiler.LIR (LPrimOp (..))
 import Compiler.LIR.Erase (eraseContext)
+import qualified Data.Map.Lazy as Lazy
 import qualified Data.Map.Strict as Map
 import qualified Data.Set as Set
 import qualified Data.Text as Text
@@ -60,6 +61,8 @@ testCompilerClosures prelude = do
     assert (free (CTailCall (Identifier "f") [AVar (var 3), AGlobal (Identifier "g")]) == vars [3]) "global names are not variables"
 
     testLifting prelude
+    testRecursiveGroups prelude
+    testClosedLint prelude
 
 declaration :: String -> [Param] -> Code -> FunDecl
 declaration name params body = FunDecl (Identifier (Text.pack name)) params RBoxed body False Small 0
@@ -221,3 +224,228 @@ testLifting prelude = do
             Left _ -> False
         )
         "the prelude converts, lints, and loses closures"
+
+sub :: Int -> Int -> Code -> Code
+sub result left = CLet (param result) (LValPrim (LPrimPure IntSub) [AVar (var left), ALit (LitInt 1)])
+
+litArg :: Integer -> Arg
+litArg = ALit . LitInt
+
+testRecursiveGroups :: Context -> IO ()
+testRecursiveGroups prelude = do
+    let decl cmodule name = Map.lookup (ident name) (cmoduleDeclarations cmodule)
+        converted cmodule = either (const Nothing) Just (closureConvert cmodule)
+        ground n = CValLit (LitInt n)
+        agree cmodule name arguments = case converted cmodule of
+            Just after ->
+                let before = evalLCNF cmodule (ident name) arguments
+                 in before == evalLCNF after (ident name) arguments && countClosures after == 0 && lintLCNF after == Right ()
+                        && either (const False) (const True) before
+            Nothing -> False
+        sumTo =
+            declaration "sumTo" [param 0]
+                ( CLetRec
+                    [ ( param 1
+                      , LValClosure [param 2]
+                            ( CCase (var 2)
+                                [ AltLit (LitInt 0) (CReturn (litArg 0))
+                                , AltDefault (sub 3 2 (CLet (param 4) (LValApp (var 1) [AVar (var 3)]) (add 5 2 4 (CReturn (AVar (var 5))))))
+                                ]
+                            )
+                      )
+                    ]
+                    (CLet (param 6) (LValApp (var 1) [AVar (var 0)]) (CReturn (AVar (var 6))))
+                )
+        parity =
+            declaration "parity" [param 0]
+                ( CLetRec
+                    [ ( param 1
+                      , LValClosure [param 2]
+                            ( CCase (var 2)
+                                [ AltLit (LitInt 0) (CReturn (litArg 1))
+                                , AltDefault (sub 3 2 (CLet (param 4) (LValApp (var 5) [AVar (var 3)]) (CReturn (AVar (var 4)))))
+                                ]
+                            )
+                      )
+                    , ( param 5
+                      , LValClosure [param 6]
+                            ( CCase (var 6)
+                                [ AltLit (LitInt 0) (CReturn (litArg 0))
+                                , AltDefault (sub 7 6 (CLet (param 8) (LValApp (var 1) [AVar (var 7)]) (CReturn (AVar (var 8)))))
+                                ]
+                            )
+                      )
+                    ]
+                    (CLet (param 9) (LValApp (var 1) [AVar (var 0)]) (CReturn (AVar (var 9))))
+                )
+        escaping =
+            [ declaration "mk" [param 0]
+                ( CLetRec
+                    [ ( param 1
+                      , LValClosure [param 2]
+                            ( CCase (var 2)
+                                [ AltLit (LitInt 0) (CReturn (AVar (var 0)))
+                                , AltDefault (sub 3 2 (CLet (param 4) (LValApp (var 1) [AVar (var 3)]) (CReturn (AVar (var 4)))))
+                                ]
+                            )
+                      )
+                    ]
+                    (CReturn (AVar (var 1)))
+                )
+            , declaration "use" [param 5]
+                ( CLet (param 6) (LValDirect (ident "mk") [AVar (var 5)])
+                    (CLet (param 7) (LValApp (var 6) [litArg 3]) (CReturn (AVar (var 7))))
+                )
+            ]
+        passing =
+            [ declaration "apply" [param 0, param 1] (CLet (param 2) (LValApp (var 0) [AVar (var 1)]) (CReturn (AVar (var 2))))
+            , declaration "top" [param 3]
+                ( CLetRec
+                    [ ( param 4
+                      , LValClosure [param 5]
+                            ( CCase (var 5)
+                                [ AltLit (LitInt 0) (CReturn (litArg 42))
+                                , AltDefault (sub 6 5 (CLet (param 7) (LValApp (var 4) [AVar (var 6)]) (CReturn (AVar (var 7)))))
+                                ]
+                            )
+                      )
+                    ]
+                    (CLet (param 8) (LValDirect (ident "apply") [AVar (var 4), AVar (var 3)]) (CReturn (AVar (var 8))))
+                )
+            ]
+
+    assert (all (\n -> agree (moduleOf [sumTo]) "sumTo" [ground n]) [0, 1, 3, 5]) "a self-recursive local closure evaluates identically after conversion"
+    assert
+        ( case converted (moduleOf [sumTo]) of
+            Just after -> fmap funParams (decl after "sumTo_lam_0") == Just [param 2] && evalLCNF after (ident "sumTo") [ground 5] == Right (ground 15)
+            Nothing -> False
+        )
+        "the lifted self-recursive function keeps its parameters and computes the sum"
+    assert (all (\n -> agree (moduleOf [parity]) "parity" [ground n]) [0 .. 6]) "mutually recursive local closures evaluate identically"
+    assert (agree (moduleOf escaping) "use" [ground 9]) "a recursive function returned first-class still works"
+    assert (agree (moduleOf passing) "top" [ground 3]) "a recursive function passed as an argument still works"
+
+    let shared =
+            declaration "h" [param 0, param 9]
+                ( CLetRec
+                    [ (param 1, LValClosure [param 2] (add 3 9 2 (CLet (param 4) (LValApp (var 5) [AVar (var 3)]) (CReturn (AVar (var 4))))))
+                    , (param 5, LValClosure [param 6] (add 7 0 6 (CReturn (AVar (var 7)))))
+                    ]
+                    (CReturn (AVar (var 1)))
+                )
+    assert
+        ( case converted (moduleOf [shared]) of
+            Just after ->
+                fmap funParams (decl after "h_lam_0") == Just [param 0, param 9, param 2]
+                    && fmap funParams (decl after "h_lam_1") == Just [param 0, param 9, param 6]
+                    && all (maybe False prefixOk . fmap funBody . decl after) ["h_lam_0", "h_lam_1"]
+                    && (case fmap funBody (decl after "h") of
+                            Just (CLet binder1 (LValPap first _) (CLet binder2 (LValPap second _) (CReturn _))) ->
+                                binder1 == param 1 && binder2 == param 5 && first == ident "h_lam_0" && second == ident "h_lam_1"
+                            _ -> False)
+            Nothing -> False
+        )
+        "group members share one sorted capture list and rebuild every sibling"
+    assert
+        ( case converted (moduleOf [declaration "a" [param 0] (CLetRec [(param 1, LValArg (AGlobal (ident "a")))] (CReturn (AVar (var 1))))]) of
+            Just after -> fmap funBody (decl after "a") == Just (CLet (param 1) (LValArg (AGlobal (ident "a"))) (CReturn (AVar (var 1))))
+            Nothing -> False
+        )
+        "an alias-only group becomes sequential lets"
+    let mixed =
+            declaration "m" [param 0]
+                ( CLetRec
+                    [(param 1, LValClosure [param 2] (CReturn (AVar (var 2)))), (param 3, LValArg (AGlobal (ident "m")))]
+                    (CReturn (AVar (var 1)))
+                )
+    assert
+        ( case converted (moduleOf [mixed]) of
+            Just after -> case fmap funBody (decl after "m") of
+                Just (CLet _ (LValPap name []) (CLet _ (LValArg (AGlobal _)) _)) -> name == ident "m_lam_0" && countClosures after == 0
+                _ -> False
+            Nothing -> False
+        )
+        "a mixed closure and alias group is supported"
+    assert
+        ( case closureConvert (moduleOf [declaration "bad" [param 0] (CLetRec [(param 1, LValArg AErased)] (CReturn (AVar (var 1))))]) of
+            Left (ClosureInputInvalid (_ : _)) -> True
+            _ -> False
+        )
+        "a malformed recursive group is rejected by validation"
+    assert
+        ( case converted (moduleOf [sumTo, declaration "sumTo_lam_0" [param 0] (CReturn (AVar (var 0)))]) of
+            Just after -> Map.member (ident "sumTo_lam_1") (cmoduleDeclarations after) && fmap funParams (decl after "sumTo_lam_0") == Just [param 0]
+            Nothing -> False
+        )
+        "recursive group names skip taken names"
+    let nestedInGroup =
+            declaration "q" [param 0]
+                ( CLetRec
+                    [(param 1, LValClosure [param 2] (CLet (param 3) (LValClosure [param 4] (CReturn (AVar (var 2)))) (CReturn (AVar (var 3)))))]
+                    (CReturn (AVar (var 1)))
+                )
+    assert
+        ( case converted (moduleOf [nestedInGroup]) of
+            Just after -> Map.member (ident "q_lam_0") (cmoduleDeclarations after) && Map.member (ident "q_lam_1") (cmoduleDeclarations after) && countClosures after == 0
+            Nothing -> False
+        )
+        "closures nested in a recursive group are lifted deterministically"
+
+    lirModule <- either (\errors -> fail ("prelude erase failed: " ++ show errors)) pure (eraseContext prelude)
+    preludeModule <- either (\failure -> fail ("prelude lowering failed: " ++ show failure)) pure (lowerLIR lirModule)
+    let step = CValClosure [param 100, param 101] (add 102 100 101 (CReturn (AVar (var 102)))) Lazy.empty
+        foldProbe cmodule n = evalLCNF cmodule (ident "primIntFold") [ground n, ground 0, step]
+    assert (countClosures preludeModule == 159) "the prelude has 159 closures before conversion"
+    case closureConvert preludeModule of
+        Left failure -> assert False ("the prelude converts: " ++ show failure)
+        Right after -> do
+            assert (countClosures after == 0 && lintLCNF after == Right ()) "the converted prelude has no closures and lints"
+            assert
+                ( all (\n -> foldProbe preludeModule n == foldProbe after n && foldProbe after n == Right (ground (n * (n - 1) `div` 2))) [0, 1, 5, 20]
+                )
+                "IntFold agrees before and after conversion"
+            assert (Map.size (cmoduleDeclarations after) > Map.size (cmoduleDeclarations preludeModule)) "conversion adds lifted declarations"
+  where
+    prefixOk body = case body of
+        CLet (Param (VarId 1) _ _) (LValPap _ _) (CLet (Param (VarId 5) _ _) (LValPap _ _) _) -> True
+        _ -> False
+
+testClosedLint :: Context -> IO ()
+testClosedLint _ = do
+    let nestedClosures =
+            declaration "k" [param 0]
+                ( CLet (param 1) (LValClosure [param 2] (CLet (param 3) (LValClosure [param 4] (CReturn (AVar (var 2)))) (CReturn (AVar (var 3)))))
+                    ( CLetRec [(param 5, LValClosure [param 6] (CReturn (AVar (var 6))))] (CReturn (AVar (var 1)))
+                    )
+                )
+        other = declaration "j" [param 0] (CReturn (AVar (var 0)))
+        cmodule = moduleOf [nestedClosures, other]
+    assert (lintLCNF cmodule == Right ()) "ordinary linting accepts a module with closures"
+    assert
+        ( lintClosedLCNF cmodule == Left (replicate 3 (LCNFUnliftedClosure (ident "k")))
+        )
+        "closed linting reports every remaining closure"
+    assert
+        ( lintClosedLCNF (moduleOf [other]) == Right ()
+        )
+        "closed linting accepts a module without closures"
+    assert
+        ( case closureConvert cmodule of
+            Right converted -> lintClosedLCNF converted == Right ()
+            Left _ -> False
+        )
+        "a converted module is closed"
+    assert
+        ( case lintClosedLCNF (moduleOf [declaration "bad" [param 0] (CReturn (AVar (var 9)))]) of
+            Left errors -> any isUnbound errors
+            Right () -> False
+        )
+        "closed linting still reports structural errors"
+    assert
+        ( lintClosedLCNF (moduleOf [declaration "r" [param 0] (CLetRec [(param 1, LValArg (AGlobal (ident "r")))] (CReturn (AVar (var 1))))]) == Right ()
+        )
+        "a letrec without closures is allowed"
+  where
+    isUnbound error' = case error' of
+        LCNFUnboundVar _ _ -> True
+        _ -> False
