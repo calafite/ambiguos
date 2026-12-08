@@ -442,20 +442,20 @@ compileCode cmodule name arity = go
             startBlock next
             compileAlternatives env scrutinee rest
         AltLit literal body : rest -> do
-            case literal of
-                LitInt _ -> pure ()
-                LitChar _ -> pure ()
-                _ -> failWith (LLVMUnsupportedLiteral name literal)
             encoded <- argument cmodule name env (ALit literal)
             test <- freshTemp
-            case literal of
-                LitInt n | not (isFixnum n) -> do
-                    -- A fixnum literal matches by identity, because integers are
-                    -- canonical; a big one compares numerically and is released.
+            -- Fixnums and characters are canonical immediates, so identity
+            -- decides; every boxed literal compares through its runtime helper
+            -- and the freshly built pattern is released straight away.
+            let boxedEquality helper = do
                     equal <- freshTemp
-                    emit (equal <> " = call i64 @amb_int_eq(i64 " <> scrutinee <> ", i64 " <> encoded <> ")")
+                    emit (equal <> " = call i64 @" <> helper <> "(i64 " <> scrutinee <> ", i64 " <> encoded <> ")")
                     emit ("call void @amb_dec(i64 " <> encoded <> ")")
                     emit (test <> " = icmp eq i64 " <> equal <> ", 258")
+            case literal of
+                LitInt n | not (isFixnum n) -> boxedEquality "amb_int_eq"
+                LitFloat _ -> boxedEquality "amb_float_eq"
+                LitString _ -> boxedEquality "amb_string_eq"
                 _ -> emit (test <> " = icmp eq i64 " <> scrutinee <> ", " <> encoded)
             arm <- freshLabel "arm"
             next <- freshLabel "next"
