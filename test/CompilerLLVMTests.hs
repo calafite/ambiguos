@@ -1,10 +1,11 @@
 {-# LANGUAGE OverloadedStrings #-}
 
-module CompilerLLVMTests (testCompilerLLVM) where
+module CompilerLLVMTests (testCompilerLLVM, testLLVMDriver) where
 
 import AST (Identifier (..), Literal (..), PrimOp (..))
 import Compiler.Codegen.LLVM (LLVMError (..), mangleIdentifier, renderLLVM)
 import Compiler.LCNF
+import Compiler.Driver (CompileOptions (..), CompileSummary (..), EmitTarget (..), compileFile)
 import Compiler.LCNF.Calls (prepareCalls)
 import Compiler.LIR (LPrimOp (..))
 import Control.Exception (finally)
@@ -177,3 +178,47 @@ testCompilerLLVM = do
     removeIfPresent path = do
         exists <- doesFileExist path
         when exists (removeFile path)
+
+-- | The driver path on a tiny prelude-free program, checked natively.
+testLLVMDriver :: IO ()
+testLLVMDriver = do
+    let source = "/tmp/ambiguos-llvm-driver.amb"
+        defaultOutput = "/tmp/ambiguos-llvm-driver.ll"
+        explicitOutput = "/tmp/ambiguos-llvm-driver-explicit.ll"
+        binary = "/tmp/ambiguos-llvm-driver-bin"
+        cleanup path = doesFileExist path >>= \exists -> when exists (removeFile path)
+        temporaries = [source, defaultOutput, explicitOutput, binary]
+    ( do
+            TextIO.writeFile source (Text.unlines ["data Bool :: Type where", "    False :: Bool", "    True :: Bool", "", "main :: Int", "main = 42"])
+            explicit <- compileFile (CompileOptions source (Just explicitOutput) EmitLLVM)
+            defaulted <- compileFile (CompileOptions source Nothing EmitLLVM)
+            text <- TextIO.readFile explicitOutput
+            defaultText <- TextIO.readFile defaultOutput
+            assert
+                ( case (explicit, defaulted) of
+                    (Right e, Right d) ->
+                        summaryOutput e == Just explicitOutput && summaryOutput d == Just defaultOutput
+                            && summaryTarget e == EmitLLVM && summaryDefinitionCount e == 1 && summaryDefinitionCount d == 1
+                    _ -> False
+                )
+                "the LLVM driver reports its output and one retained definition"
+            assert (text == defaultText) "the explicit and default outputs are identical"
+            mapM_
+                (\fragment -> assert (fragment `Text.isInfixOf` text) ("the driver IR contains " ++ Text.unpack fragment))
+                ["define fastcc i64 @amb_main_fast", "define i64 @amb_main()", "ret i64 85"]
+            assert (not (any (`Text.isInfixOf` text) ["fromList", "VarId", "Param {"])) "the driver IR has no derived Show noise"
+            verifier <- findExecutable "opt"
+            clang <- findExecutable "clang"
+            assert (verifier /= Nothing && clang /= Nothing) "opt and clang are required for the native LLVM driver test"
+            case (verifier, clang) of
+                (Just optPath, Just clangPath) -> do
+                    (verifyCode, verifyOut, verifyErr) <- readCreateProcessWithExitCode (proc optPath ["-passes=verify", "-disable-output", explicitOutput]) ""
+                    assert (verifyCode == ExitSuccess) ("opt accepts the driver IR: " ++ verifyOut ++ verifyErr)
+                    (buildCode, buildOut, buildErr) <-
+                        readCreateProcessWithExitCode (proc clangPath ["-DAMB_DEBUG", "-Irts", "test/llvm_driver_harness.c", "rts/amb_rts.c", explicitOutput, "-o", binary]) ""
+                    assert (buildCode == ExitSuccess) ("clang links the driver IR: " ++ buildOut ++ buildErr)
+                    (runCode, runOut, runErr) <- readCreateProcessWithExitCode (proc binary []) ""
+                    assert (runCode == ExitSuccess && "llvm driver ok" `Text.isInfixOf` Text.pack runOut) ("the native driver program passes: " ++ runOut ++ runErr)
+                _ -> pure ()
+        )
+        `finally` mapM_ cleanup temporaries

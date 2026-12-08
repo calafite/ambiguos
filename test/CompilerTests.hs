@@ -12,6 +12,8 @@ import Compiler.Driver
     , parseCompileOptions
     , prepareCompilation
     )
+import AST (Identifier (..))
+import Compiler.LCNF.Reachable (ReachabilityError (..))
 import qualified Data.Text as Text
 import qualified Data.Text.IO as TextIO
 import System.Directory (doesFileExist, removeFile)
@@ -122,12 +124,12 @@ testCompiler = do
     cleanup defaultOutput
     cleanup defaultSource
 
-    let unavailable = "/tmp/ambiguos-driver-unavailable.out"
-    cleanup unavailable
-    llvm <- compileFile (CompileOptions "prelude.amb" (Just unavailable) EmitLLVM)
-    unavailableExists <- doesFileExist unavailable
-    assert (llvm == Left (CompileBackendUnavailable EmitLLVM)) "the LLVM stage is unavailable"
-    assert (not unavailableExists) "unavailable targets write nothing"
+    let noMain = "/tmp/ambiguos-driver-no-main.ll"
+    cleanup noMain
+    llvm <- compileFile (CompileOptions stageSource (Just noMain) EmitLLVM)
+    noMainExists <- doesFileExist noMain
+    assert (llvm == Left (CompileReachabilityError (ReachabilityUnknownRoot (Identifier "main")))) "a program without main fails reachability"
+    assert (not noMainExists) "a failed LLVM compile writes nothing"
 
     let lcnfOutput = "/tmp/ambiguos-driver-test.lcnf"
     cleanup lcnfOutput

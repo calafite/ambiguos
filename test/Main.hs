@@ -8,7 +8,7 @@ import CompilerIndexTests (testCompilerIndex)
 import CompilerMotiveTests (testCompilerMotives)
 import CompilerLCNFLowerTests (testCompilerLCNFLower)
 import CompilerReachableTests (testCompilerReachable)
-import CompilerLLVMTests (testCompilerLLVM)
+import CompilerLLVMTests (testCompilerLLVM, testLLVMDriver)
 import CompilerLCNFTests (testCompilerLCNF)
 import CompilerLIRTests (testCompilerLIR)
 import CompilerTests (testCompiler)
@@ -26,6 +26,7 @@ main = do
     testCompiler
     testRuntimeABI
     testCompilerLLVM
+    testLLVMDriver
     testCompilerReachable
     testCompilerLIR
     testCompilerLCNF

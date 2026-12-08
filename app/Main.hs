@@ -86,7 +86,7 @@ usage =
         , "  ambiguos check <file.amb>...     typecheck files without starting the REPL"
         , "  ambiguos compile <file.amb> [-o out] [--emit-lir|--emit-lcnf|--emit-closed-lcnf|--emit-ll]"
         , "                                   --emit-lir, --emit-lcnf and --emit-closed-lcnf write textual IR stages"
-        , "                                   (LIR, ANF, and codegen-ready ANF); --emit-ll is reserved"
+        , "                                   (LIR, ANF, and codegen-ready ANF); --emit-ll writes LLVM 21 IR for main"
         , "  ambiguos format <file.amb>       print formatted source to stdout"
         , "  ambiguos run <file.amb>          typecheck and execute main :: IO a"
         , "  ambiguos --help                  show this help"
@@ -130,6 +130,12 @@ runCompileCommand compileArgs = case Compiler.parseCompileOptions compileArgs of
             Left (Compiler.CompileCallError failure) -> do
                 TextIO.putStrLn (red "✗ " <> "compiler internal validation failure: call preparation rejected the program:")
                 TextIO.putStrLn ("  " <> Text.pack (show failure))
+                exitFailure
+            Left (Compiler.CompileReachabilityError failure) -> do
+                TextIO.putStrLn (red "✗ " <> "compiler entry-point validation failure: " <> Text.pack (show failure))
+                exitFailure
+            Left (Compiler.CompileCodegenError failure) -> do
+                TextIO.putStrLn (red "✗ " <> "compiler backend validation failure: " <> Text.pack (show failure))
                 exitFailure
             Left (Compiler.CompileBackendUnavailable target) -> do
                 TextIO.putStrLn (red "✗ " <> "the " <> Compiler.emitTargetName target <> " stage is not implemented yet; use --emit-lir, --emit-lcnf or --emit-closed-lcnf")
