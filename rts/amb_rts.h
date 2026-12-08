@@ -153,8 +153,11 @@ AmbVal amb_apply1(AmbVal function, AmbVal argument);
 uint16_t amb_pap_count(const AmbPap *pap);
 AmbVal amb_pap_arg(const AmbPap *pap, uint16_t index);
 AmbVal amb_pap_extend(AmbPap *pap, AmbVal argument);
-/* Constructor access. amb_con_set transfers ownership of the field without
- * touching reference counts. */
+/* Constructor access. amb_con_get BORROWS the source and returns an OWNED
+ * value: a projected heap field gains a reference that the caller must
+ * release, immediates need nothing, and a packed string's head is an immediate
+ * character while its tail is an owned slice. amb_con_set transfers ownership
+ * of the field into the constructor without touching reference counts. */
 uint16_t amb_value_tag(AmbVal value);
 AmbVal amb_con_get(AmbVal value, uint8_t index);
 void amb_con_set(AmbVal value, uint8_t index, AmbVal field);
