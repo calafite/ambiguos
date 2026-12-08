@@ -197,8 +197,8 @@ AmbVal amb_int_ge(AmbVal left, AmbVal right);
 
 /* Boxed IEEE doubles. Every operation borrows its operands and returns an
  * owned value; comparisons follow C semantics (false for NaN). Conversions to
- * integers return 0 for NaN and infinities and abort when the result leaves
- * the fixnum range. amb_float_to_int rounds to nearest, ties to even. */
+ * integers return 0 for NaN and infinities and otherwise return an arbitrary-
+ * precision Int. amb_float_to_int rounds to nearest, ties to even. */
 AmbVal amb_float_new(double value);
 double amb_float_value(AmbVal value);
 AmbVal amb_float_add(AmbVal left, AmbVal right);
