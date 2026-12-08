@@ -107,11 +107,42 @@ testCompiler = do
 
     let unavailable = "/tmp/ambiguos-driver-unavailable.out"
     cleanup unavailable
-    lcnf <- compileFile (CompileOptions "prelude.amb" (Just unavailable) EmitLCNF)
     llvm <- compileFile (CompileOptions "prelude.amb" (Just unavailable) EmitLLVM)
     unavailableExists <- doesFileExist unavailable
-    assert (lcnf == Left (CompileBackendUnavailable EmitLCNF) && llvm == Left (CompileBackendUnavailable EmitLLVM)) "later targets are unavailable"
+    assert (llvm == Left (CompileBackendUnavailable EmitLLVM)) "the LLVM stage is unavailable"
     assert (not unavailableExists) "unavailable targets write nothing"
+
+    let lcnfOutput = "/tmp/ambiguos-driver-test.lcnf"
+    cleanup lcnfOutput
+    lcnf <- compileFile (CompileOptions "prelude.amb" (Just lcnfOutput) EmitLCNF)
+    lcnfContents <- doesFileExist lcnfOutput >>= \present -> if present then TextIO.readFile lcnfOutput else pure Text.empty
+    assert
+        ( case lcnf of
+            Right summary -> summaryOutput summary == Just lcnfOutput && summaryTarget summary == EmitLCNF && summaryDefinitionCount summary == 270
+            Left _ -> False
+        )
+        "compileFile writes prelude LCNF"
+    assert
+        ( all (`Text.isInfixOf` lcnfContents) ["constructors:", "fun not(", "join j", "case %"]
+            && not (any (`Text.isInfixOf` lcnfContents) ["fromList", "VarId", "Param {"])
+        )
+        "the LCNF artifact is readable text"
+    cleanup lcnfOutput
+
+    let lcnfSource = "/tmp/ambiguos-driver-default-lcnf.amb"
+        lcnfDefault = "/tmp/ambiguos-driver-default-lcnf.lcnf"
+    cleanup lcnfDefault
+    TextIO.writeFile lcnfSource "import prelude\n\nanswer :: Int\nanswer = 42\n"
+    lcnfDefaulted <- compileFile (CompileOptions lcnfSource Nothing EmitLCNF)
+    lcnfDefaultExists <- doesFileExist lcnfDefault
+    assert
+        ( case lcnfDefaulted of
+            Right summary -> summaryOutput summary == Just lcnfDefault && lcnfDefaultExists
+            Left _ -> False
+        )
+        "the default LCNF output replaces the extension with .lcnf"
+    cleanup lcnfDefault
+    cleanup lcnfSource
 
     unwritable <- compileFile (CompileOptions "prelude.amb" (Just "/tmp/ambiguos-no-such-dir-m1/out.lir") EmitLIR)
     assert
