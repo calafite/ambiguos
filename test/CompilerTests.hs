@@ -21,7 +21,7 @@ import Support (assert)
 
 testCompiler :: IO ()
 testCompiler = do
-    assert (parseCompileOptions ["prelude.amb"] == Right (CompileOptions "prelude.amb" Nothing EmitLLVM)) "default options"
+    assert (parseCompileOptions ["prelude.amb"] == Right (CompileOptions "prelude.amb" Nothing EmitNative)) "default options"
     assert
         (parseCompileOptions ["--emit-lir", "a.amb"] == Right (CompileOptions "a.amb" Nothing EmitLIR))
         "emit flag before input"
@@ -50,7 +50,8 @@ testCompiler = do
     assert (rejectedWith ["a.amb", "-o", "x", "-o", "y"] "duplicate -o") "duplicate -o rejected"
     assert (rejectedWith ["a.amb", "--emit-ll", "--emit-ll"] "emit flag") "duplicate emit rejected"
     assert (rejectedWith ["a.amb", "--emit-lir", "--emit-lcnf"] "emit flag") "conflicting emit rejected"
-    assert (map emitTargetName [EmitLIR, EmitLCNF, EmitClosedLCNF, EmitLLVM] == ["LIR", "LCNF", "closed LCNF", "LLVM"]) "target names"
+    assert (map emitTargetName [EmitLIR, EmitLCNF, EmitClosedLCNF, EmitLLVM, EmitNative] == ["LIR", "LCNF", "closed LCNF", "LLVM", "native executable"]) "target names"
+    assert (parseCompileOptions ["a.amb", "--emit-exe"] == Right (CompileOptions "a.amb" Nothing EmitNative)) "native emit flag"
     assert
         (parseCompileOptions ["a.amb", "--emit-closed-lcnf"] == Right (CompileOptions "a.amb" Nothing EmitClosedLCNF))
         "closed LCNF emit flag"
@@ -130,6 +131,26 @@ testCompiler = do
     noMainExists <- doesFileExist noMain
     assert (llvm == Left (CompileReachabilityError (ReachabilityUnknownRoot (Identifier "main")))) "a program without main fails reachability"
     assert (not noMainExists) "a failed LLVM compile writes nothing"
+
+    let nativeOutput = "/tmp/ambiguos-driver-no-main-exe"
+    cleanup nativeOutput
+    noMainNative <- compileFile (CompileOptions stageSource (Just nativeOutput) EmitNative)
+    assert (noMainNative == Left (CompileInvalidMainType Nothing)) "a native build without main fails structurally"
+
+    let pureMain = "/tmp/ambiguos-driver-pure-main.amb"
+        pureOutput = "/tmp/ambiguos-driver-pure-main.ll"
+    cleanup pureOutput
+    TextIO.writeFile pureMain (Text.unlines ["data Bool :: Type where", "    False :: Bool", "    True :: Bool", "", "main :: Int", "main = 42"])
+    pureNative <- compileFile (CompileOptions pureMain (Just nativeOutput) EmitNative)
+    nativeExists <- doesFileExist nativeOutput
+    assert (case pureNative of Left (CompileInvalidMainType (Just _)) -> True; _ -> False) "a pure main is not a native entry point"
+    assert (not nativeExists) "a rejected native build writes nothing"
+    pureLLVM <- compileFile (CompileOptions pureMain (Just pureOutput) EmitLLVM)
+    assert (either (const False) ((== EmitLLVM) . summaryTarget) pureLLVM) "a pure main still compiles to LLVM"
+    missingDirectory <- compileFile (CompileOptions pureMain (Just "/tmp/ambiguos-no-such-dir-native/out") EmitNative)
+    assert (case missingDirectory of Left (CompileInvalidMainType _) -> True; Left (CompileWriteError _ _) -> True; _ -> False) "a missing output directory is a structured failure"
+    cleanup pureOutput
+    cleanup pureMain
 
     let lcnfOutput = "/tmp/ambiguos-driver-test.lcnf"
     cleanup lcnfOutput
