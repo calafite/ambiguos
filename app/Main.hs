@@ -71,7 +71,9 @@ main = do
                     TextIO.putStrLn ("\n" <> bold (magenta "Ambiguos") <> dim " interactive REPL ready.")
                     TextIO.putStrLn (dim "Type expressions or 'quit' to exit.\n")
                     runReplWithHaskeline (withLoadedFile filePath contextWithFile emptyReplState)
-                Nothing -> TextIO.putStrLn (red "✗ " <> "Verification aborted.")
+                Nothing -> do
+                    TextIO.putStrLn (red "✗ " <> "Verification aborted.")
+                    exitFailure
         _ -> do
             TextIO.putStrLn usage
             exitFailure

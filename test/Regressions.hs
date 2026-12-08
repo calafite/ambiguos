@@ -17,9 +17,10 @@ import Data.Text (Text)
 import qualified Data.Text as Text
 import Evaluation (Value (..), evaluate)
 import qualified Module
+import Repl.Load (renderModuleErrorWithSource)
 import Parser (parseExpressionWith, parseProgramWith)
 import System.Exit (exitFailure)
-import TypeChecker (Context (..), checkStatements, synthesize)
+import TypeChecker (Context (..), checkStatements, emptyContext, synthesize)
 import TypeChecker.Types (UnivConstraint (..))
 import TypeChecker.Universe (checkConstraints)
 
@@ -822,6 +823,10 @@ testRegressions prelude = do
     hidingBad <- loadFixture "HidingBad.amb"
     qualified <- loadFixture "Qualified.amb"
     broken <- loadFixture "Broken.amb"
+    let unsolvedPath = "test/fixtures/UnsolvedGoals.amb"
+    unsolvedWithGoals <- Module.loadModuleWithGoals emptyContext unsolvedPath
+    unsolvedStrict <- Module.loadModule unsolvedPath
+    unsolvedRendered <- either (renderModuleErrorWithSource unsolvedPath) (const (pure Text.empty)) unsolvedStrict
     badSyntax <- loadFixture "BadSyntax.amb"
     rightOpsUser <- loadFixture "RightOpsUser.amb"
     rightOpsSelective <- loadFixture "RightOpsSelective.amb"
@@ -889,6 +894,9 @@ testRegressions prelude = do
                 ++ [ "qualified import with alias loads: " ++ show qualified | isLeft qualified ]
                 ++ [ "redefining a qualified-only data type is rejected as a clash" | not (isModuleTypeError rightOpsQualifiedClash) ]
                 ++ [ "module type errors keep their diagnostic" | not (isModuleTypeError broken) ]
+                ++ [ "loadModuleWithGoals still reports goals" | not (case unsolvedWithGoals of Right (_, _ : _) -> True; _ -> False) ]
+                ++ [ "loadModule rejects unsolved goals" | not (case unsolvedStrict of Left (Module.ModuleUnsolvedGoals path (_ : _)) -> path == unsolvedPath; _ -> False) ]
+                ++ [ "unsolved goals render with path and expected type" | not (all (`Text.isInfixOf` unsolvedRendered) [Text.pack unsolvedPath, "unsolved goal", "Expected:", "Int"]) ]
                 ++ [ "syntax errors are reported as ModuleParseError" | not (isModuleParseError badSyntax) ]
                 ++ [ "loadModuleWithContext retains existing definitions" | not (maybe False (Map.member (Identifier "kept") . contextTypes) preservedContext) ]
                 ++ [ "filter.amb loads: " ++ show filterModule | isLeft filterModule ]
