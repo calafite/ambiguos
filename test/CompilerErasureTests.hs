@@ -991,3 +991,15 @@ testDictionaryArity prelude = do
     assert (arityOf "plainId" == Just 0) "erased type parameters are not dictionaries"
     assert (arityOf "eqOne" == Just 1) "one constraint keeps one runtime dictionary"
     assert (arityOf "eqTwo" == Just 2) "two constraints keep two runtime dictionaries"
+    let preludeModule = eraseContext prelude
+        builderArity prefix suffix = case preludeModule of
+            Right lmodule ->
+                [ ldeclDictArity declaration
+                | declaration <- Map.elems (lmoduleDeclarations lmodule)
+                , let name = unIdentifier (ldeclName declaration)
+                , Text.isPrefixOf prefix name && Text.isSuffixOf suffix name
+                ]
+            Left _ -> []
+    assert (builderArity "instance_Eq_" "Eq (List a)" == [1]) "a constrained instance builder carries its dictionary"
+    assert (builderArity "instance_Eq_" "Eq (Either a b)" == [2]) "a builder with two constraints carries both dictionaries"
+    assert (either (const False) (\lmodule -> lintModule lmodule == Right ()) preludeModule) "no dictionary arity exceeds its runtime lambdas"
