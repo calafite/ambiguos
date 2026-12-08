@@ -65,7 +65,7 @@ freeVariablesValue value = case value of
     LValCtor _ arguments -> freeArguments arguments
     LValProj _ source -> Set.singleton source
     LValPrim _ arguments -> freeArguments arguments
-    LValReset source -> Set.singleton source
+    LValReset source _ -> Set.singleton source
     LValReuse token _ arguments -> Set.insert token (freeArguments arguments)
 
 freeArgument :: Arg -> Set VarId

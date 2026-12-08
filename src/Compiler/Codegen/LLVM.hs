@@ -122,7 +122,7 @@ stringPool cmodule =
         LValCtor _ args -> concatMap argumentStrings args
         LValProj _ _ -> []
         LValPrim _ args -> concatMap argumentStrings args
-        LValReset _ -> []
+        LValReset _ _ -> []
         LValReuse _ _ args -> concatMap argumentStrings args
     argumentStrings arg = case arg of
         ALit (LitString text) -> [text]
@@ -158,6 +158,8 @@ declarations =
     , "declare i64 @amb_con_get(i64, i8 zeroext)"
     , "declare void @amb_con_set(i64, i8 zeroext, i64)"
     , "declare zeroext i16 @amb_value_tag(i64)"
+    , "declare i64 @amb_reset(i64, i8 zeroext)"
+    , "declare i64 @amb_reuse(i64, i16 zeroext, i8 zeroext)"
     , "declare i64 @amb_alloc_pap(ptr, ptr, i16 zeroext, i16 zeroext, ptr)"
     , "declare i64 @amb_apply1(i64, i64)"
     , "declare void @amb_inc(i64)"
@@ -435,6 +437,19 @@ compileValue cmodule name env param value = case value of
                 emit (result <> " = call i64 @amb_alloc_con(i16 " <> Text.pack (show (ctorIndex tag)) <> ", i8 " <> Text.pack (show (ctorArity tag)) <> ")")
                 zipWithM_ (\index operand -> emit ("call void @amb_con_set(i64 " <> result <> ", i8 " <> Text.pack (show (index :: Int)) <> ", i64 " <> operand <> ")")) [0 ..] operands
                 pure result
+    LValReset source capacity -> do
+        when (capacity < 0 || capacity > 255) (failWith (LLVMUnsupportedValue name value))
+        operand <- lookupVar name env source
+        emit (result <> " = call i64 @amb_reset(i64 " <> operand <> ", i8 " <> Text.pack (show capacity) <> ")")
+        pure result
+    LValReuse token tag args -> do
+        operands <- arguments cmodule name env args
+        when (length operands /= ctorArity tag || ctorArity tag > 255 || ctorIndex tag < 0 || ctorIndex tag > 65535) $
+            failWith (LLVMInvalidConstructorArity name tag (length operands))
+        tokenOperand <- lookupVar name env token
+        emit (result <> " = call i64 @amb_reuse(i64 " <> tokenOperand <> ", i16 " <> Text.pack (show (ctorIndex tag)) <> ", i8 " <> Text.pack (show (ctorArity tag)) <> ")")
+        zipWithM_ (\index operand -> emit ("call void @amb_con_set(i64 " <> result <> ", i8 " <> Text.pack (show (index :: Int)) <> ", i64 " <> operand <> ")")) [0 ..] operands
+        pure result
     LValProj index source -> do
         operand <- lookupVar name env source
         emit (result <> " = call i64 @amb_con_get(i64 " <> operand <> ", i8 " <> Text.pack (show index) <> ")")

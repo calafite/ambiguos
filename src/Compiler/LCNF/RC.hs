@@ -133,7 +133,7 @@ valueUses env value = case value of
     LValCtor _ arguments -> [Consume v | AVar v <- arguments]
     LValProj _ source -> [Borrow source]
     LValPrim _ arguments -> [Borrow v | AVar v <- arguments]
-    LValReset source -> [Consume source]
+    LValReset source _ -> [Consume source]
     LValReuse token _ arguments -> Consume token : [Consume v | AVar v <- arguments]
     _ -> []
 

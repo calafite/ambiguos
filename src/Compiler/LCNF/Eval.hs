@@ -39,6 +39,7 @@ data CValue
     | CValClosure ![Param] !Code !Env
     | CValConstructor !CtorTag ![CValue]
     | CValErased
+    | CValToken
 
 instance Eq CValue where
     CValLit left == CValLit right = left == right
@@ -49,6 +50,7 @@ instance Eq CValue where
     CValConstructor leftTag leftFields == CValConstructor rightTag rightFields =
         leftTag == rightTag && leftFields == rightFields
     CValErased == CValErased = True
+    CValToken == CValToken = True
     _ == _ = False
 
 instance Show CValue where
@@ -62,6 +64,7 @@ instance Show CValue where
         CValConstructor tag fields ->
             showParen (precedence > 10) (showString "CValConstructor " . showsPrec 11 tag . showChar ' ' . showsPrec 11 fields)
         CValErased -> showString "CValErased"
+        CValToken -> showString "CValToken"
 
 data LCNFEvalError
     = LCNFUnboundVariable !VarId
@@ -76,6 +79,7 @@ data LCNFEvalError
     | LCNFPrimitiveValue !CValue
     | LCNFPrimitiveFailure !LIR.EvalError
     | LCNFPrematurePerceusEvaluation
+    | LCNFBadReuseToken !CValue
     deriving (Eq, Show)
 
 evalLCNF :: CModule -> Identifier -> [CValue] -> Either LCNFEvalError CValue
@@ -180,8 +184,12 @@ evalLetVal cmodule globals env value = case value of
     LValPrim operation arguments -> do
         values <- traverse (evalArg globals env) arguments
         evalPrimitive cmodule operation values
-    LValReset _ -> Left LCNFPrematurePerceusEvaluation
-    LValReuse {} -> Left LCNFPrematurePerceusEvaluation
+    LValReset source _ -> lookupVariable env source >> Right CValToken
+    LValReuse token tag arguments -> do
+        tokenValue <- lookupVariable env token
+        case tokenValue of
+            CValToken -> CValCon tag <$> traverse (evalArg globals env) arguments
+            other -> Left (LCNFBadReuseToken other)
 
 evalArg :: Globals -> Env -> Arg -> Either LCNFEvalError CValue
 evalArg globals env argument = case argument of

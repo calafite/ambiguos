@@ -113,7 +113,7 @@ simpleValue value = case value of
     LValCtor tag arguments -> "ctor " <> tagText tag <> argsText arguments
     LValProj index source -> "proj " <> number index <> " " <> varText source
     LValPrim operation arguments -> primitiveText operation <> argsText arguments
-    LValReset source -> "reset " <> varText source
+    LValReset source capacity -> "reset " <> varText source <> " min=" <> number capacity
     LValReuse token tag arguments -> "reuse " <> varText token <> " " <> tagText tag <> argsText arguments
 
 codeLines :: Code -> [Text]

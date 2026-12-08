@@ -59,7 +59,7 @@ references declarations = code
         LValCtor _ arguments -> args arguments
         LValProj _ _ -> Set.empty
         LValPrim _ arguments -> args arguments
-        LValReset _ -> Set.empty
+        LValReset _ _ -> Set.empty
         LValReuse _ _ arguments -> args arguments
     alternative alt = case alt of
         AltCtor _ _ body -> code body

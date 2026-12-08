@@ -53,7 +53,7 @@ testCompilerClosures prelude = do
     assert (free (CLet (param 1) (LValApp (var 4) [AVar (var 5), AGlobal (Identifier "g"), AErased]) (CReturn (AVar (var 1)))) == vars [4, 5]) "application function and arguments are free"
     assert (free (CLet (param 1) (LValCtor succTag [AVar (var 6)]) (CReturn (AVar (var 1)))) == vars [6]) "constructor arguments are free"
     assert (free (CLet (param 1) (LValPrim (LPrimPure IntAdd) [AVar (var 7), ALit (LitInt 1)]) (CReturn (AVar (var 1)))) == vars [7]) "primitive arguments are free"
-    assert (free (CLet (param 1) (LValReset (var 8)) (CLet (param 2) (LValReuse (var 1) succTag [AVar (var 9)]) (CReturn (AVar (var 2))))) == vars [8, 9]) "reset and reuse operands are free"
+    assert (free (CLet (param 1) (LValReset (var 8) 1) (CLet (param 2) (LValReuse (var 1) succTag [AVar (var 9)]) (CReturn (AVar (var 2))))) == vars [8, 9]) "reset and reuse operands are free"
     assert
         ( free (CLet (param 1) (LValClosure [param 2] (CLet (param 3) (LValClosure [param 4] (CReturn (AVar (var 0)))) (CReturn (AVar (var 2))))) (CReturn (AVar (var 1))))
             == vars [0]
