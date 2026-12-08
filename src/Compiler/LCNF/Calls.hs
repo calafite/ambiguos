@@ -4,6 +4,7 @@
 module Compiler.LCNF.Calls
     ( CallPassError (..)
     , rewriteKnownCalls
+    , materializeGlobalValues
     , loopifyTailCalls
     , prepareCalls
     ) where
@@ -13,6 +14,7 @@ import Compiler.LCNF
 import Compiler.LCNF.ClosureConvert (freeVariablesCode)
 import Compiler.LCNF.Lint (LCNFLintError, lintClosedLCNF)
 import Data.Map.Strict (Map)
+import Control.Monad.State.Strict (State, evalState, get, put)
 import qualified Data.Map.Strict as Map
 import qualified Data.Set as Set
 
@@ -82,7 +84,91 @@ rewriteCode cmodule = go
         _ -> known
 
 prepareCalls :: CModule -> Either CallPassError CModule
-prepareCalls cmodule = rewriteKnownCalls cmodule >>= loopifyTailCalls >>= eliminateDeadAliases
+prepareCalls cmodule = rewriteKnownCalls cmodule >>= materializeGlobalValues >>= loopifyTailCalls >>= eliminateDeadAliases
+
+-- | Turns every declaration used as a value into a runtime value: a nullary
+-- declaration is evaluated by a direct call and any other one becomes a
+-- partial application with no captures. Constructor globals stay as they are.
+-- Bindings introduced for nested arguments go immediately before the code that
+-- uses them, in argument order.
+materializeGlobalValues :: CModule -> Either CallPassError CModule
+materializeGlobalValues cmodule = do
+    validate cmodule
+    let materialized = cmodule{cmoduleDeclarations = Map.map materializeDeclaration (cmoduleDeclarations cmodule)}
+    validate materialized
+    pure materialized
+  where
+    declarations = cmoduleDeclarations cmodule
+    materializeDeclaration declaration =
+        let body = funBody declaration
+            firstFresh = 1 + maximum (0 : map unVarId (map paramId (funParams declaration) ++ fst (binderIds body)))
+         in declaration{funBody = evalState (materializeCode body) firstFresh}
+    declarationValue target = case Map.lookup target declarations of
+        Just declaration -> Just (if null (funParams declaration) then LValDirect target [] else LValPap target [])
+        Nothing -> Nothing
+    -- Replaces declaration globals in an argument list, returning the bindings.
+    hoist :: [Arg] -> State Int ([(Param, LetVal)], [Arg])
+    hoist arguments = do
+        results <- mapM hoistOne arguments
+        pure (concatMap fst results, map snd results)
+    hoistOne :: Arg -> State Int ([(Param, LetVal)], Arg)
+    hoistOne argument = case argument of
+        AGlobal target | Just value <- declarationValue target -> do
+            next <- get
+            put (next + 1)
+            let param = Param (VarId next) RBoxed False
+            pure ([(param, value)], AVar (VarId next))
+        _ -> pure ([], argument)
+    wrap bindings code = foldr (\(param, value) inner -> CLet param value inner) code bindings
+    materializeCode :: Code -> State Int Code
+    materializeCode code = case code of
+        CLet param (LValArg (AGlobal target)) rest | Just value <- declarationValue target -> CLet param value <$> materializeCode rest
+        CLet param value rest -> do
+            (bindings, value') <- materializeValue value
+            rest' <- materializeCode rest
+            pure (wrap bindings (CLet param value' rest'))
+        -- Simultaneous bindings cannot take hoisted neighbours, so only direct
+        -- global bindings and closure bodies change; closed output has no
+        -- other shape.
+        CLetRec bindings rest -> do
+            bindings' <- mapM (\(param, value) -> (,) param <$> letRecValue value) bindings
+            CLetRec bindings' <$> materializeCode rest
+        CJoin join params rhs body -> CJoin join params <$> materializeCode rhs <*> materializeCode body
+        CJump join arguments -> do
+            (bindings, arguments') <- hoist arguments
+            pure (wrap bindings (CJump join arguments'))
+        CCase scrutinee alternatives -> CCase scrutinee <$> mapM materializeAlternative alternatives
+        CReturn argument -> do
+            (bindings, arguments') <- hoist [argument]
+            pure (wrap bindings (CReturn (case arguments' of a : _ -> a; [] -> argument)))
+        CTailCall target arguments -> do
+            (bindings, arguments') <- hoist arguments
+            pure (wrap bindings (CTailCall target arguments'))
+        CInc v rest -> CInc v <$> materializeCode rest
+        CDec v rest -> CDec v <$> materializeCode rest
+        CUnreachable -> pure CUnreachable
+    materializeAlternative alt = case alt of
+        AltCtor tag binders body -> AltCtor tag binders <$> materializeCode body
+        AltLit literal body -> AltLit literal <$> materializeCode body
+        AltDefault body -> AltDefault <$> materializeCode body
+    letRecValue value = case value of
+        LValArg (AGlobal target) | Just replacement <- declarationValue target -> pure replacement
+        LValClosure params body -> LValClosure params <$> materializeCode body
+        _ -> pure value
+    materializeValue :: LetVal -> State Int ([(Param, LetVal)], LetVal)
+    materializeValue value = case value of
+        LValApp function arguments -> rebuild arguments (LValApp function)
+        LValDirect target arguments -> rebuild arguments (LValDirect target)
+        LValPap target arguments -> rebuild arguments (LValPap target)
+        LValCtor tag arguments -> rebuild arguments (LValCtor tag)
+        LValPrim operation arguments -> rebuild arguments (LValPrim operation)
+        LValReuse token tag arguments -> rebuild arguments (LValReuse token tag)
+        LValClosure params body -> (,) [] . LValClosure params <$> materializeCode body
+        _ -> pure ([], value)
+    rebuild :: [Arg] -> ([Arg] -> LetVal) -> State Int ([(Param, LetVal)], LetVal)
+    rebuild arguments build = do
+        (bindings, arguments') <- hoist arguments
+        pure (bindings, build arguments')
 
 -- | Drops @let x = arg@ and partial-application bindings whose variable is
 -- never used. Every other right-hand side stays.

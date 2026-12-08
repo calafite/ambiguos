@@ -4,7 +4,7 @@ module CompilerCallTests (testCompilerCalls) where
 
 import AST (Identifier (..), Literal (..), PrimOp (..))
 import Compiler.LCNF
-import Compiler.LCNF.Calls (CallPassError (..), prepareCalls, rewriteKnownCalls)
+import Compiler.LCNF.Calls (CallPassError (..), materializeGlobalValues, prepareCalls, rewriteKnownCalls)
 import Compiler.LCNF.ClosureConvert (closureConvert)
 import Compiler.LCNF.Eval (CValue (..), evalLCNF)
 import Compiler.LCNF.Lint (LCNFLintError (..), lintClosedLCNF)
@@ -56,6 +56,7 @@ callerBody extra body = do
 
 testCompilerCalls :: Context -> IO ()
 testCompilerCalls prelude = do
+    testGlobalMaterialization
     let rewrite = callerBody callees
         returning n = CReturn (AVar (var n))
         global name = AGlobal (ident name)
@@ -337,7 +338,7 @@ testDeadAliases = do
         )
         "a dead global alias disappears after the call becomes direct"
     let liveGlobal = CLet (param 1) (LValArg (global "callee1")) (CReturn (AVar (var 1)))
-    assert (cleaned liveGlobal == Just liveGlobal) "a live global alias stays"
+    assert (cleaned liveGlobal == Just (CLet (param 1) (LValPap (ident "callee1") []) (CReturn (AVar (var 1))))) "a live global alias becomes a partial application"
     let liveVariable = CLet (param 1) (LValArg (AVar (var 0))) (returning 1)
     assert (cleaned liveVariable == Just liveVariable) "a live variable alias stays"
     let liveLiteral = CLet (param 1) (LValArg (lit 3)) (returning 1)
@@ -404,3 +405,47 @@ testReferenceCountsInCalls = do
             Nothing -> False
         )
         "loopification renames reference-count operands to the loop parameter"
+
+testGlobalMaterialization :: IO ()
+testGlobalMaterialization = do
+    let nullary = declaration "nullary" [] (CReturn (lit 0))
+        showLike = declaration "show" [param 100] (CReturn (AVar (var 100)))
+        extras = callees ++ [nullary, showLike]
+        materialized decls name = do
+            after <- either (const Nothing) Just (materializeGlobalValues (moduleOf decls))
+            funBody <$> Map.lookup (ident name) (cmoduleDeclarations after)
+        prepared decls name = do
+            after <- either (const Nothing) Just (prepareCalls (moduleOf decls))
+            funBody <$> Map.lookup (ident name) (cmoduleDeclarations after)
+        global name = AGlobal (ident name)
+        returning n = CReturn (AVar (var n))
+
+    let overapplied = declaration "caller" [param 0] (CLet (param 1) (LValArg (global "show")) (CLet (param 2) (LValApp (var 1) [AVar (var 0), lit 1]) (returning 2)))
+    assert
+        ( prepared (overapplied : extras) "caller"
+            == Just (CLet (param 1) (LValPap (ident "show") []) (CLet (param 2) (LValApp (var 1) [AVar (var 0), lit 1]) (returning 2)))
+        )
+        "an over-applied declaration global becomes a partial application"
+    let valueGlobal = declaration "caller" [param 0] (CLet (param 1) (LValArg (global "nullary")) (returning 1))
+    assert (materialized (valueGlobal : extras) "caller" == Just (CLet (param 1) (LValDirect (ident "nullary") []) (returning 1))) "a nullary declaration global is evaluated"
+
+    let positions =
+            declaration "caller" [param 0]
+                ( CLet (param 1) (LValCtor consTag [global "callee1", global "Zero"])
+                    ( CJoin (JoinId 0) [param 2] (CTailCall (ident "callee2") [global "nullary", AVar (var 2)])
+                        (CJump (JoinId 0) [global "callee1"])
+                    )
+                )
+        hoisted =
+            CLet (param 3) (LValPap (ident "callee1") [])
+                ( CLet (param 1) (LValCtor consTag [AVar (var 3), global "Zero"])
+                    ( CJoin (JoinId 0) [param 2] (CLet (param 4) (LValDirect (ident "nullary") []) (CTailCall (ident "callee2") [AVar (var 4), AVar (var 2)]))
+                        (CLet (param 5) (LValPap (ident "callee1") []) (CJump (JoinId 0) [AVar (var 5)]))
+                    )
+                )
+    assert (materialized (positions : extras) "caller" == Just hoisted) "nested declaration globals hoist left to right and constructors stay"
+    let returned = declaration "caller" [param 0] (CReturn (global "callee1"))
+    assert (materialized (returned : extras) "caller" == Just (CLet (param 1) (LValPap (ident "callee1") []) (returning 1))) "a returned declaration global is materialized"
+
+    let once = materializeGlobalValues (moduleOf (positions : extras))
+    assert (either (const False) (\cmodule -> materializeGlobalValues cmodule == Right cmodule && lintClosedLCNF cmodule == Right ()) once) "materialization is idempotent and lints"
