@@ -1,6 +1,7 @@
 module Core.Syntax
     ( Term (..)
     , DataDecl (..)
+    , GlobalRef (..)
     , GlobalEnv (..)
     , emptyGlobalEnv
     , globalTypeOf
@@ -9,13 +10,12 @@ module Core.Syntax
 import AST (Identifier, Literal, PrimOp, PrimType, Visibility)
 import Data.Map.Strict (Map)
 import qualified Data.Map.Strict as Map
-import Data.Maybe (listToMaybe, mapMaybe)
 
 -- | Explicit core terms. Locals are de Bruijn indices, so alpha-equivalence is
 -- structural equality. @Sort (-1)@ is source @Type@, @Sort 0@ is @Type 0@.
 data Term
     = Bound !Int
-    | Global !Identifier
+    | Global !GlobalRef
     | Sort !Int
     | Lambda !Visibility !Term !Term
     | Application !Visibility !Term !Term
@@ -50,15 +50,18 @@ data GlobalEnv = GlobalEnv
 emptyGlobalEnv :: GlobalEnv
 emptyGlobalEnv = GlobalEnv Map.empty Map.empty Map.empty
 
--- | The type of a global: ordinary constants first, then data types, then
--- constructors. Validation rejects a name in more than one namespace; this
--- order only keeps inference deterministic until it does.
-globalTypeOf :: GlobalEnv -> Identifier -> Maybe Term
-globalTypeOf env name =
-    listToMaybe
-        ( mapMaybe id
-            [ Map.lookup name (globalTypes env)
-            , coreDataType <$> Map.lookup name (globalDataDeclarations env)
-            ]
-            ++ mapMaybe (Map.lookup name . coreDataConstructors) (Map.elems (globalDataDeclarations env))
-        )
+-- | An unambiguous reference to a global: a definition or constant, a
+-- datatype, or a constructor qualified by its owning datatype.
+data GlobalRef
+    = DefinitionRef !Identifier
+    | DataRef !Identifier
+    | ConstructorRef !Identifier !Identifier -- owner datatype, constructor
+    deriving (Eq, Ord, Show)
+
+-- | The type of a global, looked up in exactly the namespace the reference names.
+globalTypeOf :: GlobalEnv -> GlobalRef -> Maybe Term
+globalTypeOf env reference = case reference of
+    DefinitionRef name -> Map.lookup name (globalTypes env)
+    DataRef name -> coreDataType <$> Map.lookup name (globalDataDeclarations env)
+    ConstructorRef owner constructor ->
+        Map.lookup owner (globalDataDeclarations env) >>= Map.lookup constructor . coreDataConstructors
