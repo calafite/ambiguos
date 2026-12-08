@@ -133,6 +133,9 @@ void amb_free_slow(AmbObj *object) {
     case AMB_KIND_FLOAT:
         size = sizeof(AmbFloat);
         break;
+    case AMB_KIND_BIGINT:
+        size = offsetof(AmbBigInt, limbs) + (size_t)((AmbBigInt *)object)->len * sizeof(uint32_t);
+        break;
     case AMB_KIND_STRING: {
         AmbString *string = (AmbString *)object;
         if (string->owner != NULL) {
@@ -315,125 +318,13 @@ AmbVal amb_bool(bool value) {
     return amb_nullary(value ? 1 : 0);
 }
 
-static int64_t amb_fixnum_operand(AmbVal value) {
-    if (!amb_is_fixnum(value)) {
-        amb_fatal("big integer support is not implemented");
-    }
-    return amb_unfixnum(value);
-}
+static int64_t amb_index_operand(AmbVal value);
 
 static AmbVal amb_fixnum_result(int64_t number) {
     if (number < AMB_FIXNUM_MIN || number > AMB_FIXNUM_MAX) {
-        amb_fatal("big integer support is not implemented");
+        amb_fatal("integer out of range");
     }
     return amb_fixnum(number);
-}
-
-AmbVal amb_int_add(AmbVal left, AmbVal right) {
-    int64_t result;
-    if (__builtin_add_overflow(amb_fixnum_operand(left), amb_fixnum_operand(right), &result)) {
-        amb_fatal("big integer support is not implemented");
-    }
-    return amb_fixnum_result(result);
-}
-
-AmbVal amb_int_sub(AmbVal left, AmbVal right) {
-    int64_t result;
-    if (__builtin_sub_overflow(amb_fixnum_operand(left), amb_fixnum_operand(right), &result)) {
-        amb_fatal("big integer support is not implemented");
-    }
-    return amb_fixnum_result(result);
-}
-
-static int64_t amb_checked_mul(int64_t left, int64_t right) {
-    int64_t result;
-    if (__builtin_mul_overflow(left, right, &result) || result < AMB_FIXNUM_MIN || result > AMB_FIXNUM_MAX) {
-        amb_fatal("big integer support is not implemented");
-    }
-    return result;
-}
-
-AmbVal amb_int_mul(AmbVal left, AmbVal right) {
-    return amb_fixnum(amb_checked_mul(amb_fixnum_operand(left), amb_fixnum_operand(right)));
-}
-
-AmbVal amb_int_neg(AmbVal value) {
-    int64_t result;
-    if (__builtin_sub_overflow((int64_t)0, amb_fixnum_operand(value), &result)) {
-        amb_fatal("big integer support is not implemented");
-    }
-    return amb_fixnum_result(result);
-}
-
-/* Fixnums fit in 63 bits, so the C operators below never overflow int64. */
-AmbVal amb_int_div(AmbVal left, AmbVal right) {
-    int64_t dividend = amb_fixnum_operand(left);
-    int64_t divisor = amb_fixnum_operand(right);
-    if (divisor == 0) {
-        return amb_fixnum(0);
-    }
-    int64_t quotient = dividend / divisor;
-    int64_t remainder = dividend % divisor;
-    if (remainder != 0 && ((remainder < 0) != (divisor < 0))) {
-        quotient -= 1;
-    }
-    return amb_fixnum_result(quotient);
-}
-
-AmbVal amb_int_mod(AmbVal left, AmbVal right) {
-    int64_t dividend = amb_fixnum_operand(left);
-    int64_t divisor = amb_fixnum_operand(right);
-    if (divisor == 0) {
-        return amb_fixnum(0);
-    }
-    int64_t remainder = dividend % divisor;
-    if (remainder != 0 && ((remainder < 0) != (divisor < 0))) {
-        remainder += divisor;
-    }
-    return amb_fixnum_result(remainder);
-}
-
-AmbVal amb_int_pow(AmbVal base, AmbVal exponent) {
-    int64_t factor = amb_fixnum_operand(base);
-    int64_t remaining = amb_fixnum_operand(exponent);
-    if (remaining < 0) {
-        return amb_fixnum(0);
-    }
-    int64_t result = 1;
-    while (remaining > 0) {
-        if ((remaining & 1) != 0) {
-            result = amb_checked_mul(result, factor);
-        }
-        remaining >>= 1;
-        if (remaining > 0) {
-            factor = amb_checked_mul(factor, factor);
-        }
-    }
-    return amb_fixnum(result);
-}
-
-AmbVal amb_int_eq(AmbVal left, AmbVal right) {
-    return amb_bool(amb_fixnum_operand(left) == amb_fixnum_operand(right));
-}
-
-AmbVal amb_int_ne(AmbVal left, AmbVal right) {
-    return amb_bool(amb_fixnum_operand(left) != amb_fixnum_operand(right));
-}
-
-AmbVal amb_int_lt(AmbVal left, AmbVal right) {
-    return amb_bool(amb_fixnum_operand(left) < amb_fixnum_operand(right));
-}
-
-AmbVal amb_int_le(AmbVal left, AmbVal right) {
-    return amb_bool(amb_fixnum_operand(left) <= amb_fixnum_operand(right));
-}
-
-AmbVal amb_int_gt(AmbVal left, AmbVal right) {
-    return amb_bool(amb_fixnum_operand(left) > amb_fixnum_operand(right));
-}
-
-AmbVal amb_int_ge(AmbVal left, AmbVal right) {
-    return amb_bool(amb_fixnum_operand(left) >= amb_fixnum_operand(right));
 }
 
 AmbVal amb_float_new(double value) {
@@ -511,30 +402,6 @@ AmbVal amb_float_exp(AmbVal value) {
 
 AmbVal amb_float_log(AmbVal value) {
     return amb_float_new(log(amb_float_value(value)));
-}
-
-AmbVal amb_int_to_float(AmbVal value) {
-    return amb_float_new((double)amb_fixnum_operand(value));
-}
-
-static AmbVal amb_float_to_fixnum(double integral) {
-    if (!isfinite(integral)) {
-        return amb_fixnum(0);
-    }
-    if (integral < -4611686018427387904.0 || integral >= 4611686018427387904.0) {
-        amb_fatal("big integer support is not implemented");
-    }
-    return amb_fixnum((int64_t)integral);
-}
-
-AmbVal amb_float_to_int(AmbVal value) {
-    double number = amb_float_value(value);
-    return amb_float_to_fixnum(isfinite(number) ? nearbyint(number) : number);
-}
-
-AmbVal amb_float_truncate(AmbVal value) {
-    double number = amb_float_value(value);
-    return amb_float_to_fixnum(isfinite(number) ? trunc(number) : number);
 }
 
 /* ---- strings ---- */
@@ -769,7 +636,7 @@ static uint64_t amb_char_offset(const AmbString *string, uint64_t index) {
 }
 
 AmbVal amb_string_index(AmbVal value, AmbVal index) {
-    int64_t position = amb_fixnum_operand(index);
+    int64_t position = amb_index_operand(index);
     AmbText view = amb_text_view(value);
     const AmbString *string = amb_text_string(view);
     AmbVal result;
@@ -787,7 +654,7 @@ AmbVal amb_string_index(AmbVal value, AmbVal index) {
 }
 
 AmbVal amb_string_slice(AmbVal value, AmbVal start) {
-    int64_t requested = amb_fixnum_operand(start);
+    int64_t requested = amb_index_operand(start);
     AmbText view = amb_text_view(value);
     const AmbString *string = amb_text_string(view);
     AmbVal result;
@@ -868,10 +735,635 @@ static AmbVal amb_string_from_c(const char *text) {
     return amb_string_new(text, (uint64_t)strlen(text));
 }
 
+/* ---- arbitrary-precision integers ---- */
+
+/* A working integer: sign (-1, 0, +1) and a canonical little-endian base-2^32
+ * magnitude (len == 0 exactly when sign == 0). The limbs are malloc'd. */
+typedef struct {
+    int sign;
+    uint32_t *limbs;
+    size_t len;
+} AmbNum;
+
+static void *amb_xalloc(size_t count, size_t size) {
+    if (size != 0 && count > SIZE_MAX / size) {
+        amb_fatal("integer size overflow");
+    }
+    size_t bytes = count * size;
+    void *memory = malloc(bytes == 0 ? 1 : bytes);
+    if (memory == NULL) {
+        amb_fatal("out of memory");
+    }
+    return memory;
+}
+
+static size_t amb_trim(const uint32_t *limbs, size_t length) {
+    while (length > 0 && limbs[length - 1] == 0) {
+        length--;
+    }
+    return length;
+}
+
+static AmbNum amb_num_make(int sign, uint32_t *limbs, size_t length) {
+    AmbNum number;
+    number.limbs = limbs;
+    number.len = amb_trim(limbs, length);
+    number.sign = number.len == 0 ? 0 : sign;
+    return number;
+}
+
+static void amb_num_free(AmbNum number) {
+    free(number.limbs);
+}
+
+static AmbNum amb_num_from_i64(int64_t value) {
+    uint32_t *limbs = amb_xalloc(2, sizeof(uint32_t));
+    uint64_t magnitude = value < 0 ? (~(uint64_t)value + 1u) : (uint64_t)value;
+    limbs[0] = (uint32_t)magnitude;
+    limbs[1] = (uint32_t)(magnitude >> 32);
+    return amb_num_make(value < 0 ? -1 : 1, limbs, 2);
+}
+
+static bool amb_is_bigint(AmbVal value) {
+    return amb_is_heap(value) && amb_object(value)->kind == AMB_KIND_BIGINT;
+}
+
+static AmbNum amb_num_of(AmbVal value) {
+    if (amb_is_fixnum(value)) {
+        return amb_num_from_i64(amb_unfixnum(value));
+    }
+    if (!amb_is_bigint(value)) {
+        amb_fatal("expected an integer");
+    }
+    const AmbBigInt *big = (const AmbBigInt *)value;
+    uint32_t *limbs = amb_xalloc(big->len, sizeof(uint32_t));
+    memcpy(limbs, big->limbs, (size_t)big->len * sizeof(uint32_t));
+    return amb_num_make(big->sign, limbs, big->len);
+}
+
+/* Consumes the number and returns the canonical value: a fixnum whenever it
+ * fits, otherwise a boxed big integer. */
+static AmbVal amb_num_finish(AmbNum number) {
+    number.len = amb_trim(number.limbs, number.len);
+    if (number.len == 0) {
+        amb_num_free(number);
+        return amb_fixnum(0);
+    }
+    if (number.len <= 2) {
+        uint64_t magnitude = number.limbs[0] | (number.len == 2 ? (uint64_t)number.limbs[1] << 32 : 0);
+        if (number.sign > 0 && magnitude <= (uint64_t)AMB_FIXNUM_MAX) {
+            amb_num_free(number);
+            return amb_fixnum((int64_t)magnitude);
+        }
+        if (number.sign < 0 && magnitude <= (uint64_t)AMB_FIXNUM_MAX + 1u) {
+            amb_num_free(number);
+            return amb_fixnum(-(int64_t)magnitude);
+        }
+    }
+    AmbBigInt *big = amb_allocate(offsetof(AmbBigInt, limbs), number.len, sizeof(uint32_t));
+    big->hdr.rc = 1;
+    big->hdr.tag = 0;
+    big->hdr.kind = AMB_KIND_BIGINT;
+    big->hdr.num_ptrs = 0;
+    big->sign = number.sign < 0 ? -1 : 1;
+    if (number.len > UINT32_MAX) {
+        amb_fatal("integer size overflow");
+    }
+    big->len = (uint32_t)number.len;
+    memcpy(big->limbs, number.limbs, number.len * sizeof(uint32_t));
+    amb_num_free(number);
+    return (AmbVal)big;
+}
+
+static int amb_mag_cmp(const uint32_t *a, size_t la, const uint32_t *b, size_t lb) {
+    if (la != lb) {
+        return la < lb ? -1 : 1;
+    }
+    for (size_t index = la; index > 0; index--) {
+        if (a[index - 1] != b[index - 1]) {
+            return a[index - 1] < b[index - 1] ? -1 : 1;
+        }
+    }
+    return 0;
+}
+
+static AmbNum amb_mag_add(const uint32_t *a, size_t la, const uint32_t *b, size_t lb) {
+    size_t length = (la > lb ? la : lb);
+    if (length == SIZE_MAX) {
+        amb_fatal("integer size overflow");
+    }
+    length++;
+    uint32_t *limbs = amb_xalloc(length, sizeof(uint32_t));
+    uint64_t carry = 0;
+    for (size_t index = 0; index < length; index++) {
+        uint64_t sum = carry + (index < la ? a[index] : 0) + (index < lb ? b[index] : 0);
+        limbs[index] = (uint32_t)sum;
+        carry = sum >> 32;
+    }
+    return amb_num_make(1, limbs, length);
+}
+
+/* a - b for a >= b. */
+static AmbNum amb_mag_sub(const uint32_t *a, size_t la, const uint32_t *b, size_t lb) {
+    uint32_t *limbs = amb_xalloc(la, sizeof(uint32_t));
+    uint64_t borrow = 0;
+    for (size_t index = 0; index < la; index++) {
+        uint64_t difference = (uint64_t)a[index] - (index < lb ? b[index] : 0) - borrow;
+        limbs[index] = (uint32_t)difference;
+        borrow = (difference >> 63) & 1u;
+    }
+    return amb_num_make(1, limbs, la);
+}
+
+static AmbNum amb_mag_mul(const uint32_t *a, size_t la, const uint32_t *b, size_t lb) {
+    if (la > SIZE_MAX - lb) {
+        amb_fatal("integer size overflow");
+    }
+    size_t length = la + lb;
+    uint32_t *limbs = amb_xalloc(length, sizeof(uint32_t));
+    memset(limbs, 0, length * sizeof(uint32_t));
+    for (size_t i = 0; i < la; i++) {
+        uint64_t carry = 0;
+        for (size_t j = 0; j < lb; j++) {
+            uint64_t product = (uint64_t)a[i] * b[j] + limbs[i + j] + carry;
+            limbs[i + j] = (uint32_t)product;
+            carry = product >> 32;
+        }
+        limbs[i + lb] = (uint32_t)carry;
+    }
+    return amb_num_make(1, limbs, length);
+}
+
+/* Divides the magnitude in place by a small divisor and returns the remainder. */
+static uint32_t amb_mag_divmod_small(uint32_t *limbs, size_t length, uint32_t divisor) {
+    uint64_t remainder = 0;
+    for (size_t index = length; index > 0; index--) {
+        uint64_t current = (remainder << 32) | limbs[index - 1];
+        limbs[index - 1] = (uint32_t)(current / divisor);
+        remainder = current % divisor;
+    }
+    return (uint32_t)remainder;
+}
+
+/* limbs = limbs * multiplier + addend; the buffer must have room for one more limb. */
+static void amb_mag_mul_small_add(uint32_t *limbs, size_t *length, uint32_t multiplier, uint32_t addend) {
+    uint64_t carry = addend;
+    for (size_t index = 0; index < *length; index++) {
+        uint64_t product = (uint64_t)limbs[index] * multiplier + carry;
+        limbs[index] = (uint32_t)product;
+        carry = product >> 32;
+    }
+    if (carry != 0) {
+        limbs[*length] = (uint32_t)carry;
+        (*length)++;
+    }
+}
+
+static AmbNum amb_mag_shift_left(const uint32_t *a, size_t la, uint64_t bits) {
+    uint64_t whole = bits / 32;
+    unsigned part = (unsigned)(bits % 32);
+    if (whole > (uint64_t)(SIZE_MAX / sizeof(uint32_t)) - la - 2) {
+        amb_fatal("integer size overflow");
+    }
+    size_t length = la + (size_t)whole + 1;
+    uint32_t *limbs = amb_xalloc(length, sizeof(uint32_t));
+    memset(limbs, 0, length * sizeof(uint32_t));
+    for (size_t index = 0; index < la; index++) {
+        uint64_t shifted = (uint64_t)a[index] << part;
+        limbs[index + (size_t)whole] |= (uint32_t)shifted;
+        limbs[index + (size_t)whole + 1] |= (uint32_t)(shifted >> 32);
+    }
+    return amb_num_make(1, limbs, length);
+}
+
+/* Unsigned division by binary long division. */
+static void amb_mag_divmod(const uint32_t *a, size_t la, const uint32_t *b, size_t lb, AmbNum *quotient, AmbNum *remainder) {
+    if (amb_mag_cmp(a, la, b, lb) < 0) {
+        uint32_t *copy = amb_xalloc(la == 0 ? 1 : la, sizeof(uint32_t));
+        if (la > 0) {
+            memcpy(copy, a, la * sizeof(uint32_t));
+        }
+        *quotient = amb_num_make(1, amb_xalloc(1, sizeof(uint32_t)), 0);
+        *remainder = amb_num_make(1, copy, la);
+        return;
+    }
+    if (lb == 1) {
+        uint32_t *copy = amb_xalloc(la, sizeof(uint32_t));
+        memcpy(copy, a, la * sizeof(uint32_t));
+        uint32_t rest = amb_mag_divmod_small(copy, la, b[0]);
+        uint32_t *rest_limbs = amb_xalloc(1, sizeof(uint32_t));
+        rest_limbs[0] = rest;
+        *quotient = amb_num_make(1, copy, la);
+        *remainder = amb_num_make(1, rest_limbs, 1);
+        return;
+    }
+    uint32_t *q = amb_xalloc(la, sizeof(uint32_t));
+    memset(q, 0, la * sizeof(uint32_t));
+    uint32_t *r = amb_xalloc(lb + 1, sizeof(uint32_t));
+    memset(r, 0, (lb + 1) * sizeof(uint32_t));
+    for (size_t bit = la * 32; bit > 0; bit--) {
+        size_t position = bit - 1;
+        uint32_t carry = (a[position / 32] >> (position % 32)) & 1u;
+        for (size_t index = 0; index <= lb; index++) {
+            uint32_t next = r[index] >> 31;
+            r[index] = (r[index] << 1) | carry;
+            carry = next;
+        }
+        size_t rl = amb_trim(r, lb + 1);
+        if (amb_mag_cmp(r, rl, b, lb) >= 0) {
+            uint64_t borrow = 0;
+            for (size_t index = 0; index < rl; index++) {
+                uint64_t difference = (uint64_t)r[index] - (index < lb ? b[index] : 0) - borrow;
+                r[index] = (uint32_t)difference;
+                borrow = (difference >> 63) & 1u;
+            }
+            q[position / 32] |= (uint32_t)1 << (position % 32);
+        }
+    }
+    *quotient = amb_num_make(1, q, la);
+    *remainder = amb_num_make(1, r, lb + 1);
+}
+
+static AmbNum amb_num_neg(AmbNum number) {
+    number.sign = -number.sign;
+    return number;
+}
+
+static AmbNum amb_num_copy(AmbNum number) {
+    uint32_t *limbs = amb_xalloc(number.len == 0 ? 1 : number.len, sizeof(uint32_t));
+    if (number.len > 0) {
+        memcpy(limbs, number.limbs, number.len * sizeof(uint32_t));
+    }
+    AmbNum copy = {number.sign, limbs, number.len};
+    return copy;
+}
+
+static int amb_num_cmp(AmbNum a, AmbNum b) {
+    if (a.sign != b.sign) {
+        return a.sign < b.sign ? -1 : 1;
+    }
+    int magnitude = amb_mag_cmp(a.limbs, a.len, b.limbs, b.len);
+    return a.sign < 0 ? -magnitude : magnitude;
+}
+
+/* a + b, not consuming either operand. */
+static AmbNum amb_num_add(AmbNum a, AmbNum b) {
+    if (a.sign == 0) {
+        return amb_num_copy(b);
+    }
+    if (b.sign == 0) {
+        return amb_num_copy(a);
+    }
+    if (a.sign == b.sign) {
+        AmbNum sum = amb_mag_add(a.limbs, a.len, b.limbs, b.len);
+        return amb_num_make(a.sign, sum.limbs, sum.len);
+    }
+    int order = amb_mag_cmp(a.limbs, a.len, b.limbs, b.len);
+    if (order == 0) {
+        return amb_num_make(1, amb_xalloc(1, sizeof(uint32_t)), 0);
+    }
+    AmbNum difference = order > 0 ? amb_mag_sub(a.limbs, a.len, b.limbs, b.len) : amb_mag_sub(b.limbs, b.len, a.limbs, a.len);
+    return amb_num_make(order > 0 ? a.sign : b.sign, difference.limbs, difference.len);
+}
+
+static AmbNum amb_num_mul(AmbNum a, AmbNum b) {
+    if (a.sign == 0 || b.sign == 0) {
+        return amb_num_make(1, amb_xalloc(1, sizeof(uint32_t)), 0);
+    }
+    AmbNum product = amb_mag_mul(a.limbs, a.len, b.limbs, b.len);
+    return amb_num_make(a.sign * b.sign, product.limbs, product.len);
+}
+
+/* Floored division: the quotient rounds toward negative infinity and the
+ * remainder takes the divisor's sign. A zero divisor yields zero for both. */
+static void amb_num_divmod(AmbNum a, AmbNum b, AmbNum *quotient, AmbNum *remainder) {
+    if (b.sign == 0 || a.sign == 0) {
+        *quotient = amb_num_make(1, amb_xalloc(1, sizeof(uint32_t)), 0);
+        *remainder = amb_num_make(1, amb_xalloc(1, sizeof(uint32_t)), 0);
+        return;
+    }
+    AmbNum q;
+    AmbNum r;
+    amb_mag_divmod(a.limbs, a.len, b.limbs, b.len, &q, &r);
+    if (a.sign * b.sign > 0) {
+        *quotient = amb_num_make(1, q.limbs, q.len);
+        *remainder = amb_num_make(a.sign, r.limbs, r.len);
+        return;
+    }
+    if (r.sign == 0) {
+        *quotient = amb_num_make(-1, q.limbs, q.len);
+        *remainder = r;
+        return;
+    }
+    uint32_t one = 1;
+    AmbNum bumped = amb_mag_add(q.limbs, q.len, &one, 1);
+    amb_num_free(q);
+    AmbNum adjusted = amb_mag_sub(b.limbs, b.len, r.limbs, r.len);
+    amb_num_free(r);
+    *quotient = amb_num_make(-1, bumped.limbs, bumped.len);
+    *remainder = amb_num_make(b.sign, adjusted.limbs, adjusted.len);
+}
+
+static bool amb_both_fixnum(AmbVal left, AmbVal right) {
+    return amb_is_fixnum(left) && amb_is_fixnum(right);
+}
+
+static int amb_compare(AmbVal left, AmbVal right) {
+    if (amb_both_fixnum(left, right)) {
+        int64_t a = amb_unfixnum(left);
+        int64_t b = amb_unfixnum(right);
+        return a < b ? -1 : (a > b ? 1 : 0);
+    }
+    AmbNum a = amb_num_of(left);
+    AmbNum b = amb_num_of(right);
+    int order = amb_num_cmp(a, b);
+    amb_num_free(a);
+    amb_num_free(b);
+    return order;
+}
+
+static AmbVal amb_binary(AmbVal left, AmbVal right, AmbNum (*operation)(AmbNum, AmbNum)) {
+    AmbNum a = amb_num_of(left);
+    AmbNum b = amb_num_of(right);
+    AmbNum result = operation(a, b);
+    amb_num_free(a);
+    amb_num_free(b);
+    return amb_num_finish(result);
+}
+
+static AmbNum amb_num_sub_op(AmbNum a, AmbNum b) {
+    return amb_num_add(a, amb_num_neg(b));
+}
+
+AmbVal amb_int_add(AmbVal left, AmbVal right) {
+    if (amb_both_fixnum(left, right)) {
+        int64_t result;
+        if (!__builtin_add_overflow(amb_unfixnum(left), amb_unfixnum(right), &result) && result >= AMB_FIXNUM_MIN && result <= AMB_FIXNUM_MAX) {
+            return amb_fixnum(result);
+        }
+    }
+    return amb_binary(left, right, amb_num_add);
+}
+
+AmbVal amb_int_sub(AmbVal left, AmbVal right) {
+    if (amb_both_fixnum(left, right)) {
+        int64_t result;
+        if (!__builtin_sub_overflow(amb_unfixnum(left), amb_unfixnum(right), &result) && result >= AMB_FIXNUM_MIN && result <= AMB_FIXNUM_MAX) {
+            return amb_fixnum(result);
+        }
+    }
+    return amb_binary(left, right, amb_num_sub_op);
+}
+
+AmbVal amb_int_mul(AmbVal left, AmbVal right) {
+    if (amb_both_fixnum(left, right)) {
+        int64_t result;
+        if (!__builtin_mul_overflow(amb_unfixnum(left), amb_unfixnum(right), &result) && result >= AMB_FIXNUM_MIN && result <= AMB_FIXNUM_MAX) {
+            return amb_fixnum(result);
+        }
+    }
+    return amb_binary(left, right, amb_num_mul);
+}
+
+AmbVal amb_int_neg(AmbVal value) {
+    if (amb_is_fixnum(value) && amb_unfixnum(value) != AMB_FIXNUM_MIN) {
+        return amb_fixnum(-amb_unfixnum(value));
+    }
+    return amb_num_finish(amb_num_neg(amb_num_of(value)));
+}
+
+static AmbVal amb_divmod(AmbVal left, AmbVal right, bool want_quotient) {
+    if (amb_both_fixnum(left, right)) {
+        int64_t dividend = amb_unfixnum(left);
+        int64_t divisor = amb_unfixnum(right);
+        if (divisor == 0) {
+            return amb_fixnum(0);
+        }
+        if (!(dividend == AMB_FIXNUM_MIN && divisor == -1)) {
+            int64_t quotient = dividend / divisor;
+            int64_t remainder = dividend % divisor;
+            if (remainder != 0 && ((remainder < 0) != (divisor < 0))) {
+                quotient -= 1;
+                remainder += divisor;
+            }
+            return amb_fixnum(want_quotient ? quotient : remainder);
+        }
+    }
+    AmbNum a = amb_num_of(left);
+    AmbNum b = amb_num_of(right);
+    AmbNum quotient;
+    AmbNum remainder;
+    amb_num_divmod(a, b, &quotient, &remainder);
+    amb_num_free(a);
+    amb_num_free(b);
+    if (want_quotient) {
+        amb_num_free(remainder);
+        return amb_num_finish(quotient);
+    }
+    amb_num_free(quotient);
+    return amb_num_finish(remainder);
+}
+
+AmbVal amb_int_div(AmbVal left, AmbVal right) {
+    return amb_divmod(left, right, true);
+}
+
+AmbVal amb_int_mod(AmbVal left, AmbVal right) {
+    return amb_divmod(left, right, false);
+}
+
+AmbVal amb_int_pow(AmbVal base, AmbVal exponent) {
+    AmbNum e = amb_num_of(exponent);
+    if (e.sign < 0) {
+        amb_num_free(e);
+        return amb_fixnum(0);
+    }
+    if (e.sign == 0) {
+        amb_num_free(e);
+        return amb_fixnum(1);
+    }
+    AmbNum b = amb_num_of(base);
+    if (b.sign == 0 || (b.len == 1 && b.limbs[0] == 1)) {
+        bool odd = (e.limbs[0] & 1u) != 0;
+        int sign = b.sign;
+        amb_num_free(e);
+        amb_num_free(b);
+        if (sign == 0) {
+            return amb_fixnum(0);
+        }
+        return amb_fixnum(sign < 0 && odd ? -1 : 1);
+    }
+    if (e.len > 2) {
+        amb_fatal("integer exponent too large");
+    }
+    uint64_t remaining = e.limbs[0] | (e.len == 2 ? (uint64_t)e.limbs[1] << 32 : 0);
+    amb_num_free(e);
+    AmbNum result = amb_num_from_i64(1);
+    AmbNum factor = b;
+    while (remaining > 0) {
+        if ((remaining & 1u) != 0) {
+            AmbNum next = amb_num_mul(result, factor);
+            amb_num_free(result);
+            result = next;
+        }
+        remaining >>= 1;
+        if (remaining > 0) {
+            AmbNum next = amb_num_mul(factor, factor);
+            amb_num_free(factor);
+            factor = next;
+        }
+    }
+    amb_num_free(factor);
+    return amb_num_finish(result);
+}
+
+AmbVal amb_int_eq(AmbVal left, AmbVal right) {
+    return amb_bool(amb_compare(left, right) == 0);
+}
+
+AmbVal amb_int_ne(AmbVal left, AmbVal right) {
+    return amb_bool(amb_compare(left, right) != 0);
+}
+
+AmbVal amb_int_lt(AmbVal left, AmbVal right) {
+    return amb_bool(amb_compare(left, right) < 0);
+}
+
+AmbVal amb_int_le(AmbVal left, AmbVal right) {
+    return amb_bool(amb_compare(left, right) <= 0);
+}
+
+AmbVal amb_int_gt(AmbVal left, AmbVal right) {
+    return amb_bool(amb_compare(left, right) > 0);
+}
+
+AmbVal amb_int_ge(AmbVal left, AmbVal right) {
+    return amb_bool(amb_compare(left, right) >= 0);
+}
+
+AmbVal amb_int_from_decimal(const char *digits, uint64_t length) {
+    if (digits == NULL) {
+        amb_fatal("malformed decimal integer");
+    }
+    uint64_t offset = 0;
+    int sign = 1;
+    if (length > 0 && digits[0] == '-') {
+        sign = -1;
+        offset = 1;
+    }
+    if (offset >= length) {
+        amb_fatal("malformed decimal integer");
+    }
+    for (uint64_t index = offset; index < length; index++) {
+        if (digits[index] < '0' || digits[index] > '9') {
+            amb_fatal("malformed decimal integer");
+        }
+    }
+    uint64_t count = length - offset;
+    if (count > SIZE_MAX / 2) {
+        amb_fatal("integer size overflow");
+    }
+    size_t capacity = (size_t)(count / 9) + 2;
+    uint32_t *limbs = amb_xalloc(capacity, sizeof(uint32_t));
+    size_t used = 0;
+    uint64_t position = offset;
+    while (position < length) {
+        uint64_t take = length - position < 9 ? length - position : 9;
+        uint32_t chunk = 0;
+        uint32_t scale = 1;
+        for (uint64_t index = 0; index < take; index++) {
+            chunk = chunk * 10u + (uint32_t)(digits[position + index] - '0');
+            scale *= 10u;
+        }
+        amb_mag_mul_small_add(limbs, &used, scale, chunk);
+        position += take;
+    }
+    return amb_num_finish(amb_num_make(sign, limbs, used));
+}
+
 AmbVal amb_int_to_string(AmbVal value) {
-    char text[32];
-    snprintf(text, sizeof text, "%lld", (long long)amb_fixnum_operand(value));
-    return amb_string_from_c(text);
+    if (amb_is_fixnum(value)) {
+        char text[32];
+        snprintf(text, sizeof text, "%lld", (long long)amb_unfixnum(value));
+        return amb_string_from_c(text);
+    }
+    AmbNum number = amb_num_of(value);
+    size_t chunks = number.len * 4 / 3 + 2;
+    uint32_t *parts = amb_xalloc(chunks, sizeof(uint32_t));
+    size_t count = 0;
+    size_t length = number.len;
+    while (length > 0) {
+        parts[count++] = amb_mag_divmod_small(number.limbs, length, 1000000000u);
+        length = amb_trim(number.limbs, length);
+    }
+    char *text = amb_xalloc(count * 9 + 2, 1);
+    size_t written = 0;
+    if (number.sign < 0) {
+        text[written++] = '-';
+    }
+    for (size_t index = count; index > 0; index--) {
+        written += (size_t)sprintf(text + written, index == count ? "%u" : "%09u", (unsigned)parts[index - 1]);
+    }
+    AmbVal result = amb_string_new(text, (uint64_t)written);
+    free(text);
+    free(parts);
+    amb_num_free(number);
+    return result;
+}
+
+/* Position-like arguments (string indices) clamp big values to the int64 range. */
+static int64_t amb_index_operand(AmbVal value) {
+    if (amb_is_fixnum(value)) {
+        return amb_unfixnum(value);
+    }
+    if (!amb_is_bigint(value)) {
+        amb_fatal("expected an integer");
+    }
+    return ((const AmbBigInt *)value)->sign < 0 ? INT64_MIN : INT64_MAX;
+}
+
+static double amb_num_to_double(AmbNum number) {
+    double result = 0.0;
+    for (size_t index = number.len; index > 0; index--) {
+        result = result * 4294967296.0 + (double)number.limbs[index - 1];
+    }
+    return number.sign < 0 ? -result : result;
+}
+
+AmbVal amb_int_to_float(AmbVal value) {
+    if (amb_is_fixnum(value)) {
+        return amb_float_new((double)amb_unfixnum(value));
+    }
+    AmbNum number = amb_num_of(value);
+    double result = amb_num_to_double(number);
+    amb_num_free(number);
+    return amb_float_new(result);
+}
+
+/* The exact integer value of an integral, finite double, from its bits. */
+static AmbVal amb_integral_to_int(double integral) {
+    if (integral > -4611686018427387904.0 && integral < 4611686018427387904.0) {
+        return amb_fixnum((int64_t)integral);
+    }
+    uint64_t bits;
+    memcpy(&bits, &integral, sizeof bits);
+    int sign = (bits >> 63) != 0 ? -1 : 1;
+    uint64_t exponent = (bits >> 52) & 0x7ffu;
+    uint64_t significand = (bits & (((uint64_t)1 << 52) - 1)) | ((uint64_t)1 << 52);
+    uint64_t shift = exponent - 1075;
+    uint32_t limbs[2] = {(uint32_t)significand, (uint32_t)(significand >> 32)};
+    AmbNum shifted = amb_mag_shift_left(limbs, 2, shift);
+    return amb_num_finish(amb_num_make(sign, shifted.limbs, shifted.len));
+}
+
+AmbVal amb_float_to_int(AmbVal value) {
+    double number = amb_float_value(value);
+    return isfinite(number) ? amb_integral_to_int(nearbyint(number)) : amb_fixnum(0);
+}
+
+AmbVal amb_float_truncate(AmbVal value) {
+    double number = amb_float_value(value);
+    return isfinite(number) ? amb_integral_to_int(trunc(number)) : amb_fixnum(0);
 }
 
 AmbVal amb_float_to_string(AmbVal value) {
