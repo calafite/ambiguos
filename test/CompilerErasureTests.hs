@@ -809,3 +809,20 @@ testFlatCases prelude = do
             Left _ -> False
         )
         "string primitives accept mixed list and literal strings"
+
+    let inlineHead = Lambda Implicit (Identifier "a") (Just typeUniverse) (Lambda Explicit (Identifier "x") (Just (PrimType PTInt)) (Variable (Identifier "x")))
+        nestedHead =
+            Lambda Explicit (Identifier "p") (Just (PrimType PTInt)) $
+                Lambda Explicit (Identifier "q") (Just (PrimType PTInt)) (Variable (Identifier "q"))
+    assert
+        ( case eraseExpression prelude (Application Explicit (Application Implicit inlineHead (PrimType PTInt)) (Literal (LitInt 5))) of
+            Right e -> evalExpression (LModule Map.empty Map.empty) e == Right (LValLit (LitInt 5))
+            Left _ -> False
+        )
+        "an inline lambda head with an implicit parameter erases"
+    assert
+        ( case eraseExpression prelude (Application Explicit (Application Explicit nestedHead (Literal (LitInt 1))) (Literal (LitInt 2))) of
+            Right e -> evalExpression (LModule Map.empty Map.empty) e == Right (LValLit (LitInt 2))
+            Left _ -> False
+        )
+        "a nested annotated lambda head is typed structurally"
