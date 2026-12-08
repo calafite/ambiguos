@@ -13,6 +13,7 @@ module Compiler.LIR.Erase
     , EraseError (..)
     , GhostOrigin (..)
     , eraseExpression
+    , eraseCheckedExpression
     , eraseSelectedDefinitions
     , eraseContext
     , reachableDefinitions
@@ -192,8 +193,14 @@ typeOf context expression = case unlocated expression of
 eraseExpression :: Context -> Expression -> Either EraseError LExpr
 eraseExpression context expression = do
     (elaborated, ty) <- either (Left . EraseElaborationError) (\(e, t, _) -> Right (e, t)) (synthesize context expression)
+    eraseCheckedExpression context elaborated ty
+
+-- | Erase an expression already checked against the supplied type. This avoids
+-- re-elaborating quoted normal forms, which may retain solved type metas.
+eraseCheckedExpression :: Context -> Expression -> Expression -> Either EraseError LExpr
+eraseCheckedExpression context elaborated ty =
     let table = inferRelevance context (reachableDefinitions context (Set.toList (freeVariables elaborated)))
-    runEraseM table (eraseAgainst context Map.empty elaborated ty)
+     in runEraseM table (eraseAgainst context Map.empty elaborated ty)
 
 eraseSelectedDefinitions :: Context -> [Identifier] -> Either [EraseError] LModule
 eraseSelectedDefinitions context names = do
