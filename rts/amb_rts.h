@@ -220,6 +220,19 @@ AmbVal amb_int_to_string(AmbVal value);
 AmbVal amb_float_to_string(AmbVal value);
 AmbVal amb_char_to_string(AmbVal value);
 
+/* Effects. The world token is borrowed and ignored. Text and path arguments
+ * may be packed strings or lists of characters. Every failure to read, write,
+ * open or close aborts loudly. putstr/putstrln/writefile return Unit. */
+AmbVal amb_io_putstr(AmbVal text, AmbVal world);
+AmbVal amb_io_putstrln(AmbVal text, AmbVal world);
+AmbVal amb_io_getline(AmbVal world);
+AmbVal amb_io_readfile(AmbVal path, AmbVal world);
+AmbVal amb_io_writefile(AmbVal path, AmbVal contents, AmbVal world);
+/* Runs an IO action: obtains it from entry_fn, applies it to the world token,
+ * releases both, flushes the standard streams, and returns 0 iff no object is
+ * left alive. */
+int amb_run_main(AmbVal (*entry_fn)(void));
+
 uint64_t amb_live_objects(void);
 uint64_t amb_total_allocs(void);
 uint64_t amb_total_frees(void);
