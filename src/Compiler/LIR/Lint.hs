@@ -30,6 +30,7 @@ data LintError
     | LintConstructorTagMismatch !Identifier !LConTag !LConTag
     | LintConstructorArity !Identifier !LConTag !Int
     | LintInvalidPrimitive !Identifier !LPrimOp
+    | LintInvalidDictionaryArity !Identifier !Int !Int
     | LintPrimitiveArity !Identifier !LPrimOp !Int !Int
     | LintDuplicateLetRecBinder !Identifier !LVar
     | LintDuplicateConstructorAlternative !Identifier !LConTag
@@ -77,7 +78,16 @@ lintModule lmodule = case concatMap lintDeclaration (Map.toAscList (lmoduleDecla
     [] -> Right ()
     errors -> Left errors
   where
-    lintDeclaration (name, declaration) = lintExpression name Set.empty (ldeclBody declaration)
+    lintDeclaration (name, declaration) =
+        [ LintInvalidDictionaryArity name (ldeclDictArity declaration) leading
+        | ldeclDictArity declaration < 0 || ldeclDictArity declaration > leading
+        ]
+            ++ lintExpression name Set.empty (ldeclBody declaration)
+      where
+        leading = leadingLambdas (ldeclBody declaration)
+    leadingLambdas expression = case expression of
+        LLam _ body -> 1 + leadingLambdas body
+        _ -> 0 :: Int
 
     lintExpression :: Identifier -> Set LVar -> LExpr -> [LintError]
     lintExpression decl scope expression = case expression of

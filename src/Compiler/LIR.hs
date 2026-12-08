@@ -53,6 +53,7 @@ data LExpr
 
 data LDecl = LDecl
     { ldeclName :: !Identifier
+    , ldeclDictArity :: !Int
     , ldeclBody :: !LExpr
     }
     deriving (Eq, Show)
