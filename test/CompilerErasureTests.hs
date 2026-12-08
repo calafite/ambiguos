@@ -303,6 +303,26 @@ testFlatCases prelude = do
                 , "justFnUse = case justFn 4 of"
                 , "    Just n -> n"
                 , "    Nothing -> 0"
+                , "ignoreProof :: {a :: Type} -> a -> Int"
+                , "ignoreProof _ = 7"
+                , "proofCall :: Int"
+                , "proofCall = ignoreProof (Refl Nat Zero)"
+                , "idAt :: {a :: Type} -> a -> a"
+                , "idAt x = x"
+                , "idCall :: Int"
+                , "idCall = idAt 3"
+                , "inlineProof :: Int"
+                , "inlineProof = (\\{a :: Type} (x :: a) -> 7) (Refl Nat Zero)"
+                , "typeArg :: (a :: Type) -> a -> a"
+                , "typeArg a x = x"
+                , "typeCall :: Int"
+                , "typeCall = typeArg Int 3"
+                , "pairArgs :: {a :: Type} -> a -> Int -> Int"
+                , "pairArgs _ n = n"
+                , "partialProof :: Int -> Int"
+                , "partialProof = pairArgs (Refl Nat Zero)"
+                , "partialUse :: Int"
+                , "partialUse = partialProof 5"
                 , "whereCase :: Int -> Int"
                 , "whereCase x = case x of"
                 , "    0 -> k"
@@ -419,3 +439,42 @@ testFlatCases prelude = do
             Nothing -> False
         )
         "a partial constructor still works"
+
+    let declBody m name = fmap ldeclBody (Map.lookup (Identifier name) (lmoduleDeclarations m))
+        applied name arguments = foldl LApp (global name) arguments
+    assert
+        ( case linted ["ignoreProof", "proofCall"] of
+            Just m ->
+                (case declBody m "ignoreProof" of Just (LLam _ (LLit (LitInt 7))) -> True; _ -> False)
+                    && declBody m "proofCall" == Just (applied "ignoreProof" [LUnitErased])
+                    && evalModule m (Identifier "proofCall") == Right (LValLit (LitInt 7))
+            Nothing -> False
+        )
+        "a neutral argument stays a runtime argument at a proof instantiation"
+    assert
+        ( case linted ["idAt", "idCall"] of
+            Just m -> declBody m "idCall" == Just (applied "idAt" [int 3]) && evalModule m (Identifier "idCall") == Right (LValLit (LitInt 3))
+            Nothing -> False
+        )
+        "computational instantiation is unchanged"
+    assert
+        ( case linted ["inlineProof"] of
+            Just m -> evalModule m (Identifier "inlineProof") == Right (LValLit (LitInt 7))
+            Nothing -> False
+        )
+        "an inline polymorphic lambda at a proof type keeps its runtime argument"
+    assert
+        ( case linted ["typeArg", "typeCall"] of
+            Just m -> declBody m "typeCall" == Just (applied "typeArg" [int 3]) && evalModule m (Identifier "typeCall") == Right (LValLit (LitInt 3))
+            Nothing -> False
+        )
+        "a Type argument is still dropped"
+    assert
+        ( case linted ["pairArgs", "partialProof", "partialUse"] of
+            Just m ->
+                declBody m "partialProof" == Just (applied "pairArgs" [LUnitErased])
+                    && evalModule m (Identifier "partialUse") == Right (LValLit (LitInt 5))
+            Nothing -> False
+        )
+        "a partial polymorphic application is a closure of the remaining arity"
+    assert (linted ["transport"] /= Nothing) "J applied to extra arguments still erases"

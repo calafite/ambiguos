@@ -200,21 +200,21 @@ eraseAgainst context locals expression expected
                     v <- fresh
                     LLet v erasedValue <$> eraseAgainst context' (Map.insert name (RuntimeLocal v) locals) body expected
         Case target motive branches -> eraseCase context locals expression expected target motive branches
-        application@(Application _ function argument) ->
-            let generic = do
-                    functionType <- typeOf context function
-                    case unlocated (weakHeadNormalType context functionType) of
-                        Pi _ _ domain _
-                            | classifyType context domain /= Computational -> eraseAgainst context locals function functionType
-                            | otherwise ->
-                                LApp <$> eraseAgainst context locals function functionType <*> eraseAgainst context locals argument domain
-                        _ -> failWith (ExpectedFunctionType functionType)
-             in case spine application [] of
+        application@(Application {}) ->
+            let generic = eraseApplicationSpine context locals expression headExpression arguments
+                (headExpression, arguments) = spine application []
+                overApplied count =
+                    let (prefix, rest) = splitAt count arguments
+                        prefixExpression = foldl (\function (visibility, argument) -> Application visibility function argument) headExpression prefix
+                     in eraseApplicationSpine context locals expression prefixExpression rest
+             in case (headExpression, arguments) of
                     (Abort, [_, _]) -> pure LUnreachable
                     (J, [_, _, _, (_, base), _, _]) -> do
                         baseType <- typeOf context base
                         eraseAgainst context locals base baseType
-                    (Variable name, arguments)
+                    (Abort, _ : _ : _ : _) -> overApplied 2
+                    (J, _ : _ : _ : _ : _ : _ : _ : _) -> overApplied 6
+                    (Variable name, _)
                         | Map.notMember name locals -> do
                             saturated <- eraseSaturatedConstructor context locals expression name arguments
                             maybe generic pure saturated
@@ -437,3 +437,40 @@ eraseSaturatedConstructor context locals expression name arguments = do
                 | given /= visibility -> failWith (UnsupportedErasureExpression expression)
                 | otherwise -> fmap ((domain, argument) :) <$> instantiate ctx (substitute binder argument codomain) rest
         _ -> pure (if null remaining then Just [] else Nothing)
+
+-- | Runtime arguments follow the head's neutral telescope, so a polymorphic
+-- parameter stays a runtime argument even when this call instantiates it with
+-- an erased type or proof; the instantiated domain only decides whether that
+-- argument is a value or the erased token. If the neutral telescope stops
+-- being a Pi while the instantiated one continues, the instantiated domain
+-- decides the remaining arguments.
+eraseApplicationSpine :: Context -> Locals -> Expression -> Expression -> [(Visibility, Expression)] -> EraseM LExpr
+eraseApplicationSpine context locals expression headExpression arguments = do
+    headType <- typeOf context headExpression
+    erasedHead <- eraseAgainst context locals headExpression headType
+    go erasedHead (Just (context, headType)) headType arguments
+  where
+    go accumulator _ _ [] = pure accumulator
+    go accumulator neutral instantiatedType ((visibility, argument) : rest) =
+        case unlocated (weakHeadNormalType context instantiatedType) of
+            Pi instantiatedVisibility binder domain codomain
+                | instantiatedVisibility /= visibility -> failWith (UnsupportedErasureExpression expression)
+                | otherwise -> do
+                    (retained, neutral') <- case neutral of
+                        Just (neutralContext, neutralType) -> case unlocated (weakHeadNormalType neutralContext neutralType) of
+                            Pi neutralVisibility neutralBinder neutralDomain neutralCodomain
+                                | neutralVisibility /= visibility -> failWith (UnsupportedErasureExpression expression)
+                                | otherwise -> do
+                                    name <- freshName
+                                    pure
+                                        ( classifyType neutralContext neutralDomain == Computational
+                                        , Just (extendContextType name neutralDomain neutralContext, substitute neutralBinder (Variable name) neutralCodomain)
+                                        )
+                            _ -> pure (classifyType context domain == Computational, Nothing)
+                        Nothing -> pure (classifyType context domain == Computational, Nothing)
+                    accumulator' <-
+                        if retained
+                            then LApp accumulator <$> eraseAgainst context locals argument domain
+                            else pure accumulator
+                    go accumulator' neutral' (substitute binder argument codomain) rest
+            _ -> failWith (ExpectedFunctionType instantiatedType)
