@@ -17,6 +17,7 @@ module Compiler.LIR.Erase
 
 import AST (CaseBranch (..), Expression (..), GuardedRhs (..), Identifier (..), Literal (..), Pattern (..), PrimOp (..), UniverseLevel (..), Visibility (..))
 import Compiler.LIR (LAlt (..), LConTag (..), LDecl (..), LExpr (..), LModule (..), LPrimOp (..), LVar (..))
+import Compiler.LIR.DesugarCase (caseNeedsDesugaring, desugarCaseBranches)
 import Compiler.LIR.Lint (primRuntimeArity)
 import Control.Monad (foldM)
 import Control.Monad.State.Strict (StateT, evalStateT, get, lift, put)
@@ -319,7 +320,21 @@ eraseCase context locals expression expected target motive branches = do
         Computational -> eraseFlatCase context locals expected target targetType branches
 
 eraseFlatCase :: Context -> Locals -> Expression -> Expression -> Expression -> [CaseBranch] -> EraseM LExpr
-eraseFlatCase context locals expected target targetType branches = do
+eraseFlatCase context locals expected target targetType branches
+    | all (null . branchWhere) branches && caseNeedsDesugaring branches = do
+        erasedTarget <- eraseAgainst context locals target targetType
+        runtimeVar <- fresh
+        name <- freshName
+        LLet runtimeVar erasedTarget
+            <$> eraseAgainst
+                (extendContextType name targetType context)
+                (Map.insert name (RuntimeLocal runtimeVar) locals)
+                (desugarCaseBranches name branches)
+                expected
+    | otherwise = eraseSimpleCase context locals expected target targetType branches
+
+eraseSimpleCase :: Context -> Locals -> Expression -> Expression -> Expression -> [CaseBranch] -> EraseM LExpr
+eraseSimpleCase context locals expected target targetType branches = do
     table <- either (failWith . ConstructorTableFailure) pure (buildConstructorTable context)
     simple <- mapM (\branch -> (,) branch <$> simpleBranch branch) branches
     mapM_ (checkShape . snd) simple
@@ -371,7 +386,7 @@ eraseFlatCase context locals expected target targetType branches = do
             let canonical = resolveAlias context constructor
             tag <- maybe (failWith (UnsupportedErasurePattern pattern)) pure (Map.lookup canonical table)
             fullType <- maybe (failWith (ConstructorTableFailure (MissingConstructorType canonical))) pure (Map.lookup canonical (contextTypes context))
-            (binders, branchContext, branchLocals) <- bindFields pattern context locals fullType children
+            (binders, branchContext, branchLocals) <- bindFields pattern targetType context locals fullType children
             if length binders /= conArity tag
                 then failWith (InconsistentConstructorArity tag (length binders))
                 else LAltCon tag binders <$> eraseAgainst branchContext branchLocals body expected
@@ -380,14 +395,33 @@ eraseFlatCase context locals expected target targetType branches = do
 -- | Walk a constructor's Pi telescope against the source children. Binders
 -- not named by the source get fresh names so they cannot capture or shadow
 -- anything in the branch body.
-bindFields :: Pattern -> Context -> Locals -> Expression -> [Pattern] -> EraseM ([LVar], Context, Locals)
-bindFields pattern = go []
+bindFields :: Pattern -> Expression -> Context -> Locals -> Expression -> [Pattern] -> EraseM ([LVar], Context, Locals)
+bindFields pattern targetType context0 locals0 ty0 children0 = do
+    (binders, recorded, resultType, locals', neutralContext) <- go [] [] context0 locals0 ty0 children0
+    let names = map fst recorded
+        resultArguments = snd (applicationSpine (unlocated (weakHeadNormalType neutralContext resultType)))
+        targetArguments = snd (applicationSpine (unlocated (weakHeadNormalType context0 targetType)))
+        instantiation =
+            if length resultArguments == length targetArguments
+                then [(n, actual) | (Variable n, actual) <- zip (map unlocated resultArguments) targetArguments, n `elem` names]
+                else []
+        instantiate domain = foldl (\ty (n, actual) -> substitute n actual ty) domain instantiation
+        instantiated = foldl (\ctx (n, domain) -> extendContextType n (instantiate domain) ctx) context0 recorded
+    pure (binders, instantiated, locals')
   where
-    go binders ctx locals ty children = case unlocated (weakHeadNormalType ctx ty) of
+    applicationSpine term = collect term []
+      where
+        collect expression arguments = case unlocated expression of
+            Application _ function argument -> collect function (argument : arguments)
+            other -> (other, arguments)
+    -- The neutral context decides runtime retention; the recorded neutral
+    -- domains are re-typed against the scrutinee's actual type arguments for
+    -- the branch body.
+    go binders recorded ctx locals ty children = case unlocated (weakHeadNormalType ctx ty) of
         Pi visibility binder domain codomain
             | visibility /= Explicit -> do
                 name <- freshName
-                go binders (extendContextType name domain ctx) locals (substitute binder (Variable name) codomain) children
+                go binders (recorded ++ [(name, domain)]) (extendContextType name domain ctx) locals (substitute binder (Variable name) codomain) children
             | otherwise -> case children of
                 [] -> failWith (UnsupportedErasurePattern pattern)
                 child : rest -> do
@@ -396,23 +430,25 @@ bindFields pattern = go []
                         PatVar name -> do
                             let ctx' = extendContextType name domain ctx
                                 codomain' = substitute binder (Variable name) codomain
+                                recorded' = recorded ++ [(name, domain)]
                             if computational
                                 then do
                                     v <- fresh
-                                    go (binders ++ [v]) ctx' (Map.insert name (RuntimeLocal v) locals) codomain' rest
-                                else go binders ctx' (Map.insert name ErasedLocal locals) codomain' rest
+                                    go (binders ++ [v]) recorded' ctx' (Map.insert name (RuntimeLocal v) locals) codomain' rest
+                                else go binders recorded' ctx' (Map.insert name ErasedLocal locals) codomain' rest
                         PatWild -> do
                             name <- freshName
                             let ctx' = extendContextType name domain ctx
                                 codomain' = substitute binder (Variable name) codomain
+                                recorded' = recorded ++ [(name, domain)]
                             if computational
                                 then do
                                     v <- fresh
-                                    go (binders ++ [v]) ctx' locals codomain' rest
-                                else go binders ctx' locals codomain' rest
+                                    go (binders ++ [v]) recorded' ctx' locals codomain' rest
+                                else go binders recorded' ctx' locals codomain' rest
                         _ -> failWith (UnsupportedErasurePattern child)
         _
-            | null children -> pure (binders, ctx, locals)
+            | null children -> pure (binders, recorded, ty, locals, ctx)
             | otherwise -> failWith (UnsupportedErasurePattern pattern)
 
 eraseIdentityCase :: Context -> Locals -> Expression -> Expression -> [CaseBranch] -> EraseM LExpr
