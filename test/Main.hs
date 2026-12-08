@@ -4,6 +4,7 @@ import CompilerDifferentialTests (testCompilerDifferential)
 import CompilerErasureTests (testCompilerErasure)
 import CompilerIndexTests (testCompilerIndex)
 import CompilerMotiveTests (testCompilerMotives)
+import CompilerLCNFLowerTests (testCompilerLCNFLower)
 import CompilerLCNFTests (testCompilerLCNF)
 import CompilerLIRTests (testCompilerLIR)
 import CompilerTests (testCompiler)
@@ -28,6 +29,7 @@ main = do
     testCompilerIndex preludeContext
     testCompilerMotives preludeContext
     testCompilerDifferential preludeContext
+    testCompilerLCNFLower preludeContext
     testEvaluation
     testParser
     testRegressions preludeContext
