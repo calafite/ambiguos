@@ -179,12 +179,17 @@ Implemented:
 - independent simulator probes show four `mapInc` reuse hits with four
   allocations normally, zero hits and eight allocations under forced sharing,
   identical results, and balanced heaps in both modes;
+- reuse through nested constructor cases: each mutually exclusive branch may
+  take the one reset token, never across joins, and branches that do not use it
+  release it;
+- simulator probes for `filterNonZero` (four hits and four allocations normally,
+  zero hits and six allocations under forced sharing) and a tree update (two
+  hits and two allocations normally, zero hits and four forced), with the same
+  results; the native program prints `3` and `9` for them in both modes;
 - strict C99, ASan/UBSan, zero-live-object, and normal/forced-share native gates.
 
 Remaining:
 
-- broader reuse across nested control flow and verified reuse probes for
-  `filter` and tree updates;
 - extend heap simulation to PAPs, boxed literals and heap-producing primitives;
 - immortal static string/float literals rather than allocating each occurrence;
 - larger heap-heavy differential and forced-sharing corpora.
@@ -284,16 +289,14 @@ Exit gate:
 
 ## 4. Immediate PR Queue
 
-1. **Reuse coverage:** extend safe reuse through nested control flow and add
-   `filter` and tree-update hit/forced-share probes.
-2. **Case-of-case:** remove intermediate control traffic through join points
+1. **Case-of-case:** remove intermediate control traffic through join points
    under code-size and effect-ordering budgets.
-3. **Dictionary specialization:** specialize concrete type-class and HKT calls
+2. **Dictionary specialization:** specialize concrete type-class and HKT calls
    with memoization and fuel.
-4. **Worker/wrapper:** unbox scalar workers and flat constructed results.
-5. **Core data/case checking:** complete constructor telescopes, dependent motives,
+3. **Worker/wrapper:** unbox scalar workers and flat constructed results.
+4. **Core data/case checking:** complete constructor telescopes, dependent motives,
    positivity, and termination certificates.
-6. **Arrays:** add owned array layout and copy-on-write updates after the ownership
+5. **Arrays:** add owned array layout and copy-on-write updates after the ownership
    conventions are stable.
 
 ## 5. Progress Accounting

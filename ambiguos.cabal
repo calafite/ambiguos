@@ -155,6 +155,7 @@ test-suite ambiguos-test
                     , CompilerLCNFLowerTests
                     , CompilerOwnershipTests
                     , CompilerRCTests
+                    , CompilerReuseTests
                     , CompilerReachableTests
                     , CompilerSimplifyTests
                     , CompilerLLVMTests
