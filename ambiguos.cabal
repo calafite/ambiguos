@@ -26,6 +26,7 @@ library
                     , Compiler.LCNF
                     , Compiler.LCNF.Eval
                     , Compiler.LCNF.Lint
+                    , Compiler.LCNF.Lower
                     , Compiler.LIR
                     , Compiler.LIR.DesugarCase
                     , Compiler.LIR.Erase
@@ -116,6 +117,7 @@ test-suite ambiguos-test
                     , CompilerDifferentialTests
                     , CompilerErasureTests
                     , CompilerIndexTests
+                    , CompilerLCNFLowerTests
                     , CompilerLCNFTests
                     , CompilerMotiveTests
                     , CompilerTests
