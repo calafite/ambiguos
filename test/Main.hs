@@ -7,6 +7,7 @@ import CompilerErasureTests (testCompilerErasure)
 import CompilerIndexTests (testCompilerIndex)
 import CompilerMotiveTests (testCompilerMotives)
 import CompilerLCNFLowerTests (testCompilerLCNFLower)
+import CompilerReachableTests (testCompilerReachable)
 import CompilerLLVMTests (testCompilerLLVM)
 import CompilerLCNFTests (testCompilerLCNF)
 import CompilerLIRTests (testCompilerLIR)
@@ -25,6 +26,7 @@ main = do
     testCompiler
     testRuntimeABI
     testCompilerLLVM
+    testCompilerReachable
     testCompilerLIR
     testCompilerLCNF
     testCore
