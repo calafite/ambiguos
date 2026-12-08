@@ -60,7 +60,8 @@ returning = CReturn . local
 
 baselineDeclarations :: [FunDecl]
 baselineDeclarations =
-    [ declaration "addmul" [param 0, param 1]
+    [ declaration "counted" [param 0] (CInc (var 0) (CDec (var 0) (returning 0)))
+    , declaration "addmul" [param 0, param 1]
         (CLet (param 2) (prim IntAdd [local 0, local 1]) (CLet (param 3) (prim IntMul [local 2, lit 3]) (returning 3)))
     , declaration "lessThan" [param 0, param 1] (CLet (param 2) (prim IntLt [local 0, local 1]) (returning 2))
     , declaration "mkPair" [param 0, param 1] (CLet (param 2) (LValCtor pairTag [local 0, local 1]) (returning 2))
@@ -135,9 +136,11 @@ testCompilerLLVM = do
         Left failure -> fail ("baseline module fails to render: " ++ show failure)
     assert (renderLLVM prepared == Right text) "rendering is deterministic"
     assert (not (any (`Text.isInfixOf` text) ["fromList", "VarId", "Param {", "CtorTag"])) "the IR has no derived Show noise"
+    let countedBody = snd (Text.breakOn "define fastcc i64 @amb_counted_fast" text)
+    assert (Text.length (fst (Text.breakOn "call void @amb_inc" countedBody)) < Text.length (fst (Text.breakOn "call void @amb_dec" countedBody))) "reference counts are emitted in source order"
     mapM_
         (\fragment -> assert (fragment `Text.isInfixOf` text) ("the IR contains " ++ Text.unpack fragment))
-        [ "phi i64", "musttail call fastcc", "define fastcc i64 @amb_addmul_fast", "define i64 @amb_addmul(", "call i64 @amb_alloc_con", "call void @amb_con_set"
+        [ "call void @amb_inc(i64 %v0)", "call void @amb_dec(i64 %v0)", "phi i64", "musttail call fastcc", "define fastcc i64 @amb_addmul_fast", "define i64 @amb_addmul(", "call i64 @amb_alloc_con", "call void @amb_con_set"
         , "call i64 @amb_con_get", "call zeroext i16 @amb_value_tag", "and i64", "or i1", "call i64 @amb_int_add", "icmp eq i64", "br i1", "unreachable"
         ]
 

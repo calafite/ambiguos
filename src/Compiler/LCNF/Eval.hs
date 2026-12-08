@@ -150,6 +150,8 @@ evalCode cmodule globals env joins code = case code of
         function <- lookupGlobal globals target
         values <- traverse (evalArg globals env) arguments
         applyMany cmodule globals function values
+    CInc variable rest -> lookupVariable env variable >> evalCode cmodule globals env joins rest
+    CDec variable rest -> lookupVariable env variable >> evalCode cmodule globals env joins rest
     CUnreachable -> Left LCNFUnreachableReached
 
 evalLetVal :: CModule -> Globals -> Env -> LetVal -> Either LCNFEvalError CValue
