@@ -139,7 +139,27 @@ testCompilerRC = do
     let leaky name = declaration name [owned 0] (CReturn (lit 1))
     assert (check [leaky "b", leaky "a"] == Left [RCLeakedReferences (ident "a") [(x 0, 1)], RCLeakedReferences (ident "b") [(x 0, 1)]]) "errors follow declaration order"
     assert
-        ( check [declaration "f" [owned 0, owned 1] (CCase (var 0) [AltDefault (CReturn (lit 1)), AltLit (LitInt 2) (CReturn (lit 2))])]
-            /= Right ()
+        ( check
+            [ declaration "f" [owned 0, owned 1]
+                (CCase (var 0) [AltLit (LitInt 2) (dec 1 (CReturn (lit 2))), AltDefault (dec 0 (CReturn (lit 1)))])
+            ]
+            == Left [RCLeakedReferences f [(x 0, 1)], RCLeakedReferences f [(x 1, 1)]]
         )
-        "every branch is checked"
+        "every branch is checked, in syntax order"
+
+    -- recovery and conventions
+    assert
+        ( check [declaration "f" [owned 0] (CLet (owned 1) (LValCtor succTag [local 0]) (inc 0 (dec 1 (CReturn (lit 1)))))]
+            == Left [RCUseAfterConsume f (x 0)]
+        )
+        "an inc of a moved value reports once and does not revive it"
+    assert
+        ( check [declaration "f" [borrowed 0] (CJoin (JoinId 0) [borrowed 1] (CReturn (lit 1)) (CJump (JoinId 0) [lit 5]))]
+            == Left [RCBorrowedJoinParameter f (JoinId 0) (x 1)]
+        )
+        "a borrowed boxed join parameter is rejected on its own"
+    assert
+        ( check [declaration "f" [owned 0] (CLetRec [(owned 1, LValArg (AGlobal f))] (returning 0))]
+            == Left [RCUnsupportedLetRec f]
+        )
+        "a letrec is reported and checking continues"
