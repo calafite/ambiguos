@@ -13,7 +13,7 @@ import Compiler.LIR.Erase
     , eraseExpression
     , eraseSelectedDefinitions
     )
-import Compiler.LIR.Eval (LValue (..), evalExpression, evalModule)
+import Compiler.LIR.Eval (EvalError (..), LValue (..), evalExpression, evalModule)
 import Compiler.LIR.Lint (lintModule)
 import Data.List (isInfixOf)
 import qualified Data.Map.Strict as Map
@@ -112,7 +112,6 @@ testTermErasure prelude = do
             LLam v inner -> body v inner
             _ -> False
         caseBranch pattern = CaseBranch pattern [GuardedRhs [] three] []
-        unsupportedPrimitive operation result = result == Left (UnsupportedErasurePrimitive operation)
 
     assert
         (isLambdaOver (\v inner -> inner == LVarRef v) `onRight` erase polymorphicIdentity)
@@ -166,8 +165,18 @@ testTermErasure prelude = do
             _ -> False
         )
         "bare IntFold eta-expands over limit, start and step"
-    assert (unsupportedPrimitive IOPure (erase (PrimOp IOPure))) "IOPure is unsupported"
-    assert (unsupportedPrimitive IOPutStr (erase (PrimOp IOPutStr))) "IOPutStr is unsupported"
+    assert
+        ( case erase (PrimOp IOPure) of
+            Right (LLam _ (LLam _ (LVarRef _))) -> True
+            _ -> False
+        )
+        "bare IOPure is a value-then-world closure"
+    assert
+        ( case erase (PrimOp IOPutStr) of
+            Right (LLam _ (LLam _ (LPrim (LPrimIO IOPutStr) [_, _]))) -> True
+            _ -> False
+        )
+        "bare IOPutStr is a string-then-world closure"
 
     withDefinitions <-
         defineOrDie prelude "runtimeId :: Int -> Int\nruntimeId n = n\n\nproofDef :: Id Nat Zero Zero\nproofDef = Refl Nat Zero\n"
@@ -331,6 +340,22 @@ testFlatCases prelude = do
                 , "partialUse = partialProof 5"
                 , "sumTo :: Int -> Int"
                 , "sumTo n = primIntFold n 0 (\\i acc -> acc + i)"
+                , "pureBind :: IO Int"
+                , "pureBind = primIOBind (primIOPure 3) (\\x -> primIOPure (x + 1))"
+                , "proofIO :: IO (Id Nat Zero Zero)"
+                , "proofIO = primIOPure (Refl Nat Zero)"
+                , "putStrAct :: IO Unit"
+                , "putStrAct = primIOPutStr \"a\""
+                , "putStrLnAct :: IO Unit"
+                , "putStrLnAct = primIOPutStrLn \"a\""
+                , "getLineAct :: IO String"
+                , "getLineAct = primIOGetLine"
+                , "readAct :: IO String"
+                , "readAct = primIOReadFile \"p\""
+                , "writeAct :: IO Unit"
+                , "writeAct = primIOWriteFile \"p\" \"c\""
+                , "lazyUnused :: IO Int"
+                , "lazyUnused = let unused = primIOPutStrLn \"no\" in primIOPure 7"
                 , "whereCase :: Int -> Int"
                 , "whereCase x = case x of"
                 , "    0 -> k"
@@ -500,3 +525,47 @@ testFlatCases prelude = do
             Nothing -> False
         )
         "IntFold lowers to a recursive loop"
+
+    let world = LUnitErased
+        action name = LApp (global name) world
+    assert
+        ( case linted ["pureBind"] of
+            Just m -> run m (action "pureBind") == Right (LValLit (LitInt 4))
+            Nothing -> False
+        )
+        "pure and bind compose world closures"
+    assert
+        ( case linted ["proofIO"] of
+            Just m -> run m (action "proofIO") == Right LValErased
+            Nothing -> False
+        )
+        "IOPure at a proof type keeps its runtime argument"
+    assert
+        ( case linted ["getLineAct"] of
+            Just m -> case declBody m "getLineAct" of
+                Just (LLam w (LPrim (LPrimIO IOGetLine) [LVarRef w'])) -> w == w'
+                _ -> False
+            Nothing -> False
+        )
+        "getLine is a world closure"
+    assert
+        ( and
+            [ case linted [name] of
+                Just m -> run m (action name) == Left (UnsupportedPrimitive (LPrimIO operation))
+                Nothing -> False
+            | (name, operation) <-
+                [ ("putStrAct", IOPutStr)
+                , ("putStrLnAct", IOPutStrLn)
+                , ("getLineAct", IOGetLine)
+                , ("readAct", IOReadFile)
+                , ("writeAct", IOWriteFile)
+                ]
+            ]
+        )
+        "forcing an effectful action reports the unsupported primitive"
+    assert
+        ( case linted ["lazyUnused"] of
+            Just m -> run m (action "lazyUnused") == Right (LValLit (LitInt 7))
+            Nothing -> False
+        )
+        "an unused effectful action is never forced"
