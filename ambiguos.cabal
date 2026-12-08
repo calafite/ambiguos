@@ -24,6 +24,7 @@ library
                     , Automata.Types
                     , Compiler.Driver
                     , Compiler.LCNF
+                    , Compiler.LCNF.Lint
                     , Compiler.LIR
                     , Compiler.LIR.DesugarCase
                     , Compiler.LIR.Erase
@@ -114,6 +115,7 @@ test-suite ambiguos-test
                     , CompilerDifferentialTests
                     , CompilerErasureTests
                     , CompilerIndexTests
+                    , CompilerLCNFTests
                     , CompilerMotiveTests
                     , CompilerTests
                     , CoreLowerTests

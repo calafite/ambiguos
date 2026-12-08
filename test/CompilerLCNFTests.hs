@@ -1,0 +1,228 @@
+{-# LANGUAGE OverloadedStrings #-}
+
+module CompilerLCNFTests (testCompilerLCNF) where
+
+import AST (Identifier (..), Literal (..), PrimOp (..))
+import Compiler.LCNF
+import Compiler.LCNF.Lint (LCNFLintError (..), lintLCNF)
+import Compiler.LIR (LPrimOp (..))
+import qualified Data.Map.Strict as Map
+import Support (assert)
+
+var :: Int -> VarId
+var = VarId
+
+param :: Int -> Param
+param n = Param (var n) RBoxed False
+
+zeroTag, succTag :: CtorTag
+zeroTag = CtorTag 0 (Identifier "Zero") 0 False
+succTag = CtorTag 1 (Identifier "Succ") 1 False
+
+int :: Integer -> Arg
+int = ALit . LitInt
+
+declaration :: Identifier -> [Param] -> Rep -> Code -> FunDecl
+declaration name params rep body = FunDecl name params rep body False Small 0
+
+moduleOf :: [FunDecl] -> CModule
+moduleOf declarations =
+    CModule
+        { cmoduleConstructors = Map.fromList [(ctorName t, t) | t <- [zeroTag, succTag]]
+        , cmoduleDeclarations = Map.fromList [(funName d, d) | d <- declarations]
+        }
+
+lintBody :: [Param] -> Code -> Either [LCNFLintError] ()
+lintBody params body = lintLCNF (moduleOf [declaration (Identifier "f") params RBoxed body])
+
+rejects :: [Param] -> Code -> [LCNFLintError] -> Bool
+rejects params body expected = lintBody params body == Left expected
+
+testCompilerLCNF :: IO ()
+testCompilerLCNF = do
+    let f = Identifier "f"
+        x0 = param 0
+
+    assert
+        ( lintBody
+            [x0]
+            ( CLet (param 1) (LValPrim (LPrimPure IntAdd) [AVar (var 0), int 1])
+                ( CLet (param 2) (LValCtor succTag [AVar (var 1)])
+                    ( CCase (var 2)
+                        [AltCtor succTag [var 3] (CReturn (AVar (var 3))), AltDefault CUnreachable]
+                    )
+                )
+            )
+            == Right ()
+        )
+        "a straight-line function with a case lints"
+    assert
+        ( lintBody
+            [x0]
+            ( CLet (param 1) (LValClosure [param 2] (CLet (param 3) (LValPrim (LPrimPure IntAdd) [AVar (var 0), AVar (var 2)]) (CReturn (AVar (var 3)))))
+                (CReturn (AVar (var 1)))
+            )
+            == Right ()
+        )
+        "a closure may capture an outer variable"
+    assert
+        ( lintBody
+            [x0]
+            ( CLetRec [(param 1, LValClosure [param 2] (CLet (param 3) (LValApp (var 1) [AVar (var 2)]) (CReturn (AVar (var 3)))))]
+                (CReturn (AVar (var 1)))
+            )
+            == Right ()
+        )
+        "a recursive local closure lints"
+    assert
+        ( lintBody
+            [x0]
+            ( CJoin (JoinId 0) [param 1] (CReturn (AVar (var 1)))
+                ( CCase (var 0)
+                    [ AltCtor zeroTag [] (CJump (JoinId 0) [int 1])
+                    , AltCtor succTag [var 2] (CJump (JoinId 0) [AVar (var 2)])
+                    ]
+                )
+            )
+            == Right ()
+        )
+        "jumps from case branches to a join lint"
+
+    assert
+        ( rejects
+            [x0]
+            ( CCase (var 0)
+                [ AltCtor zeroTag [] (CLet (param 1) (LValArg (int 1)) (CReturn (AVar (var 1))))
+                , AltCtor succTag [var 2] (CLet (param 1) (LValArg (int 2)) (CReturn (AVar (var 1))))
+                ]
+            )
+            [LCNFDuplicateVar f (var 1)]
+        )
+        "an SSA variable is unique across disjoint branches"
+    assert (rejects [x0] (CReturn (AVar (var 9))) [LCNFUnboundVar f (var 9)]) "unbound variable"
+    assert
+        ( rejects [x0] (CLet (param 1) (LValArg (AVar (var 1))) (CReturn (AVar (var 1)))) [LCNFUnboundVar f (var 1)]
+        )
+        "a let binder is not in scope in its own value"
+    assert
+        ( rejects [x0] (CLet (param 1) (LValArg (AGlobal (Identifier "nope"))) (CReturn (AVar (var 1)))) [LCNFUnboundGlobal f (Identifier "nope")]
+        )
+        "unbound global"
+    assert
+        ( rejects [x0] (CTailCall (Identifier "Zero") []) [LCNFNotADeclaration f (Identifier "Zero")]
+        )
+        "a tail call must name a declaration"
+    assert
+        ( rejects [x0] (CLet (param 1) (LValCtor succTag []) (CReturn (AVar (var 1)))) [LCNFConstructorArity f succTag 0]
+        )
+        "constructor argument count"
+    assert
+        ( rejects [x0] (CLet (param 1) (LValCtor succTag{ctorArity = 2} [int 1, int 2]) (CReturn (AVar (var 1)))) [LCNFConstructorTagMismatch f succTag succTag{ctorArity = 2}]
+        )
+        "constructor tag must match the registry"
+    assert
+        ( rejects [x0] (CLet (param 1) (LValCtor (CtorTag 0 (Identifier "Mystery") 0 False) []) (CReturn (AVar (var 1)))) [LCNFUnknownConstructor f (CtorTag 0 (Identifier "Mystery") 0 False)]
+        )
+        "unknown constructor"
+    assert
+        ( rejects [x0] (CCase (var 0) [AltCtor succTag [] CUnreachable]) [LCNFAltBinderCount f succTag 0]
+        )
+        "alternative binder count"
+    assert
+        ( rejects [x0] (CLet (param 1) (LValPrim (LPrimPure IntFold) []) (CReturn (AVar (var 1)))) [LCNFInvalidPrimitive f (LPrimPure IntFold)]
+        )
+        "a structural primitive is invalid"
+    assert
+        ( rejects [x0] (CLet (param 1) (LValPrim (LPrimPure IntAdd) [int 1]) (CReturn (AVar (var 1)))) [LCNFPrimitiveArity f (LPrimPure IntAdd) 2 1]
+        )
+        "primitive arity"
+    assert
+        ( lintBody [x0] (CLet (param 1) (LValPrim (LPrimIO IOGetLine) [AErased]) (CReturn (AVar (var 1)))) == Right ()
+        )
+        "a correctly classified IO primitive lints"
+    assert
+        ( rejects [x0] (CCase (var 0) [AltCtor zeroTag [] CUnreachable, AltCtor zeroTag [] CUnreachable]) [LCNFDuplicateConstructorAlt f zeroTag]
+        )
+        "duplicate constructor alternatives"
+    assert
+        ( rejects [x0] (CCase (var 0) [AltLit (LitInt 1) CUnreachable, AltLit (LitInt 1) CUnreachable]) [LCNFDuplicateLiteralAlt f (LitInt 1)]
+        )
+        "duplicate literal alternatives"
+    assert
+        ( rejects [x0] (CCase (var 0) [AltDefault CUnreachable, AltLit (LitInt 1) CUnreachable]) [LCNFDefaultNotLast f]
+        )
+        "the default must be last"
+    assert
+        ( rejects [x0] (CCase (var 0) [AltDefault CUnreachable, AltDefault CUnreachable]) [LCNFMultipleDefaults f]
+        )
+        "at most one default"
+    assert
+        ( rejects
+            [x0]
+            ( CJoin (JoinId 0) [] CUnreachable
+                (CLet (param 1) (LValClosure [] (CJump (JoinId 0) [])) (CReturn (AVar (var 1))))
+            )
+            [LCNFUnboundJoin f (JoinId 0)]
+        )
+        "a closure is a join-scope barrier"
+    assert
+        ( lintBody
+            [x0]
+            ( CLet (param 1) (LValClosure [] (CJoin (JoinId 5) [] (CReturn (int 1)) (CJump (JoinId 5) [])))
+                (CReturn (AVar (var 1)))
+            )
+            == Right ()
+        )
+        "joins local to a closure still work"
+    assert
+        ( rejects [x0] (CJoin (JoinId 0) [param 1] (CReturn (AVar (var 1))) (CJump (JoinId 0) [])) [LCNFJumpArity f (JoinId 0) 1 0]
+        )
+        "jump arity"
+    assert
+        ( rejects
+            [x0]
+            ( CJoin (JoinId 0) [] CUnreachable (CJoin (JoinId 0) [] CUnreachable CUnreachable)
+            )
+            [LCNFDuplicateJoin f (JoinId 0)]
+        )
+        "join identifiers are unique"
+    assert (rejects [x0] (CJump (JoinId 3) []) [LCNFUnboundJoin f (JoinId 3)]) "unbound join"
+    assert
+        ( lintLCNF (moduleOf [declaration (Identifier "f") [Param (var 0) RI64 False] RBoxed CUnreachable])
+            == Left [LCNFUnsupportedRepresentation f RI64]
+        )
+        "unboxed parameters are unsupported for now"
+    assert
+        ( lintLCNF (moduleOf [declaration (Identifier "f") [x0] RF64 CUnreachable]) == Left [LCNFUnsupportedRepresentation f RF64]
+        )
+        "an unboxed return is unsupported for now"
+    assert
+        ( rejects [x0] (CLet (param 1) (LValArg AErased) (CReturn (AVar (var 1)))) [LCNFErasedRepMismatch f RBoxed]
+        )
+        "an erased value cannot bind a boxed parameter"
+    assert
+        ( lintLCNF (moduleOf [declaration (Identifier "f") [x0] RBoxed (CReturn AErased)]) == Left [LCNFErasedRepMismatch f RBoxed]
+        )
+        "an erased value cannot be returned as boxed"
+    assert
+        ( lintLCNF (moduleOf [declaration (Identifier "f") [x0] RErased (CReturn AErased)]) == Right ()
+        )
+        "an erased return lints"
+    assert
+        ( rejects [x0] (CLetRec [(param 1, LValCtor zeroTag [])] (CReturn (AVar (var 1)))) [LCNFInvalidLetRecRhs f (var 1)]
+        )
+        "a letrec value must be a closure"
+    assert
+        ( rejects [x0] (CLet (param 1) (LValReset (var 0)) (CReturn (AVar (var 1)))) [LCNFPrematurePerceus f]
+        )
+        "reset is premature"
+    assert
+        ( rejects [x0] (CLet (param 1) (LValReuse (var 0) zeroTag []) (CReturn (AVar (var 1)))) [LCNFPrematurePerceus f]
+        )
+        "reuse is premature"
+    let bad name = declaration name [x0] RBoxed (CReturn (AVar (var 9)))
+    assert
+        ( lintLCNF (moduleOf [bad (Identifier "b"), bad (Identifier "a")])
+            == Left [LCNFUnboundVar (Identifier "a") (var 9), LCNFUnboundVar (Identifier "b") (var 9)]
+        )
+        "errors follow ascending declaration order"

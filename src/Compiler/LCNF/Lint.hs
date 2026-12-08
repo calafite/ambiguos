@@ -1,0 +1,232 @@
+-- | Structural invariants of 'Compiler.LCNF': SSA identifiers, scope, global
+-- and constructor registration, primitive arity, case shape, join-point
+-- discipline and the representations allowed before the unboxing passes.
+-- Errors are collected in declaration (ascending name) order.
+module Compiler.LCNF.Lint
+    ( LCNFLintError (..)
+    , lintLCNF
+    ) where
+
+import AST (Identifier, Literal)
+import Compiler.LCNF
+import Compiler.LIR (LPrimOp)
+import Compiler.LIR.Lint (primRuntimeArity)
+import Data.List (nub, (\\))
+import Data.Map.Strict (Map)
+import qualified Data.Map.Strict as Map
+import Data.Set (Set)
+import qualified Data.Set as Set
+
+-- | Every error names the declaration it occurs in.
+data LCNFLintError
+    = LCNFDuplicateVar !Identifier !VarId
+    | LCNFDuplicateJoin !Identifier !JoinId
+    | LCNFUnboundVar !Identifier !VarId
+    | LCNFUnboundGlobal !Identifier !Identifier
+    | LCNFNotADeclaration !Identifier !Identifier
+    | LCNFUnknownConstructor !Identifier !CtorTag
+    | LCNFConstructorTagMismatch !Identifier !CtorTag !CtorTag
+    | LCNFConstructorArity !Identifier !CtorTag !Int
+    | LCNFAltBinderCount !Identifier !CtorTag !Int
+    | LCNFInvalidPrimitive !Identifier !LPrimOp
+    | LCNFPrimitiveArity !Identifier !LPrimOp !Int !Int
+    | LCNFDuplicateConstructorAlt !Identifier !CtorTag
+    | LCNFDuplicateLiteralAlt !Identifier !Literal
+    | LCNFMultipleDefaults !Identifier
+    | LCNFDefaultNotLast !Identifier
+    | LCNFUnboundJoin !Identifier !JoinId
+    | LCNFJumpArity !Identifier !JoinId !Int !Int
+    | LCNFUnsupportedRepresentation !Identifier !Rep
+    | LCNFErasedRepMismatch !Identifier !Rep
+    | LCNFInvalidLetRecRhs !Identifier !VarId
+    | LCNFPrematurePerceus !Identifier
+    deriving (Eq, Show)
+
+data Env = Env
+    { envModule :: !CModule
+    , envDecl :: !Identifier
+    , envVars :: !(Set VarId)
+    , envJoins :: !(Map JoinId Int)
+    , envReturn :: !(Maybe Rep)
+    }
+
+lintLCNF :: CModule -> Either [LCNFLintError] ()
+lintLCNF cmodule = case concatMap lintDeclaration (Map.elems (cmoduleDeclarations cmodule)) of
+    [] -> Right ()
+    errors -> Left errors
+  where
+    lintDeclaration declaration =
+        let name = funName declaration
+            env =
+                Env
+                    { envModule = cmodule
+                    , envDecl = name
+                    , envVars = Set.fromList (map paramId (funParams declaration))
+                    , envJoins = Map.empty
+                    , envReturn = Just (funRetRep declaration)
+                    }
+         in ssaErrors name declaration
+                ++ concatMap (checkParam name) (funParams declaration)
+                ++ checkRep name (funRetRep declaration)
+                ++ lintCode env (funBody declaration)
+
+duplicates :: Eq a => [a] -> [a]
+duplicates items = nub (items \\ nub items)
+
+ssaErrors :: Identifier -> FunDecl -> [LCNFLintError]
+ssaErrors name declaration =
+    let (vars, joins) = codeBinders (funBody declaration)
+     in [LCNFDuplicateVar name v | v <- duplicates (map paramId (funParams declaration) ++ vars)]
+            ++ [LCNFDuplicateJoin name j | j <- duplicates joins]
+
+-- | Every variable and join identifier bound anywhere in the code, including
+-- nested closures, in traversal order.
+codeBinders :: Code -> ([VarId], [JoinId])
+codeBinders code = case code of
+    CLet param value rest -> combine ([paramId param], []) (valueBinders value) (codeBinders rest)
+    CLetRec bindings rest ->
+        foldr (\(param, value) acc -> combine ([paramId param], []) (valueBinders value) acc) (codeBinders rest) bindings
+    CJoin j params rhs body -> combine (map paramId params, [j]) (codeBinders rhs) (codeBinders body)
+    CCase _ alternatives -> foldr (combine ([], []) . altBinders) ([], []) alternatives
+    _ -> ([], [])
+  where
+    combine (a, b) (c, d) (e, f) = (a ++ c ++ e, b ++ d ++ f)
+    altBinders alternative = case alternative of
+        AltCtor _ binders body -> let (vars, joins) = codeBinders body in (binders ++ vars, joins)
+        AltLit _ body -> codeBinders body
+        AltDefault body -> codeBinders body
+
+valueBinders :: LetVal -> ([VarId], [JoinId])
+valueBinders value = case value of
+    LValClosure params body -> let (vars, joins) = codeBinders body in (map paramId params ++ vars, joins)
+    _ -> ([], [])
+
+checkRep :: Identifier -> Rep -> [LCNFLintError]
+checkRep name rep = [LCNFUnsupportedRepresentation name rep | rep `notElem` [RBoxed, RErased]]
+
+checkParam :: Identifier -> Param -> [LCNFLintError]
+checkParam name = checkRep name . paramRep
+
+lintCode :: Env -> Code -> [LCNFLintError]
+lintCode env code = case code of
+    CLet param value rest ->
+        checkParam name param
+            ++ lintValue env value
+            ++ erasedBinding name param value
+            ++ lintCode (bindVars [paramId param] env) rest
+    CLetRec bindings rest ->
+        let inner = bindVars (map (paramId . fst) bindings) env
+         in concat [checkParam name param ++ letRecRhs param value ++ lintValue inner value | (param, value) <- bindings]
+                ++ lintCode inner rest
+    CJoin j params rhs body ->
+        concatMap (checkParam name) params
+            ++ lintCode (bindVars (map paramId params) env) rhs
+            ++ lintCode env{envJoins = Map.insert j (length params) (envJoins env)} body
+    CJump j arguments -> jump j arguments
+    CCase scrutinee alternatives ->
+        variable env scrutinee ++ caseShape name alternatives ++ concatMap (lintAlternative env) alternatives
+    CReturn argument -> argumentErrors env argument ++ returnRep argument
+    CTailCall target arguments -> declarationRef env target ++ concatMap (argumentErrors env) arguments
+    CUnreachable -> []
+  where
+    name = envDecl env
+    letRecRhs param value = case value of
+        LValClosure _ _ -> []
+        LValArg (AGlobal _) -> []
+        _ -> [LCNFInvalidLetRecRhs name (paramId param)]
+    jump j arguments = case Map.lookup j (envJoins env) of
+        Nothing -> [LCNFUnboundJoin name j]
+        Just expected ->
+            [LCNFJumpArity name j expected (length arguments) | expected /= length arguments]
+                ++ concatMap (argumentErrors env) arguments
+    returnRep argument = case (argument, envReturn env) of
+        (AErased, Just rep) | rep /= RErased -> [LCNFErasedRepMismatch name rep]
+        _ -> []
+
+erasedBinding :: Identifier -> Param -> LetVal -> [LCNFLintError]
+erasedBinding name param value = case value of
+    LValArg AErased | paramRep param /= RErased -> [LCNFErasedRepMismatch name (paramRep param)]
+    _ -> []
+
+bindVars :: [VarId] -> Env -> Env
+bindVars ids env = env{envVars = foldr Set.insert (envVars env) ids}
+
+lintAlternative :: Env -> Alt -> [LCNFLintError]
+lintAlternative env alternative = case alternative of
+    AltCtor tag binders body ->
+        constructorTag env tag
+            ++ [LCNFAltBinderCount name tag (length binders) | length binders /= ctorArity tag]
+            ++ lintCode (bindVars binders env) body
+    AltLit _ body -> lintCode env body
+    AltDefault body -> lintCode env body
+  where
+    name = envDecl env
+
+caseShape :: Identifier -> [Alt] -> [LCNFLintError]
+caseShape name alternatives =
+    [LCNFDuplicateConstructorAlt name tag | tag <- duplicates [tag | AltCtor tag _ _ <- alternatives]]
+        ++ [LCNFDuplicateLiteralAlt name literal | literal <- duplicates [literal | AltLit literal _ <- alternatives]]
+        ++ defaultErrors
+  where
+    defaults = length [() | AltDefault _ <- alternatives]
+    lastIsDefault = case reverse alternatives of
+        AltDefault _ : _ -> True
+        _ -> False
+    defaultErrors =
+        [LCNFMultipleDefaults name | defaults > 1]
+            ++ [LCNFDefaultNotLast name | defaults > 0, not lastIsDefault]
+
+lintValue :: Env -> LetVal -> [LCNFLintError]
+lintValue env value = case value of
+    LValArg argument -> argumentErrors env argument
+    LValApp function arguments -> variable env function ++ arguments' arguments
+    LValDirect target arguments -> declarationRef env target ++ arguments' arguments
+    LValPap target arguments -> declarationRef env target ++ arguments' arguments
+    LValClosure params body ->
+        concatMap (checkParam name) params
+            ++ lintCode (bindVars (map paramId params) env){envJoins = Map.empty, envReturn = Nothing} body
+    LValCtor tag arguments -> constructorUse tag arguments
+    LValProj _ source -> variable env source
+    LValPrim operation arguments -> primitive operation arguments
+    LValReset source -> LCNFPrematurePerceus name : variable env source
+    LValReuse token tag arguments -> LCNFPrematurePerceus name : variable env token ++ constructorUse tag arguments
+  where
+    name = envDecl env
+    arguments' = concatMap (argumentErrors env)
+    constructorUse tag arguments =
+        constructorTag env tag
+            ++ [LCNFConstructorArity name tag (length arguments) | length arguments /= ctorArity tag]
+            ++ arguments' arguments
+    primitive operation arguments = case primRuntimeArity operation of
+        Nothing -> LCNFInvalidPrimitive name operation : arguments' arguments
+        Just expected ->
+            [LCNFPrimitiveArity name operation expected (length arguments) | expected /= length arguments]
+                ++ arguments' arguments
+
+variable :: Env -> VarId -> [LCNFLintError]
+variable env v = [LCNFUnboundVar (envDecl env) v | Set.notMember v (envVars env)]
+
+argumentErrors :: Env -> Arg -> [LCNFLintError]
+argumentErrors env argument = case argument of
+    AVar v -> variable env v
+    AGlobal target
+        | Map.member target (cmoduleDeclarations (envModule env)) || Map.member target (cmoduleConstructors (envModule env)) -> []
+        | otherwise -> [LCNFUnboundGlobal (envDecl env) target]
+    ALit _ -> []
+    AErased -> []
+
+-- | Direct calls, partial applications and tail calls must name declarations.
+declarationRef :: Env -> Identifier -> [LCNFLintError]
+declarationRef env target
+    | Map.member target (cmoduleDeclarations (envModule env)) = []
+    | Map.member target (cmoduleConstructors (envModule env)) = [LCNFNotADeclaration (envDecl env) target]
+    | otherwise = [LCNFUnboundGlobal (envDecl env) target]
+
+constructorTag :: Env -> CtorTag -> [LCNFLintError]
+constructorTag env tag = case Map.lookup (ctorName tag) (cmoduleConstructors (envModule env)) of
+    Nothing -> [LCNFUnknownConstructor name tag]
+    Just registered
+        | registered == tag -> []
+        | otherwise -> [LCNFConstructorTagMismatch name registered tag]
+  where
+    name = envDecl env
