@@ -12,6 +12,7 @@ module Compiler.Driver
     ) where
 
 import Compiler.LCNF (CModule (..))
+import Compiler.LCNF.ClosureConvert (ClosureConvertError, closureConvert)
 import Compiler.LCNF.Lower (LowerError, lowerLIR)
 import Compiler.LCNF.Pretty (renderCModule)
 import Compiler.LIR (LModule (..))
@@ -28,7 +29,7 @@ import qualified Module
 import System.FilePath (replaceExtension)
 import TypeChecker (Context (..), Goal, emptyContext)
 
-data EmitTarget = EmitLIR | EmitLCNF | EmitLLVM
+data EmitTarget = EmitLIR | EmitLCNF | EmitClosedLCNF | EmitLLVM
     deriving (Eq, Show)
 
 data CompileOptions = CompileOptions
@@ -52,6 +53,7 @@ data CompileError
     | CompileErasureErrors ![EraseError]
     | CompileLintErrors ![LintError]
     | CompileLowerError !LowerError
+    | CompileClosureError !ClosureConvertError
     | CompileBackendUnavailable !EmitTarget
     | CompileWriteError !FilePath !Text
     deriving (Eq, Show)
@@ -60,6 +62,7 @@ emitTargetName :: EmitTarget -> Text
 emitTargetName target = case target of
     EmitLIR -> "LIR"
     EmitLCNF -> "LCNF"
+    EmitClosedLCNF -> "closed LCNF"
     EmitLLVM -> "LLVM"
 
 data ParseState = ParseState
@@ -81,11 +84,11 @@ parseCompileOptions = go (ParseState [] Nothing Nothing)
                 | otherwise -> go state{parsedOutput = Just path} more
         flag : rest
             | Just target <- lookup flag emitFlags -> case parsedTarget state of
-                Just _ -> Left ("conflicting emit flag " <> Text.pack flag <> "; choose one of --emit-lir, --emit-lcnf, --emit-ll")
+                Just _ -> Left ("conflicting emit flag " <> Text.pack flag <> "; choose one of --emit-lir, --emit-lcnf, --emit-closed-lcnf, --emit-ll")
                 Nothing -> go state{parsedTarget = Just target} rest
             | take 1 flag == "-" -> Left ("unknown option " <> Text.pack flag)
             | otherwise -> go state{parsedInputs = parsedInputs state ++ [flag]} rest
-    emitFlags = [("--emit-lir", EmitLIR), ("--emit-lcnf", EmitLCNF), ("--emit-ll", EmitLLVM)]
+    emitFlags = [("--emit-lir", EmitLIR), ("--emit-lcnf", EmitLCNF), ("--emit-closed-lcnf", EmitClosedLCNF), ("--emit-ll", EmitLLVM)]
     finish state = case parsedInputs state of
         [] -> Left "missing input file"
         [input] -> Right (CompileOptions input (parsedOutput state) (fromMaybe EmitLLVM (parsedTarget state)))
@@ -122,7 +125,9 @@ compileFile options = do
         Left failure -> pure (Left failure)
         Right context -> case compileTarget options of
             EmitLIR -> emit "lir" (fmap lirArtifact (validatedLIR context))
-            EmitLCNF -> emit "lcnf" (validatedLIR context >>= lcnfArtifact)
+            EmitLCNF -> emit "lcnf" (validatedLIR context >>= loweredLCNF >>= Right . lcnfArtifact)
+            EmitClosedLCNF ->
+                emit "closed.lcnf" (validatedLIR context >>= loweredLCNF >>= closedLCNF >>= Right . lcnfArtifact)
             target -> pure (Left (CompileBackendUnavailable target))
   where
     validatedLIR context = do
@@ -130,9 +135,9 @@ compileFile options = do
         either (Left . CompileLintErrors) Right (lintModule lmodule)
         pure lmodule
     lirArtifact lmodule = (renderLModule lmodule, Map.size (lmoduleDeclarations lmodule))
-    lcnfArtifact lmodule = do
-        cmodule <- either (Left . CompileLowerError) Right (lowerLIR lmodule)
-        pure (renderCModule cmodule, Map.size (cmoduleDeclarations cmodule))
+    loweredLCNF lmodule = either (Left . CompileLowerError) Right (lowerLIR lmodule)
+    closedLCNF cmodule = either (Left . CompileClosureError) Right (closureConvert cmodule)
+    lcnfArtifact cmodule = (renderCModule cmodule, Map.size (cmoduleDeclarations cmodule))
     emit extension artifact = case artifact of
         Left failure -> pure (Left failure)
         Right (rendered, count) -> do
