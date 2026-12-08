@@ -420,6 +420,61 @@ static void test_strings(void) {
     (void)live;
 }
 
+static AmbVal unit_action_slow(AmbPap *pap, AmbVal argument) {
+    (void)pap;
+    (void)argument;
+    return amb_nullary(0);
+}
+
+static AmbVal unit_action_entry(void) {
+    return amb_alloc_pap(NULL, unit_action_slow, 1, 0, NULL);
+}
+
+static void test_effects(void) {
+    const char *path = "/tmp/ambiguos-rts-io-roundtrip.bin";
+    const char *input = "/tmp/ambiguos-rts-io-input.txt";
+    AmbVal name = text(path);
+
+    AmbVal unicode = text("h\xc3\xa9llo \xf0\x9f\x98\x80\r\n");
+    amb_dec(amb_io_writefile(name, unicode, AMB_ERASED_UNIT));
+    AmbVal back = amb_io_readfile(name, AMB_ERASED_UNIT);
+    assert(amb_string_eq(back, unicode) == amb_bool(true));
+    amb_dec(back);
+    amb_dec(unicode);
+
+    AmbVal embedded = amb_string_new("a\0b\n", 4);
+    amb_dec(amb_io_writefile(name, embedded, AMB_ERASED_UNIT));
+    back = amb_io_readfile(name, AMB_ERASED_UNIT);
+    assert(amb_string_byte_len(back) == 4 && memcmp(amb_string_data(back), "a\0b\n", 4) == 0);
+    amb_dec(back);
+    amb_dec(embedded);
+
+    assert(amb_io_writefile(name, amb_nullary(0), AMB_ERASED_UNIT) == amb_nullary(0));
+    back = amb_io_readfile(name, AMB_ERASED_UNIT);
+    assert(back == amb_nullary(0));
+
+    uint32_t points[] = {'o', 0x1F600};
+    AmbVal listed = char_list(points, 2);
+    amb_dec(amb_io_writefile(name, listed, AMB_ERASED_UNIT));
+    amb_dec(listed);
+    back = amb_io_readfile(name, AMB_ERASED_UNIT);
+    expect_text(back, "o\xf0\x9f\x98\x80");
+    amb_dec(name);
+    assert(remove(path) == 0);
+
+    AmbVal input_name = text(input);
+    AmbVal lines = text("line one\r\nsecond\nlast");
+    amb_dec(amb_io_writefile(input_name, lines, AMB_ERASED_UNIT));
+    amb_dec(lines);
+    assert(freopen(input, "rb", stdin) != NULL);
+    expect_text(amb_io_getline(AMB_ERASED_UNIT), "line one");
+    expect_text(amb_io_getline(AMB_ERASED_UNIT), "second");
+    expect_text(amb_io_getline(AMB_ERASED_UNIT), "last");
+    assert(amb_io_getline(AMB_ERASED_UNIT) == amb_nullary(0));
+    amb_dec(input_name);
+    assert(remove(input) == 0);
+}
+
 static AmbVal sum3_slow(AmbPap *pap, AmbVal argument) {
     if (amb_pap_count(pap) == 2) {
         return amb_fixnum(amb_unfixnum(amb_pap_arg(pap, 0)) + amb_unfixnum(amb_pap_arg(pap, 1)) + amb_unfixnum(argument));
@@ -482,9 +537,11 @@ int main(void) {
     test_comparisons();
     test_floats();
     test_strings();
+    test_effects();
     test_pap_extension(1);
     test_pap_extension(0);
     assert(amb_live_objects() == 0);
+    assert(amb_run_main(unit_action_entry) == 0);
     assert(amb_total_allocs() == amb_total_frees());
     printf("allocs=%llu frees=%llu live=%llu\n", (unsigned long long)amb_total_allocs(), (unsigned long long)amb_total_frees(), (unsigned long long)amb_live_objects());
     return 0;
