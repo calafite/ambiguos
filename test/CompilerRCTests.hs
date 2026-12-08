@@ -128,6 +128,18 @@ testCompilerRC = do
                 )
     assert (check [droppingJump] == Left [RCJumpBalance f (JoinId 0) [(x 0, 1)] []]) "a jump that drops a preserved reference reports the balance"
 
+    -- reset and reuse contracts
+    assert
+        ( check [declaration "f" [borrowed 0] (CLet (owned 1) (LValReset (var 0) 1) (dec 1 (CReturn (lit 1))))]
+            == Left [RCConsumeWithoutOwnership f (x 0)]
+        )
+        "a reset needs an owned source"
+    assert
+        ( lintRC (moduleOf [declaration "f" [owned 0] (CLet (owned 1) (LValReset (var 0) (-1)) (dec 1 (CReturn (lit 1))))])
+            == Left [RCStructural (LCNFResetCapacity f (-1))]
+        )
+        "a negative reset capacity is a structural error"
+
     -- representations and structure
     let erasedCount = FunDecl f [Param (var 0) RErased False] RErased (inc 0 (CReturn AErased)) False Small 0
     assert (lintRC (moduleOf [erasedCount]) == Left [RCCountNonBoxed f (x 0) RErased]) "counting a non-boxed value is rejected"

@@ -7,6 +7,8 @@ import Compiler.LCNF
 import Compiler.LCNF.Eval (CValue (..), evalLCNF)
 import Compiler.LCNF.Lint (lintClosedLCNF)
 import Compiler.LCNF.Ownership (OwnershipError (..), inferBorrowing, insertReferenceCounts)
+import Compiler.LCNF.Pretty (renderCModule)
+import Compiler.LCNF.Reuse (reuseConstructors)
 import Compiler.LIR (LPrimOp (..))
 import qualified Data.Map.Strict as Map
 import qualified Data.Text as Text
@@ -147,6 +149,7 @@ testCompilerOwnership = do
         )
         "inference is idempotent"
     testReferenceCountInsertion
+    testConstructorReuse
 
 countedBody :: [FunDecl] -> String -> Maybe Code
 countedBody declarations name = do
@@ -269,3 +272,104 @@ testReferenceCountInsertion = do
             Left _ -> False
         )
         "counted modules lint and evaluate like the originals"
+
+consTag, nilTag :: CtorTag
+consTag = CtorTag 1 (Identifier ":") 2 False
+nilTag = CtorTag 0 (Identifier "[]") 0 False
+
+reuseModule :: [FunDecl] -> CModule
+reuseModule declarations =
+    CModule
+        { cmoduleConstructors = Map.fromList [(ctorName t, t) | t <- [consTag, nilTag, succTag]]
+        , cmoduleDeclarations = Map.fromList [(funName d, d) | d <- declarations]
+        }
+
+codeValues :: Code -> [LetVal]
+codeValues code = case code of
+    CLet _ value rest -> value : codeValues rest
+    CLetRec bindings rest -> map snd bindings ++ codeValues rest
+    CJoin _ _ rhs body -> codeValues rhs ++ codeValues body
+    CCase _ alternatives -> concatMap alternativeValues alternatives
+    CInc _ rest -> codeValues rest
+    CDec _ rest -> codeValues rest
+    _ -> []
+  where
+    alternativeValues alternative = case alternative of
+        AltCtor _ _ body -> codeValues body
+        AltLit _ body -> codeValues body
+        AltDefault body -> codeValues body
+
+testConstructorReuse :: IO ()
+testConstructorReuse = do
+    let owned n = Param (var n) RBoxed False
+        borrowed n = Param (var n) RBoxed True
+        rebuild params =
+            declaration "rebuild" params
+                ( CCase (var 0)
+                    [ AltCtor consTag [var 1, var 2] (CLet (param 3) (LValCtor consTag [local 1, local 2]) (returning 3))
+                    , AltDefault (CReturn (lit 0))
+                    ]
+                )
+        isReset value = case value of LValReset _ _ -> True; _ -> False
+        isReuse value = case value of LValReuse {} -> True; _ -> False
+        count predicate cmodule = length [() | d <- Map.elems (cmoduleDeclarations cmodule), value <- codeValues (funBody d), predicate value]
+        ownedModule = reuseModule [rebuild [owned 0]]
+        reused = reuseConstructors ownedModule
+
+    assert (fmap funBody (Map.lookup (ident "rebuild") (cmoduleDeclarations reused)) == Just (CCase (var 0) [AltCtor consTag [var 1, var 2] (CLet (param 4) (LValReset (var 0) 2) (CLet (param 3) (LValReuse (var 4) consTag [local 1, local 2]) (returning 3))), AltDefault (CReturn (lit 0))])) "an owned scrutinee is reset and its rebuild becomes a reuse"
+    assert (reuseConstructors reused == reused && reuseConstructors ownedModule == reused) "reuse is deterministic and idempotent"
+    assert (reuseConstructors (reuseModule [rebuild [borrowed 0]]) == reuseModule [rebuild [borrowed 0]]) "a borrowed scrutinee is left alone"
+
+    let stillUsed =
+            declaration "stillUsed" [owned 0]
+                (CCase (var 0) [AltCtor consTag [var 1, var 2] (CLet (param 3) (LValCtor consTag [local 1, local 2]) (CLet (param 4) (LValPrim (LPrimPure IntAdd) [local 0, lit 1]) (returning 3))), AltDefault (CReturn (lit 0))])
+        tooSmall =
+            declaration "tooSmall" [owned 0]
+                (CCase (var 0) [AltCtor succTag [var 1] (CLet (param 2) (LValCtor consTag [local 1, local 1]) (returning 2)), AltDefault (CReturn (lit 0))])
+        nested =
+            declaration "nested" [owned 0, owned 5]
+                ( CCase (var 0)
+                    [ AltCtor consTag [var 1, var 2]
+                        (CCase (var 5) [AltDefault (CLet (param 3) (LValCtor consTag [local 1, local 2]) (returning 3))])
+                    , AltDefault (CReturn (lit 0))
+                    ]
+                )
+    mapM_
+        (\(name, d) -> assert (reuseConstructors (reuseModule [d]) == reuseModule [d]) (name ++ " is not transformed"))
+        [("a branch that still uses the scrutinee", stillUsed), ("a constructor too large for the block", tooSmall), ("an allocation under nested control", nested)]
+
+    let twoAllocations =
+            declaration "two" [owned 0]
+                ( CCase (var 0)
+                    [ AltCtor consTag [var 1, var 2]
+                        (CLet (param 3) (LValCtor succTag [local 1]) (CLet (param 4) (LValCtor consTag [local 1, local 2]) (CLet (param 5) (LValPrim (LPrimPure IntAdd) [lit 1, lit 2]) (returning 4))))
+                    , AltDefault (CReturn (lit 0))
+                    ]
+                )
+        twoReused = reuseConstructors (reuseModule [twoAllocations])
+    assert (count isReset twoReused == 1 && count isReuse twoReused == 1 && count (\v -> case v of LValCtor {} -> True; _ -> False) twoReused == 1) "only the first eligible allocation is reused"
+    assert (fmap funBody (Map.lookup (ident "two") (cmoduleDeclarations twoReused)) == Just (CCase (var 0) [AltCtor consTag [var 1, var 2] (CLet (param 6) (LValReset (var 0) 1) (CLet (param 3) (LValReuse (var 6) succTag [local 1]) (CLet (param 4) (LValCtor consTag [local 1, local 2]) (CLet (param 5) (LValPrim (LPrimPure IntAdd) [lit 1, lit 2]) (returning 4))))), AltDefault (CReturn (lit 0))])) "the reuse takes the first allocation with a fresh token"
+
+    let nullary = declaration "nullary" [owned 0] (CCase (var 0) [AltCtor consTag [var 1, var 2] (CLet (param 3) (LValCtor nilTag []) (returning 3)), AltDefault (CReturn (lit 0))])
+        nullaryReused = reuseConstructors (reuseModule [nullary])
+    assert (count isReset nullaryReused == 1 && any (\v -> case v of LValReset _ 0 -> True; _ -> False) (concatMap (codeValues . funBody) (Map.elems (cmoduleDeclarations nullaryReused)))) "a nullary target resets with capacity zero"
+
+    -- through the full pass: counts verify and evaluation is unchanged
+    let listOf values = foldr (\n rest -> CValCon consTag [CValLit (LitInt n), rest]) (CValCon nilTag []) values
+        pass = insertReferenceCounts ownedModule
+    assert
+        ( case pass of
+            Right counted ->
+                count isReset counted == 1 && count isReuse counted == 1
+                    && evalLCNF counted (ident "rebuild") [listOf [1, 2]] == evalLCNF ownedModule (ident "rebuild") [listOf [1, 2]]
+                    && "reset %0 min=2" `Text.isInfixOf` renderCModule counted
+                    && "reuse %" `Text.isInfixOf` renderCModule counted
+            Left _ -> False
+        )
+        "counted reuse verifies, renders and evaluates like the original"
+    assert
+        ( case insertReferenceCounts (reuseModule [declaration "scrutinize" [borrowed 0] (CCase (var 0) [AltCtor consTag [var 1, var 2] (CLet (param 3) (LValCtor consTag [local 1, local 2]) (returning 3)), AltDefault (CReturn (lit 0))])]) of
+            Right counted -> count isReset counted == 1
+            Left _ -> False
+        )
+        "a scrutinee that could be reused becomes an owned parameter"
