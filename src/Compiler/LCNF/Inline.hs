@@ -176,19 +176,38 @@ candidate cmodule recursive current target arity = do
         else Nothing
 
 -- | Reserves budget for one inlined site, or refuses it.
-reserve :: FunDecl -> Inline Bool
-reserve callee = do
+reserve :: Int -> Inline Bool
+reserve cost = do
     state <- get
-    let cost = length (funParams callee) + codeSize (funBody callee)
     if genSites state + 1 <= maxSites && genNodes state + cost <= maxNodes
         then do
             put state{genSites = genSites state + 1, genNodes = genNodes state + cost}
             pure True
         else pure False
 
-record :: (InlineStats -> InlineStats) -> FunDecl -> Inline ()
-record update callee =
-    modify' (\state -> state{genStats = update (genStats state) <> InlineStats 0 0 (length (funParams callee) + codeSize (funBody callee))})
+record :: InlineStats -> Int -> Inline ()
+record update cost = modify' (\state -> state{genStats = genStats state <> update <> InlineStats 0 0 cost})
+
+-- | Nodes a tail call site inserts: parameter aliases and the cloned body.
+tailCost :: FunDecl -> Int
+tailCost callee = length (funParams callee) + codeSize (funBody callee)
+
+-- | Nodes a direct call site inserts. Each tail call of the callee becomes a
+-- direct call feeding the continuation, one node more than before.
+directCost :: FunDecl -> Int
+directCost callee = tailCost callee + (if straightLine (funBody callee) then 0 else tailTerminals (funBody callee))
+
+-- | Tail calls outside nested closures.
+tailTerminals :: Code -> Int
+tailTerminals code = case code of
+    CLet _ _ rest -> tailTerminals rest
+    CLetRec _ rest -> tailTerminals rest
+    CJoin _ _ rhs body -> tailTerminals rhs + tailTerminals body
+    CCase _ alternatives -> sum (map (tailTerminals . alternativeBody) alternatives)
+    CInc _ rest -> tailTerminals rest
+    CDec _ rest -> tailTerminals rest
+    CTailCall _ _ -> 1
+    _ -> 0
 
 rewrite :: CModule -> Set Identifier -> Identifier -> Code -> Inline Code
 rewrite cmodule recursive current = go
@@ -197,10 +216,10 @@ rewrite cmodule recursive current = go
         CLet param value rest -> case value of
             LValDirect target arguments
                 | Just callee <- candidate cmodule recursive current target (length arguments) -> do
-                    allowed <- reserve callee
+                    allowed <- reserve (directCost callee)
                     if allowed
                         then do
-                            record (<> InlineStats 1 0 0) callee
+                            record (InlineStats 1 0 0) (directCost callee)
                             inlineDirect callee param arguments (go rest)
                         else CLet param value <$> go rest
             _ -> CLet param <$> rewriteValue value <*> go rest
@@ -211,10 +230,10 @@ rewrite cmodule recursive current = go
         CDec v rest -> CDec v <$> go rest
         CTailCall target arguments
             | Just callee <- candidate cmodule recursive current target (length arguments) -> do
-                allowed <- reserve callee
+                allowed <- reserve (tailCost callee)
                 if allowed
                     then do
-                        record (<> InlineStats 0 1 0) callee
+                        record (InlineStats 0 1 0) (tailCost callee)
                         inlineTail callee arguments
                     else pure code
         _ -> pure code
@@ -250,7 +269,7 @@ inlineDirect callee result arguments continue = do
             pure (wrap (replaceReturn (\argument -> CLet result (LValArg argument) rest) body))
         else do
             continuation <- freshJoin
-            body <- cloneCode renaming Map.empty (Just continuation) (funBody callee)
+            body <- cloneCode renaming Map.empty (Just (continuation, funRetRep callee)) (funBody callee)
             rest <- continue
             pure (CJoin continuation [result] rest (wrap body))
 
@@ -270,7 +289,7 @@ replaceReturn build code = case code of
 
 -- | Clones code with fresh binders. Returns become jumps to the continuation
 -- when one is given.
-cloneCode :: Map VarId VarId -> Map JoinId JoinId -> Maybe JoinId -> Code -> Inline Code
+cloneCode :: Map VarId VarId -> Map JoinId JoinId -> Maybe (JoinId, Rep) -> Code -> Inline Code
 cloneCode = \variables joins continuation code -> clone variables joins continuation code
   where
     clone variables joins continuation code = case code of
@@ -294,9 +313,13 @@ cloneCode = \variables joins continuation code -> clone variables joins continua
         CJump join arguments -> pure (CJump (Map.findWithDefault join join joins) (map (renameArg variables) arguments))
         CCase scrutinee alternatives -> CCase (renameVar variables scrutinee) <$> mapM (cloneAlternative variables joins continuation) alternatives
         CReturn argument -> pure $ case continuation of
-            Just join -> CJump join [renameArg variables argument]
+            Just (join, _) -> CJump join [renameArg variables argument]
             Nothing -> CReturn (renameArg variables argument)
-        CTailCall target arguments -> pure (CTailCall target (map (renameArg variables) arguments))
+        CTailCall target arguments -> case continuation of
+            Just (join, rep) -> do
+                result <- fresh
+                pure (CLet (Param result rep False) (LValDirect target (map (renameArg variables) arguments)) (CJump join [AVar result]))
+            Nothing -> pure (CTailCall target (map (renameArg variables) arguments))
         CInc v rest -> CInc (renameVar variables v) <$> clone variables joins continuation rest
         CDec v rest -> CDec (renameVar variables v) <$> clone variables joins continuation rest
         CUnreachable -> pure CUnreachable
