@@ -227,11 +227,19 @@ Implemented:
   eight sites and 256 inserted nodes per caller;
 - SCC, inline-hint, and code-size guards, including continuation preservation
   when an inlined non-tail callee ends in a tail call;
-- public `(40 + 2) * 3` compilation reduces to a single native constant return.
+- public `(40 + 2) * 3` compilation reduces to a single native constant return;
+- bounded case-of-case: a join whose body is exactly a case on its single
+  result parameter is replaced by fresh, capture-free copies of that case at
+  each producer jump. Guards: one to eight jumps, a continuation of at most 40
+  nodes, at most 256 inserted nodes, and no recursive continuation; rejected
+  candidates are counted and left byte-for-byte unchanged. Known-constructor
+  producers then collapse to direct branch results after simplification, and
+  calls stay at their original jump points.
 
 Remaining:
 
-- case-of-case beyond known-value reduction;
+- case-of-case for continuations that are not a bare case on the join result
+  (calls or bindings before the case), and for multi-parameter joins;
 - dictionary/HKT specialization;
 - worker/wrapper unboxing and CPR;
 - stable optimization size/time benchmarks for the full prelude.
@@ -289,14 +297,12 @@ Exit gate:
 
 ## 4. Immediate PR Queue
 
-1. **Case-of-case:** remove intermediate control traffic through join points
-   under code-size and effect-ordering budgets.
-2. **Dictionary specialization:** specialize concrete type-class and HKT calls
+1. **Dictionary specialization:** specialize concrete type-class and HKT calls
    with memoization and fuel.
-3. **Worker/wrapper:** unbox scalar workers and flat constructed results.
-4. **Core data/case checking:** complete constructor telescopes, dependent motives,
+2. **Worker/wrapper:** unbox scalar workers and flat constructed results.
+3. **Core data/case checking:** complete constructor telescopes, dependent motives,
    positivity, and termination certificates.
-5. **Arrays:** add owned array layout and copy-on-write updates after the ownership
+4. **Arrays:** add owned array layout and copy-on-write updates after the ownership
    conventions are stable.
 
 ## 5. Progress Accounting
