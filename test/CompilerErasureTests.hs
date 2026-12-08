@@ -793,3 +793,19 @@ testFlatCases prelude = do
             Left _ -> False
         )
         "selecting every prelude definition omits constructors and evaluates"
+
+    let mixed m = constructor m ":" [LLit (LitChar 'a'), constructor m ":" [LLit (LitChar 'b'), LLit (LitString "cd")]]
+    assert
+        ( case wholePrelude of
+            Right m ->
+                run m (LPrim (LPrimPure StringEq) [mixed m, LLit (LitString "abcd")]) == Right (valueOf m "True" [])
+                    && run m (LPrim (LPrimPure StringEq) [LLit (LitString "abcd"), mixed m]) == Right (valueOf m "True" [])
+                    && run m (LPrim (LPrimPure StringEq) [mixed m, LLit (LitString "abc")]) == Right (valueOf m "False" [])
+                    && run m (LPrim (LPrimPure StringLength) [mixed m]) == Right (LValLit (LitInt 4))
+                    && run m (LPrim (LPrimPure StringAppend) [mixed m, LLit (LitString "!")]) == Right (LValLit (LitString "abcd!"))
+                    && (case parsedAndErased "show (Just 3) == \"Just 3\"" of
+                            Right e -> run m e == Right (valueOf m "True" [])
+                            Left _ -> False)
+            Left _ -> False
+        )
+        "string primitives accept mixed list and literal strings"

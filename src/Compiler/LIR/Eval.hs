@@ -207,9 +207,13 @@ applyPrimitive lmodule primitive values = case primitive of
         (IntToString, [LValLit (LitInt n)]) -> text (Text.pack (show n))
         (FloatToString, [LValLit (LitFloat n)]) -> text (Text.pack (show n))
         (CharToString, [LValLit (LitChar c)]) -> text (Text.singleton c)
-        (StringLength, [LValLit (LitString s)]) -> literal (LitInt (fromIntegral (Text.length s)))
-        (StringAppend, [LValLit (LitString a), LValLit (LitString b)]) -> text (a <> b)
-        (StringEq, [LValLit (LitString a), LValLit (LitString b)]) -> boolean (a == b)
+        (StringLength, [str]) -> maybe mismatch (literal . LitInt . fromIntegral . Text.length) (stringText str)
+        (StringAppend, [left, right]) -> case (stringText left, stringText right) of
+            (Just a, Just b) -> text (a <> b)
+            _ -> mismatch
+        (StringEq, [left, right]) -> case (stringText left, stringText right) of
+            (Just a, Just b) -> boolean (a == b)
+            _ -> mismatch
         (StringIndex, [str, LValLit (LitInt index)]) -> case stringText str of
             Nothing -> mismatch
             Just s
