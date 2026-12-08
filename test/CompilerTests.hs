@@ -48,7 +48,10 @@ testCompiler = do
     assert (rejectedWith ["a.amb", "-o", "x", "-o", "y"] "duplicate -o") "duplicate -o rejected"
     assert (rejectedWith ["a.amb", "--emit-ll", "--emit-ll"] "emit flag") "duplicate emit rejected"
     assert (rejectedWith ["a.amb", "--emit-lir", "--emit-lcnf"] "emit flag") "conflicting emit rejected"
-    assert (map emitTargetName [EmitLIR, EmitLCNF, EmitLLVM] == ["LIR", "LCNF", "LLVM"]) "target names"
+    assert (map emitTargetName [EmitLIR, EmitLCNF, EmitClosedLCNF, EmitLLVM] == ["LIR", "LCNF", "closed LCNF", "LLVM"]) "target names"
+    assert
+        (parseCompileOptions ["a.amb", "--emit-closed-lcnf"] == Right (CompileOptions "a.amb" Nothing EmitClosedLCNF))
+        "closed LCNF emit flag"
 
     prepared <- prepareCompilation (CompileOptions "prelude.amb" Nothing EmitLLVM)
     assert
@@ -69,22 +72,36 @@ testCompiler = do
         )
         "missing file is a module error"
 
-    let temporary = "/tmp/ambiguos-driver-test.lir"
+    let stageSource = "/tmp/ambiguos-driver-stage.amb"
+        temporary = "/tmp/ambiguos-driver-test.lir"
         cleanup path = doesFileExist path >>= \exists -> if exists then removeFile path else pure ()
+        stageText =
+            Text.unlines
+                [ "data Bool :: Type where"
+                , "    False :: Bool"
+                , "    True :: Bool"
+                , ""
+                , "apply :: (Int -> Int) -> Int -> Int"
+                , "apply f x = f x"
+                , ""
+                , "answer :: Int"
+                , "answer = apply (\\x -> x) 42"
+                ]
+    TextIO.writeFile stageSource stageText
     cleanup temporary
-    emitted <- compileFile (CompileOptions "prelude.amb" (Just temporary) EmitLIR)
+    emitted <- compileFile (CompileOptions stageSource (Just temporary) EmitLIR)
     exists <- doesFileExist temporary
     contents <- if exists then TextIO.readFile temporary else pure Text.empty
     assert
         ( case emitted of
             Right summary ->
-                summaryOutput summary == Just temporary && summaryTarget summary == EmitLIR && summaryDefinitionCount summary > 0
+                summaryOutput summary == Just temporary && summaryTarget summary == EmitLIR && summaryDefinitionCount summary == 56
             Left _ -> False
         )
-        "compileFile writes prelude LIR"
+        "compileFile writes LIR"
     assert
         ( exists
-            && all (`Text.isInfixOf` contents) ["constructors:", "decl not =", "con True tag=1 arity=0"]
+            && all (`Text.isInfixOf` contents) ["constructors:", "decl apply =", "decl answer ="]
             && not (any (`Text.isInfixOf` contents) ["fromList", "LVar", "Identifier {"])
         )
         "the LIR artifact is readable text"
@@ -93,7 +110,7 @@ testCompiler = do
     let defaultSource = "/tmp/ambiguos-driver-default.amb"
         defaultOutput = "/tmp/ambiguos-driver-default.lir"
     cleanup defaultOutput
-    TextIO.writeFile defaultSource "import prelude\n\nanswer :: Int\nanswer = 42\n"
+    TextIO.writeFile defaultSource stageText
     defaulted <- compileFile (CompileOptions defaultSource Nothing EmitLIR)
     defaultExists <- doesFileExist defaultOutput
     assert
@@ -114,16 +131,16 @@ testCompiler = do
 
     let lcnfOutput = "/tmp/ambiguos-driver-test.lcnf"
     cleanup lcnfOutput
-    lcnf <- compileFile (CompileOptions "prelude.amb" (Just lcnfOutput) EmitLCNF)
+    lcnf <- compileFile (CompileOptions stageSource (Just lcnfOutput) EmitLCNF)
     lcnfContents <- doesFileExist lcnfOutput >>= \present -> if present then TextIO.readFile lcnfOutput else pure Text.empty
     assert
         ( case lcnf of
-            Right summary -> summaryOutput summary == Just lcnfOutput && summaryTarget summary == EmitLCNF && summaryDefinitionCount summary == 270
+            Right summary -> summaryOutput summary == Just lcnfOutput && summaryTarget summary == EmitLCNF && summaryDefinitionCount summary == 56
             Left _ -> False
         )
-        "compileFile writes prelude LCNF"
+        "compileFile writes LCNF"
     assert
-        ( all (`Text.isInfixOf` lcnfContents) ["constructors:", "fun not(", "join j", "case %"]
+        ( all (`Text.isInfixOf` lcnfContents) ["constructors:", "fun apply(", "fun answer(", "closure ("]
             && not (any (`Text.isInfixOf` lcnfContents) ["fromList", "VarId", "Param {"])
         )
         "the LCNF artifact is readable text"
@@ -132,7 +149,7 @@ testCompiler = do
     let lcnfSource = "/tmp/ambiguos-driver-default-lcnf.amb"
         lcnfDefault = "/tmp/ambiguos-driver-default-lcnf.lcnf"
     cleanup lcnfDefault
-    TextIO.writeFile lcnfSource "import prelude\n\nanswer :: Int\nanswer = 42\n"
+    TextIO.writeFile lcnfSource stageText
     lcnfDefaulted <- compileFile (CompileOptions lcnfSource Nothing EmitLCNF)
     lcnfDefaultExists <- doesFileExist lcnfDefault
     assert
@@ -143,6 +160,44 @@ testCompiler = do
         "the default LCNF output replaces the extension with .lcnf"
     cleanup lcnfDefault
     cleanup lcnfSource
+
+    let closedOutput = "/tmp/ambiguos-driver-test.closed.lcnf"
+    cleanup closedOutput
+    closed <- compileFile (CompileOptions stageSource (Just closedOutput) EmitClosedLCNF)
+    closedContents <- doesFileExist closedOutput >>= \present -> if present then TextIO.readFile closedOutput else pure Text.empty
+    closedAgain <- compileFile (CompileOptions stageSource (Just closedOutput) EmitClosedLCNF)
+    closedRepeat <- TextIO.readFile closedOutput
+    assert
+        ( case closed of
+            Right summary -> summaryOutput summary == Just closedOutput && summaryTarget summary == EmitClosedLCNF && summaryDefinitionCount summary == 58
+            Left _ -> False
+        )
+        "compileFile writes closed LCNF"
+    assert
+        ( not (Text.null closedContents)
+            && all (`Text.isInfixOf` closedContents) ["constructors:", "_lam_", "pap @"]
+            && not (any (`Text.isInfixOf` closedContents) ["closure (", "fromList", "VarId", "Param {"])
+            && closedAgain == closed
+            && closedRepeat == closedContents
+        )
+        "the closed LCNF artifact is deterministic text without closures"
+    cleanup closedOutput
+
+    let closedSource = "/tmp/ambiguos-driver-default-closed.amb"
+        closedDefault = "/tmp/ambiguos-driver-default-closed.closed.lcnf"
+    cleanup closedDefault
+    TextIO.writeFile closedSource stageText
+    closedDefaulted <- compileFile (CompileOptions closedSource Nothing EmitClosedLCNF)
+    closedDefaultExists <- doesFileExist closedDefault
+    assert
+        ( case closedDefaulted of
+            Right summary -> summaryOutput summary == Just closedDefault && closedDefaultExists
+            Left _ -> False
+        )
+        "the default closed LCNF output uses .closed.lcnf"
+    cleanup closedDefault
+    cleanup closedSource
+    cleanup stageSource
 
     unwritable <- compileFile (CompileOptions "prelude.amb" (Just "/tmp/ambiguos-no-such-dir-m1/out.lir") EmitLIR)
     assert
