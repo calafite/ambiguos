@@ -1,6 +1,7 @@
 module Main (main) where
 
 import CompilerCallTests (testCompilerCalls)
+import CompilerCaseOfCaseTests (testCompilerCaseOfCase)
 import CompilerClosureTests (testCompilerClosures)
 import CompilerDifferentialTests (testCompilerDifferential)
 import CompilerErasureTests (testCompilerErasure)
@@ -44,6 +45,7 @@ main = do
     testCompilerSimplify
     testCompilerInline
     testCompilerDeadArguments
+    testCompilerCaseOfCase
     testCompilerOwnership
     testCompilerRC
     testCompilerHeap

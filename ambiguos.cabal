@@ -39,6 +39,7 @@ library
                     , Compiler.Driver
                     , Compiler.LCNF
                     , Compiler.LCNF.Calls
+                    , Compiler.LCNF.CaseOfCase
                     , Compiler.LCNF.ClosureConvert
                     , Compiler.LCNF.Eval
                     , Compiler.LCNF.DeadArgs
@@ -144,6 +145,7 @@ test-suite ambiguos-test
     main-is:          Main.hs
     other-modules:    CompilerLIRTests
                     , CompilerCallTests
+                    , CompilerCaseOfCaseTests
                     , CompilerClosureTests
                     , CompilerDeadArgumentTests
                     , CompilerHeapTests
