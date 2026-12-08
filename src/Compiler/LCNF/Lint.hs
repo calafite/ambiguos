@@ -41,6 +41,8 @@ data LCNFLintError
     | LCNFInvalidLetRecRhs !Identifier !VarId
     | LCNFPrematurePerceus !Identifier
     | LCNFUnliftedClosure !Identifier
+    | LCNFDirectCallArity !Identifier !Identifier !Int !Int
+    | LCNFPapArity !Identifier !Identifier !Int !Int
     deriving (Eq, Show)
 
 data Env = Env
@@ -158,7 +160,7 @@ lintCode env code = case code of
     CCase scrutinee alternatives ->
         variable env scrutinee ++ caseShape name alternatives ++ concatMap (lintAlternative env) alternatives
     CReturn argument -> argumentErrors env argument
-    CTailCall target arguments -> declarationRef env target ++ concatMap (argumentErrors env) arguments
+    CTailCall target arguments -> declarationRef env target ++ directArity env target arguments ++ concatMap (argumentErrors env) arguments
     CUnreachable -> []
   where
     name = envDecl env
@@ -203,8 +205,8 @@ lintValue :: Env -> LetVal -> [LCNFLintError]
 lintValue env value = case value of
     LValArg argument -> argumentErrors env argument
     LValApp function arguments -> variable env function ++ arguments' arguments
-    LValDirect target arguments -> declarationRef env target ++ arguments' arguments
-    LValPap target arguments -> declarationRef env target ++ arguments' arguments
+    LValDirect target arguments -> declarationRef env target ++ directArity env target arguments ++ arguments' arguments
+    LValPap target arguments -> declarationRef env target ++ papArity env target arguments ++ arguments' arguments
     LValClosure params body ->
         concatMap (checkParam name) params
             ++ lintCode (bindVars (map paramId params) env){envJoins = Map.empty, envReturn = Nothing} body
@@ -244,6 +246,21 @@ declarationRef env target
     | Map.member target (cmoduleDeclarations (envModule env)) = []
     | Map.member target (cmoduleConstructors (envModule env)) = [LCNFNotADeclaration (envDecl env) target]
     | otherwise = [LCNFUnboundGlobal (envDecl env) target]
+
+targetArity :: Env -> Identifier -> Maybe Int
+targetArity env target = length . funParams <$> Map.lookup target (cmoduleDeclarations (envModule env))
+
+-- | A direct or tail call supplies exactly the declaration's parameters.
+directArity :: Env -> Identifier -> [Arg] -> [LCNFLintError]
+directArity env target arguments = case targetArity env target of
+    Just expected | expected /= length arguments -> [LCNFDirectCallArity (envDecl env) target expected (length arguments)]
+    _ -> []
+
+-- | A partial application supplies strictly fewer arguments than parameters.
+papArity :: Env -> Identifier -> [Arg] -> [LCNFLintError]
+papArity env target arguments = case targetArity env target of
+    Just expected | length arguments >= expected -> [LCNFPapArity (envDecl env) target expected (length arguments)]
+    _ -> []
 
 constructorTag :: Env -> CtorTag -> [LCNFLintError]
 constructorTag env tag = case Map.lookup (ctorName tag) (cmoduleConstructors (envModule env)) of
