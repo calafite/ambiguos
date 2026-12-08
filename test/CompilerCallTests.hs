@@ -7,13 +7,14 @@ import Compiler.LCNF
 import Compiler.LCNF.Calls (CallPassError (..), prepareCalls, rewriteKnownCalls)
 import Compiler.LCNF.ClosureConvert (closureConvert)
 import Compiler.LCNF.Eval (CValue (..), evalLCNF)
+import Compiler.LCNF.Lint (LCNFLintError (..), lintClosedLCNF)
 import Compiler.LCNF.Lower (lowerLIR)
 import Compiler.LIR (LPrimOp (..))
 import Compiler.LIR.Erase (eraseContext)
 import qualified Compiler.LIR.Eval as E
 import CompilerDifferentialSupport (probeNames, probeSource, toCValue)
-import Compiler.LCNF.Lint (LCNFLintError (..), lintClosedLCNF)
 import qualified Data.Map.Strict as Map
+import qualified Data.Text as Text
 import Support (assert, defineOrDie)
 import TypeChecker (Context)
 
@@ -24,7 +25,7 @@ param :: Int -> Param
 param n = Param (var n) RBoxed False
 
 ident :: String -> Identifier
-ident = Identifier . read . show
+ident = Identifier . Text.pack
 
 zeroTag, nilTag, consTag :: CtorTag
 zeroTag = CtorTag 0 (Identifier "Zero") 0 False
