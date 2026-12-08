@@ -211,7 +211,7 @@ testTermErasure prelude = do
     assert
         ( case eraseSelectedDefinitions rawContext [rawId] of
             Right lmodule -> case Map.lookup rawId (lmoduleDeclarations lmodule) of
-                Just (LDecl _ (LLam v (LVarRef w))) -> v == w
+                Just (LDecl _ _ (LLam v (LVarRef w))) -> v == w
                 _ -> False
             Left _ -> False
         )
@@ -471,7 +471,7 @@ testFlatCases prelude = do
         ( case linted ["wholeCase"] of
             Just m ->
                 let shape = case Map.lookup (Identifier "wholeCase") (lmoduleDeclarations m) of
-                        Just (LDecl _ (LLam _ (LLet _ _ (LCase _ [LAltLit _ _, LAltDefault _])))) -> True
+                        Just (LDecl _ _ (LLam _ (LLet _ _ (LCase _ [LAltLit _ _, LAltDefault _])))) -> True
                         _ -> False
                  in shape
                         && run m (LApp (global "wholeCase") (int 5)) == Right (LValLit (LitInt 6))
@@ -488,7 +488,7 @@ testFlatCases prelude = do
     assert
         ( case linted ["reflUse"] of
             Just m -> case Map.lookup (Identifier "reflUse") (lmoduleDeclarations m) of
-                Just (LDecl _ (LLam _ (LLam _ (LLam n (LVarRef r))))) -> n == r
+                Just (LDecl _ _ (LLam _ (LLam _ (LLam n (LVarRef r))))) -> n == r
                 _ -> False
             Nothing -> False
         )
@@ -856,6 +856,7 @@ testFlatCases prelude = do
         "the whole prelude context erases and lints"
 
     testGeneralizedRecursion prelude
+    testDictionaryArity prelude
 
 -- | The stored value of a definition, without source locations.
 storedValue :: Context -> String -> Maybe Expression
@@ -977,3 +978,16 @@ testGeneralizedRecursion prelude = do
     -- the whole program erases
     program <- defineOrDie mapContext "sumEach [] = 0\nsumEach (x : xs) = x + sumEach xs\ntotalOfMap = sumEach (mapEach (\\x -> x * 2) [1, 2, 3])"
     assert (either (const False) (\lir -> lintModule lir == Right ()) (eraseContext program)) "unannotated recursive definitions erase"
+
+testDictionaryArity :: Context -> IO ()
+testDictionaryArity prelude = do
+    context <-
+        defineOrDie
+            prelude
+            "plainId :: a -> a\nplainId x = x\neqOne :: Eq a => a -> a -> Bool\neqOne x y = x == y\neqTwo :: (Eq a, Eq b) => a -> b -> a -> b -> Bool\neqTwo a b c d = if a == c then b == d else False"
+    let arityOf name = case eraseContext context of
+            Right lmodule -> fmap ldeclDictArity (Map.lookup (Identifier name) (lmoduleDeclarations lmodule))
+            Left _ -> Nothing
+    assert (arityOf "plainId" == Just 0) "erased type parameters are not dictionaries"
+    assert (arityOf "eqOne" == Just 1) "one constraint keeps one runtime dictionary"
+    assert (arityOf "eqTwo" == Just 2) "two constraints keep two runtime dictionaries"

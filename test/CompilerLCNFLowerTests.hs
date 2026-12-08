@@ -23,7 +23,7 @@ lmoduleOf :: [(Identifier, L.LExpr)] -> L.LModule
 lmoduleOf declarations =
     L.LModule
         { L.lmoduleConstructors = Map.fromList [(L.conName t, t) | t <- [zeroTag, succTag]]
-        , L.lmoduleDeclarations = Map.fromList [(n, L.LDecl n body) | (n, body) <- declarations]
+        , L.lmoduleDeclarations = Map.fromList [(n, L.LDecl n 0 body) | (n, body) <- declarations]
         }
 
 lowerOne :: L.LExpr -> Either LowerError Code
@@ -74,6 +74,8 @@ codeJumps code = case code of
 
 testCompilerLCNFLower :: Context -> IO ()
 testCompilerLCNFLower prelude = do
+    let lowered arity = lowerLIR ((lmoduleOf [(Identifier "g", L.LLam x (L.LLam y (L.LVarRef x)))]){L.lmoduleDeclarations = Map.singleton (Identifier "g") (L.LDecl (Identifier "g") arity (L.LLam x (L.LLam y (L.LVarRef x))))})
+    assert (fmap (fmap funDictArity . Map.lookup (Identifier "g") . cmoduleDeclarations) (lowered 2) == Right (Just 2)) "lowering keeps the dictionary arity"
     let f = Identifier "f"
         everyForm =
             L.LLam x
