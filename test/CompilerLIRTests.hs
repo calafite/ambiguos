@@ -22,7 +22,7 @@ moduleWith :: [(Identifier, LExpr)] -> LModule
 moduleWith declarations =
     LModule
         { lmoduleConstructors = Map.fromList [(conName t, t) | t <- [tagFalse, tagTrue, tagZero, tagSucc]]
-        , lmoduleDeclarations = Map.fromList [(n, LDecl n body) | (n, body) <- declarations]
+        , lmoduleDeclarations = Map.fromList [(n, LDecl n 0 body) | (n, body) <- declarations]
         }
 
 int :: Integer -> LExpr
@@ -198,6 +198,12 @@ testPretty = do
         position fragment = Text.length (fst (Text.breakOn fragment rendered))
     assert (position "decl first" < position "decl second") "declarations render in ascending order"
     assert (renderLModule lmodule == rendered) "rendering is deterministic"
+    assert ("decl first [dicts=0] =" `Text.isInfixOf` rendered) "rendering shows the dictionary arity"
+    let withArity n expression = (moduleWith [(Identifier "d", expression)]){lmoduleDeclarations = Map.singleton (Identifier "d") (LDecl (Identifier "d") n expression)}
+        twoLambdas = LLam x (LLam y (LVarRef x))
+    assert (lintModule (withArity 2 twoLambdas) == Right () && lintModule (withArity 0 twoLambdas) == Right ()) "a dictionary arity within the leading lambdas lints"
+    assert (lintModule (withArity (-1) twoLambdas) == Left [LintInvalidDictionaryArity (Identifier "d") (-1) 2]) "a negative dictionary arity is rejected"
+    assert (lintModule (withArity 3 twoLambdas) == Left [LintInvalidDictionaryArity (Identifier "d") 3 2]) "a dictionary arity beyond the leading lambdas is rejected"
     mapM_
         (\fragment -> assert (fragment `Text.isInfixOf` rendered) ("rendering contains " ++ Text.unpack fragment))
         ["\\%0 ->", "let %1 =", "(prim IntAdd %0 1)", "case %1 of", "Just#1/1 %2 ->", "0 ->", "\"zero\"", "_ ->", "unreachable", "con Just tag=1 arity=1"]

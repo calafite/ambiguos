@@ -223,7 +223,7 @@ eraseSelectedDefinitions context names = do
             | otherwise -> case runEraseM table (eraseDefinitionBody context (Map.findWithDefault [] name table) name ty value) of
                 Left (GhostParameterRead global index) -> Left (UnavailableRuntimeArgument global (GhostParameter global index))
                 Left failure -> Left failure
-                Right body -> Right (Just (LDecl name body))
+                Right body -> Right (Just (LDecl name (dictionaryArity context (Map.findWithDefault [] name table) ty) body))
 
 -- | Which parameters of each reachable definition are read at runtime.
 -- Implicit and instance parameters start irrelevant and become relevant when a
@@ -252,6 +252,24 @@ inferRelevance context names = loop initial (sum (map length (Map.elems initial)
     attempt table name = case (Map.lookup name (contextTypes context), Map.lookup name (contextValues context)) of
         (Just ty, Just value) -> runEraseM table (eraseDefinitionBody context (Map.findWithDefault [] name table) name ty value)
         _ -> Left (MissingDefinitionValue name)
+
+-- | The leading runtime instance parameters of a definition. Binders that are
+-- erased or not read at runtime take no slot and do not end the count; the first
+-- runtime binder that is not an instance does.
+dictionaryArity :: Context -> [Bool] -> Expression -> Int
+dictionaryArity context0 policy0 ty0 = go context0 policy0 ty0 0
+  where
+    go context policy ty count = case unlocated (weakHeadNormalType context ty) of
+        Pi visibility binder domain codomain ->
+            let (relevant, policy') = case policy of
+                    flag : rest -> (flag, rest)
+                    [] -> (True, [])
+                context' = extendContextType binder domain context
+                runtime = classifyType context domain == Computational && relevant
+             in if not runtime
+                    then go context' policy' codomain count
+                    else if visibility == Instance then go context' policy' codomain (count + 1) else count
+        _ -> count
 
 initialPolicy :: Context -> Expression -> Expression -> [Bool]
 initialPolicy context ty value =

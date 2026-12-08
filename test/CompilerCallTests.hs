@@ -57,6 +57,7 @@ callerBody extra body = do
 testCompilerCalls :: Context -> IO ()
 testCompilerCalls prelude = do
     testGlobalMaterialization
+    testOverapplicationSplit
     let rewrite = callerBody callees
         returning n = CReturn (AVar (var n))
         global name = AGlobal (ident name)
@@ -82,7 +83,11 @@ testCompilerCalls prelude = do
         )
         "an under-saturated call becomes a tracked partial application"
     let overApplied = CLet (param 1) (LValArg (global "callee1")) (CLet (param 2) (LValApp (var 1) [lit 1, lit 2]) (returning 2))
-    assert (rewrite overApplied == Just overApplied) "an over-saturated call stays indirect"
+    assert
+        ( rewrite overApplied
+            == Just (CLet (param 1) (LValArg (global "callee1")) (CLet (param 3) (LValDirect (ident "callee1") [lit 1]) (CLet (param 2) (LValApp (var 3) [lit 2]) (returning 2))))
+        )
+        "an over-saturated call is split into a direct call and an application"
     let constructorAlias = CLet (param 1) (LValArg (global "Zero")) (CLet (param 2) (LValApp (var 1) [lit 1]) (returning 2))
     assert (rewrite constructorAlias == Just constructorAlias) "constructor globals are not declarations"
     assert
@@ -423,9 +428,9 @@ testGlobalMaterialization = do
     let overapplied = declaration "caller" [param 0] (CLet (param 1) (LValArg (global "show")) (CLet (param 2) (LValApp (var 1) [AVar (var 0), lit 1]) (returning 2)))
     assert
         ( prepared (overapplied : extras) "caller"
-            == Just (CLet (param 1) (LValPap (ident "show") []) (CLet (param 2) (LValApp (var 1) [AVar (var 0), lit 1]) (returning 2)))
+            == Just (CLet (param 3) (LValDirect (ident "show") [AVar (var 0)]) (CLet (param 2) (LValApp (var 3) [lit 1]) (returning 2)))
         )
-        "an over-applied declaration global becomes a partial application"
+        "an over-applied declaration global becomes a call followed by an application"
     let valueGlobal = declaration "caller" [param 0] (CLet (param 1) (LValArg (global "nullary")) (returning 1))
     assert (materialized (valueGlobal : extras) "caller" == Just (CLet (param 1) (LValDirect (ident "nullary") []) (returning 1))) "a nullary declaration global is evaluated"
 
@@ -449,3 +454,52 @@ testGlobalMaterialization = do
 
     let once = materializeGlobalValues (moduleOf (positions : extras))
     assert (either (const False) (\cmodule -> materializeGlobalValues cmodule == Right cmodule && lintClosedLCNF cmodule == Right ()) once) "materialization is idempotent and lints"
+
+testOverapplicationSplit :: IO ()
+testOverapplicationSplit = do
+    let nullary = declaration "nullary" [] (CReturn (lit 0))
+        add2 = declaration "add2" [param 100, param 101] (CLet (param 102) (LValPrim (LPrimPure IntAdd) [AVar (var 100), AVar (var 101)]) (CReturn (AVar (var 102))))
+        makeAdder = declaration "makeAdder" [param 100] (CLet (param 101) (LValPap (ident "add2") [AVar (var 100)]) (CReturn (AVar (var 101))))
+        extras = callees ++ [nullary, add2, makeAdder]
+        rewritten body = callerBody extras body
+        global name = AGlobal (ident name)
+        returning n = CReturn (AVar (var n))
+
+    assert
+        ( rewritten (CLet (param 1) (LValArg (global "callee1")) (CLet (param 2) (LValApp (var 1) [AVar (var 0), lit 1, lit 2]) (returning 2)))
+            == Just (CLet (param 1) (LValArg (global "callee1")) (CLet (param 3) (LValDirect (ident "callee1") [AVar (var 0)]) (CLet (param 2) (LValApp (var 3) [lit 1, lit 2]) (returning 2))))
+        )
+        "a selector applied to extra arguments becomes a call followed by an application"
+    assert
+        ( rewritten (CLet (param 1) (LValPap (ident "callee2") [AVar (var 0)]) (CLet (param 2) (LValApp (var 1) [lit 1, lit 2]) (returning 2)))
+            == Just (CLet (param 1) (LValPap (ident "callee2") [AVar (var 0)]) (CLet (param 3) (LValDirect (ident "callee2") [AVar (var 0), lit 1]) (CLet (param 2) (LValApp (var 3) [lit 2]) (returning 2))))
+        )
+        "a captured partial application keeps its captures in the saturated call"
+    assert
+        ( rewritten (CLet (param 1) (LValArg (global "nullary")) (CLet (param 2) (LValApp (var 1) [lit 1]) (returning 2)))
+            == Just (CLet (param 1) (LValArg (global "nullary")) (CLet (param 3) (LValDirect (ident "nullary") []) (CLet (param 2) (LValApp (var 3) [lit 1]) (returning 2))))
+        )
+        "a nullary producer is called before its result is applied"
+    let unknown = CLet (param 1) (LValApp (var 0) [lit 1, lit 2]) (returning 1)
+    assert (rewritten unknown == Just unknown) "an unknown application is not split"
+    assert
+        ( rewritten (CLet (param 1) (LValArg (global "callee2")) (CLet (param 2) (LValApp (var 1) [lit 1, lit 2]) (CLet (param 3) (LValApp (var 1) [lit 1]) (returning 3))))
+            == Just (CLet (param 1) (LValArg (global "callee2")) (CLet (param 2) (LValDirect (ident "callee2") [lit 1, lit 2]) (CLet (param 3) (LValPap (ident "callee2") [lit 1]) (returning 3))))
+        )
+        "exact and partial applications behave as before"
+    assert
+        ( case rewritten (CLet (param 50) (LValArg (global "callee1")) (CLet (param 51) (LValApp (var 50) [lit 1, lit 2]) (returning 51))) of
+            Just (CLet _ _ (CLet intermediate _ _)) -> paramId intermediate == var 52
+            _ -> False
+        )
+        "the intermediate variable is fresh"
+
+    let maker = CLet (param 1) (LValArg (global "makeAdder")) (CLet (param 2) (LValApp (var 1) [lit 1, lit 2]) (returning 2))
+        original = moduleOf (declaration "caller" [param 0] maker : extras)
+    case rewriteKnownCalls original of
+        Right after -> do
+            assert (rewriteKnownCalls after == Right after) "a second pass changes nothing"
+            assert
+                (evalLCNF original (ident "caller") [CValLit (LitInt 0)] == evalLCNF after (ident "caller") [CValLit (LitInt 0)] && evalLCNF after (ident "caller") [CValLit (LitInt 0)] == Right (CValLit (LitInt 3)))
+                "splitting keeps the meaning"
+        Left failure -> assert False ("the overapplication module rewrites: " ++ show failure)
