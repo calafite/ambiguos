@@ -9,6 +9,7 @@ category:           Development
 build-type:         Simple
 extra-source-files: rts/amb_rts.h
                     rts/amb_rts.c
+                    test/runtime_abi_test.c
 extra-doc-files:    CHANGELOG.md
                     README.md
                     docs/repl-showcase.jpg
@@ -136,6 +137,7 @@ test-suite ambiguos-test
                     , InferenceTests
                     , PropertyTests
                     , Regressions
+                    , RuntimeTests
                     , Repl.Commands
                     , Repl.Completion
                     , Repl.Display
