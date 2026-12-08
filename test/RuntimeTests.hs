@@ -3,8 +3,9 @@ module RuntimeTests (testRuntimeABI) where
 import Control.Exception (finally)
 import Control.Monad (when)
 import System.Directory (doesFileExist, findExecutable, removeFile)
+import System.Environment (getEnvironment)
 import System.Exit (ExitCode (..))
-import System.Process (proc, readCreateProcessWithExitCode)
+import System.Process (CreateProcess (..), proc, readCreateProcessWithExitCode)
 import Support (assert)
 
 plainBinary, sanitizedBinary :: FilePath
@@ -32,6 +33,10 @@ testRuntimeABI = do
                 assert (plainCode == ExitSuccess) ("runtime ABI fixture compiles: " ++ plainOut ++ plainErr)
                 (runCode, runOut, runErr) <- readCreateProcessWithExitCode (proc plainBinary []) ""
                 assert (runCode == ExitSuccess) ("runtime ABI fixture passes: " ++ runOut ++ runErr)
+                environment <- getEnvironment
+                (sharedCode, sharedOut, sharedErr) <-
+                    readCreateProcessWithExitCode ((proc plainBinary []){env = Just (("AMB_RTS_FORCE_SHARE", "1") : environment)}) ""
+                assert (sharedCode == ExitSuccess) ("runtime ABI fixture passes with reuse disabled: " ++ sharedOut ++ sharedErr)
                 (sanitizeCode, sanitizeOut, sanitizeErr) <-
                     readCreateProcessWithExitCode
                         (proc compiler (compileArguments ["-fsanitize=address,undefined", "-fno-omit-frame-pointer"] sanitizedBinary))
