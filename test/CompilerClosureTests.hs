@@ -6,6 +6,8 @@ import AST (Identifier (..), Literal (..), PrimOp (..))
 import Compiler.LCNF
 import Compiler.LCNF.ClosureConvert (ClosureConvertError (..), closureConvert, freeVariablesCode, liftNonRecursiveClosures)
 import Compiler.LCNF.Eval (evalLCNF)
+import qualified Compiler.LIR.Eval as E
+import CompilerDifferentialSupport (probeNames, probeSource, toCValue)
 import Compiler.LCNF.Lint (LCNFLintError (..), lintClosedLCNF, lintLCNF)
 import Compiler.LCNF.Lower (lowerLIR)
 import Compiler.LIR (LPrimOp (..))
@@ -15,7 +17,7 @@ import qualified Data.Map.Strict as Map
 import qualified Data.Set as Set
 import qualified Data.Text as Text
 import Compiler.LCNF.Eval (CValue (..))
-import Support (assert)
+import Support (assert, defineOrDie)
 import TypeChecker (Context)
 
 var :: Int -> VarId
@@ -63,6 +65,7 @@ testCompilerClosures prelude = do
     testLifting prelude
     testRecursiveGroups prelude
     testClosedLint prelude
+    testThreeStage prelude
 
 declaration :: String -> [Param] -> Code -> FunDecl
 declaration name params body = FunDecl (Identifier (Text.pack name)) params RBoxed body False Small 0
@@ -449,3 +452,20 @@ testClosedLint _ = do
     isUnbound error' = case error' of
         LCNFUnboundVar _ _ -> True
         _ -> False
+
+-- | The permanent LIR / LCNF / closed-LCNF gate over the shared probes.
+testThreeStage :: Context -> IO ()
+testThreeStage prelude = do
+    context <- defineOrDie prelude probeSource
+    lirModule <- either (\errors -> fail ("probe erase failed: " ++ show errors)) pure (eraseContext context)
+    lowered <- either (\failure -> fail ("probe lowering failed: " ++ show failure)) pure (lowerLIR lirModule)
+    closed <- either (\failure -> fail ("probe closure conversion failed: " ++ show failure)) pure (closureConvert lowered)
+    let observe name = case E.evalModule lirModule name of
+            Right value | Just expected <- toCValue value -> Just (name, expected, evalLCNF lowered name [], evalLCNF closed name [])
+            _ -> Nothing
+        observations = [o | Just o <- map observe probeNames]
+        mismatches = [(name, expected, before, after) | (name, expected, before, after) <- observations, before /= Right expected || after /= Right expected]
+    assert (length observations == length probeNames) ("every probe is comparable: " ++ show (length observations) ++ " of " ++ show (length probeNames))
+    assert (length probeNames == 26) "there are twenty-six probes"
+    assert (null mismatches) ("LIR, LCNF and closed LCNF agree: " ++ show mismatches)
+    assert (countClosures closed == 0 && lintClosedLCNF closed == Right ()) "the converted probe module is closed"
