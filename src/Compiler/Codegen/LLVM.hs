@@ -1,0 +1,332 @@
+{-# LANGUAGE OverloadedStrings #-}
+
+-- | Textual LLVM 21 (opaque pointers, @i64@ for runtime values) for
+-- closed, call-prepared first-order LCNF. Control flow uses SSA blocks with
+-- phi nodes for joins. Closures, partial applications, strings, floats, IO and
+-- big literals are rejected with structured errors in this first slice.
+module Compiler.Codegen.LLVM
+    ( LLVMError (..)
+    , renderLLVM
+    , mangleIdentifier
+    ) where
+
+import AST (Identifier (..), Literal (..), PrimOp (..))
+import Compiler.LCNF
+import Compiler.LCNF.Lint (LCNFLintError, lintClosedLCNF)
+import Compiler.LIR (LPrimOp (..))
+import Control.Monad (forM, when, zipWithM_)
+import Control.Monad.State.Strict (StateT, evalStateT, get, gets, lift, modify', put)
+import qualified Data.ByteString as ByteString
+import Data.Char (ord)
+import qualified Data.Map.Strict as Map
+import Data.Map.Strict (Map)
+import Data.Text (Text)
+import qualified Data.Text as Text
+import qualified Data.Text.Encoding as Encoding
+import Data.Word (Word8)
+import Numeric (showHex)
+
+data LLVMError
+    = LLVMInvalidInput [LCNFLintError]
+    | LLVMUnsupportedValue Identifier LetVal
+    | LLVMUnsupportedCode Identifier Code
+    | LLVMUnsupportedArgument Identifier Arg
+    | LLVMUnsupportedLiteral Identifier Literal
+    | LLVMUnknownVariable Identifier VarId
+    | LLVMUnknownGlobal Identifier Identifier
+    | LLVMInvalidConstructorArity Identifier CtorTag Int
+    | LLVMInvalidCase Identifier
+    deriving (Eq, Show)
+
+-- | @amb_@ followed by the UTF-8 bytes of the identifier: ASCII letters and
+-- digits stay, every other byte (including underscore) becomes @_hh@. The
+-- prefix already makes a leading digit a valid symbol character, and the
+-- encoding is injective.
+mangleIdentifier :: Identifier -> Text
+mangleIdentifier (Identifier name) =
+    "amb_" <> Text.concat (map encodeByte (ByteString.unpack (Encoding.encodeUtf8 name)))
+  where
+    encodeByte :: Word8 -> Text
+    encodeByte byte
+        | isAlphaNumeric byte = Text.singleton (toEnum (fromIntegral byte))
+        | otherwise = "_" <> Text.pack (hex byte)
+    isAlphaNumeric byte =
+        (byte >= 48 && byte <= 57) || (byte >= 65 && byte <= 90) || (byte >= 97 && byte <= 122)
+    hex byte = let digits = showHex byte "" in if length digits == 1 then '0' : digits else digits
+
+fastSymbol :: Identifier -> Text
+fastSymbol name = mangleIdentifier name <> "_fast"
+
+data Block = Block
+    { blockLabel :: !Text
+    , blockInstructions :: ![Text]
+    , blockTerminator :: !Text
+    }
+
+data GenState = GenState
+    { genCounter :: !Int
+    , genBlocks :: ![Block]
+    , genLabel :: !Text
+    , genInstructions :: ![Text]
+    , genPhis :: !(Map JoinId [[(Text, Text)]])
+    , genJoinParams :: !(Map JoinId [VarId])
+    }
+
+data Env = Env
+    { envVars :: !(Map VarId Text)
+    , envJoins :: !(Map JoinId Text)
+    }
+
+type Gen = StateT GenState (Either LLVMError)
+
+failWith :: LLVMError -> Gen a
+failWith = lift . Left
+
+renderLLVM :: CModule -> Either LLVMError Text
+renderLLVM cmodule = do
+    either (Left . LLVMInvalidInput) Right (lintClosedLCNF cmodule)
+    functions <- mapM (renderFunction cmodule) (Map.elems (cmoduleDeclarations cmodule))
+    pure (Text.unlines (declarations ++ concat functions))
+
+declarations :: [Text]
+declarations =
+    [ "declare i64 @amb_alloc_con(i16 zeroext, i8 zeroext)"
+    , "declare i64 @amb_con_get(i64, i8 zeroext)"
+    , "declare void @amb_con_set(i64, i8 zeroext, i64)"
+    , "declare zeroext i16 @amb_value_tag(i64)"
+    ]
+        ++ [ "declare i64 @" <> helper <> "(i64, i64)" | helper <- ["amb_int_add", "amb_int_sub", "amb_int_mul", "amb_int_div", "amb_int_mod", "amb_int_pow", "amb_int_eq", "amb_int_ne", "amb_int_lt", "amb_int_le", "amb_int_gt", "amb_int_ge"]]
+        ++ ["declare i64 @amb_int_neg(i64)", ""]
+
+varName :: VarId -> Text
+varName (VarId n) = "%v" <> Text.pack (show n)
+
+renderFunction :: CModule -> FunDecl -> Either LLVMError [Text]
+renderFunction cmodule declaration = do
+    let name = funName declaration
+        params = funParams declaration
+        parameterList = Text.intercalate ", " ["i64 " <> varName (paramId p) | p <- params]
+        env = Env (Map.fromList [(paramId p, varName (paramId p)) | p <- params]) Map.empty
+        initial = GenState 0 [] "entry" [] Map.empty Map.empty
+    blocks <- evalStateT (compileCode cmodule name (length params) env (funBody declaration) >> finalize name) initial
+    let fast = ["define fastcc i64 @" <> fastSymbol name <> "(" <> parameterList <> ") {"] ++ concatMap renderBlock blocks ++ ["}"]
+        wrapper =
+            [ "define i64 @" <> mangleIdentifier name <> "(" <> parameterList <> ") {"
+            , "entry:"
+            , "  %result = call fastcc i64 @" <> fastSymbol name <> "(" <> parameterList' params <> ")"
+            , "  ret i64 %result"
+            , "}"
+            , ""
+            ]
+    pure (fast ++ [""] ++ wrapper)
+  where
+    parameterList' params = Text.intercalate ", " ["i64 " <> varName (paramId p) | p <- params]
+
+renderBlock :: Block -> [Text]
+renderBlock block = [blockLabel block <> ":"] ++ map ("  " <>) (blockInstructions block ++ [blockTerminator block])
+
+-- | Expands the phi markers once every incoming edge is known.
+finalize :: Identifier -> Gen [Block]
+finalize name = do
+    state <- get
+    expanded <- forM (reverse (genBlocks state)) $ \block -> do
+        instructions <- fmap concat (mapM (expand state) (blockInstructions block))
+        pure block{blockInstructions = instructions}
+    pure expanded
+  where
+    expand state instruction
+        | Just rest <- Text.stripPrefix "@@phi:" instruction = do
+            let join = JoinId (read (Text.unpack rest))
+                params = Map.findWithDefault [] join (genJoinParams state)
+                incoming = Map.findWithDefault [] join (genPhis state)
+            forM (zip params incoming) $ \(param, edges) -> do
+                when (null edges) (failWith (LLVMInvalidCase name))
+                pure (varName param <> " = phi i64 " <> Text.intercalate ", " ["[ " <> operand <> ", %" <> label <> " ]" | (operand, label) <- edges])
+        | otherwise = pure [instruction]
+
+freshId :: Gen Int
+freshId = do
+    state <- get
+    put state{genCounter = genCounter state + 1}
+    pure (genCounter state)
+
+freshTemp :: Gen Text
+freshTemp = (\n -> "%t" <> Text.pack (show n)) <$> freshId
+
+freshLabel :: Text -> Gen Text
+freshLabel prefix = (\n -> prefix <> Text.pack (show n)) <$> freshId
+
+emit :: Text -> Gen ()
+emit instruction = modify' (\state -> state{genInstructions = instruction : genInstructions state})
+
+finish :: Text -> Gen ()
+finish terminator = modify' $ \state ->
+    state
+        { genBlocks = Block (genLabel state) (reverse (genInstructions state)) terminator : genBlocks state
+        , genInstructions = []
+        , genLabel = ""
+        }
+
+startBlock :: Text -> Gen ()
+startBlock label = modify' (\state -> state{genLabel = label, genInstructions = []})
+
+lookupVar :: Identifier -> Env -> VarId -> Gen Text
+lookupVar name env v = maybe (failWith (LLVMUnknownVariable name v)) pure (Map.lookup v (envVars env))
+
+argument :: CModule -> Identifier -> Env -> Arg -> Gen Text
+argument cmodule name env arg = case arg of
+    AVar v -> lookupVar name env v
+    AErased -> pure "10"
+    ALit (LitInt n)
+        | n >= -(2 ^ (62 :: Int)) && n <= 2 ^ (62 :: Int) - 1 -> pure (Text.pack (show (n * 2 + 1)))
+        | otherwise -> failWith (LLVMUnsupportedLiteral name (LitInt n))
+    ALit (LitChar c) -> pure (Text.pack (show (ord c * 256 + 6)))
+    ALit literal -> failWith (LLVMUnsupportedLiteral name literal)
+    AGlobal target -> case Map.lookup target (cmoduleConstructors cmodule) of
+        Just tag | ctorArity tag == 0 -> pure (Text.pack (show (ctorIndex tag * 256 + 2)))
+        _ -> failWith (LLVMUnsupportedArgument name arg)
+
+arguments :: CModule -> Identifier -> Env -> [Arg] -> Gen [Text]
+arguments cmodule name env = mapM (argument cmodule name env)
+
+typed :: [Text] -> Text
+typed operands = Text.intercalate ", " ["i64 " <> operand | operand <- operands]
+
+compileCode :: CModule -> Identifier -> Int -> Env -> Code -> Gen ()
+compileCode cmodule name arity = go
+  where
+    go env code = case code of
+        CLet param value rest -> do
+            bound <- compileValue cmodule name env param value
+            go env{envVars = Map.insert (paramId param) bound (envVars env)} rest
+        CReturn arg -> do
+            operand <- argument cmodule name env' arg
+            finish ("ret i64 " <> operand)
+          where
+            env' = env
+        CTailCall target args -> do
+            operands <- arguments cmodule name env args
+            result <- freshTemp
+            let marker = if length args == arity then "musttail " else "tail "
+            emit (result <> " = " <> marker <> "call fastcc i64 @" <> fastSymbol target <> "(" <> typed operands <> ")")
+            finish ("ret i64 " <> result)
+        CCase scrutinee alternatives -> do
+            operand <- lookupVar name env scrutinee
+            compileAlternatives env operand alternatives
+        CJoin join params rhs body -> do
+            label <- freshLabel "join"
+            modify' (\state -> state{genPhis = Map.insert join (map (const []) params) (genPhis state), genJoinParams = Map.insert join (map paramId params) (genJoinParams state)})
+            go env{envJoins = Map.insert join label (envJoins env)} body
+            startBlock label
+            emit ("@@phi:" <> Text.pack (show (unJoinId join)))
+            let rhsEnv = env{envVars = foldr (\p -> Map.insert (paramId p) (varName (paramId p))) (envVars env) params, envJoins = Map.insert join label (envJoins env)}
+            go rhsEnv rhs
+        CJump join args -> do
+            label <- maybe (failWith (LLVMUnsupportedCode name code)) pure (Map.lookup join (envJoins env))
+            operands <- arguments cmodule name env args
+            state <- get
+            let incoming = Map.findWithDefault [] join (genPhis state)
+            when (length incoming /= length operands) (failWith (LLVMUnsupportedCode name code))
+            current <- gets genLabel
+            let updated = [edges ++ [(operand, current)] | (edges, operand) <- zip incoming operands]
+            modify' (\s -> s{genPhis = Map.insert join updated (genPhis s)})
+            finish ("br label %" <> label)
+        CUnreachable -> finish "unreachable"
+        CLetRec _ _ -> failWith (LLVMUnsupportedCode name code)
+
+    compileAlternatives env scrutinee alternatives = case alternatives of
+        [] -> finish "unreachable"
+        AltDefault body : _ -> go env body
+        AltCtor tag binders body : rest -> do
+            when (ctorIndex tag < 0 || ctorIndex tag > 65535) (failWith (LLVMInvalidConstructorArity name tag (length binders)))
+            -- Only heap objects and immediate nullary constructors have a tag;
+            -- fixnums, characters and the erased token fall through.
+            low2 <- freshTemp
+            zeroLow <- freshTemp
+            nonNull <- freshTemp
+            heap <- freshTemp
+            low8 <- freshTemp
+            immediate <- freshTemp
+            candidate <- freshTemp
+            tagBlock <- freshLabel "tag"
+            arm <- freshLabel "arm"
+            next <- freshLabel "next"
+            emit (low2 <> " = and i64 " <> scrutinee <> ", 3")
+            emit (zeroLow <> " = icmp eq i64 " <> low2 <> ", 0")
+            emit (nonNull <> " = icmp ne i64 " <> scrutinee <> ", 0")
+            emit (heap <> " = and i1 " <> zeroLow <> ", " <> nonNull)
+            emit (low8 <> " = and i64 " <> scrutinee <> ", 255")
+            emit (immediate <> " = icmp eq i64 " <> low8 <> ", 2")
+            emit (candidate <> " = or i1 " <> heap <> ", " <> immediate)
+            finish ("br i1 " <> candidate <> ", label %" <> tagBlock <> ", label %" <> next)
+            startBlock tagBlock
+            tagValue <- freshTemp
+            test <- freshTemp
+            emit (tagValue <> " = call zeroext i16 @amb_value_tag(i64 " <> scrutinee <> ")")
+            emit (test <> " = icmp eq i16 " <> tagValue <> ", " <> Text.pack (show (ctorIndex tag)))
+            finish ("br i1 " <> test <> ", label %" <> arm <> ", label %" <> next)
+            startBlock arm
+            fields <- forM (zip [0 :: Int ..] binders) $ \(index, binder) -> do
+                emit (varName binder <> " = call i64 @amb_con_get(i64 " <> scrutinee <> ", i8 " <> Text.pack (show index) <> ")")
+                pure (binder, varName binder)
+            go env{envVars = foldr (uncurry Map.insert) (envVars env) fields} body
+            startBlock next
+            compileAlternatives env scrutinee rest
+        AltLit literal body : rest -> do
+            encoded <- argument cmodule name env (ALit literal)
+            test <- freshTemp
+            emit (test <> " = icmp eq i64 " <> scrutinee <> ", " <> encoded)
+            arm <- freshLabel "arm"
+            next <- freshLabel "next"
+            finish ("br i1 " <> test <> ", label %" <> arm <> ", label %" <> next)
+            startBlock arm
+            go env body
+            startBlock next
+            compileAlternatives env scrutinee rest
+
+compileValue :: CModule -> Identifier -> Env -> Param -> LetVal -> Gen Text
+compileValue cmodule name env param value = case value of
+    LValArg arg -> argument cmodule name env arg
+    LValCtor tag args -> do
+        operands <- arguments cmodule name env args
+        when (length operands /= ctorArity tag || ctorArity tag > 255 || ctorIndex tag < 0 || ctorIndex tag > 65535) $
+            failWith (LLVMInvalidConstructorArity name tag (length operands))
+        if ctorArity tag == 0
+            then pure (Text.pack (show (ctorIndex tag * 256 + 2)))
+            else do
+                emit (result <> " = call i64 @amb_alloc_con(i16 " <> Text.pack (show (ctorIndex tag)) <> ", i8 " <> Text.pack (show (ctorArity tag)) <> ")")
+                zipWithM_ (\index operand -> emit ("call void @amb_con_set(i64 " <> result <> ", i8 " <> Text.pack (show (index :: Int)) <> ", i64 " <> operand <> ")")) [0 ..] operands
+                pure result
+    LValProj index source -> do
+        operand <- lookupVar name env source
+        emit (result <> " = call i64 @amb_con_get(i64 " <> operand <> ", i8 " <> Text.pack (show index) <> ")")
+        pure result
+    LValPrim (LPrimPure operation) args | Just helper <- primitiveHelper operation -> do
+        operands <- arguments cmodule name env args
+        emit (result <> " = call i64 @" <> helper <> "(" <> typed operands <> ")")
+        pure result
+    LValDirect target args -> do
+        when (Map.notMember target (cmoduleDeclarations cmodule)) (failWith (LLVMUnknownGlobal name target))
+        operands <- arguments cmodule name env args
+        emit (result <> " = call fastcc i64 @" <> fastSymbol target <> "(" <> typed operands <> ")")
+        pure result
+    _ -> failWith (LLVMUnsupportedValue name value)
+  where
+    result = varName (paramId param)
+
+primitiveHelper :: PrimOp -> Maybe Text
+primitiveHelper operation = case operation of
+    IntAdd -> Just "amb_int_add"
+    IntSub -> Just "amb_int_sub"
+    IntMul -> Just "amb_int_mul"
+    IntNeg -> Just "amb_int_neg"
+    IntDiv -> Just "amb_int_div"
+    IntMod -> Just "amb_int_mod"
+    IntPow -> Just "amb_int_pow"
+    IntEq -> Just "amb_int_eq"
+    IntNeq -> Just "amb_int_ne"
+    IntLt -> Just "amb_int_lt"
+    IntLe -> Just "amb_int_le"
+    IntGt -> Just "amb_int_gt"
+    IntGe -> Just "amb_int_ge"
+    _ -> Nothing

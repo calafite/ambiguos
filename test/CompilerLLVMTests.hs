@@ -1,0 +1,179 @@
+{-# LANGUAGE OverloadedStrings #-}
+
+module CompilerLLVMTests (testCompilerLLVM) where
+
+import AST (Identifier (..), Literal (..), PrimOp (..))
+import Compiler.Codegen.LLVM (LLVMError (..), mangleIdentifier, renderLLVM)
+import Compiler.LCNF
+import Compiler.LCNF.Calls (prepareCalls)
+import Compiler.LIR (LPrimOp (..))
+import Control.Exception (finally)
+import Control.Monad (when)
+import qualified Data.Map.Strict as Map
+import Data.List (nub)
+import qualified Data.Text as Text
+import qualified Data.Text.IO as TextIO
+import Support (assert)
+import System.Directory (doesFileExist, findExecutable, removeFile)
+import System.Exit (ExitCode (..))
+import System.Process (proc, readCreateProcessWithExitCode)
+
+var :: Int -> VarId
+var = VarId
+
+param :: Int -> Param
+param n = Param (var n) RBoxed False
+
+ident :: String -> Identifier
+ident = Identifier . Text.pack
+
+lit :: Integer -> Arg
+lit = ALit . LitInt
+
+local :: Int -> Arg
+local = AVar . var
+
+falseTag, trueTag, pairTag, nothingTag, justTag :: CtorTag
+falseTag = CtorTag 0 (Identifier "False") 0 True
+trueTag = CtorTag 1 (Identifier "True") 0 True
+pairTag = CtorTag 0 (Identifier "Pair") 2 False
+nothingTag = CtorTag 0 (Identifier "Nothing") 0 False
+justTag = CtorTag 1 (Identifier "Just") 1 False
+
+declaration :: String -> [Param] -> Code -> FunDecl
+declaration name params body = FunDecl (ident name) params RBoxed body False Small 0
+
+moduleOf :: [FunDecl] -> CModule
+moduleOf declarations =
+    CModule
+        { cmoduleConstructors = Map.fromList [(ctorName t, t) | t <- [falseTag, trueTag, pairTag, nothingTag, justTag]]
+        , cmoduleDeclarations = Map.fromList [(funName d, d) | d <- declarations]
+        }
+
+prim :: PrimOp -> [Arg] -> LetVal
+prim op = LValPrim (LPrimPure op)
+
+returning :: Int -> Code
+returning = CReturn . local
+
+baselineDeclarations :: [FunDecl]
+baselineDeclarations =
+    [ declaration "addmul" [param 0, param 1]
+        (CLet (param 2) (prim IntAdd [local 0, local 1]) (CLet (param 3) (prim IntMul [local 2, lit 3]) (returning 3)))
+    , declaration "lessThan" [param 0, param 1] (CLet (param 2) (prim IntLt [local 0, local 1]) (returning 2))
+    , declaration "mkPair" [param 0, param 1] (CLet (param 2) (LValCtor pairTag [local 0, local 1]) (returning 2))
+    , declaration "fstOf" [param 0] (CCase (var 0) [AltCtor pairTag [var 1, var 2] (returning 1)])
+    , declaration "unwrapOr" [param 0, param 1]
+        (CCase (var 0) [AltCtor nothingTag [] (returning 1), AltCtor justTag [var 2] (returning 2)])
+    , declaration "caller" [param 0] (CLet (param 1) (LValDirect (ident "addmul") [local 0, lit 1]) (returning 1))
+    , declaration "fact" [param 0, param 1]
+        ( CCase (var 0)
+            [ AltLit (LitInt 0) (returning 1)
+            , AltDefault
+                ( CLet (param 2) (prim IntSub [local 0, lit 1])
+                    ( CLet (param 3) (prim IntMul [local 1, local 0])
+                        (CLet (param 4) (LValDirect (ident "fact") [local 2, local 3]) (returning 4))
+                    )
+                )
+            ]
+        )
+    , declaration "sumTo" [param 0, param 1]
+        ( CCase (var 0)
+            [ AltLit (LitInt 0) (returning 1)
+            , AltDefault
+                ( CLet (param 2) (prim IntSub [local 0, lit 1])
+                    ( CLet (param 3) (prim IntAdd [local 1, local 0])
+                        (CLet (param 4) (LValDirect (ident "sumTo") [local 2, local 3]) (returning 4))
+                    )
+                )
+            ]
+        )
+    , declaration "mixed" [param 0]
+        ( CCase (var 0)
+            [ AltCtor nothingTag [] (CReturn (lit 100))
+            , AltLit (LitInt 7) (CReturn (lit 200))
+            , AltLit (LitChar 'a') (CReturn (lit 300))
+            , AltDefault (CReturn (lit 400))
+            ]
+        )
+    , declaration "evenP" [param 0]
+        ( CCase (var 0)
+            [ AltLit (LitInt 0) (CLet (param 1) (LValCtor trueTag []) (returning 1))
+            , AltDefault (CLet (param 2) (prim IntSub [local 0, lit 1]) (CLet (param 3) (LValDirect (ident "oddP") [local 2]) (returning 3)))
+            ]
+        )
+    , declaration "oddP" [param 0]
+        ( CCase (var 0)
+            [ AltLit (LitInt 0) (CLet (param 1) (LValCtor falseTag []) (returning 1))
+            , AltDefault (CLet (param 2) (prim IntSub [local 0, lit 1]) (CLet (param 3) (LValDirect (ident "evenP") [local 2]) (returning 3)))
+            ]
+        )
+    ]
+
+rendersTo :: [FunDecl] -> Either LLVMError Text.Text
+rendersTo declarations = renderLLVM (moduleOf declarations)
+
+rejected :: [FunDecl] -> LLVMError -> Bool
+rejected declarations expected = rendersTo declarations == Left expected
+
+testCompilerLLVM :: IO ()
+testCompilerLLVM = do
+    assert (mangleIdentifier (ident "foo") == "amb_foo") "plain identifiers keep their characters"
+    assert (mangleIdentifier (ident "+") == "amb__2b") "operators are hex encoded"
+    assert (mangleIdentifier (ident "\955") == "amb__ce_bb") "non-ASCII is encoded per UTF-8 byte"
+    assert (mangleIdentifier (ident "1x") == "amb_1x") "a leading digit is safe behind the prefix"
+    let samples = map ident ["a_b", "a5fb", "a_5fb", "a", "_", "", "a b", "a_20b", "n1", "1", "\955", "amb_a"]
+    assert (length (nub (map mangleIdentifier samples)) == length samples) "mangling is injective on tricky names"
+
+    prepared <- case prepareCalls (moduleOf baselineDeclarations) of
+        Right result -> pure result
+        Left failure -> fail ("baseline module fails call preparation: " ++ show failure)
+    text <- case renderLLVM prepared of
+        Right result -> pure result
+        Left failure -> fail ("baseline module fails to render: " ++ show failure)
+    assert (renderLLVM prepared == Right text) "rendering is deterministic"
+    assert (not (any (`Text.isInfixOf` text) ["fromList", "VarId", "Param {", "CtorTag"])) "the IR has no derived Show noise"
+    mapM_
+        (\fragment -> assert (fragment `Text.isInfixOf` text) ("the IR contains " ++ Text.unpack fragment))
+        [ "phi i64", "musttail call fastcc", "define fastcc i64 @amb_addmul_fast", "define i64 @amb_addmul(", "call i64 @amb_alloc_con", "call void @amb_con_set"
+        , "call i64 @amb_con_get", "call zeroext i16 @amb_value_tag", "and i64", "or i1", "call i64 @amb_int_add", "icmp eq i64", "br i1", "unreachable"
+        ]
+
+    assert (rejected [declaration "f" [param 0] (CLet (param 1) (LValPap (ident "g") [local 0]) (returning 1)), declaration "g" [param 0, param 1] (returning 0)] (LLVMUnsupportedValue (ident "f") (LValPap (ident "g") [local 0]))) "partial applications are unsupported"
+    assert (rejected [declaration "f" [param 0] (CLet (param 1) (LValArg (ALit (LitString "s"))) (returning 1))] (LLVMUnsupportedLiteral (ident "f") (LitString "s"))) "strings are unsupported"
+    assert (rejected [declaration "f" [param 0] (CLet (param 1) (LValArg (ALit (LitFloat 1.5))) (returning 1))] (LLVMUnsupportedLiteral (ident "f") (LitFloat 1.5))) "floats are unsupported"
+    assert (rejected [declaration "f" [param 0] (CLet (param 1) (LValArg (lit (2 ^ (62 :: Int)))) (returning 1))] (LLVMUnsupportedLiteral (ident "f") (LitInt (2 ^ (62 :: Int))))) "big literals are unsupported"
+    assert (rejected [declaration "f" [param 0] (CLet (param 1) (LValPrim (LPrimIO IOGetLine) [AErased]) (returning 1))] (LLVMUnsupportedValue (ident "f") (LValPrim (LPrimIO IOGetLine) [AErased]))) "IO is unsupported"
+    assert (rejected [declaration "f" [param 0] (CReturn (AGlobal (ident "g"))), declaration "g" [param 0] (returning 0)] (LLVMUnsupportedArgument (ident "f") (AGlobal (ident "g")))) "a first-class global is unsupported"
+    assert
+        ( case rendersTo [declaration "bad" [param 0] (returning 9)] of
+            Left (LLVMInvalidInput (_ : _)) -> True
+            _ -> False
+        )
+        "invalid input is rejected before emission"
+
+    verifier <- findExecutable "opt"
+    clang <- findExecutable "clang"
+    assert (verifier /= Nothing && clang /= Nothing) "opt and clang are required for the native LLVM test"
+    case (verifier, clang) of
+        (Just optPath, Just clangPath) ->
+            ( do
+                TextIO.writeFile irPath text
+                (verifyCode, verifyOut, verifyErr) <- readCreateProcessWithExitCode (proc optPath ["-passes=verify", "-disable-output", irPath]) ""
+                assert (verifyCode == ExitSuccess) ("opt accepts the emitted IR: " ++ verifyOut ++ verifyErr)
+                (buildCode, buildOut, buildErr) <-
+                    readCreateProcessWithExitCode
+                        (proc clangPath ["-DAMB_DEBUG", "-Irts", "test/llvm_baseline_harness.c", "rts/amb_rts.c", irPath, "-o", binaryPath])
+                        ""
+                assert (buildCode == ExitSuccess) ("clang links the emitted IR: " ++ buildOut ++ buildErr)
+                (runCode, runOut, runErr) <- readCreateProcessWithExitCode (proc binaryPath []) ""
+                assert (runCode == ExitSuccess && "llvm baseline ok" `Text.isInfixOf` Text.pack runOut) ("the native program passes: " ++ runOut ++ runErr)
+            )
+                `finally` mapM_ removeIfPresent [irPath, binaryPath]
+        _ -> pure ()
+  where
+    irPath = "/tmp/ambiguos-llvm-baseline.ll"
+    binaryPath = "/tmp/ambiguos-llvm-baseline"
+    removeIfPresent path = do
+        exists <- doesFileExist path
+        when exists (removeFile path)
