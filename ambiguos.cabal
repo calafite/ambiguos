@@ -47,6 +47,7 @@ library
                     , Compiler.LCNF.Pretty
                     , Compiler.LCNF.RC
                     , Compiler.LCNF.Reuse
+                    , Compiler.LCNF.Simplify
                     , Compiler.LCNF.Reachable
                     , Compiler.LIR
                     , Compiler.LIR.DesugarCase
@@ -149,6 +150,7 @@ test-suite ambiguos-test
                     , CompilerOwnershipTests
                     , CompilerRCTests
                     , CompilerReachableTests
+                    , CompilerSimplifyTests
                     , CompilerLLVMTests
                     , CompilerLCNFTests
                     , CompilerMotiveTests
