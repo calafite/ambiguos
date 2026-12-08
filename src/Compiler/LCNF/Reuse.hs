@@ -10,6 +10,7 @@ module Compiler.LCNF.Reuse
 
 import Compiler.LCNF
 import Compiler.LCNF.ClosureConvert (freeVariablesCode)
+import Control.Monad (guard)
 import Control.Monad.State.Strict (State, evalState, get, put)
 import qualified Data.Map.Strict as Map
 import Data.Maybe (isJust)
@@ -91,4 +92,20 @@ inject capacity code = case code of
     CLet param value rest -> fmap (fmap (\build token -> CLet param value (build token))) (inject capacity rest)
     CInc v rest -> fmap (fmap (\build token -> CInc v (build token))) (inject capacity rest)
     CDec v rest -> fmap (fmap (\build token -> CDec v (build token))) (inject capacity rest)
+    -- Every alternative is its own path, so each may take the token; a join
+    -- may be re-entered, so the search never goes through one.
+    CCase scrutinee alternatives -> do
+        let injected = map (injectAlternative capacity) alternatives
+        guard (any isJust injected)
+        let required = maximum [needed | Just (needed, _) <- injected]
+            rebuild token alternative result = case result of
+                Just (_, build) -> build token
+                Nothing -> alternative
+        pure (required, \token -> CCase scrutinee (zipWith (rebuild token) alternatives injected))
     _ -> Nothing
+
+injectAlternative :: Int -> Alt -> Maybe (Int, VarId -> Alt)
+injectAlternative capacity alternative = case alternative of
+    AltCtor tag binders body -> fmap (fmap (AltCtor tag binders .)) (inject capacity body)
+    AltLit literal body -> fmap (fmap (AltLit literal .)) (inject capacity body)
+    AltDefault body -> fmap (fmap (AltDefault .)) (inject capacity body)
