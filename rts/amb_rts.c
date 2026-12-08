@@ -111,7 +111,8 @@ void amb_dec(AmbVal value) {
 void amb_free_slow(AmbObj *object) {
     size_t size = 0;
     switch (object->kind) {
-    case AMB_KIND_CON: {
+    case AMB_KIND_CON:
+    case AMB_KIND_REUSE: {
         AmbCon *con = (AmbCon *)object;
         for (uint8_t index = 0; index < con->hdr.num_ptrs; index++) {
             amb_dec(con->fields[index]);
@@ -1038,4 +1039,63 @@ int amb_run_main(AmbVal (*entry_fn)(void)) {
         return 1;
     }
     return 0;
+}
+
+/* ---- constructor reuse ---- */
+
+static uint64_t reuse_hits = 0;
+static uint64_t reuse_misses = 0;
+
+AmbVal amb_reset(AmbVal value, uint8_t min_fields) {
+    if (amb_is_heap(value)) {
+        AmbObj *object = amb_object(value);
+        if (object->kind == AMB_KIND_CON && object->rc == 1 && object->num_ptrs >= min_fields && getenv("AMB_RTS_FORCE_SHARE") == NULL) {
+            AmbCon *con = (AmbCon *)object;
+            for (uint8_t index = 0; index < con->hdr.num_ptrs; index++) {
+                AmbVal field = con->fields[index];
+                con->fields[index] = AMB_ERASED_UNIT;
+                amb_dec(field);
+            }
+            con->hdr.kind = AMB_KIND_REUSE;
+            reuse_hits++;
+            return value;
+        }
+    }
+    reuse_misses++;
+    amb_dec(value);
+    return 0;
+}
+
+AmbVal amb_reuse(AmbVal token, uint16_t tag, uint8_t num_fields) {
+    if (token == 0) {
+        return amb_alloc_con(tag, num_fields);
+    }
+    if (!amb_is_heap(token) || amb_object(token)->kind != AMB_KIND_REUSE || amb_object(token)->rc != 1) {
+        amb_fatal("reuse of a value that is not a unique constructor token");
+    }
+    AmbCon *con = (AmbCon *)token;
+    if (num_fields > con->hdr.num_ptrs) {
+        amb_fatal("reuse token has too little capacity");
+    }
+    for (uint8_t index = 0; index < con->hdr.num_ptrs; index++) {
+        if (con->fields[index] != AMB_ERASED_UNIT) {
+            amb_fatal("reuse of a constructor that was not reset");
+        }
+    }
+    if (num_fields == 0) {
+        amb_free_slow(&con->hdr);
+        return amb_nullary(tag);
+    }
+    con->hdr.kind = AMB_KIND_CON;
+    con->hdr.tag = tag;
+    con->hdr.num_ptrs = num_fields;
+    return token;
+}
+
+uint64_t amb_reuse_hits(void) {
+    return reuse_hits;
+}
+
+uint64_t amb_reuse_misses(void) {
+    return reuse_misses;
 }
