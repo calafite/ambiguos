@@ -150,9 +150,10 @@ lintCode env code = case code of
          in concat [checkParam name param ++ letRecRhs param value ++ lintValue inner value | (param, value) <- bindings]
                 ++ lintCode inner rest
     CJoin j params rhs body ->
-        concatMap (checkParam name) params
-            ++ lintCode (bindVars (map paramId params) env) rhs
-            ++ lintCode env{envJoins = Map.insert j (length params) (envJoins env)} body
+        let recursiveEnv = env{envJoins = Map.insert j (length params) (envJoins env)}
+         in concatMap (checkParam name) params
+                ++ lintCode (bindVars (map paramId params) recursiveEnv) rhs
+                ++ lintCode recursiveEnv body
     CJump j arguments -> jump j arguments
     CCase scrutinee alternatives ->
         variable env scrutinee ++ caseShape name alternatives ++ concatMap (lintAlternative env) alternatives
