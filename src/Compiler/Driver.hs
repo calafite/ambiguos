@@ -16,6 +16,7 @@ import Compiler.Codegen.LLVM (LLVMError, renderLLVM)
 import Compiler.LCNF (CModule (..))
 import Compiler.LCNF.Calls (CallPassError, prepareCalls)
 import Compiler.LCNF.ClosureConvert (ClosureConvertError, closureConvert)
+import Compiler.LCNF.CaseOfCase (CaseOfCaseError, caseOfCaseLCNF)
 import Compiler.LCNF.DeadArgs (DeadArgumentError, eliminateDeadArguments)
 import Compiler.LCNF.Inline (InlineError, inlineLCNF)
 import Compiler.LCNF.Lower (LowerError, lowerLIR)
@@ -73,6 +74,7 @@ data CompileError
     | CompileSimplifyError !SimplifyError
     | CompileInlineError !InlineError
     | CompileDeadArgumentError !DeadArgumentError
+    | CompileCaseOfCaseError !CaseOfCaseError
     | CompileCodegenError !LLVMError
     | CompileInvalidMainType !(Maybe Expression)
     | CompileNativeToolMissing !Text
@@ -170,6 +172,8 @@ compileFile options = do
     preparedLCNF cmodule = either (Left . CompileCallError) Right (prepareCalls cmodule)
     simplifiedLCNF cmodule = either (Left . CompileSimplifyError) (Right . fst) (simplifyLCNF cmodule)
     inlinedLCNF cmodule = either (Left . CompileInlineError) (Right . fst) (inlineLCNF cmodule)
+    caseJoinsLCNF cmodule =
+        either (Left . CompileCaseOfCaseError) (Right . fst) (caseOfCaseLCNF cmodule)
     deadArgumentLCNF cmodule =
         either (Left . CompileDeadArgumentError) (Right . fst) (eliminateDeadArguments cmodule)
     optimizedLCNF cmodule =
@@ -179,6 +183,8 @@ compileFile options = do
             >>= inlinedLCNF
             >>= simplifiedLCNF
             >>= preparedLCNF
+            >>= simplifiedLCNF
+            >>= caseJoinsLCNF
             >>= simplifiedLCNF
             >>= deadArgumentLCNF
             >>= simplifiedLCNF
