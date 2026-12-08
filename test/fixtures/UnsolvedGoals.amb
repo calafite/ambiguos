@@ -1,0 +1,8 @@
+import prelude
+
+collatzStep :: Int -> Int
+partial collatzStep x = next
+    where
+        next
+            | even x = div x 2
+            | odd x = 3 * x + 1
