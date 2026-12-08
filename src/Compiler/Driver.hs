@@ -20,6 +20,7 @@ import Compiler.LCNF.Lower (LowerError, lowerLIR)
 import Compiler.LCNF.Ownership (OwnershipError, insertReferenceCounts)
 import Compiler.LCNF.Pretty (renderCModule)
 import Compiler.LCNF.Reachable (ReachabilityError, retainReachable)
+import Compiler.LCNF.Simplify (SimplifyError, simplifyLCNF)
 import Compiler.LIR (LModule (..))
 import Compiler.LIR.Erase (EraseError, eraseContext)
 import Compiler.LIR.Lint (LintError, lintModule)
@@ -67,6 +68,7 @@ data CompileError
     | CompileCallError !CallPassError
     | CompileReachabilityError !ReachabilityError
     | CompileOwnershipError !OwnershipError
+    | CompileSimplifyError !SimplifyError
     | CompileCodegenError !LLVMError
     | CompileInvalidMainType !(Maybe Expression)
     | CompileNativeToolMissing !Text
@@ -144,7 +146,7 @@ compileFile options = do
             EmitLIR -> emit "lir" (fmap lirArtifact (validatedLIR context))
             EmitLCNF -> emit "lcnf" (validatedLIR context >>= loweredLCNF >>= Right . lcnfArtifact)
             EmitClosedLCNF ->
-                emit "closed.lcnf" (validatedLIR context >>= loweredLCNF >>= closedLCNF >>= preparedLCNF >>= Right . lcnfArtifact)
+                emit "closed.lcnf" (validatedLIR context >>= loweredLCNF >>= optimizedLCNF >>= Right . lcnfArtifact)
             EmitLLVM -> emit "ll" (retainedMain context >>= llvmArtifact)
             EmitNative -> do
                 destination <- nativeDestination options
@@ -162,9 +164,11 @@ compileFile options = do
     loweredLCNF lmodule = either (Left . CompileLowerError) Right (lowerLIR lmodule)
     closedLCNF cmodule = either (Left . CompileClosureError) Right (closureConvert cmodule)
     preparedLCNF cmodule = either (Left . CompileCallError) Right (prepareCalls cmodule)
+    simplifiedLCNF cmodule = either (Left . CompileSimplifyError) (Right . fst) (simplifyLCNF cmodule)
+    optimizedLCNF cmodule = closedLCNF cmodule >>= simplifiedLCNF >>= preparedLCNF >>= simplifiedLCNF
     reachableLCNF cmodule = either (Left . CompileReachabilityError) Right (retainReachable [Identifier "main"] cmodule)
     countedLCNF cmodule = either (Left . CompileOwnershipError) Right (insertReferenceCounts cmodule)
-    retainedMain context = validatedLIR context >>= loweredLCNF >>= closedLCNF >>= preparedLCNF >>= reachableLCNF >>= countedLCNF
+    retainedMain context = validatedLIR context >>= loweredLCNF >>= optimizedLCNF >>= reachableLCNF >>= countedLCNF
     llvmArtifact cmodule = do
         rendered <- either (Left . CompileCodegenError) Right (renderLLVM cmodule)
         pure (rendered, Map.size (cmoduleDeclarations cmodule))
