@@ -24,6 +24,8 @@ data RCLintError
     | RCCountNonBoxed !Identifier !VarId !Rep
     | RCLeakedReferences !Identifier ![(VarId, Int)]
     | RCJumpBalance !Identifier !JoinId ![(VarId, Int)] ![(VarId, Int)]
+    | RCBorrowedJoinParameter !Identifier !JoinId !VarId
+    | RCUnsupportedLetRec !Identifier
     deriving (Eq, Show)
 
 -- | A boxed variable is available when it is an external borrow or the
@@ -86,6 +88,19 @@ useOne env use = case use of
 bindBoxed :: [VarId] -> Env -> Env
 bindBoxed vars env = env{envBoxed = foldr (\v -> Map.insert v (RefState False 1)) (envBoxed env) vars}
 
+-- | A join parameter is owned unless its metadata (wrongly) says borrowed; a
+-- borrowed one is an external borrow so checking can continue.
+bindJoinParam :: Param -> Env -> Env
+bindJoinParam param env
+    | paramRep param == RBoxed = env{envBoxed = Map.insert (paramId param) (RefState (paramBorrowed param) (if paramBorrowed param then 0 else 1)) (envBoxed env)}
+    | otherwise = bindParam param env
+
+-- | After an unsupported letrec, binders are merely available.
+bindRecovery :: Param -> Env -> Env
+bindRecovery param env
+    | paramRep param == RBoxed = env{envBoxed = Map.insert (paramId param) (RefState True 0) (envBoxed env)}
+    | otherwise = bindParam param env
+
 bindParam :: Param -> Env -> Env
 bindParam param env
     | paramRep param == RBoxed = bindBoxed [paramId param] env
@@ -127,12 +142,13 @@ verify env code = case code of
     CLet param value rest ->
         let (errors, used) = useAll env (valueUses env value)
          in errors ++ verify (bindParam param used) rest
-    CLetRec bindings rest -> verify (foldr bindParam env (map fst bindings)) rest
+    CLetRec bindings rest -> RCUnsupportedLetRec (envDecl env) : verify (foldr bindRecovery env (map fst bindings)) rest
     CInc v rest -> case count v of
         Left errors -> errors ++ verify env rest
-        Right state ->
-            let (errors, _) = useOne env (Borrow v)
-             in errors ++ verify env{envBoxed = Map.insert v state{ownedRefs = ownedRefs state + 1} (envBoxed env)} rest
+        Right state
+            | isBorrowed state || ownedRefs state > 0 ->
+                verify env{envBoxed = Map.insert v state{ownedRefs = ownedRefs state + 1} (envBoxed env)} rest
+            | otherwise -> RCUseAfterConsume (envDecl env) v : verify env rest
     CDec v rest -> case count v of
         Left errors -> errors ++ verify env rest
         Right state
@@ -140,9 +156,10 @@ verify env code = case code of
             | otherwise -> RCDecrementWithoutOwnership (envDecl env) v : verify env rest
     CJoin join params rhs body ->
         let baseline = ownedMap env
-            flags = [paramRep param == RBoxed | param <- params]
+            flags = [paramRep param == RBoxed && not (paramBorrowed param) | param <- params]
             joined = env{envJoins = Map.insert join (baseline, flags) (envJoins env)}
-         in verify joined body ++ verify (foldr bindParam joined params) rhs
+            unsafe = [RCBorrowedJoinParameter (envDecl env) join (paramId param) | param <- params, paramRep param == RBoxed, paramBorrowed param]
+         in unsafe ++ verify joined body ++ verify (foldr bindJoinParam joined params) rhs
     CJump join arguments -> case Map.lookup join (envJoins env) of
         Nothing -> []
         Just (baseline, flags) ->
