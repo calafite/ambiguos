@@ -141,6 +141,9 @@ runCompileCommand compileArgs = case Compiler.parseCompileOptions compileArgs of
             Left (Compiler.CompileCaseOfCaseError failure) -> do
                 TextIO.putStrLn (red "✗ " <> "compiler internal validation failure: case-of-case rejected the program: " <> Text.pack (show failure))
                 exitFailure
+            Left (Compiler.CompileWorkerWrapperError failure) -> do
+                TextIO.putStrLn (red "✗ " <> "compiler internal validation failure: worker specialization rejected the program: " <> Text.pack (show failure))
+                exitFailure
             Left (Compiler.CompileDeadArgumentError failure) -> do
                 TextIO.putStrLn (red "✗ " <> "compiler internal validation failure: dead-argument elimination rejected the program: " <> Text.pack (show failure))
                 exitFailure

@@ -223,10 +223,10 @@ Implemented:
 - strict C99, ASan/UBSan, zero-live-object, and normal/forced-share native gates;
 - a bounded heap-heavy regression corpus (lists, a tree, a shared copy-on-write
   array, a closure, and boxed string, big integer and float primitives) whose
-  `main` must equal 140 at eight stages: NbE, LIR, optimized LCNF, counted LCNF,
+  `main` must equal 155 at eight stages: NbE, LIR, optimized LCNF, counted LCNF,
   the heap simulator with and without forced sharing, and the native executable
   with and without `AMB_RTS_FORCE_SHARE`; the simulator runs drain every object
-  (18/18 normally with 6 reuse hits, 24/24 forced with none) and the pass order
+  (19/19 normally with 4 reuse hits, 23/23 forced with none) and the pass order
   mirrors the driver's middle-end
 
 Remaining:
@@ -300,12 +300,24 @@ Implemented:
   specialized partial applications deliberately keep building their evidence
   eagerly to preserve divergence and strictness, even though the clone rebuilds
   the evidence when invoked (an accepted current cost).
+- bounded static scalar-argument workers (`Compiler.LCNF.WorkerWrapper`, run
+  after dictionary specialization and before inlining): a saturated direct or
+  tail call with an Int, Float or Char literal after the dictionary prefix goes
+  to a worker `<name>$ww<N>` that drops those parameters and binds them to the
+  literals before the original body, so simplification folds with them. Float
+  keys use exact IEEE bits (so the two zeros and distinct NaNs are distinct),
+  workers are shared per key, the original declaration keeps its ABI for partial
+  applications and unknown callers, and generated workers are never specialized
+  again, so the pass is idempotent. Bounds: 8 workers per target, 64 per module,
+  worker body at most 40 nodes, rejected keys counted and left unchanged. Values
+  stay boxed; this is not raw unboxing;
 
 Remaining:
 
 - specialization of dictionaries built by constructors or partial applications,
   dynamic applications, and higher-kinded dictionaries;
-- worker/wrapper unboxing and CPR;
+- true raw `RI64`/`RF64`/`RChar` worker unboxing and CPR (the static scalar
+  workers above keep boxed representations);
 - stable optimization size/time benchmarks for the full prelude.
 
 ### P7 — Trusted Dependent Core Completion
@@ -440,11 +452,12 @@ Exit gate:
 
 ## 4. Immediate PR Queue
 
-1. **Worker/wrapper:** unbox scalar workers and flat constructed results.
+1. **Representation unboxing and CPR:** raw scalar workers and flat constructed
+   results, building on the static scalar worker foundation.
 2. **Core data/case checking:** complete constructor telescopes, dependent motives,
    positivity, and termination certificates.
-3. **Arrays:** add owned array layout and copy-on-write updates after the ownership
-   conventions are stable.
+3. **Generated heap differential corpus:** well-typed generated heap programs
+   beyond the fixed corpus.
 
 ## 5. Progress Accounting
 
