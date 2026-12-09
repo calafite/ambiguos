@@ -183,6 +183,42 @@ testCoreLowering prelude = do
             assert (convertible environment (call zero) zero == Right True) "the case reduces on Zero"
             assert (convertible environment (call (successor zero)) zero == Right True) "the case reduces on Succ Zero"
         Left failure -> assert False ("the explicit Nat case lowers: " ++ show failure)
+    listChecked <- defineOrDie prelude "listHead :: List Nat -> Nat\nlistHead xs = case xs as ys return Nat of { [] -> Zero; x : rest -> x }"
+    let listHead = Identifier "listHead"
+        listName = Identifier "List"
+        natTerm = Core.Global (Core.DataRef natName)
+        optional name = case (Map.lookup name (contextTypes listChecked), Map.lookup name (contextValues listChecked)) of
+            (Just ty, Just value) -> either (const []) (\pair -> [pair]) ((,) <$> lowerContextTerm listChecked [] ty <*> lowerContextTerm listChecked [] value)
+            _ -> []
+        listLowered = do
+            declarations <- lowerDataDeclarations listChecked
+            value <- maybe (Left (MissingLetType listHead)) (lowerCheckedTerm listChecked []) (Map.lookup listHead (contextValues listChecked))
+            declared <- maybe (Left (MissingLetType listHead)) (lowerContextTerm listChecked []) (Map.lookup listHead (contextTypes listChecked))
+            pure (declarations, declared, value)
+    case listLowered of
+        Right (declarations, declared, value) -> do
+            let environment =
+                    Core.emptyGlobalEnv
+                        { Core.globalDataDeclarations = declarations
+                        , Core.globalTypes = Map.fromList ([(Identifier "String", ty) | (ty, _) <- optional (Identifier "String")] ++ [(listHead, declared)])
+                        , Core.globalDefinitions = Map.fromList ([(Identifier "String", def) | (_, def) <- optional (Identifier "String")] ++ [(listHead, value)])
+                        }
+                parameterVisibility name = case Map.lookup listName declarations >>= Map.lookup (Identifier name) . Core.coreDataConstructors of
+                    Just (Core.Pi visibility _ _) -> visibility
+                    _ -> Explicit
+                constructorOf name = Core.Global (Core.ConstructorRef listName (Identifier name))
+                nilNat = Core.Application (parameterVisibility "[]") (constructorOf "[]") natTerm
+                consNat element rest = Core.Application Explicit (Core.Application Explicit (Core.Application (parameterVisibility ":") (constructorOf ":") natTerm) element) rest
+                zero = Core.Global (Core.ConstructorRef natName (Identifier "Zero"))
+                one = Core.Application Explicit (Core.Global (Core.ConstructorRef natName (Identifier "Succ"))) zero
+                call argument = Core.Application Explicit (Core.Global (Core.DefinitionRef listHead)) argument
+                reduces argument expected = convertible environment (call argument) expected == Right True
+            assert (validateGlobalEnv environment == Right ()) "the lowered List Nat case validates against its declared type"
+            assert (infer environment [] (call nilNat) == Right natTerm) "a call on the empty list infers Nat"
+            assert (reduces nilNat zero) "the head of the empty list is Zero"
+            assert (reduces (consNat zero nilNat) zero) "the head of Zero : [] is Zero"
+            assert (reduces (consNat one nilNat) one) "the head of Succ Zero : [] is Succ Zero"
+        Left failure -> assert False ("the List Nat case lowers: " ++ show failure)
     let n = Identifier "n"
         k = Identifier "k"
         varN = AST.Variable n
@@ -197,10 +233,28 @@ testCoreLowering prelude = do
         lowerIn context expression = lowerCheckedTerm context [n] expression
     assert (lowerIn natContext (caseOf Nothing [zeroBranch]) == Left (MissingCaseMotive (caseOf Nothing [zeroBranch]))) "a case without an explicit motive is rejected"
     assert
-        ( lowerIn (withTarget (AST.Application Explicit (AST.Variable (Identifier "List")) (AST.Variable natName))) (caseOf (explicitMotive natResult) [zeroBranch])
+        ( lowerIn (withTarget (AST.Variable (Identifier "List"))) (caseOf (explicitMotive natResult) [zeroBranch])
             == Left (UnsupportedDependentCase (caseOf (explicitMotive natResult) [zeroBranch]))
         )
-        "a parameterized datatype is rejected"
+        "a partially applied parameterized datatype is rejected"
+    let listOfNat = withTarget (AST.Application Explicit (AST.Variable (Identifier "List")) (AST.Variable natName))
+    assert (lowerIn listOfNat (caseOf (explicitMotive natResult) [zeroBranch]) == Left (CaseConstructorMismatch (Identifier "List") (Identifier "Zero"))) "a constructor of another datatype is rejected under a parameterized target"
+    let indexed = Identifier "Indexed"
+        indexedContext =
+            (withTarget (AST.Variable indexed))
+                { contextData = Map.insert indexed (DataInfo [] [] (AST.Pi Explicit (Identifier "i") (AST.Variable natName) (AST.Universe (UFixed (-1)))) []) (contextData prelude)
+                , contextTypes = Map.insert indexed (AST.Pi Explicit (Identifier "i") (AST.Variable natName) (AST.Universe (UFixed (-1)))) (contextTypes (withTarget (AST.Variable indexed)))
+                }
+    assert (lowerIn indexedContext (caseOf (explicitMotive natResult) []) == Left (UnsupportedDependentCase (caseOf (explicitMotive natResult) []))) "an indexed datatype is rejected"
+    let hidden = Identifier "Hidden"
+        hiddenConstructor = Identifier "MkHidden"
+        hiddenType = AST.Pi Implicit (Identifier "t") (AST.Universe (UFixed (-1))) (AST.Variable hidden)
+        hiddenContext =
+            (withTarget (AST.Variable hidden))
+                { contextData = Map.insert hidden (DataInfo [] [] (AST.Universe (UFixed (-1))) [(hiddenConstructor, hiddenType)]) (contextData prelude)
+                , contextTypes = Map.insert hiddenConstructor hiddenType (Map.insert hidden (AST.Universe (UFixed (-1))) (contextTypes (withTarget (AST.Variable hidden))))
+                }
+    assert (lowerIn hiddenContext (caseOf (explicitMotive natResult) [branch (AST.PatCon hiddenConstructor [AST.PatVar k]) (AST.Variable k)]) == Left (UnsupportedConstructorBinders hiddenConstructor)) "a constructor with a hidden field binder is rejected"
     let nested = branch (AST.PatCon (Identifier "Succ") [AST.PatCon (Identifier "Succ") [AST.PatVar k]]) (AST.Variable k)
         guarded = AST.CaseBranch (AST.PatCon (Identifier "Zero") []) [AST.GuardedRhs [AST.BoolGuard (AST.Variable (Identifier "True"))] (AST.Variable (Identifier "Zero"))] []
         withWhere = AST.CaseBranch (AST.PatCon (Identifier "Zero") []) [AST.GuardedRhs [] (AST.Variable (Identifier "Zero"))] [AST.Evaluation (AST.Variable k)]
