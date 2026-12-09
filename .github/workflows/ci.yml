@@ -7,6 +7,7 @@ on:
 
 permissions:
   contents: read
+  packages: read
 
 concurrency:
   group: ci-${{ github.event.pull_request.number || github.ref }}
@@ -16,33 +17,37 @@ jobs:
   build-and-test:
     runs-on: ubuntu-latest
     timeout-minutes: 8
+    container:
+      image: ghcr.io/calafite/ambiguos-ci@sha256:2c3682590ccfd9234bcb0f023c1f2b11f8dac4d9d0f45a4df6922604dd59110d
+      credentials:
+        username: ${{ github.actor }}
+        password: ${{ secrets.GITHUB_TOKEN }}
+
+    defaults:
+      run:
+        shell: bash
 
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Set up Haskell
-        uses: haskell-actions/setup@v2
-        id: setup-haskell
-        with:
-          ghc-version: '9.10.3'
-          cabal-version: '3.14.1.1'
-          cabal-update: false
-
-      - name: Install native compiler tools
+      - name: Verify cached toolchain
         run: |
-          sudo apt-get update
-          sudo apt-get install --yes clang llvm
+          set -euo pipefail
+          test "$(ghc --numeric-version)" = "9.10.3"
+          test "$(cabal --numeric-version)" = "3.14.1.1"
+          clang --version | grep '21\.' >/dev/null
+          opt --version | grep '21\.' >/dev/null
 
       - name: Cache Cabal store and build artifacts
         uses: actions/cache@v4
         with:
           path: |
-            ${{ steps.setup-haskell.outputs.cabal-store }}
+            /root/.cabal/store
             dist-newstyle
-          key: ${{ runner.os }}-ghc-${{ steps.setup-haskell.outputs.ghc-version }}-${{ hashFiles('ambiguos.cabal') }}
+          key: ${{ runner.os }}-ci-v1-ghc-9.10.3-${{ hashFiles('ambiguos.cabal') }}
           restore-keys: |
-            ${{ runner.os }}-ghc-${{ steps.setup-haskell.outputs.ghc-version }}-
+            ${{ runner.os }}-ci-v1-ghc-9.10.3-
 
       - name: Update Cabal package index
         run: cabal update
