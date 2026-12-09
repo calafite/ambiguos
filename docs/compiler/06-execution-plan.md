@@ -186,12 +186,16 @@ Implemented:
   zero hits and six allocations under forced sharing) and a tree update (two
   hits and two allocations normally, zero hits and four forced), with the same
   results; the native program prints `3` and `9` for them in both modes;
+- deterministic immortal literal pools in LLVM: each bit-distinct Float (so
+  `+0`, `-0` and distinct NaNs stay separate) and each distinct nonempty UTF-8
+  String is one static immutable object laid out like the runtime structs
+  (checked by ABI assertions), the empty String is the immediate empty list, and
+  repeated execution of a literal allocates nothing;
 - strict C99, ASan/UBSan, zero-live-object, and normal/forced-share native gates.
 
 Remaining:
 
 - extend heap simulation to PAPs, boxed literals and heap-producing primitives;
-- immortal static string/float literals rather than allocating each occurrence;
 - larger heap-heavy differential and forced-sharing corpora.
 
 ### P6 — Optimization Without Semantic Drift
