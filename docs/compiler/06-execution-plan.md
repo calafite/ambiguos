@@ -320,19 +320,21 @@ Implemented:
   right) -> Type u` and reduces on `Refl A x`, adding no axiom;
 
 - first surface `Case` adapter (`lowerCheckedTerm`): a real elaborated
-  explicit-motive case over a variable of an unparameterized, non-indexed
-  datatype (flat constructor patterns of plain variables, explicit fields only)
-  or over a primitive or String type (literal patterns and a wildcard default),
-  with unconditional branches, lowers to Core, checks against its declared type
-  and reduces (`explicitNat`). Anything else, and any free name that is both a
-  datatype and a constructor, is rejected explicitly. This is a slice, not full
-  definition lowering;
+  explicit-motive case over a variable of a non-indexed datatype, with
+  concrete parameters allowed (flat constructor patterns of plain variables,
+  explicit fields only; the datatype's uniform parameter binders are
+  instantiated from the target type), or over a primitive or String type
+  (literal patterns and a wildcard default), with unconditional branches,
+  lowers to Core, checks against its declared type and reduces (`explicitNat`,
+  and `listHead` over `List Nat`). Anything else, and any free name that is
+  both a datatype and a constructor, is rejected explicitly. This is a slice,
+  not full definition lowering;
 
 Current limitations: the type-oriented context adapter resolves a same-spelled
 data/constructor name to the datatype, and the checked adapter rejects it; the
-case adapter does not yet handle parameterized or indexed motives, `Refl`
-cases, implicit constructor fields, nested patterns, guards or `where`
-bindings, or variable defaults. Full definition lowering needs
+case adapter does not yet handle indexed motives, `Refl` cases, hidden
+existential constructor fields, nested patterns, guards or `where` bindings,
+or variable defaults. Full definition lowering needs
 elaborator-resolved global tags for same-spelled constructor values.
 
 Remaining: the surface `Case` forms above, full definition lowering, independent

@@ -141,9 +141,10 @@ lowerDataDeclarations context =
 
 -- | Lowers an elaborated value, tracking lambda and let locals. Types are
 -- lowered type-orientedly. It also understands one limited @Case@ shape: an
--- explicit motive over a variable of an unparameterized, non-indexed datatype
--- (flat constructor patterns of plain variables) or of a primitive or String
--- type (literal patterns and a wildcard default), all branches unconditional.
+-- explicit motive over a variable of a non-indexed datatype with concrete
+-- parameters (flat constructor patterns of plain variables) or of a primitive
+-- or String type (literal patterns and a wildcard default), all branches
+-- unconditional.
 -- A free name that is both a datatype and a constructor is rejected instead of
 -- guessed. The result is untrusted: Core checks it independently.
 lowerCheckedTerm :: Context -> [Identifier] -> Expression -> Either LowerError Term
@@ -187,20 +188,22 @@ lowerCheckedTerm context0 locals0 expression0 = do
                     Core.Case <$> scrutinee <*> (Core.Lambda AST.Explicit loweredType <$> loweredMotiveResult) <*> pure alternatives
                 else case headType of
                     AST.Variable dataName | Just info <- Map.lookup dataName declared -> do
-                        unless (null typeArguments && null (dataParams info) && not (isPi (weakHeadNormalType context (dataUniverse info)))) (Left (UnsupportedDependentCase expression))
-                        alternatives <- mapM (constructorAlternative context locals dataName info) branches
-                        Core.Case <$> scrutinee <*> (Core.Lambda AST.Explicit (Core.Global (Core.DataRef dataName)) <$> loweredMotiveResult) <*> pure alternatives
+                        unless (length typeArguments == length (dataParams info) && not (isPi (weakHeadNormalType context (dataUniverse info)))) (Left (UnsupportedDependentCase expression))
+                        loweredType <- typeTerm context locals (weakHeadNormalType context targetType)
+                        alternatives <- mapM (constructorAlternative context locals dataName info typeArguments) branches
+                        Core.Case <$> scrutinee <*> (Core.Lambda AST.Explicit loweredType <$> loweredMotiveResult) <*> pure alternatives
                     _ -> Left (UnsupportedCaseTarget (weakHeadNormalType context targetType))
         literalType headType typeArguments = case (headType, map stripLocations typeArguments) of
             (AST.PrimType primitive, []) -> primitive `elem` [PTInt, PTFloat, PTChar]
             (AST.Variable list, [AST.PrimType PTChar]) -> list == AST.Identifier "List"
             _ -> False
-        constructorAlternative context locals dataName info branch = case branch of
+        constructorAlternative context locals dataName info typeArguments branch = case branch of
             CaseBranch (PatCon constructor patterns) [GuardedRhs [] body] []
                 | Just variables <- mapM patternVariable patterns -> do
                     unless (constructor `elem` map fst (dataConstructors info) && [dataName] == owners constructor) (Left (CaseConstructorMismatch dataName constructor))
                     constructorType <- maybe (Left (CaseConstructorMismatch dataName constructor)) Right (Map.lookup constructor (contextTypes context))
-                    let binders = leadingPis constructorType
+                    fieldTelescope <- maybe (Left (UnsupportedConstructorBinders constructor)) Right (instantiateLeadingParameters typeArguments constructorType)
+                    let binders = leadingPis fieldTelescope
                     unless (all (\(visibility, _, _) -> visibility == Explicit) binders && length binders == length variables) (Left (UnsupportedConstructorBinders constructor))
                     let extend (current, earlier) ((_, binder, domain), variable) =
                             let fieldType = foldl (\acc (name, replacement) -> substitute name (AST.Variable replacement) acc) domain earlier
@@ -239,4 +242,13 @@ leadingPis expression = case stripLocations expression of
 patternVariable :: Pattern -> Maybe Identifier
 patternVariable pattern = case pattern of
     PatVar name -> Just name
+    _ -> Nothing
+
+-- | Consumes the datatype's uniform parameter binders of a constructor type,
+-- whatever their visibility, replacing each by the target's argument. What
+-- remains starts with the constructor's fields.
+instantiateLeadingParameters :: [Expression] -> Expression -> Maybe Expression
+instantiateLeadingParameters [] expression = Just expression
+instantiateLeadingParameters (argument : rest) expression = case stripLocations expression of
+    AST.Pi _ binder _ codomain -> instantiateLeadingParameters rest (substitute binder argument codomain)
     _ -> Nothing
