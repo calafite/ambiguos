@@ -8,6 +8,8 @@ import Compiler.LCNF.Calls (prepareCalls)
 import Compiler.LCNF.Eval (CValue (..), LCNFEvalError (..), evalLCNF)
 import Compiler.LCNF.Inline (inlineLCNF)
 import Compiler.LCNF.Lint (LCNFLintError (..))
+import Compiler.LCNF.Ownership (insertReferenceCounts)
+import Compiler.LCNF.RC (lintRC)
 import Compiler.LCNF.Simplify (simplifyLCNF)
 import Compiler.LCNF.Specialize (SpecializeError (..), SpecializeStats (..), specializeDictionaries)
 import Compiler.LIR (LPrimOp (..))
@@ -30,10 +32,11 @@ lit = ALit . LitInt
 ident :: String -> Identifier
 ident = Identifier . Text.pack
 
-falseTag, trueTag, dictTag, tripleTag :: CtorTag
+falseTag, trueTag, dictTag, otherDictTag, tripleTag :: CtorTag
 falseTag = CtorTag 0 (Identifier "False") 0 True
 trueTag = CtorTag 1 (Identifier "True") 0 True
 dictTag = CtorTag 0 (Identifier "Dict") 1 False
+otherDictTag = CtorTag 1 (Identifier "OtherDict") 1 False
 tripleTag = CtorTag 0 (Identifier "Triple") 3 False
 
 declaration :: String -> [Param] -> Code -> FunDecl
@@ -45,7 +48,7 @@ withDictionaries count function = function{funDictArity = count}
 moduleOf :: [FunDecl] -> CModule
 moduleOf declarations =
     CModule
-        { cmoduleConstructors = Map.fromList [(ctorName t, t) | t <- [falseTag, trueTag, dictTag, tripleTag]]
+        { cmoduleConstructors = Map.fromList [(ctorName t, t) | t <- [falseTag, trueTag, dictTag, otherDictTag, tripleTag]]
         , cmoduleDeclarations = Map.fromList [(funName d, d) | d <- declarations]
         }
 
@@ -299,8 +302,123 @@ testRest = do
             assert (length [() | name <- Map.keys (cmoduleDeclarations after), "$dict" `Text.isInfixOf` unIdentifier name] == 128) "exactly 128 clones exist"
         Nothing -> assert False "the module-wide module specializes"
 
+    testConstructorEvidence
+
     -- validation
     let broken = (declaration "broken" [param 0] (returning 0)){funDictArity = 2}
         negative = (declaration "negative" [param 0] (returning 0)){funDictArity = -1}
     assert (specializeDictionaries (moduleOf [broken]) == Left (SpecializeInvalid [LCNFInvalidDictionaryArity (ident "broken") 2 1])) "a dictionary arity beyond the parameters is rejected"
     assert (specializeDictionaries (moduleOf [negative]) == Left (SpecializeInvalid [LCNFInvalidDictionaryArity (ident "negative") (-1) 1])) "a negative dictionary arity is rejected"
+
+-- | Dictionaries assembled directly by constructors.
+testConstructorEvidence :: IO ()
+testConstructorEvidence = do
+    let methodBuilder = declaration "methodBuilder" [] (CLet (param 0) (LValPap (ident "eqIntMethod") []) (returning 0))
+        failing = declaration "failing" [] CUnreachable
+        helpers = methodBuilder : failing : base
+        evidence builder start tag =
+            \rest -> CLet (param start) (LValDirect (ident builder) []) (CLet (param (start + 1)) (LValCtor tag [local start]) rest)
+        single =
+            declaration "single" [param 0, param 1]
+                (evidence "methodBuilder" 2 dictTag (CLet (param 4) (LValDirect (ident "equal") [local 3, local 0, local 1]) (returning 4)))
+        probes = [[number 1, number 1], [number 1, number 2]]
+        isCtor value = case value of
+            LValCtor _ _ -> True
+            _ -> False
+    case (prepared (single : helpers), specialized (single : helpers)) of
+        (Just before, Just (after, counts)) -> do
+            assert (counts == stats 1 1 2 0) "a constructor dictionary is specialized and both evidence bindings are removed"
+            assert (bodyOf after "single" == Just (CTailCall (ident "equal$dict0") [local 0, local 1])) "the call drops the constructor dictionary"
+            assert
+                ( case fmap (take 2 . values . funBody) (declOf after "equal$dict0") of
+                    Just [LValDirect builder [], LValCtor tag [AVar _]] -> builder == ident "methodBuilder" && tag == dictTag
+                    _ -> False
+                )
+                "the clone rebuilds the method and then the constructor"
+            assert (and [evalLCNF before (ident "single") probe == evalLCNF after (ident "single") probe | probe <- probes] && evalLCNF after (ident "single") [number 1, number 1] == Right (boolean True)) "the meaning is kept"
+            assert (fmap (\final -> maybe False (null . filter isApplication . values . funBody) (declOf final "equal$dict0")) (optimized after) == Just True) "optimization leaves no dynamic method call"
+            assert (specializeDictionaries after == Right (after, mempty)) "a second run changes nothing"
+            assert (fmap fst (specialized (single : helpers)) == Just after) "specialization is deterministic"
+            case insertReferenceCounts after of
+                Right counted -> assert (lintRC counted == Right ()) "the counted constructor specialization passes the RC lint"
+                Left failure -> assert False (show failure)
+        _ -> assert False "the constructor dictionary module specializes"
+
+    -- sharing by shape: the same tag shares, another tag does not
+    let shared =
+            declaration "shared" [param 0, param 1]
+                ( evidence "methodBuilder" 2 dictTag
+                    ( CLet (param 4) (LValDirect (ident "equal") [local 3, local 0, local 1])
+                        ( evidence "methodBuilder" 5 dictTag
+                            ( CLet (param 7) (LValDirect (ident "equal") [local 6, local 0, local 1])
+                                ( evidence "methodBuilder" 8 otherDictTag
+                                    (CLet (param 10) (LValDirect (ident "equal") [local 9, local 0, local 1]) (CLet (param 11) (LValCtor tripleTag [local 4, local 7, local 10]) (returning 11)))
+                                )
+                            )
+                        )
+                    )
+                )
+    case specialized (shared : helpers) of
+        Just (after, counts) -> do
+            assert (counts == stats 2 3 6 0) "equal shapes share a clone and another constructor tag gets its own"
+            assert (fmap (directTargets . funBody) (declOf after "shared") == Just [ident "equal$dict0", ident "equal$dict0", ident "equal$dict1"]) "the clones are named in order"
+        Nothing -> assert False "the shared constructor module specializes"
+
+    -- nested constructors and the depth bound
+    let chain count =
+            declaration "chain" [param 0, param 1]
+                ( CLet (param 2) (LValDirect (ident "methodBuilder") [])
+                    ( foldr
+                        (\k inner -> CLet (param (3 + k)) (LValCtor dictTag [local (2 + k)]) inner)
+                        (CLet (param (3 + count)) (LValDirect (ident "equal") [local (2 + count), local 0, local 1]) (returning (3 + count)))
+                        [0 .. count - 1]
+                    )
+                )
+    case specialized (chain 3 : helpers) of
+        Just (after, counts) -> do
+            assert (counts == stats 1 1 4 0) "a chain of three constructors over a call has depth four and is specialized"
+            assert (fmap (length . filter isCtor . values . funBody) (declOf after "equal$dict0") == Just 3) "the clone rebuilds every constructor"
+            assert
+                ( case fmap (take 4 . values . funBody) (declOf after "equal$dict0") of
+                    Just (LValDirect _ [] : rest) -> all isCtor (take 3 rest)
+                    _ -> False
+                )
+                "children are rebuilt before their parents"
+        Nothing -> assert False "the nested constructor module specializes"
+    case specialized (chain 4 : helpers) of
+        Just (after, counts) -> assert (counts == stats 0 0 0 1 && fmap (`bodyOf` "chain") (prepared (chain 4 : helpers)) == Just (bodyOf after "chain")) "a constructor chain of depth five is skipped and unchanged"
+        Nothing -> assert False "the deep constructor module is accepted"
+
+    -- an unknown field is not a recipe
+    let unknownField = declaration "unknownField" [param 0, param 1, param 2] (CLet (param 3) (LValCtor dictTag [local 2]) (CLet (param 4) (LValDirect (ident "equal") [local 3, local 0, local 1]) (returning 4)))
+    case (prepared (unknownField : helpers), specialized (unknownField : helpers)) of
+        (Just before, Just (after, counts)) -> assert (counts == mempty && after == before) "a constructor with an unknown field is left byte-for-byte alone"
+        _ -> assert False "the unknown-field module specializes"
+
+    -- aliases of a constructor recipe
+    let aliased =
+            declaration "aliased" [param 0, param 1]
+                ( evidence "methodBuilder" 2 dictTag
+                    (CLet (param 4) (LValArg (local 3)) (CLet (param 5) (LValDirect (ident "equal") [local 4, local 0, local 1]) (returning 5)))
+                )
+    case specialized (aliased : helpers) of
+        Just (after, counts) -> assert (counts == stats 1 1 3 0 && bodyOf after "aliased" == Just (CTailCall (ident "equal$dict0") [local 0, local 1])) "an alias of a constructor recipe is recognized and removed"
+        Nothing -> assert False "the alias module specializes"
+
+    -- a partial application keeps its constructor evidence
+    let papped = declaration "papped" [] (evidence "methodBuilder" 0 dictTag (CLet (param 2) (LValPap (ident "equal") [local 1]) (returning 2)))
+        failingPap = declaration "failingPap" [] (evidence "failing" 0 dictTag (CLet (param 2) (LValPap (ident "equal") [local 1]) (returning 2)))
+    case (prepared (failingPap : papped : helpers), specialized (failingPap : papped : helpers)) of
+        (Just before, Just (after, counts)) -> do
+            assert (counts == stats 2 2 0 0) "both partial applications are redirected to their own clones without removing evidence"
+            assert (fmap (length . filter isCtor . values . funBody) (declOf after "papped") == Just 1 && fmap (length . directTargets . funBody) (declOf after "papped") == Just 1) "the evidence stays at the partial application"
+            assert (evalLCNF before (ident "failingPap") [] == Left LCNFUnreachableReached && evalLCNF after (ident "failingPap") [] == Left LCNFUnreachableReached) "a failing builder still fails when the partial application is built"
+        _ -> assert False "the partial application constructor module specializes"
+
+    -- malformed input
+    let badArity = declaration "badArity" [] (CLet (param 0) (LValCtor dictTag []) (returning 0))
+    assert (case specializeDictionaries (moduleOf [badArity]) of Left (SpecializeInvalid (_ : _)) -> True; _ -> False) "a constructor of the wrong arity is rejected by lint"
+  where
+    isApplication value = case value of
+        LValApp _ _ -> True
+        _ -> False
