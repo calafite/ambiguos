@@ -25,7 +25,7 @@ import qualified Data.Set as Set
 import Data.Text (Text)
 import qualified Data.Text as Text
 import qualified Data.Text.Encoding as Encoding
-import Data.Word (Word8)
+import Data.Word (Word64, Word8)
 import GHC.Float (castDoubleToWord64)
 import Numeric (showHex)
 
@@ -84,6 +84,7 @@ data Env = Env
     , envJoins :: !(Map JoinId Text)
     , envPool :: !(Map Text Int)
     , envInts :: !(Map Integer Int)
+    , envFloats :: !(Map Word64 Int)
     }
 
 type Gen = StateT GenState (Either LLVMError)
@@ -96,13 +97,21 @@ renderLLVM cmodule = do
     either (Left . LLVMInvalidInput) Right (lintClosedLCNF cmodule)
     let pool = stringPool cmodule
         ints = integerPool cmodule
-    functions <- mapM (renderFunction cmodule pool ints) (Map.elems (cmoduleDeclarations cmodule))
-    pure (Text.unlines (stringGlobals pool ++ integerGlobals ints ++ declarations ++ concat functions))
+        floats = floatPool cmodule
+    functions <- mapM (renderFunction cmodule pool ints floats) (Map.elems (cmoduleDeclarations cmodule))
+    pure (Text.unlines (stringGlobals pool ++ floatGlobals floats ++ integerGlobals ints ++ declarations ++ concat functions))
 
--- | Every string literal, deduplicated, numbered in ascending text order.
+-- | Every nonempty string literal, deduplicated, numbered in ascending text
+-- order. The empty string is the immediate empty list.
 stringPool :: CModule -> Map Text Int
 stringPool cmodule =
-    Map.fromList (zip (Set.toAscList (Set.fromList [text | LitString text <- moduleLiterals cmodule])) [0 ..])
+    Map.fromList (zip (Set.toAscList (Set.fromList [text | LitString text <- moduleLiterals cmodule, not (Text.null text)])) [0 ..])
+
+-- | Every float literal by its exact bits, so the two zeros and distinct NaNs
+-- stay distinct, numbered in ascending bit order.
+floatPool :: CModule -> Map Word64 Int
+floatPool cmodule =
+    Map.fromList (zip (Set.toAscList (Set.fromList [castDoubleToWord64 n | LitFloat n <- moduleLiterals cmodule])) [0 ..])
 
 -- | Every integer literal outside the fixnum range, numbered in ascending
 -- numeric order.
@@ -163,12 +172,32 @@ integerGlobals ints =
 stringSymbol :: Int -> Text
 stringSymbol index = "@.amb.str." <> Text.pack (show index)
 
+stringDataSymbol :: Int -> Text
+stringDataSymbol index = "@.amb.str.data." <> Text.pack (show index)
+
+floatSymbol :: Int -> Text
+floatSymbol index = "@.amb.float." <> Text.pack (show index)
+
+-- | A constant address of a static immortal object, as a value operand.
+staticOperand :: Text -> Text
+staticOperand symbol = "ptrtoint (ptr " <> symbol <> " to i64)"
+
+-- | Immortal float objects with the layout of @AmbFloat@.
+floatGlobals :: Map Word64 Int -> [Text]
+floatGlobals pool =
+    [ floatSymbol index <> " = private constant { i32, i16, i8, i8, double } { i32 -1, i16 0, i8 2, i8 0, double " <> hexDouble bits <> " }, align 8"
+    | (bits, index) <- sortOn snd (Map.toList pool)
+    ]
+
 stringGlobals :: Map Text Int -> [Text]
 stringGlobals pool =
-    [ stringSymbol index <> " = private unnamed_addr constant [" <> Text.pack (show (ByteString.length bytes)) <> " x i8] " <> literal bytes
-    | (text, index) <- sortOn snd (Map.toList pool)
-    , let bytes = Encoding.encodeUtf8 text
-    ]
+    concat
+        [ [ stringDataSymbol index <> " = private unnamed_addr constant [" <> Text.pack (show (ByteString.length bytes)) <> " x i8] " <> literal bytes
+          , stringSymbol index <> " = private constant { i32, i16, i8, i8, i64, i64, ptr, ptr } { i32 -1, i16 1, i8 4, i8 0, i64 " <> Text.pack (show (ByteString.length bytes)) <> ", i64 " <> Text.pack (show (Text.length text)) <> ", ptr " <> stringDataSymbol index <> ", ptr null }, align 8"
+          ]
+        | (text, index) <- sortOn snd (Map.toList pool)
+        , let bytes = Encoding.encodeUtf8 text
+        ]
         ++ [ "declare i64 @" <> helper <> "(i64, i64)" | helper <- ["amb_string_append", "amb_string_eq", "amb_string_index", "amb_string_slice"]]
         ++ [ "declare i64 @" <> helper <> "(i64)" | helper <- ["amb_string_length", "amb_string_to_list", "amb_list_to_string", "amb_int_to_string", "amb_float_to_string", "amb_char_to_string"]]
         ++ [ "declare i64 @" <> helper <> "(i64, i64)" | helper <- ["amb_io_putstr", "amb_io_putstrln", "amb_io_readfile"]]
@@ -207,12 +236,12 @@ declarations =
 varName :: VarId -> Text
 varName (VarId n) = "%v" <> Text.pack (show n)
 
-renderFunction :: CModule -> Map Text Int -> Map Integer Int -> FunDecl -> Either LLVMError [Text]
-renderFunction cmodule pool ints declaration = do
+renderFunction :: CModule -> Map Text Int -> Map Integer Int -> Map Word64 Int -> FunDecl -> Either LLVMError [Text]
+renderFunction cmodule pool ints floats declaration = do
     let name = funName declaration
         params = funParams declaration
         parameterList = Text.intercalate ", " ["i64 " <> varName (paramId p) | p <- params]
-        env = Env (Map.fromList [(paramId p, varName (paramId p)) | p <- params]) Map.empty pool ints
+        env = Env (Map.fromList [(paramId p, varName (paramId p)) | p <- params]) Map.empty pool ints floats
         initial = GenState 0 [] "entry" [] Map.empty Map.empty []
     blocks <- evalStateT (compileCode cmodule name (length params) env (funBody declaration) >> finalize name) initial
     let fast = ["define fastcc i64 @" <> fastSymbol name <> "(" <> parameterList <> ") {"] ++ concatMap renderBlock blocks ++ ["}"]
@@ -327,24 +356,21 @@ argument cmodule name env arg = case arg of
             pure boxed
         | otherwise -> failWith (LLVMUnsupportedLiteral name (LitInt n))
     ALit (LitChar c) -> pure (Text.pack (show (ord c * 256 + 6)))
-    ALit (LitFloat number) -> do
-        boxed <- freshTemp
-        emit (boxed <> " = call i64 @amb_float_new(double " <> doubleBits number <> ")")
-        pure boxed
-    ALit (LitString text) -> case Map.lookup text (envPool env) of
-        Just index -> do
-            boxed <- freshTemp
-            emit (boxed <> " = call i64 @amb_string_new(ptr " <> stringSymbol index <> ", i64 " <> Text.pack (show (ByteString.length (Encoding.encodeUtf8 text))) <> ")")
-            pure boxed
-        Nothing -> failWith (LLVMUnsupportedLiteral name (LitString text))
+    ALit (LitFloat number) -> case Map.lookup (castDoubleToWord64 number) (envFloats env) of
+        Just index -> pure (staticOperand (floatSymbol index))
+        Nothing -> failWith (LLVMUnsupportedLiteral name (LitFloat number))
+    ALit (LitString text)
+        | Text.null text -> pure "2"
+        | Just index <- Map.lookup text (envPool env) -> pure (staticOperand (stringSymbol index))
+        | otherwise -> failWith (LLVMUnsupportedLiteral name (LitString text))
     AGlobal target -> case Map.lookup target (cmoduleConstructors cmodule) of
         Just tag | ctorArity tag == 0 -> pure (Text.pack (show (ctorIndex tag * 256 + 2)))
         _ -> failWith (LLVMUnsupportedArgument name arg)
 
 -- | The exact IEEE bits as an LLVM hexadecimal double constant.
-doubleBits :: Double -> Text
-doubleBits number =
-    let digits = map toUpper (showHex (castDoubleToWord64 number) "")
+hexDouble :: Word64 -> Text
+hexDouble bits =
+    let digits = map toUpper (showHex bits "")
      in Text.pack ("0x" ++ replicate (16 - length digits) '0' ++ digits)
 
 arguments :: CModule -> Identifier -> Env -> [Arg] -> Gen [Text]

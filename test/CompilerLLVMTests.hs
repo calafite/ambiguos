@@ -165,13 +165,16 @@ testCompilerLLVM = do
         "a partial application of a zero-arity target is rejected"
     let literalCase literal = rendersTo [declaration "f" [param 0] (CCase (var 0) [AltLit literal (returning 0), AltDefault (returning 0)])]
         positions needle haystack = Text.length (fst (Text.breakOn needle haystack))
-        comparesThenReleases ir helper construct =
-            all (`Text.isInfixOf` ir) [construct, "call i64 @" <> helper <> "(i64 %v0, i64 %t", "icmp eq i64 %t", ", 258"]
-                && positions construct ir < positions ("call i64 @" <> helper) ir
-                && positions ("call i64 @" <> helper) ir < positions "call void @amb_dec(i64 %t0)" ir
-                && positions "call void @amb_dec(i64 %t0)" ir < positions "br i1 %t" ir
-    assert (either (const False) (\ir -> comparesThenReleases ir "amb_string_eq" "call i64 @amb_string_new(ptr @.amb.str.0, i64 1)") (literalCase (LitString "s"))) "a string case compares and releases its pattern"
-    assert (either (const False) (\ir -> comparesThenReleases ir "amb_float_eq" "call i64 @amb_float_new(double 0x3FF8000000000000)") (literalCase (LitFloat 1.5))) "a float case compares and releases its pattern"
+        comparesThenReleases ir helper operand =
+            let call = "call i64 @" <> helper <> "(i64 %v0, i64 " <> operand <> ")"
+                release = "call void @amb_dec(i64 " <> operand <> ")"
+             in all (`Text.isInfixOf` ir) [call, release, "icmp eq i64 %t", ", 258"]
+                    && positions call ir < positions release ir
+                    && positions release ir < positions "br i1 %t" ir
+    assert (either (const False) (\ir -> comparesThenReleases ir "amb_string_eq" "ptrtoint (ptr @.amb.str.0 to i64)") (literalCase (LitString "s"))) "a string case compares and releases its static pattern"
+    assert (either (const False) (\ir -> comparesThenReleases ir "amb_float_eq" "ptrtoint (ptr @.amb.float.0 to i64)") (literalCase (LitFloat 1.5))) "a float case compares and releases its static pattern"
+    assert (either (const False) (not . (" = call i64 @amb_string_new" `Text.isInfixOf`)) (literalCase (LitString "s"))) "a static string pattern does not allocate"
+    assert (either (const False) (not . (" = call i64 @amb_float_new" `Text.isInfixOf`)) (literalCase (LitFloat 1.5))) "a static float pattern does not allocate"
     assert (either (const False) (not . ("amb_dec(i64 %v0)" `Text.isInfixOf`)) (literalCase (LitFloat 1.5))) "the borrowed scrutinee is never released"
     let bigModule = rendersTo [declaration "f" [param 0] (CLet (param 1) (LValArg (lit (2 ^ (62 :: Int)))) (CLet (param 2) (LValArg (lit (-(2 ^ (63 :: Int))))) (returning 1)))]
     assert
@@ -349,6 +352,7 @@ floatDeclarations :: [FunDecl]
 floatDeclarations =
     [ declaration "fCase" [param 0] (CCase (var 0) [AltLit (LitFloat 1.5) (CReturn (lit 1)), AltLit (LitFloat 0.0) (CReturn (lit 2)), AltDefault (CReturn (lit 4))])
     , declaration "fLit" [param 0] (CLet (param 1) (LValArg (ALit (LitFloat 1.5))) (returning 1))
+    , declaration "fAgain" [param 0] (CLet (param 1) (LValArg (ALit (LitFloat 1.5))) (returning 1))
     , declaration "fNegZero" [param 0] (CLet (param 1) (LValArg (ALit (LitFloat (-0.0)))) (returning 1))
     , declaration "fNan" [param 0] (CLet (param 1) (LValArg (ALit (LitFloat (castWord64ToDouble 0x7FF8000000000000)))) (returning 1))
     , declaration "fInf" [param 0] (CLet (param 1) (LValArg (ALit (LitFloat (castWord64ToDouble 0x7FF0000000000000)))) (returning 1))
@@ -369,9 +373,12 @@ testLLVMFloats = do
     text <- either (\failure -> fail ("float module fails to render: " ++ show failure)) pure (rendersTo floatDeclarations)
     mapM_
         (\fragment -> assert (fragment `Text.isInfixOf` text) ("the float IR contains " ++ Text.unpack fragment))
-        [ "call i64 @amb_float_new(double 0x3FF8000000000000)", "double 0x8000000000000000", "double 0x7FF8000000000000", "double 0x7FF0000000000000"
+        [ floatObject 0 "0x0000000000000000", floatObject 1 "0x3FF8000000000000", floatObject 2 "0x7FF0000000000000", floatObject 3 "0x7FF8000000000000", floatObject 4 "0x8000000000000000"
         , "call i64 @amb_float_add", "call i64 @amb_float_sqrt", "call i64 @amb_float_to_int", "call i64 @amb_float_truncate", "call i64 @amb_int_to_float", "call i64 @amb_float_lt", "call i64 @amb_float_eq(i64 %v0"
         ]
+    assert (functionBody "fLit" text == ["entry:", "  ret i64 ptrtoint (ptr @.amb.float.1 to i64)"]) "a float literal is a static operand"
+    assert (functionBody "fNegZero" text == ["entry:", "  ret i64 ptrtoint (ptr @.amb.float.4 to i64)"]) "negative zero is its own static object"
+    assert (functionBody "fAgain" text == functionBody "fLit" text && Text.count "@.amb.float.1 = private constant" text == 1) "a repeated float literal shares one object"
     verifier <- findExecutable "opt"
     clang <- findExecutable "clang"
     assert (verifier /= Nothing && clang /= Nothing) "opt and clang are required for the native float test"
@@ -400,6 +407,7 @@ consTag = CtorTag 1 (Identifier ":") 2 False
 stringDeclarations :: [FunDecl]
 stringDeclarations =
     [ declaration "sAscii" [param 0] (CLet (param 1) (LValArg (ALit (LitString "hello"))) (returning 1))
+    , declaration "sAsciiAgain" [param 0] (CLet (param 1) (LValArg (ALit (LitString "hello"))) (returning 1))
     , declaration "sUni" [param 0] (CLet (param 1) (LValArg (ALit (LitString "h\233llo\128512"))) (returning 1))
     , declaration "sEmpty" [param 0] (CLet (param 1) (LValArg (ALit (LitString ""))) (returning 1))
     , declaration "sAppend" [param 0, param 1] (CLet (param 2) (prim StringAppend [local 0, local 1]) (returning 2))
@@ -423,14 +431,17 @@ testLLVMStrings = do
     assert (renderLLVM stringModule == Right text) "string rendering is deterministic"
     mapM_
         (\fragment -> assert (fragment `Text.isInfixOf` text) ("the string IR contains " ++ Text.unpack fragment))
-        [ "@.amb.str.0 = private unnamed_addr constant [0 x i8] zeroinitializer"
-        , "@.amb.str.1 = private unnamed_addr constant [5 x i8] c\"\\68\\65\\6C\\6C\\6F\""
-        , "@.amb.str.2 = private unnamed_addr constant [10 x i8] c\"\\68\\C3\\A9\\6C\\6C\\6F\\F0\\9F\\98\\80\""
-        , "call i64 @amb_string_new(ptr @.amb.str.1, i64 5)"
-        , "call i64 @amb_string_new(ptr @.amb.str.2, i64 10)"
-        , "call i64 @amb_string_new(ptr @.amb.str.0, i64 0)"
+        [ "@.amb.str.data.0 = private unnamed_addr constant [5 x i8] c\"\\68\\65\\6C\\6C\\6F\""
+        , "@.amb.str.data.1 = private unnamed_addr constant [10 x i8] c\"\\68\\C3\\A9\\6C\\6C\\6F\\F0\\9F\\98\\80\""
+        , "@.amb.str.0 = private constant { i32, i16, i8, i8, i64, i64, ptr, ptr } { i32 -1, i16 1, i8 4, i8 0, i64 5, i64 5, ptr @.amb.str.data.0, ptr null }, align 8"
+        , "@.amb.str.1 = private constant { i32, i16, i8, i8, i64, i64, ptr, ptr } { i32 -1, i16 1, i8 4, i8 0, i64 10, i64 6, ptr @.amb.str.data.1, ptr null }, align 8"
         , "call i64 @amb_string_append", "call i64 @amb_string_slice", "call i64 @amb_list_to_string", "call i64 @amb_char_to_string", "call i64 @amb_con_get"
         ]
+    assert (not ("[0 x i8]" `Text.isInfixOf` text) && not ("call i64 @amb_string_new(ptr @.amb.str" `Text.isInfixOf` text)) "no empty string object and no string allocation for literals"
+    assert (functionBody "sAscii" text == ["entry:", "  ret i64 ptrtoint (ptr @.amb.str.0 to i64)"]) "an ASCII literal is a static operand"
+    assert (functionBody "sUni" text == ["entry:", "  ret i64 ptrtoint (ptr @.amb.str.1 to i64)"]) "a Unicode literal is a static operand"
+    assert (functionBody "sEmpty" text == ["entry:", "  ret i64 2"]) "the empty string is the immediate empty list"
+    assert (functionBody "sAsciiAgain" text == functionBody "sAscii" text && Text.count "@.amb.str.0 = private constant" text == 1) "a repeated string literal shares one object"
     verifier <- findExecutable "opt"
     clang <- findExecutable "clang"
     assert (verifier /= Nothing && clang /= Nothing) "opt and clang are required for the native string test"
@@ -620,3 +631,11 @@ testLLVMIO = do
             )
                 `finally` mapM_ cleanup files
         _ -> pure ()
+
+-- | The instructions of a function's fast entry, without its block label noise.
+functionBody :: String -> Text.Text -> [Text.Text]
+functionBody name text =
+    takeWhile (/= "}") (drop 1 (dropWhile (not . Text.isPrefixOf ("define fastcc i64 @amb_" <> Text.pack name <> "_fast(")) (Text.lines text)))
+
+floatObject :: Int -> Text.Text -> Text.Text
+floatObject index bits = "@.amb.float." <> Text.pack (show index) <> " = private constant { i32, i16, i8, i8, double } { i32 -1, i16 0, i8 2, i8 0, double " <> bits <> " }, align 8"
