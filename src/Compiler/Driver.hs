@@ -25,6 +25,7 @@ import Compiler.LCNF.Pretty (renderCModule)
 import Compiler.LCNF.Reachable (ReachabilityError, retainReachable)
 import Compiler.LCNF.Simplify (SimplifyError, simplifyLCNF)
 import Compiler.LCNF.Specialize (SpecializeError, specializeDictionaries)
+import Compiler.LCNF.WorkerWrapper (WorkerWrapperError, workerWrapperLCNF)
 import Compiler.LIR (LModule (..))
 import Compiler.LIR.Erase (EraseError, eraseContext)
 import Compiler.LIR.Lint (LintError, lintModule)
@@ -76,6 +77,7 @@ data CompileError
     | CompileInlineError !InlineError
     | CompileDeadArgumentError !DeadArgumentError
     | CompileCaseOfCaseError !CaseOfCaseError
+    | CompileWorkerWrapperError !WorkerWrapperError
     | CompileSpecializeError !SpecializeError
     | CompileCodegenError !LLVMError
     | CompileInvalidMainType !(Maybe Expression)
@@ -176,6 +178,8 @@ compileFile options = do
     inlinedLCNF cmodule = either (Left . CompileInlineError) (Right . fst) (inlineLCNF cmodule)
     specializedLCNF cmodule =
         either (Left . CompileSpecializeError) (Right . fst) (specializeDictionaries cmodule)
+    workersLCNF cmodule =
+        either (Left . CompileWorkerWrapperError) (Right . fst) (workerWrapperLCNF cmodule)
     caseJoinsLCNF cmodule =
         either (Left . CompileCaseOfCaseError) (Right . fst) (caseOfCaseLCNF cmodule)
     deadArgumentLCNF cmodule =
@@ -185,6 +189,7 @@ compileFile options = do
             >>= simplifiedLCNF
             >>= preparedLCNF
             >>= specializedLCNF
+            >>= workersLCNF
             >>= inlinedLCNF
             >>= simplifiedLCNF
             >>= preparedLCNF
