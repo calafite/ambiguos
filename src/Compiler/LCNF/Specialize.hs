@@ -1,10 +1,10 @@
 -- | Bounded dictionary specialization. A call to a function whose leading
 -- runtime parameters are dictionaries, made with dictionary arguments that are
 -- pure recipes (calls of nullary or already specialized instance builders, and
--- constructors applied to recipes), is redirected to a clone of the callee with
--- those parameters bound to the rebuilt recipes. Evidence bindings that the
--- rewrite leaves dead are removed.
--- Later inlining and simplification resolve the selected methods.
+-- constructors and partial applications of recipes), is redirected to a clone
+-- of the callee with those parameters bound to the rebuilt recipes. Evidence
+-- bindings that the rewrite leaves dead are removed. Later inlining and
+-- simplification resolve the selected methods.
 module Compiler.LCNF.Specialize
     ( SpecializeError (..)
     , SpecializeStats (..)
@@ -52,17 +52,20 @@ maxClonesTotal = 128
 data DictShape
     = DictCall !Identifier ![DictShape]
     | DictCtor !CtorTag ![DictShape]
+    | DictPap !Identifier ![DictShape]
     deriving (Eq, Ord, Show)
 
 depth :: DictShape -> Int
 depth shape = case shape of
     DictCall _ children -> 1 + maximum (0 : map depth children)
     DictCtor _ children -> 1 + maximum (0 : map depth children)
+    DictPap _ children -> 1 + maximum (0 : map depth children)
 
 -- | One evidence binding of a rebuilt recipe.
 data RecipeBinding
     = BindCall !VarId !Identifier ![VarId]
     | BindCtor !VarId !CtorTag ![VarId]
+    | BindPap !VarId !Identifier ![VarId]
 
 -- | A recipe together with every local variable that builds it.
 data Recipe = Recipe
@@ -141,6 +144,7 @@ buildClone decls original shapes name = do
         bindEvidence binding acc = case binding of
             BindCall v target children -> CLet (Param v RBoxed False) (LValDirect target (map AVar children)) acc
             BindCtor v tag children -> CLet (Param v RBoxed False) (LValCtor tag (map AVar children)) acc
+            BindPap v target children -> CLet (Param v RBoxed False) (LValPap target (map AVar children)) acc
     body <- processBody decls recipes prefixed
     let clone =
             original
@@ -162,11 +166,13 @@ materialize shape = do
         binding = case shape of
             DictCall target _ -> BindCall v target childVars
             DictCtor tag _ -> BindCtor v tag childVars
+            DictPap target _ -> BindPap v target childVars
     put (next + 1, bindings ++ [binding], Map.insert v (Recipe shape evidence) recipes)
     pure v
   where
     shapeChildren (DictCall _ children) = children
     shapeChildren (DictCtor _ children) = children
+    shapeChildren (DictPap _ children) = children
 
 binderIds :: Code -> [VarId]
 binderIds code = case code of
@@ -324,7 +330,7 @@ rewrite decls = go
         LValPap target captures -> do
             result <- specialize False decls env target captures
             let (target', captures') = fromMaybe (target, captures) result
-            pure (LValPap target' captures', Nothing)
+            pure (LValPap target' captures', papRecipe env param target' captures')
         LValClosure params body -> do
             body' <- go Map.empty body
             pure (LValClosure params body', Nothing)
@@ -336,6 +342,12 @@ recipeOf :: Env -> Param -> Identifier -> [Arg] -> Maybe Recipe
 recipeOf env param target arguments = do
     recipes <- mapM (lookupRecipe env) arguments
     pure (Recipe (DictCall target (map recipeShape recipes)) (Set.insert (paramId param) (Set.unions (map recipeEvidence recipes))))
+
+-- | A partial application is a recipe when every capture is one.
+papRecipe :: Env -> Param -> Identifier -> [Arg] -> Maybe Recipe
+papRecipe env param target captures = do
+    recipes <- mapM (lookupRecipe env) captures
+    pure (Recipe (DictPap target (map recipeShape recipes)) (Set.insert (paramId param) (Set.unions (map recipeEvidence recipes))))
 
 -- | A constructor is a recipe when every field is one.
 constructorRecipe :: Env -> Param -> CtorTag -> [Arg] -> Maybe Recipe
@@ -372,4 +384,5 @@ cleanup marked = go
         LValDirect _ _ -> True
         LValArg _ -> True
         LValCtor _ _ -> True
+        LValPap _ _ -> True
         _ -> False
