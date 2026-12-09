@@ -310,8 +310,8 @@ Implemented:
   domain), exact exhaustiveness, constructor ownership and binder counts, and
   checks each branch at the constructor's own indices (so `VNil` is checked at
   `Zero` and `VCons` at `Succ n`). Iota reduction substitutes the fields in
-  conversion. This is hand-built Core only: surface `Case` lowering remains
-  explicitly unsupported;
+  conversion. This is hand-built Core here; surface coverage is the limited
+  adapter described below;
 - literal/default and equality-proof cases: a literal case needs exactly one
   default, rejects overlapping patterns with runtime semantics (NaN matches
   nothing, the two zeros match), checks patterns against the scrutinee type
@@ -320,21 +320,27 @@ Implemented:
   right) -> Type u` and reduces on `Refl A x`, adding no axiom;
 
 - first surface `Case` adapter (`lowerCheckedTerm`): a real elaborated
-  explicit-motive case over a variable of a non-indexed datatype, with
-  concrete parameters allowed (flat constructor patterns of plain variables,
-  explicit fields only; the datatype's uniform parameter binders are
-  instantiated from the target type), or over a primitive or String type
-  (literal patterns and a wildcard default), with unconditional branches,
-  lowers to Core, checks against its declared type and reduces (`explicitNat`,
-  and `listHead` over `List Nat`). Anything else, and any free name that is
-  both a datatype and a constructor, is rejected explicitly. This is a slice,
-  not full definition lowering;
+  explicit-motive case over a variable of a datatype with concrete parameters
+  and indices that are distinct bound variables (flat constructor patterns of
+  plain variables), or over a primitive or String type (literal patterns and a
+  wildcard default), with unconditional branches, lowers to Core, checks
+  against its declared type and reduces. The Core motive abstracts the index
+  variables and the scrutinee (so a motive mentioning the target depends on
+  its own value binder, not the outer variable), parameters are instantiated
+  from the target type, hidden constructor existentials are replayed with the
+  elaborator's naming and become Core branch binders, and index variables are
+  refined to the constructor's indices inside each branch. Evidence:
+  `explicitNat`, `listHead` over `List Nat`, `selfEq` over `Bool`, and
+  `indexRefl` over an indexed `VecCore` whose cons branch binds a hidden
+  index. Anything else is rejected explicitly, including a constant or
+  repeated index and a pattern variable that shadows an index. This is a
+  slice, not full definition lowering;
 
-Current limitations: the type-oriented context adapter resolves a same-spelled
-data/constructor name to the datatype, and the checked adapter rejects it; the
-case adapter does not yet handle indexed motives, `Refl` cases, hidden
-existential constructor fields, nested patterns, guards or `where` bindings,
-or variable defaults. Full definition lowering needs
+Current limitations: checked value references reject a same-spelled datatype
+and constructor (`Pair`, `Unit`), while type-oriented lowering still resolves
+that spelling to the datatype. The case adapter does not yet handle
+non-variable or repeated indices, `Refl` cases, nested patterns, guards or
+`where` bindings, or variable defaults. Full definition lowering needs
 elaborator-resolved global tags for same-spelled constructor values.
 
 Remaining: the surface `Case` forms above, full definition lowering, independent

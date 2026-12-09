@@ -219,6 +219,115 @@ testCoreLowering prelude = do
             assert (reduces (consNat zero nilNat) zero) "the head of Zero : [] is Zero"
             assert (reduces (consNat one nilNat) one) "the head of Succ Zero : [] is Succ Zero"
         Left failure -> assert False ("the List Nat case lowers: " ++ show failure)
+    selfChecked <- defineOrDie prelude "selfEq :: (b :: Bool) -> Id Bool b b\nselfEq b = case b as c return Id Bool b b of { True -> Refl Bool True; False -> Refl Bool False }"
+    indexChecked <-
+        defineOrDie
+            prelude
+            "data VecCore a :: Nat -> Type where\n    VNilCore :: VecCore a Zero\n    VConsCore :: {k :: Nat} -> a -> VecCore a k -> VecCore a (Succ k)\n\nindexRefl :: (n :: Nat) -> VecCore Nat n -> Id Nat n n\nindexRefl n xs = case xs as ys return Id Nat n n of\n    VNilCore -> Refl Nat Zero\n    VConsCore x rest -> Refl Nat n\n"
+    let realEnvironment source definitions = do
+            declarations <- lowerDataDeclarations source
+            let ordinary name = case (Map.lookup name (contextTypes source), Map.lookup name (contextValues source)) of
+                    (Just ty, Just value) -> (,) <$> lowerContextTerm source [] ty <*> lowerContextTerm source [] value
+                    _ -> Left (MissingLetType name)
+                checkedDefinition name = do
+                    ty <- maybe (Left (MissingLetType name)) (lowerContextTerm source []) (Map.lookup name (contextTypes source))
+                    value <- maybe (Left (MissingLetType name)) (lowerCheckedTerm source []) (Map.lookup name (contextValues source))
+                    pure (ty, value)
+            string <- ordinary (Identifier "String")
+            definitionsLowered <- mapM (\name -> (,) name <$> checkedDefinition name) definitions
+            pure
+                ( Core.emptyGlobalEnv
+                    { Core.globalDataDeclarations = declarations
+                    , Core.globalTypes = Map.fromList ((Identifier "String", fst string) : [(name, ty) | (name, (ty, _)) <- definitionsLowered])
+                    , Core.globalDefinitions = Map.fromList ((Identifier "String", snd string) : [(name, value) | (name, (_, value)) <- definitionsLowered])
+                    }
+                , Map.fromList [(name, value) | (name, (_, value)) <- definitionsLowered]
+                )
+        boolT = Core.Global (Core.DataRef (Identifier "Bool"))
+        reflOf ty value = Core.Application Explicit (Core.Application Explicit Core.Reflexivity ty) value
+        identityOf ty left right = Core.Application Explicit (Core.Application Explicit (Core.Application Explicit Core.Identity ty) left) right
+        constructorTerm owner name = Core.Global (Core.ConstructorRef (Identifier owner) (Identifier name))
+    case realEnvironment selfChecked [Identifier "selfEq"] of
+        Right (environment, definitions) -> do
+            let call argument = Core.Application Explicit (Core.Global (Core.DefinitionRef (Identifier "selfEq"))) argument
+                trueTerm = constructorTerm "Bool" "True"
+                falseTerm = constructorTerm "Bool" "False"
+            assert (validateGlobalEnv environment == Right ()) "the target-abstracting case validates"
+            assert (convertible environment (call trueTerm) (reflOf boolT trueTerm) == Right True && convertible environment (call falseTerm) (reflOf boolT falseTerm) == Right True) "the case reduces to the matching reflexivity"
+            assert
+                ( case Map.lookup (Identifier "selfEq") definitions of
+                    Just (Core.Lambda _ _ (Core.Case _ motive _)) -> motive == Core.Lambda Explicit boolT (identityOf boolT (Core.Bound 0) (Core.Bound 0))
+                    _ -> False
+                )
+                "the motive depends on its own value binder, not the outer variable"
+        Left failure -> assert False ("the self-equality case lowers: " ++ show failure)
+    let vecName = Identifier "VecCore"
+        natT = Core.Global (Core.DataRef natName)
+    case realEnvironment indexChecked [Identifier "indexRefl"] of
+        Right (environment, definitions) -> do
+            let declarations = Core.globalDataDeclarations environment
+                firstVisibility name = case Map.lookup vecName declarations >>= Map.lookup (Identifier name) . Core.coreDataConstructors of
+                    Just (Core.Pi visibility _ _) -> visibility
+                    _ -> Explicit
+                zero = constructorTerm "Nat" "Zero"
+                one = Core.Application Explicit (constructorTerm "Nat" "Succ") zero
+                nilNat = Core.Application (firstVisibility "VNilCore") (constructorTerm "VecCore" "VNilCore") natT
+                consNat = Core.Application Explicit (Core.Application Explicit (Core.Application Implicit (Core.Application (firstVisibility "VConsCore") (constructorTerm "VecCore" "VConsCore") natT) zero) zero) nilNat
+                call index vector = Core.Application Explicit (Core.Application Explicit (Core.Global (Core.DefinitionRef (Identifier "indexRefl"))) index) vector
+            assert (validateGlobalEnv environment == Right ()) "the indexed case with a hidden binder validates"
+            assert (either (const False) (\ty -> convertible environment ty (identityOf natT zero zero) == Right True) (infer environment [] (call zero nilNat))) "the empty vector case infers the identity at Zero"
+            assert (convertible environment (call zero nilNat) (reflOf natT zero) == Right True) "the empty vector case reduces"
+            assert (convertible environment (call one consNat) (reflOf natT one) == Right True) "the cons case reduces with its hidden index"
+            assert
+                ( case Map.lookup (Identifier "indexRefl") definitions of
+                    Just (Core.Lambda _ _ (Core.Lambda _ _ (Core.Case _ _ alternatives))) ->
+                        [count | Core.ConstructorAlt (Core.ConstructorRef _ (Identifier "VConsCore")) count _ <- alternatives] == [3]
+                    _ -> False
+                )
+                "the cons alternative binds the hidden index and both explicit fields"
+        Left failure -> assert False ("the indexed case lowers: " ++ show failure)
+    let xsName = Identifier "xs"
+        vecIn ty = extendContextType xsName ty (extendContextType (Identifier "n") (AST.Variable natName) indexChecked)
+        vecApp index = AST.Application Explicit (AST.Application Explicit (AST.Variable vecName) (AST.Variable natName)) index
+        vecCase patterns = AST.Case (AST.Variable xsName) (Just (Identifier "ys", AST.Variable natName)) patterns
+        vecBranch pattern = AST.CaseBranch pattern [AST.GuardedRhs [] (AST.Variable (Identifier "Zero"))] []
+        lowerVec context expression = lowerCheckedTerm context [xsName, Identifier "n"] expression
+        isApplication e = case e of AST.Located _ inner -> isApplication inner; AST.Application {} -> True; _ -> False
+    assert
+        ( case lowerVec (vecIn (vecApp (AST.Application Explicit (AST.Variable (Identifier "Succ")) (AST.Variable (Identifier "n"))))) (vecCase []) of
+            Left (UnsupportedCaseIndex index) -> isApplication index
+            _ -> False
+        )
+        "a non-variable index is rejected"
+    assert (lowerVec (vecIn (AST.Application Explicit (AST.Variable vecName) (AST.Variable natName))) (vecCase []) == Left (UnsupportedDependentCase (vecCase []))) "a partially applied indexed family is rejected"
+    let tooFew = vecBranch (AST.PatCon (Identifier "VConsCore") [AST.PatVar (Identifier "x")])
+        tooMany = vecBranch (AST.PatCon (Identifier "VConsCore") [AST.PatVar (Identifier "x"), AST.PatVar (Identifier "y"), AST.PatVar (Identifier "z")])
+        vecN = vecIn (vecApp (AST.Variable (Identifier "n")))
+    assert (lowerVec vecN (vecCase [tooFew]) == Left (UnsupportedConstructorBinders (Identifier "VConsCore"))) "too few explicit patterns are rejected after hidden replay"
+    assert (lowerVec vecN (vecCase [tooMany]) == Left (UnsupportedConstructorBinders (Identifier "VConsCore"))) "too many explicit patterns are rejected after hidden replay"
+    assert (lowerVec (vecIn (vecApp (AST.Variable (Identifier "Zero")))) (vecCase []) == Left (UnsupportedCaseIndex (AST.Variable (Identifier "Zero")))) "a constructor constant is not an index variable"
+    assert
+        ( lowerVec vecN (vecCase [vecBranch (AST.PatCon (Identifier "VConsCore") [AST.PatVar (Identifier "n"), AST.PatVar (Identifier "y")])])
+            == Left (ShadowedCaseIndex (Identifier "n"))
+        )
+        "a pattern variable that shadows an index is rejected"
+    assert
+        ( case lowerVec vecN (AST.Case (AST.Variable xsName) (Just (Identifier "n", AST.Variable (Identifier "n"))) [vecBranch (AST.PatCon (Identifier "VNilCore") [])]) of
+            Right (Core.Case _ (Core.Lambda _ _ (Core.Lambda _ _ (Core.Bound 0))) _) -> True
+            _ -> False
+        )
+        "a motive binder named like an index shadows it in the motive result"
+    let twoName = Identifier "Two"
+        twoType = AST.Pi Explicit (Identifier "i") (AST.Variable natName) (AST.Pi Explicit (Identifier "j") (AST.Variable natName) (AST.Universe (UFixed (-1))))
+        twoIndices = [(Explicit, Identifier "i", AST.Variable natName), (Explicit, Identifier "j", AST.Variable natName)]
+        twoBase = extendContextType xsName (AST.Application Explicit (AST.Application Explicit (AST.Variable twoName) (AST.Variable (Identifier "n"))) (AST.Variable (Identifier "n"))) (extendContextType (Identifier "n") (AST.Variable natName) prelude)
+        twoContext = twoBase{contextData = Map.insert twoName (DataInfo [] twoIndices twoType []) (contextData prelude), contextTypes = Map.insert twoName twoType (contextTypes twoBase)}
+    assert
+        ( case lowerVec twoContext (vecCase []) of
+            Left (UnsupportedCaseIndex index) -> index == AST.Variable (Identifier "n")
+            _ -> False
+        )
+        "a repeated index variable is rejected"
     let n = Identifier "n"
         k = Identifier "k"
         varN = AST.Variable n
@@ -240,12 +349,13 @@ testCoreLowering prelude = do
     let listOfNat = withTarget (AST.Application Explicit (AST.Variable (Identifier "List")) (AST.Variable natName))
     assert (lowerIn listOfNat (caseOf (explicitMotive natResult) [zeroBranch]) == Left (CaseConstructorMismatch (Identifier "List") (Identifier "Zero"))) "a constructor of another datatype is rejected under a parameterized target"
     let indexed = Identifier "Indexed"
+        indexedType = AST.Pi Explicit (Identifier "i") (AST.Variable natName) (AST.Universe (UFixed (-1)))
         indexedContext =
             (withTarget (AST.Variable indexed))
-                { contextData = Map.insert indexed (DataInfo [] [] (AST.Pi Explicit (Identifier "i") (AST.Variable natName) (AST.Universe (UFixed (-1)))) []) (contextData prelude)
-                , contextTypes = Map.insert indexed (AST.Pi Explicit (Identifier "i") (AST.Variable natName) (AST.Universe (UFixed (-1)))) (contextTypes (withTarget (AST.Variable indexed)))
+                { contextData = Map.insert indexed (DataInfo [] [(Explicit, Identifier "i", AST.Variable natName)] indexedType []) (contextData prelude)
+                , contextTypes = Map.insert indexed indexedType (contextTypes (withTarget (AST.Variable indexed)))
                 }
-    assert (lowerIn indexedContext (caseOf (explicitMotive natResult) []) == Left (UnsupportedDependentCase (caseOf (explicitMotive natResult) []))) "an indexed datatype is rejected"
+    assert (lowerIn indexedContext (caseOf (explicitMotive natResult) []) == Left (UnsupportedDependentCase (caseOf (explicitMotive natResult) []))) "a partially applied indexed datatype is rejected"
     let hidden = Identifier "Hidden"
         hiddenConstructor = Identifier "MkHidden"
         hiddenType = AST.Pi Implicit (Identifier "t") (AST.Universe (UFixed (-1))) (AST.Variable hidden)
@@ -254,7 +364,14 @@ testCoreLowering prelude = do
                 { contextData = Map.insert hidden (DataInfo [] [] (AST.Universe (UFixed (-1))) [(hiddenConstructor, hiddenType)]) (contextData prelude)
                 , contextTypes = Map.insert hiddenConstructor hiddenType (Map.insert hidden (AST.Universe (UFixed (-1))) (contextTypes (withTarget (AST.Variable hidden))))
                 }
-    assert (lowerIn hiddenContext (caseOf (explicitMotive natResult) [branch (AST.PatCon hiddenConstructor [AST.PatVar k]) (AST.Variable k)]) == Left (UnsupportedConstructorBinders hiddenConstructor)) "a constructor with a hidden field binder is rejected"
+        hiddenBranch = branch (AST.PatCon hiddenConstructor []) (AST.Variable (Identifier "Zero"))
+    assert
+        ( case lowerIn hiddenContext (caseOf (explicitMotive natResult) [hiddenBranch]) of
+            Right (Core.Case _ _ [Core.ConstructorAlt _ count _]) -> count == 1
+            _ -> False
+        )
+        "a hidden constructor binder becomes a Core branch binder"
+    assert (lowerIn hiddenContext (caseOf (explicitMotive natResult) [branch (AST.PatCon hiddenConstructor [AST.PatVar k]) (AST.Variable k)]) == Left (UnsupportedConstructorBinders hiddenConstructor)) "an extra explicit pattern after hidden replay is rejected"
     let nested = branch (AST.PatCon (Identifier "Succ") [AST.PatCon (Identifier "Succ") [AST.PatVar k]]) (AST.Variable k)
         guarded = AST.CaseBranch (AST.PatCon (Identifier "Zero") []) [AST.GuardedRhs [AST.BoolGuard (AST.Variable (Identifier "True"))] (AST.Variable (Identifier "Zero"))] []
         withWhere = AST.CaseBranch (AST.PatCon (Identifier "Zero") []) [AST.GuardedRhs [] (AST.Variable (Identifier "Zero"))] [AST.Evaluation (AST.Variable k)]
