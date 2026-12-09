@@ -193,6 +193,7 @@ synthesizeElab context expression = case expression of
     Tuple [] -> synthesizeElab context (Variable (Identifier "unit"))
     Tuple elements -> synthesizeTuple context elements
     PrimType PTIO -> pure (PrimType PTIO, Pi Explicit (Identifier "_") (Universe (UFixed (-1))) (Universe (UFixed (-1))))
+    PrimType PTArray -> pure (PrimType PTArray, Pi Explicit (Identifier "_") (Universe (UFixed (-1))) (Universe (UFixed (-1))))
     PrimType primitiveType -> pure (PrimType primitiveType, Universe (UFixed (-1)))
     PrimOp operation -> pure (expression, primitiveOpType operation)
     MetaVar i -> synthesizeMetaVariable context i

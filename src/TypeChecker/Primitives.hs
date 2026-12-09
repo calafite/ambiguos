@@ -33,6 +33,7 @@ primitiveBindings =
     , (Identifier "primFloatTruncate", FloatTruncate), (Identifier "primFloatSqrt", FloatSqrt), (Identifier "primFloatSin", FloatSin), (Identifier "primFloatCos", FloatCos), (Identifier "primFloatExp", FloatExp), (Identifier "primFloatLog", FloatLog)
     , (Identifier "primStringAppend", StringAppend), (Identifier "primStringEq", StringEq), (Identifier "primStringLength", StringLength), (Identifier "primStringIndex", StringIndex), (Identifier "primStringSlice", StringSlice)
     , (Identifier "primStringToList", StringToList), (Identifier "primListToString", ListToString)
+    , (Identifier "primArrayNew", ArrayNew), (Identifier "primArrayLength", ArrayLength), (Identifier "primArrayGet", ArrayGet), (Identifier "primArraySet", ArraySet)
     , (Identifier "primCharEq", CharEq), (Identifier "primCharToInt", CharToInt), (Identifier "primIntToChar", IntToChar)
     , (Identifier "primIntToFloat", IntToFloat), (Identifier "primFloatToInt", FloatToInt)
     , (Identifier "primIntToString", IntToString), (Identifier "primFloatToString", FloatToString), (Identifier "primCharToString", CharToString)
@@ -43,16 +44,14 @@ primitiveBindings =
 
 primitiveTypes :: Map Identifier Expression
 primitiveTypes =
-    Map.insert
-        (Identifier "IO")
-        (Pi Explicit (Identifier "_") (Universe (UFixed (-1))) (Universe (UFixed (-1))))
+    Map.union
+        (Map.fromList [(Identifier name, Pi Explicit (Identifier "_") (Universe (UFixed (-1))) (Universe (UFixed (-1)))) | name <- ["IO", "Array"]])
         (Map.fromList [(name, primitiveOpType operation) | (name, operation) <- primitiveBindings])
 
 primitiveValues :: Map Identifier Expression
 primitiveValues =
-    Map.insert
-        (Identifier "IO")
-        (PrimType PTIO)
+    Map.union
+        (Map.fromList [(Identifier "IO", PrimType PTIO), (Identifier "Array", PrimType PTArray)])
         (Map.fromList [(name, PrimOp operation) | (name, operation) <- primitiveBindings])
 
 primitiveOpType :: PrimOp -> Expression
@@ -103,6 +102,10 @@ primitiveOpType operation = case operation of
     FloatLog -> unary (PrimType PTFloat) (PrimType PTFloat)
     StringIndex -> binary charList (PrimType PTInt) (Application Explicit (Variable (Identifier "Maybe")) (PrimType PTChar))
     StringSlice -> binary charList (PrimType PTInt) charList
+    ArrayNew -> Pi Implicit (Identifier "a") (Universe (UFixed (-1))) (Pi Explicit (Identifier "_") (PrimType PTInt) (Pi Explicit (Identifier "_") (Variable (Identifier "a")) (arrayOf (Variable (Identifier "a")))))
+    ArrayLength -> Pi Implicit (Identifier "a") (Universe (UFixed (-1))) (unary (arrayOf (Variable (Identifier "a"))) (PrimType PTInt))
+    ArrayGet -> Pi Implicit (Identifier "a") (Universe (UFixed (-1))) (binary (arrayOf (Variable (Identifier "a"))) (PrimType PTInt) (Variable (Identifier "a")))
+    ArraySet -> Pi Implicit (Identifier "a") (Universe (UFixed (-1))) (Pi Explicit (Identifier "_") (arrayOf (Variable (Identifier "a"))) (Pi Explicit (Identifier "_") (PrimType PTInt) (Pi Explicit (Identifier "_") (Variable (Identifier "a")) (arrayOf (Variable (Identifier "a"))))))
     IntFold -> Pi Implicit (Identifier "A") (Universe (UFixed (-1))) (Pi Explicit (Identifier "n") (PrimType PTInt) (Pi Explicit (Identifier "z") (Variable (Identifier "A")) (Pi Explicit (Identifier "step") (Pi Explicit (Identifier "_") (PrimType PTInt) (Pi Explicit (Identifier "_") (Variable (Identifier "A")) (Variable (Identifier "A")))) (Variable (Identifier "A")))))
     IOPure ->
         Pi Implicit (Identifier "a") (Universe (UFixed (-1)))
@@ -124,6 +127,7 @@ primitiveOpType operation = case operation of
     charList = Application Explicit (Variable (Identifier "List")) (PrimType PTChar)
     unitType = Variable (Identifier "Unit")
     ioOf = Application Explicit (PrimType PTIO)
+    arrayOf = Application Explicit (PrimType PTArray)
 
 numericOperator :: Identifier -> Bool
 numericOperator name = name `elem`

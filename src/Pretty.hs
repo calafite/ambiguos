@@ -574,6 +574,7 @@ prettyPrimType PTInt = "Int"
 prettyPrimType PTFloat = "Float"
 prettyPrimType PTChar = "Char"
 prettyPrimType PTIO = "IO"
+prettyPrimType PTArray = "Array"
 
 prettyUniverseLevel :: UniverseLevel -> Text
 prettyUniverseLevel (UFixed (-1)) = "Type"
