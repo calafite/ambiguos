@@ -9,12 +9,12 @@ module Compiler.LCNF.Eval
     , evalLCNF
     ) where
 
-import AST (Identifier (..), Literal (..))
+import AST (Identifier (..), Literal (..), PrimOp (..))
 import Compiler.LCNF
 import Compiler.LIR
     ( LConTag (..)
     , LModule (..)
-    , LPrimOp
+    , LPrimOp (..)
     )
 import qualified Compiler.LIR.Eval as LIR
 import Control.Monad (foldM)
@@ -38,6 +38,7 @@ data CValue
     | CValCon !CtorTag ![CValue]
     | CValClosure ![Param] !Code !Env
     | CValConstructor !CtorTag ![CValue]
+    | CValArray ![CValue]
     | CValErased
     | CValToken
 
@@ -49,6 +50,7 @@ instance Eq CValue where
         leftParams == rightParams && leftBody == rightBody
     CValConstructor leftTag leftFields == CValConstructor rightTag rightFields =
         leftTag == rightTag && leftFields == rightFields
+    CValArray left == CValArray right = left == right
     CValErased == CValErased = True
     CValToken == CValToken = True
     _ == _ = False
@@ -63,6 +65,7 @@ instance Show CValue where
             showParen (precedence > 10) (showString "CValClosure " . showsPrec 11 params . showChar ' ' . showsPrec 11 body . showString " <env>")
         CValConstructor tag fields ->
             showParen (precedence > 10) (showString "CValConstructor " . showsPrec 11 tag . showChar ' ' . showsPrec 11 fields)
+        CValArray elements -> showParen (precedence > 10) (showString "CValArray " . showsPrec 11 elements)
         CValErased -> showString "CValErased"
         CValToken -> showString "CValToken"
 
@@ -256,7 +259,26 @@ stringAsList cmodule value = case value of
     constructors = cmoduleConstructors cmodule
 
 evalPrimitive :: CModule -> LPrimOp -> [CValue] -> Either LCNFEvalError CValue
-evalPrimitive cmodule operation values = do
+evalPrimitive cmodule operation values = case (operation, values) of
+    -- Arrays are polymorphic, so their elements may be any value, callable ones included.
+    (LPrimPure ArrayNew, [CValLit (LitInt count), initial])
+        | count < 0 || count > maxArrayLength -> Left (LCNFPrimitiveFailure (LIR.ArrayLengthOutOfRange count))
+        | otherwise -> Right (CValArray (replicate (fromInteger count) initial))
+    (LPrimPure ArrayLength, [CValArray elements]) -> Right (CValLit (LitInt (fromIntegral (length elements))))
+    (LPrimPure ArrayGet, [CValArray elements, CValLit (LitInt position)])
+        | outside position elements -> Left (outOfBounds position elements)
+        | otherwise -> Right (elements !! fromInteger position)
+    (LPrimPure ArraySet, [CValArray elements, CValLit (LitInt position), replacement])
+        | outside position elements -> Left (outOfBounds position elements)
+        | otherwise -> let (before, rest) = splitAt (fromInteger position) elements in Right (CValArray (before ++ replacement : drop 1 rest))
+    _ -> evalConvertedPrimitive cmodule operation values
+  where
+    maxArrayLength = 1000000
+    outside position elements = position < 0 || position >= fromIntegral (length elements)
+    outOfBounds position elements = LCNFPrimitiveFailure (LIR.ArrayIndexOutOfBounds position (fromIntegral (length elements)))
+
+evalConvertedPrimitive :: CModule -> LPrimOp -> [CValue] -> Either LCNFEvalError CValue
+evalConvertedPrimitive cmodule operation values = do
     lirValues <- traverse toLValue values
     result <-
         either (Left . LCNFPrimitiveFailure) Right
@@ -276,6 +298,7 @@ toLValue :: CValue -> Either LCNFEvalError LIR.LValue
 toLValue value = case value of
     CValLit literal -> Right (LIR.LValLit literal)
     CValCon tag fields -> LIR.LValCon (toLTag tag) <$> traverse toLValue fields
+    CValArray elements -> LIR.LValArray <$> traverse toLValue elements
     CValErased -> Right LIR.LValErased
     other -> Left (LCNFPrimitiveValue other)
 
@@ -289,5 +312,6 @@ fromLValue cmodule value = case value of
                 Right
                 (Map.lookup (conName tag) (cmoduleConstructors cmodule))
         CValCon ctag <$> traverse (fromLValue cmodule) fields
+    LIR.LValArray elements -> CValArray <$> traverse (fromLValue cmodule) elements
     LIR.LValErased -> Right CValErased
     LIR.LValClosure {} -> Left (LCNFPrimitiveFailure (LIR.NotAFunction value))

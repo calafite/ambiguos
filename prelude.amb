@@ -698,6 +698,20 @@ putStrLn = primIOPutStrLn
 getLine :: IO String
 getLine = primIOGetLine
 
+-- Arrays: copy-on-write, so updating a uniquely owned array is in place.
+-- Out-of-range lengths and indices abort natively.
+arrayNew :: {a :: Type} -> Int -> a -> Array a
+arrayNew = primArrayNew
+
+arrayLength :: {a :: Type} -> Array a -> Int
+arrayLength = primArrayLength
+
+arrayGet :: {a :: Type} -> Array a -> Int -> a
+arrayGet = primArrayGet
+
+arraySet :: {a :: Type} -> Array a -> Int -> a -> Array a
+arraySet = primArraySet
+
 readFile :: String -> IO String
 readFile = primIOReadFile
 
