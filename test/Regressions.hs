@@ -31,6 +31,7 @@ data Probe
     | Rejects Text
     | RejectsExpression Text
     | RejectsWith Text Text
+    | Stuck Text
 
 tryDefine :: Context -> Text -> Either String Context
 tryDefine context source = case parseProgramWith (contextFixities context) source of
@@ -61,6 +62,10 @@ runProbe context probe = case probe of
             pure [Text.unpack source ++ " threw " ++ show err | Left err <- [outcome]]
     Accepts source -> pure [Text.unpack source ++ " should be accepted: " ++ err | Left err <- [tryDefine context source]]
     Rejects source -> pure [Text.unpack source ++ " should be rejected" | Right _ <- [tryDefine context source]]
+    Stuck source -> case tryEval context source of
+        Right (VPrimOp _ _) -> pure []
+        Right other -> pure [Text.unpack source ++ " should stay stuck, got " ++ renderValue other]
+        Left err -> pure [Text.unpack source ++ ": " ++ err]
     RejectsExpression source -> pure [Text.unpack source ++ " should be rejected" | Right _ <- [tryEval context source]]
     RejectsWith source needle -> case tryDefine context source of
         Right _ -> pure [Text.unpack source ++ " should be rejected"]
@@ -354,6 +359,27 @@ testRegressions prelude = do
             , Accepts "helperVal :: Int\nhelperVal = 1\nmain :: IO Unit\nmain = do\n    let x = helperVal\n    let y = 2\n    putStrLn (showInt (x + y))"
             , Accepts "doNestedIO :: IO Unit\ndoNestedIO = do\n    x <- getLine\n    let y = x\n    do\n        putStrLn y\n    putStrLn \"done\""
             , Rejects "badIO :: IO Int -> Int\nbadIO x = case x of { _ -> 0 }"
+            ]
+        , runGroup prelude "arrays" ""
+            [ Evaluates "primArrayLength (primArrayNew 3 'x')" "3"
+            , Evaluates "primArrayLength (primArrayNew 0 'x')" "0"
+            , Evaluates "primArrayGet (primArrayNew 3 7) 1" "7"
+            , Evaluates "primArrayGet (primArraySet (primArrayNew 3 0) 1 9) 1" "9"
+            , Evaluates "primArrayGet (primArraySet (primArrayNew 3 0) 1 9) 0" "0"
+            , Evaluates "primArrayGet (primArrayNew 3 0) 1" "0"
+            , Evaluates "primArrayLength (primArraySet (primArrayNew 3 0) 2 1)" "3"
+            , Evaluates "primArrayGet (primArraySet (primArraySet (primArrayNew 3 0) 1 9) 1 5) 1" "5"
+            , Evaluates "primArrayGet (primArraySet (primArraySet (primArrayNew 3 0) 0 4) 2 6) 0" "4"
+            , Evaluates "primArrayGet (primArrayGet (primArrayNew 2 (primArrayNew 3 7)) 1) 2" "7"
+            , Stuck "primArrayGet (primArrayNew 3 0) 3"
+            , Stuck "primArrayGet (primArrayNew 3 0) (0 - 1)"
+            , Stuck "primArrayLength (primArrayNew 1000001 0)"
+            , Stuck "primArrayGet (primArraySet (primArrayNew 3 0) 5 1) 0"
+            , Accepts "arrayLengthTyped :: Int\narrayLengthTyped = primArrayLength (primArrayNew 3 'x')"
+            , Accepts "arrayElementTyped :: Char\narrayElementTyped = primArrayGet (primArraySet (primArrayNew 2 'a') 0 'b') 1"
+            , Accepts "arrayKindTyped :: Array Int -> Array Int\narrayKindTyped a = a"
+            , Rejects "arrayWrongElement :: Array Int\narrayWrongElement = primArraySet (primArrayNew 2 0) 0 'c'"
+            , Rejects "arrayBareKind :: Array\narrayBareKind = primArrayNew 1 0"
             ]
         , runGroup prelude "checks" ""
             [ Rejects "loop :: Nat -> Nat\nloop x = case x of { y -> loop y }"

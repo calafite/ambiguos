@@ -61,6 +61,10 @@ primitiveArity operation = case operation of
     IntFold -> 4
     StringIndex -> 2
     StringSlice -> 2
+    ArrayNew -> 3
+    ArrayLength -> 2
+    ArrayGet -> 3
+    ArraySet -> 4
     IOGetLine -> 0
     IOPutStr -> 1
     IOPutStrLn -> 1
@@ -104,6 +108,13 @@ applyPrimOp applyValue operation args = case (operation, map unwrapGlued args) o
     (StringSlice, [str, VLit (LitInt start)])
         | Just s <- valueToText str ->
             VLit (LitString (Text.drop (fromInteger (max 0 start)) s))
+    (ArrayLength, [_ty, array])
+        | Just count <- arrayLengthOf array -> VLit (LitInt count)
+    (ArrayGet, [_ty, array, VLit (LitInt position)])
+        | Just count <- arrayLengthOf array
+        , position >= 0 && position < count
+        , Just element <- arrayElement array position ->
+            element
     (CharEq, [VLit (LitChar a), VLit (LitChar b)]) -> boolValue (a == b)
     (IntToFloat, [VLit (LitInt a)]) -> VLit (LitFloat (fromInteger a))
     (FloatToInt, [VLit (LitFloat a)]) | not (isNaN a || isInfinite a) -> VLit (LitInt (round a))
@@ -162,6 +173,31 @@ applyPrimOp applyValue operation args = case (operation, map unwrapGlued args) o
                 _ -> Nothing
         _ -> Nothing
     textToList = Text.foldr (\c rest -> VCon (Identifier ":") [(Explicit, VLit (LitChar c)), (Explicit, rest)]) (VCon (Identifier "[]") [])
+
+-- | Arrays are kept as their constructing primitive applications and only
+-- observed through these views, so building one allocates nothing. A new array
+-- longer than the reference bound, or an update outside its array, is not an
+-- array here: such applications stay neutral instead of being clamped.
+maxReferenceArrayLength :: Integer
+maxReferenceArrayLength = 1000000
+
+arrayLengthOf :: Value -> Maybe Integer
+arrayLengthOf value = case unwrapGlued value of
+    VPrimOp ArrayNew [_, count, _]
+        | VLit (LitInt n) <- unwrapGlued count, n >= 0, n <= maxReferenceArrayLength -> Just n
+    VPrimOp ArraySet [_, array, index, _]
+        | VLit (LitInt position) <- unwrapGlued index -> do
+            count <- arrayLengthOf array
+            if position >= 0 && position < count then Just count else Nothing
+    _ -> Nothing
+
+arrayElement :: Value -> Integer -> Maybe Value
+arrayElement value position = case unwrapGlued value of
+    VPrimOp ArrayNew [_, _, initial] -> Just initial
+    VPrimOp ArraySet [_, array, index, replacement]
+        | VLit (LitInt target) <- unwrapGlued index ->
+            if target == position then Just replacement else arrayElement array position
+    _ -> Nothing
 
 valueToText :: Value -> Maybe Text
 valueToText val = case unwrapGlued val of

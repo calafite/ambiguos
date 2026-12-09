@@ -219,6 +219,7 @@ renderTypeError rawMetaNames typeError =
                         "PTInt" -> Just "Int"
                         "PTFloat" -> Just "Float"
                         "PTChar" -> Just "Char"
+                        "PTArray" -> Just "Array"
                         "Int" -> Just "Int"
                         "Float" -> Just "Float"
                         "Char" -> Just "Char"
