@@ -16,7 +16,7 @@ import CompilerReuseTests (testCompilerReuse)
 import CompilerReachableTests (testCompilerReachable)
 import CompilerSimplifyTests (testCompilerSimplify)
 import CompilerSpecializeTests (testCompilerSpecialize)
-import CompilerLLVMTests (testCompilerLLVM, testLLVMDriver, testLLVMFloats, testLLVMHigherOrder, testLLVMIO, testLLVMStrings)
+import CompilerLLVMTests (testCompilerLLVM, testLLVMDriver, testLLVMFloats, testLLVMHigherOrder, testLLVMArrays, testLLVMIO, testLLVMStrings)
 import CompilerDeadArgumentTests (testCompilerDeadArguments)
 import CompilerInlineTests (testCompilerInline)
 import CompilerLCNFTests (testCompilerLCNF)
@@ -45,6 +45,7 @@ main = do
     testLLVMFloats
     testLLVMStrings
     testLLVMIO
+    testLLVMArrays
     testCompilerReachable
     testCompilerSimplify
     testCompilerInline

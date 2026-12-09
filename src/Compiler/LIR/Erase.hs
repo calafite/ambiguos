@@ -311,13 +311,7 @@ eraseDefinitionBody context0 policy0 name ty0 value0 = go context0 Map.empty (0 
 
 -- | Erase every definition of a checked context (constructors are skipped).
 eraseContext :: Context -> Either [EraseError] LModule
-eraseContext context = eraseSelectedDefinitions context [name | (name, value) <- Map.toList (contextValues context), not (unsupportedPrimitiveGlobal value)]
-  where
-    -- The bare global binding of a primitive the backend cannot run yet is not a
-    -- definition anyone wrote; any definition that uses one still fails.
-    unsupportedPrimitiveGlobal value = case value of
-        PrimOp operation -> operation `elem` [ArrayNew, ArrayLength, ArrayGet, ArraySet]
-        _ -> False
+eraseContext context = eraseSelectedDefinitions context (Map.keys (contextValues context))
 
 -- | The runtime definitions reachable from the roots through free variables,
 -- in ascending order. Constructors and definitions with erased types are left
@@ -417,10 +411,6 @@ erasePrimitive context operation expectedType = walk context expectedType []
 
 primitiveBody :: Context -> PrimOp -> [LExpr] -> EraseM LExpr
 primitiveBody context operation arguments = case operation of
-    ArrayNew -> failWith (UnsupportedErasurePrimitive operation)
-    ArrayLength -> failWith (UnsupportedErasurePrimitive operation)
-    ArrayGet -> failWith (UnsupportedErasurePrimitive operation)
-    ArraySet -> failWith (UnsupportedErasurePrimitive operation)
     IntFold -> case arguments of
         [limit, start, step] -> do
             (trueTag, falseTag) <- booleanTags context

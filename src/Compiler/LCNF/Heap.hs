@@ -13,13 +13,13 @@ module Compiler.LCNF.Heap
     , simulateHeap
     ) where
 
-import AST (Identifier, Literal (..))
+import AST (Identifier, Literal (..), PrimOp (..))
 import Compiler.LCNF
 import Compiler.LCNF.Eval (CValue (..))
 import Compiler.LCNF.RC (RCLintError, lintRC)
 import Compiler.LIR (LConTag (..), LModule (..), LPrimOp (..))
 import Compiler.LIR.Eval (EvalError, LValue (LValCon, LValErased, LValLit), applyPrimitive)
-import Control.Monad (unless, when)
+import Control.Monad (replicateM_, unless, when)
 import Control.Monad.State.Strict (StateT, get, gets, lift, modify', put, runStateT)
 import qualified Data.Map.Strict as Map
 import Data.Map.Strict (Map)
@@ -82,6 +82,9 @@ data HeapError
     | HeapExpectedConstructor !Int
     | HeapExpectedApplication !HVal
     | HeapEmptyApplication
+    | HeapExpectedArray !HVal
+    | HeapArrayLengthOutOfRange !Integer
+    | HeapArrayIndexOutOfBounds !Integer !Int
     | HeapLeak ![Int]
     deriving (Eq, Show)
 
@@ -106,6 +109,7 @@ data ObjectPayload
     = ConstructorObject !CtorTag !Int ![HVal] !Bool
     | PapObject !Identifier !Int ![HVal]
     | LiteralObject !Literal
+    | ArrayObject ![HVal]
 
 isResetObject :: Object -> Bool
 isResetObject object = case objPayload object of
@@ -118,6 +122,7 @@ children object = case objPayload object of
     ConstructorObject _ _ fields _ -> fields
     PapObject _ _ captures -> captures
     LiteralObject _ -> []
+    ArrayObject elements -> elements
 
 data HeapState = HeapState
     { hsObjects :: !(Map Int Object)
@@ -283,6 +288,7 @@ importValue cmodule value = case value of
         | length fields /= ctorArity tag -> failWith (HeapConstructorArity tag (length fields))
         | null fields -> pure (HNullary tag)
         | otherwise -> mapM (importValue cmodule) fields >>= allocate tag
+    CValArray elements -> mapM (importValue cmodule) elements >>= allocateObject . ArrayObject
     _ -> failWith (HeapUnsupported FeatureInput)
 
 exportValue :: HVal -> Sim CValue
@@ -296,6 +302,7 @@ exportValue value = case value of
             ConstructorObject tag _ fields False -> CValCon tag <$> mapM exportValue fields
             ConstructorObject _ _ _ True -> failWith (HeapDeadObject identifier)
             LiteralObject literal -> pure (CValLit literal)
+            ArrayObject elements -> CValArray <$> mapM exportValue elements
             PapObject {} -> failWith (HeapUnsupported FeatureInput)
     _ -> failWith (HeapUnsupported FeatureInput)
 
@@ -461,6 +468,49 @@ reuse token tag values = case token of
 primitive :: CModule -> Frame -> LPrimOp -> [Arg] -> Sim HVal
 primitive cmodule frame operation arguments = case operation of
     LPrimIO _ -> failWith (HeapUnsupported (FeatureEffect operation))
+    LPrimPure ArrayNew -> do
+        values <- mapM (evalArg cmodule frame) arguments
+        case values of
+            [HLit (LitInt count), initial]
+                | count >= 0 && count <= maxArrayLength -> do
+                    replicateM_ (fromInteger count) (retain initial)
+                    allocateObject (ArrayObject (replicate (fromInteger count) initial))
+                | otherwise -> failWith (HeapArrayLengthOutOfRange count)
+            _ -> failWith (HeapUnsupported (FeatureHeapPrimitive operation))
+    LPrimPure ArrayLength -> do
+        values <- mapM (evalArg cmodule frame) arguments
+        case values of
+            [array] -> (\(_, elements) -> HLit (LitInt (fromIntegral (length elements)))) <$> liveArray array
+            _ -> failWith (HeapUnsupported (FeatureHeapPrimitive operation))
+    LPrimPure ArrayGet -> do
+        values <- mapM (evalArg cmodule frame) arguments
+        case values of
+            [array, HLit (LitInt position)] -> do
+                (_, elements) <- liveArray array
+                element <- arrayPosition elements position
+                retain element
+                pure element
+            _ -> failWith (HeapUnsupported (FeatureHeapPrimitive operation))
+    LPrimPure ArraySet -> do
+        values <- mapM (evalArg cmodule frame) arguments
+        case values of
+            [array, HLit (LitInt position), replacement] -> do
+                (identifier, elements) <- liveArray array
+                slot <- arrayPosition elements position >> pure (fromInteger position)
+                object <- liveObject identifier
+                let updated = take slot elements ++ replacement : drop (slot + 1) elements
+                    old = elements !! slot
+                if objRc object == 1
+                    then do
+                        store identifier object{objPayload = ArrayObject updated}
+                        release old
+                        pure array
+                    else do
+                        mapM_ retain (take slot elements ++ drop (slot + 1) elements)
+                        copy <- allocateObject (ArrayObject updated)
+                        release array
+                        pure copy
+            _ -> failWith (HeapUnsupported (FeatureHeapPrimitive operation))
     LPrimPure _ -> do
         values <- mapM (evalArg cmodule frame) arguments
         inputs <- mapM toLir values
@@ -490,6 +540,25 @@ primitive cmodule frame operation arguments = case operation of
         LValCon tag fields
             | Just known <- Map.lookup (conName tag) (cmoduleConstructors cmodule) -> mapM fromLir fields >>= build known
         _ -> unsupported
+
+maxArrayLength :: Integer
+maxArrayLength = 1000000
+
+-- | The identifier and elements of a live array value.
+liveArray :: HVal -> Sim (Int, [HVal])
+liveArray value = case value of
+    HPtr identifier -> do
+        object <- liveObject identifier
+        case objPayload object of
+            ArrayObject elements -> pure (identifier, elements)
+            _ -> failWith (HeapExpectedArray value)
+    _ -> failWith (HeapExpectedArray value)
+
+-- | The element at a position, checked against the array's length.
+arrayPosition :: [HVal] -> Integer -> Sim HVal
+arrayPosition elements position
+    | position < 0 || position >= fromIntegral (length elements) = failWith (HeapArrayIndexOutOfBounds position (length elements))
+    | otherwise = pure (elements !! fromInteger position)
 
 -- | Applies a function value to arguments one at a time, as the runtime's
 -- generic application does. The original function is borrowed, every argument

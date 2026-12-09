@@ -35,6 +35,7 @@ data LValue
     = LValLit !Literal
     | LValCon !LConTag ![LValue]
     | LValClosure !LVar !LExpr !Env
+    | LValArray ![LValue]
     | LValErased
 
 -- | Closure environments may be cyclic, so closures are compared and shown
@@ -43,6 +44,7 @@ instance Eq LValue where
     LValLit a == LValLit b = a == b
     LValCon t as == LValCon u bs = t == u && as == bs
     LValClosure v b _ == LValClosure w c _ = v == w && b == c
+    LValArray as == LValArray bs = as == bs
     LValErased == LValErased = True
     _ == _ = False
 
@@ -51,6 +53,7 @@ instance Show LValue where
         LValLit literal -> showParen (precedence > 10) (showString "LValLit " . showsPrec 11 literal)
         LValCon tag fields -> showParen (precedence > 10) (showString "LValCon " . showsPrec 11 tag . showChar ' ' . showsPrec 11 fields)
         LValClosure v _ _ -> showParen (precedence > 10) (showString "LValClosure " . showsPrec 11 v . showString " <body> <env>")
+        LValArray elements -> showParen (precedence > 10) (showString "LValArray " . showsPrec 11 elements)
         LValErased -> showString "LValErased"
 
 data EvalError
@@ -65,7 +68,12 @@ data EvalError
     | PrimitiveArityMismatch !LPrimOp !Int !Int
     | PrimitiveTypeMismatch !LPrimOp ![LValue]
     | MissingConstructor !Identifier
+    | ArrayLengthOutOfRange !Integer
+    | ArrayIndexOutOfBounds !Integer !Integer
     deriving (Eq, Show)
+
+maxArrayLength :: Integer
+maxArrayLength = 1000000
 
 evalModule :: LModule -> Identifier -> Either EvalError LValue
 evalModule lmodule name = case Lazy.lookup name (buildGlobals lmodule) of
@@ -156,9 +164,12 @@ applyPrimitive lmodule primitive values = case primitive of
         | otherwise -> pureOperation operation
   where
     mismatch = Left (PrimitiveTypeMismatch primitive values)
-    arity operation = if operation `elem` unaryOperations then 1 else 2
+    arity operation
+        | operation == ArraySet = 3
+        | operation `elem` unaryOperations = 1
+        | otherwise = 2
     unaryOperations =
-        [ NatToInt, IntNeg, FloatNeg, CharToInt, IntToChar, StringLength
+        [ ArrayLength, NatToInt, IntNeg, FloatNeg, CharToInt, IntToChar, StringLength
         , IntToFloat, FloatToInt, FloatTruncate, IntToString, FloatToString, CharToString
         , StringToList, ListToString, FloatSqrt, FloatSin, FloatCos, FloatExp, FloatLog
         ]
@@ -222,6 +233,16 @@ applyPrimitive lmodule primitive values = case primitive of
                     justTag <- lookupConstructor lmodule (Identifier "Just")
                     pure (LValCon justTag [LValLit (LitChar (Text.index s (fromInteger index)))])
                 | otherwise -> (\tag -> LValCon tag []) <$> lookupConstructor lmodule (Identifier "Nothing")
+        (ArrayNew, [LValLit (LitInt count), initial])
+            | count < 0 || count > maxArrayLength -> Left (ArrayLengthOutOfRange count)
+            | otherwise -> Right (LValArray (replicate (fromInteger count) initial))
+        (ArrayLength, [LValArray elements]) -> literal (LitInt (fromIntegral (length elements)))
+        (ArrayGet, [LValArray elements, LValLit (LitInt position)])
+            | position < 0 || position >= fromIntegral (length elements) -> Left (ArrayIndexOutOfBounds position (fromIntegral (length elements)))
+            | otherwise -> Right (elements !! fromInteger position)
+        (ArraySet, [LValArray elements, LValLit (LitInt position), replacement])
+            | position < 0 || position >= fromIntegral (length elements) -> Left (ArrayIndexOutOfBounds position (fromIntegral (length elements)))
+            | otherwise -> let (before, rest) = splitAt (fromInteger position) elements in Right (LValArray (before ++ replacement : drop 1 rest))
         (StringSlice, [str, LValLit (LitInt start)]) -> case stringText str of
             Nothing -> mismatch
             Just s -> text (Text.drop (fromInteger (min (max 0 start) (fromIntegral (Text.length s)))) s)
