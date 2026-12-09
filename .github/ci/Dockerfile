@@ -20,7 +20,7 @@ RUN apt-get update \
     && echo "deb [signed-by=/usr/share/keyrings/apt.llvm.org.gpg] https://apt.llvm.org/bookworm/ llvm-toolchain-bookworm-21 main" \
         > /etc/apt/sources.list.d/llvm.list \
     && apt-get update \
-    && apt-get install --yes --no-install-recommends clang-21 llvm-21 \
+    && apt-get install --yes --no-install-recommends clang-21 libclang-rt-21-dev llvm-21 \
     && ln --symbolic /usr/bin/clang-21 /usr/local/bin/clang \
     && ln --symbolic /usr/bin/opt-21 /usr/local/bin/opt \
     && rm -rf /var/lib/apt/lists/* /tmp/llvm-snapshot.gpg.key
