@@ -300,6 +300,12 @@ Implemented:
   specialized partial applications deliberately keep building their evidence
   eagerly to preserve divergence and strictness, even though the clone rebuilds
   the evidence when invoked (an accepted current cost).
+- dictionary evidence assembled directly by constructors: a constructor whose
+  fields are all recipes is itself a recipe (`DictCtor`), nested constructor and
+  call shapes count toward the depth bound, clones rebuild children before
+  parents, and dead pure constructor evidence is removed after a successful
+  direct or tail specialization; partial applications still keep their evidence
+  (constructors included) at the construction site;
 - bounded static scalar-argument workers (`Compiler.LCNF.WorkerWrapper`, run
   after dictionary specialization and before inlining): a saturated direct or
   tail call with an Int, Float or Char literal after the dictionary prefix goes
@@ -314,8 +320,8 @@ Implemented:
 
 Remaining:
 
-- specialization of dictionaries built by constructors or partial applications,
-  dynamic applications, and higher-kinded dictionaries;
+- specialization of dictionaries built by partial applications, dynamic
+  applications, and higher-kinded dictionaries;
 - true raw `RI64`/`RF64`/`RChar` worker unboxing and CPR (the static scalar
   workers above keep boxed representations);
 - stable optimization size/time benchmarks for the full prelude.
