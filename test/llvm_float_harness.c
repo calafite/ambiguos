@@ -26,10 +26,19 @@ static double take(AmbVal value) {
 }
 
 int main(void) {
-    assert(take(amb_fLit(AMB_ERASED_UNIT)) == 1.5);
+    uint64_t before_literals = amb_total_allocs();
+    AmbVal first_literal = amb_fLit(AMB_ERASED_UNIT);
+    AmbVal second_literal = amb_fLit(AMB_ERASED_UNIT);
     AmbVal negative_zero = amb_fNegZero(AMB_ERASED_UNIT);
+    AmbVal second_negative_zero = amb_fNegZero(AMB_ERASED_UNIT);
+    assert(amb_total_allocs() == before_literals);
+    assert(first_literal == second_literal && negative_zero == second_negative_zero && first_literal != negative_zero);
+    assert(amb_float_value(first_literal) == 1.5);
     assert(amb_float_value(negative_zero) == 0.0 && signbit(amb_float_value(negative_zero)));
+    amb_dec(first_literal);
+    amb_dec(second_literal);
     amb_dec(negative_zero);
+    amb_dec(second_negative_zero);
     assert(isnan(take(amb_fNan(AMB_ERASED_UNIT))));
     double infinity = take(amb_fInf(AMB_ERASED_UNIT));
     assert(isinf(infinity) && infinity > 0);

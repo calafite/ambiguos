@@ -27,6 +27,12 @@ static void expect_text(AmbVal value, const char *expected) {
 
 int main(void) {
     const char *unicode = "h\xc3\xa9llo\xf0\x9f\x98\x80";
+    uint64_t before_literals = amb_total_allocs();
+    AmbVal first_ascii = amb_sAscii(AMB_ERASED_UNIT);
+    AmbVal second_ascii = amb_sAscii(AMB_ERASED_UNIT);
+    assert(first_ascii == second_ascii && amb_total_allocs() == before_literals);
+    amb_dec(first_ascii);
+    amb_dec(second_ascii);
     AmbVal ascii = amb_sAscii(AMB_ERASED_UNIT);
     AmbVal uni = amb_sUni(AMB_ERASED_UNIT);
     assert(amb_sEmpty(AMB_ERASED_UNIT) == amb_nullary(0));
@@ -51,10 +57,16 @@ int main(void) {
     amb_dec(packed);
     amb_dec(listed);
 
-    AmbVal tail = amb_sTail(ascii);
-    assert(((AmbObj *)ascii)->rc == 2);
+    assert(((AmbObj *)ascii)->rc == UINT32_MAX && ((AmbObj *)uni)->rc == UINT32_MAX);
+    expect_text(amb_sTail(ascii), "ello");
+    assert(((AmbObj *)ascii)->rc == UINT32_MAX);
+
+    AmbVal heap = amb_string_new("hello", 5);
+    AmbVal tail = amb_sTail(heap);
+    assert(((AmbObj *)heap)->rc == 2);
     expect_text(tail, "ello");
-    assert(((AmbObj *)ascii)->rc == 1);
+    assert(((AmbObj *)heap)->rc == 1);
+    amb_dec(heap);
 
     expect_text(amb_sInt(amb_fixnum(-12)), "-12");
     AmbVal number = amb_float_new(2.5);
