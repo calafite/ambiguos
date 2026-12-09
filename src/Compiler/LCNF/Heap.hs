@@ -53,8 +53,6 @@ data HeapResult = HeapResult
 data HeapFeature
     = FeatureLetRec
     | FeatureClosure
-    | FeaturePartialApplication
-    | FeatureApplication
     | FeatureGlobalValue !Identifier
     | FeatureLiteral !Literal
     | FeatureEffect !LPrimOp
@@ -81,6 +79,9 @@ data HeapError
     | HeapBadReuseToken
     | HeapReuseCapacity !Int !Int
     | HeapPrimitiveFailure !LPrimOp !EvalError
+    | HeapExpectedConstructor !Int
+    | HeapExpectedApplication !HVal
+    | HeapEmptyApplication
     | HeapLeak ![Int]
     deriving (Eq, Show)
 
@@ -96,11 +97,25 @@ data HVal
 
 data Object = Object
     { objRc :: !Int
-    , objTag :: !CtorTag
-    , objCapacity :: !Int
-    , objFields :: ![HVal]
-    , objReset :: !Bool
+    , objPayload :: !ObjectPayload
     }
+
+-- | A constructor block (tag, capacity, fields, whether it is a reset token) or
+-- a partial application (target, its arity, captured arguments).
+data ObjectPayload
+    = ConstructorObject !CtorTag !Int ![HVal] !Bool
+    | PapObject !Identifier !Int ![HVal]
+
+isResetObject :: Object -> Bool
+isResetObject object = case objPayload object of
+    ConstructorObject _ _ _ isReset -> isReset
+    PapObject {} -> False
+
+-- | The references an object holds.
+children :: Object -> [HVal]
+children object = case objPayload object of
+    ConstructorObject _ _ fields _ -> fields
+    PapObject _ _ captures -> captures
 
 data HeapState = HeapState
     { hsObjects :: !(Map Int Object)
@@ -160,10 +175,13 @@ tick = do
     put state{hsStats = stats{heapSteps = steps}}
 
 allocate :: CtorTag -> [HVal] -> Sim HVal
-allocate tag fields = do
+allocate tag fields = allocateObject (ConstructorObject tag (length fields) fields False)
+
+allocateObject :: ObjectPayload -> Sim HVal
+allocateObject payload = do
     state <- get
     let identifier = hsNext state
-        objects = Map.insert identifier (Object 1 tag (length fields) fields False) (hsObjects state)
+        objects = Map.insert identifier (Object 1 payload) (hsObjects state)
         stats = hsStats state
         stats' = stats{heapAllocations = heapAllocations stats + 1, heapPeakLiveObjects = max (heapPeakLiveObjects stats) (Map.size objects)}
     put state{hsObjects = objects, hsNext = identifier + 1, hsStats = stats'}
@@ -173,6 +191,13 @@ liveObject :: Int -> Sim Object
 liveObject identifier = do
     objects <- gets hsObjects
     maybe (failWith (HeapDeadObject identifier)) pure (Map.lookup identifier objects)
+
+liveConstructor :: Int -> Sim (Int, CtorTag, Int, [HVal], Bool)
+liveConstructor identifier = do
+    object <- liveObject identifier
+    case objPayload object of
+        ConstructorObject tag capacity fields isReset -> pure (objRc object, tag, capacity, fields, isReset)
+        PapObject {} -> failWith (HeapExpectedConstructor identifier)
 
 store :: Int -> Object -> Sim ()
 store identifier object = modify' (\state -> state{hsObjects = Map.insert identifier object (hsObjects state)})
@@ -184,11 +209,11 @@ retain :: HVal -> Sim ()
 retain value = case value of
     HPtr identifier -> do
         object <- liveObject identifier
-        when (objReset object) (failWith (HeapDeadObject identifier))
+        when (isResetObject object) (failWith (HeapDeadObject identifier))
         store identifier object{objRc = objRc object + 1}
     HToken identifier -> do
         object <- liveObject identifier
-        unless (objReset object) (failWith (HeapDeadObject identifier))
+        unless (isResetObject object) (failWith (HeapDeadObject identifier))
         store identifier object{objRc = objRc object + 1}
     _ -> pure ()
 
@@ -196,15 +221,15 @@ release :: HVal -> Sim ()
 release value = case value of
     HPtr identifier -> do
         object <- liveObject identifier
-        when (objReset object) (failWith (HeapDeadObject identifier))
+        when (isResetObject object) (failWith (HeapDeadObject identifier))
         if objRc object > 1
             then store identifier object{objRc = objRc object - 1}
             else do
                 free identifier
-                mapM_ release (objFields object)
+                mapM_ release (children object)
     HToken identifier -> do
         object <- liveObject identifier
-        unless (objReset object) (failWith (HeapDeadObject identifier))
+        unless (isResetObject object) (failWith (HeapDeadObject identifier))
         if objRc object > 1
             then store identifier object{objRc = objRc object - 1}
             else free identifier
@@ -238,8 +263,10 @@ exportValue value = case value of
     HNullary tag -> pure (CValCon tag [])
     HPtr identifier -> do
         object <- liveObject identifier
-        when (objReset object) (failWith (HeapDeadObject identifier))
-        CValCon (objTag object) <$> mapM exportValue (objFields object)
+        case objPayload object of
+            ConstructorObject tag _ fields False -> CValCon tag <$> mapM exportValue fields
+            ConstructorObject _ _ _ True -> failWith (HeapDeadObject identifier)
+            PapObject {} -> failWith (HeapUnsupported FeatureInput)
     _ -> failWith (HeapUnsupported FeatureInput)
 
 -- ---- execution ----
@@ -304,22 +331,29 @@ select cmodule frame value alternatives = case alternatives of
     AltCtor tag binders body : rest -> case value of
         HNullary actual | actual == tag && null binders -> exec cmodule frame body
         HPtr identifier -> do
-            object <- liveObject identifier
-            if objReset object
+            (_, actual, _, fields, isReset) <- liveConstructor identifier
+            if isReset
                 then failWith (HeapDeadObject identifier)
                 else
-                    if objTag object == tag && length binders == length (objFields object)
+                    if actual == tag && length binders == length fields
                         then do
-                            mapM_ retain (objFields object)
-                            exec cmodule frame{frameEnv = foldr (uncurry Map.insert) (frameEnv frame) (zip binders (objFields object))} body
+                            mapM_ retain fields
+                            exec cmodule frame{frameEnv = foldr (uncurry Map.insert) (frameEnv frame) (zip binders fields)} body
                         else select cmodule frame value rest
         _ -> select cmodule frame value rest
 
 evalValue :: CModule -> Frame -> LetVal -> Sim HVal
 evalValue cmodule frame value = case value of
     LValArg argument -> evalArg cmodule frame argument
-    LValApp _ _ -> failWith (HeapUnsupported FeatureApplication)
-    LValPap _ _ -> failWith (HeapUnsupported FeaturePartialApplication)
+    LValApp function arguments -> do
+        when (null arguments) (failWith HeapEmptyApplication)
+        callee <- lookupVar frame function
+        values <- mapM (evalArg cmodule frame) arguments
+        applyMany cmodule callee values
+    LValPap target arguments -> do
+        declaration <- maybe (failWith (HeapUnknownDeclaration target)) pure (Map.lookup target (cmoduleDeclarations cmodule))
+        captures <- mapM (evalArg cmodule frame) arguments
+        allocateObject (PapObject target (length (funParams declaration)) captures)
     LValClosure _ _ -> failWith (HeapUnsupported FeatureClosure)
     LValDirect target arguments -> do
         declaration <- maybe (failWith (HeapUnknownDeclaration target)) pure (Map.lookup target (cmoduleDeclarations cmodule))
@@ -332,9 +366,9 @@ evalValue cmodule frame value = case value of
         pointer <- lookupVar frame source
         case pointer of
             HPtr identifier -> do
-                object <- liveObject identifier
-                when (objReset object || index < 0 || index >= length (objFields object)) (failWith (HeapInvalidProjection source index))
-                let field = objFields object !! index
+                (_, _, _, fields, isReset) <- liveConstructor identifier
+                when (isReset || index < 0 || index >= length fields) (failWith (HeapInvalidProjection source index))
+                let field = fields !! index
                 retain field
                 pure field
             _ -> failWith (HeapInvalidProjection source index)
@@ -359,12 +393,14 @@ reset subject capacity = do
     unique <- case subject of
         HPtr identifier -> do
             object <- liveObject identifier
-            pure (if not (objReset object) && objRc object == 1 && objCapacity object >= capacity && not forced then Just (identifier, object) else Nothing)
+            pure $ case objPayload object of
+                ConstructorObject tag cap fields False | objRc object == 1 && cap >= capacity && not forced -> Just (identifier, tag, cap, fields)
+                _ -> Nothing
         _ -> pure Nothing
     case unique of
-        Just (identifier, object) -> do
-            store identifier object{objFields = replicate (objCapacity object) HErased, objReset = True}
-            mapM_ release (objFields object)
+        Just (identifier, tag, cap, fields) -> do
+            store identifier (Object 1 (ConstructorObject tag cap (replicate cap HErased) True))
+            mapM_ release fields
             bump (\stats -> stats{heapReuseHits = heapReuseHits stats + 1})
             pure (HToken identifier)
         Nothing -> do
@@ -379,14 +415,14 @@ reuse :: HVal -> CtorTag -> [HVal] -> Sim HVal
 reuse token tag values = case token of
     HNullToken -> build tag values
     HToken identifier -> do
-        object <- liveObject identifier
-        unless (objReset object && objRc object == 1) (failWith HeapBadReuseToken)
+        (rc, _, capacity, _, isReset) <- liveConstructor identifier
+        unless (isReset && rc == 1) (failWith HeapBadReuseToken)
         when (length values /= ctorArity tag) (failWith (HeapConstructorArity tag (length values)))
-        when (length values > objCapacity object) (failWith (HeapReuseCapacity (length values) (objCapacity object)))
+        when (length values > capacity) (failWith (HeapReuseCapacity (length values) capacity))
         if null values
             then free identifier >> pure (HNullary tag)
             else do
-                store identifier object{objTag = tag, objCapacity = length values, objFields = values, objReset = False}
+                store identifier (Object rc (ConstructorObject tag (length values) values False))
                 pure (HPtr identifier)
     _ -> failWith HeapBadReuseToken
 
@@ -412,3 +448,41 @@ primitive cmodule frame operation arguments = case operation of
         LValCon tag []
             | Just known <- Map.lookup (conName tag) (cmoduleConstructors cmodule) -> pure (HNullary known)
         _ -> failWith (HeapUnsupported (FeatureHeapPrimitive operation))
+
+-- | Applies a function value to arguments one at a time, as the runtime's
+-- generic application does. The original function is borrowed, every argument
+-- is consumed, and each intermediate partial application is released once the
+-- next application has taken what it needs.
+applyMany :: CModule -> HVal -> [HVal] -> Sim HVal
+applyMany cmodule = go False
+  where
+    go _ _ [] = failWith HeapEmptyApplication
+    go intermediate current (argument : rest) = do
+        result <- applyOne cmodule current argument
+        when intermediate (release current)
+        if null rest then pure result else go True result rest
+
+applyOne :: CModule -> HVal -> HVal -> Sim HVal
+applyOne cmodule current argument = case current of
+    HPtr identifier -> do
+        object <- liveObject identifier
+        case objPayload object of
+            PapObject target arity captures -> do
+                declaration <- maybe (failWith (HeapUnknownDeclaration target)) pure (Map.lookup target (cmoduleDeclarations cmodule))
+                let params = funParams declaration
+                    everything = captures ++ [argument]
+                when (length params /= arity) (failWith (HeapArityMismatch target (length params) arity))
+                case compare (length everything) arity of
+                    LT -> do
+                        -- Extending takes a reference to every capture; the new argument moves in.
+                        mapM_ retain captures
+                        allocateObject (PapObject target arity everything)
+                    EQ -> do
+                        -- Saturating hands the callee an owned reference for each owned capture.
+                        sequence_ [retain capture | (param, capture) <- zip params captures, not (borrowedParam param)]
+                        result <- callWith cmodule declaration everything
+                        when (any borrowedParam (drop (length captures) params)) (release argument)
+                        pure result
+                    GT -> failWith (HeapArityMismatch target arity (length everything))
+            ConstructorObject {} -> failWith (HeapExpectedApplication current)
+    _ -> failWith (HeapExpectedApplication current)
