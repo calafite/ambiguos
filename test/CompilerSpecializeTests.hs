@@ -415,6 +415,8 @@ testConstructorEvidence = do
             assert (evalLCNF before (ident "failingPap") [] == Left LCNFUnreachableReached && evalLCNF after (ident "failingPap") [] == Left LCNFUnreachableReached) "a failing builder still fails when the partial application is built"
         _ -> assert False "the partial application constructor module specializes"
 
+    testPartialApplicationEvidence
+
     -- malformed input
     let badArity = declaration "badArity" [] (CLet (param 0) (LValCtor dictTag []) (returning 0))
     assert (case specializeDictionaries (moduleOf [badArity]) of Left (SpecializeInvalid (_ : _)) -> True; _ -> False) "a constructor of the wrong arity is rejected by lint"
@@ -422,3 +424,135 @@ testConstructorEvidence = do
     isApplication value = case value of
         LValApp _ _ -> True
         _ -> False
+
+-- | Dictionary evidence assembled by partial applications.
+testPartialApplicationEvidence :: IO ()
+testPartialApplicationEvidence = do
+    let failing = declaration "failing" [] CUnreachable
+        capturing = declaration "capturing" [param 0, param 1] (returning 0)
+        otherMethod = eqIntMethod{funName = ident "otherMethod"}
+        recursive =
+            withDictionaries 1 $
+                declaration "rec" [param 0, param 1]
+                    ( CCase (var 1)
+                        [ AltLit (LitInt 0) (returning 1)
+                        , AltDefault
+                            ( CLet (param 2) (prim IntSub [local 1, lit 1])
+                                (CLet (param 3) (LValDirect (ident "rec") [local 0, local 2]) (CLet (param 4) (prim IntAdd [local 3, lit 1]) (returning 4)))
+                            )
+                        ]
+                    )
+        helpers = failing : capturing : otherMethod : recursive : base
+        probes = [[number 1, number 1], [number 1, number 2]]
+        isPap value = case value of
+            LValPap _ _ -> True
+            _ -> False
+        isCtor value = case value of
+            LValCtor _ _ -> True
+            _ -> False
+        isApplication value = case value of
+            LValApp _ _ -> True
+            _ -> False
+        -- x = 0, y = 1; a PAP of a method, then a dictionary around it, then the call
+        direct =
+            declaration "direct" [param 0, param 1]
+                ( CLet (param 2) (LValPap (ident "eqIntMethod") [])
+                    (CLet (param 3) (LValCtor dictTag [local 2]) (CLet (param 4) (LValDirect (ident "equal") [local 3, local 0, local 1]) (returning 4)))
+                )
+    case (prepared (direct : helpers), specialized (direct : helpers)) of
+        (Just before, Just (after, counts)) -> do
+            assert (counts == stats 1 1 2 0) "a dictionary built from a partial application is specialized and both evidence bindings are removed"
+            assert (bodyOf after "direct" == Just (CTailCall (ident "equal$dict0") [local 0, local 1])) "the call drops the dictionary"
+            assert
+                ( case fmap (take 2 . values . funBody) (declOf after "equal$dict0") of
+                    Just [LValPap method [], LValCtor tag [AVar _]] -> method == ident "eqIntMethod" && tag == dictTag
+                    _ -> False
+                )
+                "the clone rebuilds the partial application and then the constructor"
+            assert (and [evalLCNF before (ident "direct") probe == evalLCNF after (ident "direct") probe | probe <- probes] && evalLCNF after (ident "direct") [number 1, number 1] == Right (boolean True)) "the meaning is kept"
+            assert (fmap (\final -> maybe False (null . filter isApplication . values . funBody) (declOf final "equal$dict0")) (optimized after) == Just True) "optimization leaves no dynamic method call"
+            assert (specializeDictionaries after == Right (after, mempty) && fmap fst (specialized (direct : helpers)) == Just after) "the result is idempotent and deterministic"
+            case insertReferenceCounts after of
+                Right counted -> assert (lintRC counted == Right ()) "the counted partial-application specialization passes the RC lint"
+                Left failure -> assert False (show failure)
+        _ -> assert False "the partial-application dictionary module specializes"
+
+    -- nested shapes: a captured recipe, and the depth bound
+    let nested count =
+            declaration "nested" [param 0, param 1]
+                ( CLet (param 2) (LValPap (ident "eqIntMethod") [])
+                    ( foldr
+                        (\k inner -> CLet (param (3 + k)) (if even k then LValPap (ident "capturing") [local (2 + k)] else LValCtor dictTag [local (2 + k)]) inner)
+                        (CLet (param (3 + count)) (LValDirect (ident "equal") [local (2 + count), local 0, local 1]) (returning (3 + count)))
+                        [0 .. count - 1]
+                    )
+                )
+    case specialized (nested 3 : helpers) of
+        Just (after, counts) -> do
+            assert (counts == stats 1 1 4 0) "a shape of depth four mixing partial applications and constructors is specialized"
+            assert
+                ( case fmap (take 4 . values . funBody) (declOf after "equal$dict0") of
+                    Just [LValPap first [], LValPap second [AVar _], LValCtor tag [AVar _], LValPap third [AVar _]] ->
+                        (first, second, tag, third) == (ident "eqIntMethod", ident "capturing", dictTag, ident "capturing")
+                    _ -> False
+                )
+                "children are rebuilt before their parents"
+        Nothing -> assert False "the nested partial-application module specializes"
+    case (prepared (nested 4 : helpers), specialized (nested 4 : helpers)) of
+        (Just before, Just (after, counts)) -> assert (counts == stats 0 0 0 1 && bodyOf after "nested" == bodyOf before "nested") "a shape of depth five is skipped and unchanged"
+        _ -> assert False "the deep partial-application module is accepted"
+
+    -- shared and distinct shapes
+    let site start method =
+            \rest -> CLet (param start) (LValPap (ident method) []) (CLet (param (start + 1)) (LValCtor dictTag [local start]) (CLet (param (start + 2)) (LValDirect (ident "equal") [local (start + 1), local 0, local 1]) rest))
+        sites = declaration "sites" [param 0, param 1] (site 2 "eqIntMethod" (site 5 "eqIntMethod" (site 8 "otherMethod" (CLet (param 11) (LValCtor tripleTag [local 4, local 7, local 10]) (returning 11)))))
+    case specialized (sites : helpers) of
+        Just (after, counts) -> do
+            assert (counts == stats 2 3 6 0) "equal partial-application shapes share a clone and another target does not"
+            assert (fmap (directTargets . funBody) (declOf after "sites") == Just [ident "equal$dict0", ident "equal$dict0", ident "equal$dict1"]) "the clones are named in order"
+        Nothing -> assert False "the shared partial-application module specializes"
+
+    -- an unknown capture is not a recipe
+    let unknown =
+            declaration "unknown" [param 0, param 1, param 2]
+                ( CLet (param 3) (LValPap (ident "capturing") [local 2])
+                    (CLet (param 4) (LValCtor dictTag [local 3]) (CLet (param 5) (LValDirect (ident "equal") [local 4, local 0, local 1]) (returning 5)))
+                )
+    case (prepared (unknown : helpers), specialized (unknown : helpers)) of
+        (Just before, Just (after, counts)) -> assert (counts == mempty && after == before) "a partial application with an unknown capture is left byte-for-byte alone"
+        _ -> assert False "the unknown-capture module specializes"
+
+    -- aliases
+    let aliased =
+            declaration "aliased" [param 0, param 1]
+                ( CLet (param 2) (LValPap (ident "eqIntMethod") [])
+                    (CLet (param 3) (LValCtor dictTag [local 2]) (CLet (param 4) (LValArg (local 3)) (CLet (param 5) (LValDirect (ident "equal") [local 4, local 0, local 1]) (returning 5))))
+                )
+    case specialized (aliased : helpers) of
+        Just (after, counts) -> assert (counts == stats 1 1 3 0 && bodyOf after "aliased" == Just (CTailCall (ident "equal$dict0") [local 0, local 1])) "an alias chain over a partial application is recognized and removed"
+        Nothing -> assert False "the alias partial-application module specializes"
+
+    -- a partial application of a dictionary consumer keeps its evidence, even a failing one
+    let strict =
+            declaration "strict" []
+                ( CLet (param 0) (LValDirect (ident "failing") [])
+                    (CLet (param 1) (LValPap (ident "capturing") [local 0]) (CLet (param 2) (LValCtor dictTag [local 1]) (CLet (param 3) (LValPap (ident "equal") [local 2]) (returning 3))))
+                )
+    case (prepared (strict : helpers), specialized (strict : helpers)) of
+        (Just before, Just (after, counts)) -> do
+            assert (counts == stats 1 1 0 0) "the partial application of the consumer is redirected without removing evidence"
+            assert (fmap (\body -> (length (directTargets body), length (filter isPap (values body)), length (filter isCtor (values body)))) (declOf after "strict" >>= Just . funBody) == Just (1, 2, 1)) "the failing call, the evidence and the redirected partial application all stay"
+            assert (evalLCNF before (ident "strict") [] == Left LCNFUnreachableReached && evalLCNF after (ident "strict") [] == Left LCNFUnreachableReached) "the failure still happens when the partial application is built"
+        _ -> assert False "the strict partial-application module specializes"
+
+    -- recursion through a partial-application dictionary uses the cache
+    let recCaller =
+            declaration "recCaller" []
+                ( CLet (param 0) (LValPap (ident "eqIntMethod") [])
+                    (CLet (param 1) (LValCtor dictTag [local 0]) (CLet (param 2) (LValDirect (ident "rec") [local 1, lit 3]) (returning 2)))
+                )
+    case (prepared (recCaller : helpers), specialized (recCaller : helpers)) of
+        (Just before, Just (after, counts)) -> do
+            assert (counts == stats 1 2 4 0) "the recursive call reuses the cached clone"
+            assert (evalLCNF before (ident "recCaller") [] == evalLCNF after (ident "recCaller") [] && evalLCNF after (ident "recCaller") [] == Right (number 3)) "recursion keeps the meaning"
+        _ -> assert False "the recursive partial-application module specializes"

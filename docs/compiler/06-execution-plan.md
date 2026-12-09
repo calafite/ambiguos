@@ -306,6 +306,13 @@ Implemented:
   parents, and dead pure constructor evidence is removed after a successful
   direct or tail specialization; partial applications still keep their evidence
   (constructors included) at the construction site;
+- dictionary evidence assembled by partial applications: a partial application
+  whose captures are all recipes is itself a recipe (`DictPap`, zero captures
+  being a leaf), shapes are keyed by target and capture shapes, depth counts
+  partial applications like calls and constructors, clones rebuild children
+  before parents, and dead pure partial-application evidence is removed after a
+  direct or tail specialization; a partial application of a dictionary consumer
+  is still redirected with all its evidence kept at the construction site;
 - bounded static scalar-argument workers (`Compiler.LCNF.WorkerWrapper`, run
   after dictionary specialization and before inlining): a saturated direct or
   tail call with an Int, Float or Char literal after the dictionary prefix goes
@@ -320,8 +327,8 @@ Implemented:
 
 Remaining:
 
-- specialization of dictionaries built by partial applications, dynamic
-  applications, and higher-kinded dictionaries;
+- known dynamic applications of dictionary methods and higher-kinded
+  dictionaries;
 - true raw `RI64`/`RF64`/`RChar` worker unboxing and CPR (the static scalar
   workers above keep boxed representations);
 - stable optimization size/time benchmarks for the full prelude.
