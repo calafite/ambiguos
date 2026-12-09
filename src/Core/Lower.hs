@@ -200,7 +200,7 @@ lowerCheckedTerm context0 locals0 expression0 = do
             else if literalType headType typeArguments
                 then do
                     loweredType <- typeTerm context locals (weakHeadNormalType context targetType)
-                    alternatives <- mapM (literalAlternative context locals) branches
+                    alternatives <- mapM (literalAlternative context locals target) branches
                     Core.Case <$> scrutinee <*> (Core.Lambda AST.Explicit loweredType <$> loweredMotiveResult) <*> pure alternatives
                 else case headType of
                     AST.Variable dataName | Just info <- Map.lookup dataName declared -> do
@@ -233,16 +233,31 @@ lowerCheckedTerm context0 locals0 expression0 = do
                     Just name | name /= motiveName -> substitute name (AST.Variable rightName) targetAbstracted
                     _ -> targetAbstracted
                 motiveExpression = AST.Lambda Explicit rightName (Just typeA) (AST.Lambda Explicit motiveName (Just (identityOf (AST.Variable rightName))) generalized)
-            body <- case branches of
-                [CaseBranch (PatCon constructor []) [GuardedRhs [] reflBody] []] | constructor == AST.Identifier "Refl" -> Right reflBody
+            (binder, body) <- case branches of
+                [CaseBranch pattern [GuardedRhs [] reflBody] []] | Just named <- reflBinder pattern -> Right (named, reflBody)
                 [single] -> Left (UnsupportedCaseBranch single)
                 _ -> Left (UnsupportedReflBranches branches)
             loweredMotive <- typeTerm context locals motiveExpression
             let reflexivity = AST.Application Explicit (AST.Application Explicit AST.Reflexivity typeA) left
-                refined = maybe id (\name -> substitute name left) rightSource (substitute targetName reflexivity body)
+                -- The branch binder shadows an outer name of the same spelling, so
+                -- it is replaced first and its spelling is left out of the outer
+                -- refinements.
+                named = maybe body (\name -> substitute name reflexivity body) binder
+                afterProof = if binder == Just targetName then named else substitute targetName reflexivity named
+                refined = case rightSource of
+                    Just name | binder /= Just name -> substitute name left afterProof
+                    _ -> afterProof
             loweredBody <- go context locals refined
             loweredProof <- go context locals target
             pure (Core.Case loweredProof loweredMotive [Core.ReflAlt loweredBody])
+        -- The name an irrefutable or reflexivity pattern binds, if it is accepted.
+        reflBinder pattern = case pattern of
+            PatCon constructor [] | constructor == AST.Identifier "Refl" -> Just Nothing
+            PatWild -> Just Nothing
+            PatVar name -> Just (Just name)
+            PatAs name (PatCon constructor []) | constructor == AST.Identifier "Refl" -> Just (Just name)
+            PatAs name PatWild -> Just (Just name)
+            _ -> Nothing
         literalType headType typeArguments = case (headType, map stripLocations typeArguments) of
             (AST.PrimType primitive, []) -> primitive `elem` [PTInt, PTFloat, PTChar]
             (AST.Variable list, [AST.PrimType PTChar]) -> list == AST.Identifier "List"
@@ -290,9 +305,14 @@ lowerCheckedTerm context0 locals0 expression0 = do
                 instantiate domain = foldl (\acc (name, argument) -> substitute name argument acc) domain (zip parameterNames parameterArguments)
                 rename earlier domain = foldl (\acc (binder, fresh) -> if binder == AST.Identifier "_" then acc else substitute binder (AST.Variable fresh) acc) domain earlier
              in [rename (zip [binder | (_, binder, _) <- take position (dataIndices info)] (take position indexNames)) (instantiate domain) | (position, (_, _, domain)) <- zip [0 ..] (dataIndices info)]
-        literalAlternative context locals branch = case branch of
+        -- Core alternatives bind nothing, so an irrefutable name is replaced by
+        -- the matched value.
+        literalAlternative context locals target branch = case branch of
             CaseBranch (PatLit literal) [GuardedRhs [] body] [] -> Core.LiteralAlt literal <$> go context locals body
             CaseBranch PatWild [GuardedRhs [] body] [] -> Core.DefaultAlt <$> go context locals body
+            CaseBranch (PatVar name) [GuardedRhs [] body] [] -> Core.DefaultAlt <$> go context locals (substitute name target body)
+            CaseBranch (PatAs name PatWild) [GuardedRhs [] body] [] -> Core.DefaultAlt <$> go context locals (substitute name target body)
+            CaseBranch (PatAs name (PatLit literal)) [GuardedRhs [] body] [] -> Core.LiteralAlt literal <$> go context locals (substitute name (AST.Literal literal) body)
             _ -> Left (UnsupportedCaseBranch branch)
         owners constructor = [owner | (owner, info) <- Map.toList declared, constructor `elem` map fst (dataConstructors info)]
     go context0 locals0 expression0
