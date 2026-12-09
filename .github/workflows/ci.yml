@@ -2,11 +2,20 @@ name: CI
 
 on:
   push:
+    branches: [master]
   pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
 
 jobs:
   build-and-test:
     runs-on: ubuntu-latest
+    timeout-minutes: 8
 
     steps:
       - name: Checkout repository
@@ -17,7 +26,8 @@ jobs:
         id: setup-haskell
         with:
           ghc-version: '9.10.3'
-          cabal-version: 'latest'
+          cabal-version: '3.14.1.1'
+          cabal-update: false
 
       - name: Install native compiler tools
         run: |
@@ -38,9 +48,7 @@ jobs:
         run: cabal update
 
       - name: Build all targets with -Werror
-        run: |
-          cabal build all -j1 --ghc-options="-j1 -Werror"
-          cabal build ambiguos-test -j1 --ghc-options="-j1 -Werror"
+        run: cabal build all ambiguos-test -j1 --ghc-options="-j1 -Werror"
 
       - name: Run test suite with memory and time caps
         run: |
