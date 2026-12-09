@@ -22,6 +22,7 @@ import Core.Syntax (DataDecl (..), GlobalEnv (..), Term)
 import qualified Core.Syntax as Core
 import Control.Monad (unless)
 import Data.List (elemIndex, sort)
+import Data.Maybe (isJust)
 import Data.Map.Strict (Map)
 import qualified Data.Map.Strict as Map
 import qualified Data.Set as Set
@@ -45,6 +46,7 @@ data LowerError
     | UnsupportedConstructorBinders !Identifier
     | UnsupportedCaseIndex !Expression
     | ShadowedCaseIndex !Identifier
+    | UnsupportedReflBranches ![CaseBranch]
     deriving (Eq, Show)
 
 -- | Lower under a local scope listed innermost first. Free names are
@@ -184,8 +186,18 @@ lowerCheckedTerm context0 locals0 expression0 = do
             targetType <- maybe (Left (MissingCaseTargetType targetName)) Right (Map.lookup targetName (contextTypes context))
             let (headType, typeArguments) = applicationSpine (weakHeadNormalType context targetType)
                 loweredMotiveResult = typeTerm context (motiveName : locals) motiveResult
+                -- Evaluation drops the visibility of identity applications, so the
+                -- declared type is checked as well.
+                declaredVisibilities = case visibleSpine targetType of
+                    (AST.Identity, arguments) -> all ((== Explicit) . fst) arguments
+                    _ -> True
+                identitySpine = case visibleSpine (weakHeadNormalType context targetType) of
+                    (AST.Identity, [(Explicit, typeA), (Explicit, left), (Explicit, right)]) | declaredVisibilities -> Just (typeA, left, right)
+                    _ -> Nothing
                 scrutinee = go context locals target
-            if literalType headType typeArguments
+            if isJust identitySpine
+                then maybe (Left (UnsupportedCaseTarget target)) (\spine -> lowerRefl context locals targetName motiveName motiveResult spine branches target) identitySpine
+            else if literalType headType typeArguments
                 then do
                     loweredType <- typeTerm context locals (weakHeadNormalType context targetType)
                     alternatives <- mapM (literalAlternative context locals) branches
@@ -208,6 +220,29 @@ lowerCheckedTerm context0 locals0 expression0 = do
                         alternatives <- mapM (constructorAlternative context locals dataName info parameterArguments indexSources) branches
                         Core.Case <$> scrutinee <*> pure loweredMotive <*> pure alternatives
                     _ -> Left (UnsupportedCaseTarget (weakHeadNormalType context targetType))
+        lowerRefl context locals targetName motiveName motiveResult (typeA, left, right) branches target = do
+            let bound = Set.fromList (contextLocals context ++ locals)
+                used = Set.unions [bound, Set.fromList [targetName, motiveName], freeVariables motiveResult, freeVariables typeA, freeVariables left, freeVariables right]
+                rightName = freshIdentifier (AST.Identifier "right") used
+                rightSource = case stripLocations right of
+                    AST.Variable name | Set.member name bound -> Just name
+                    _ -> Nothing
+                identityOf endpoint = AST.Application Explicit (AST.Application Explicit (AST.Application Explicit AST.Identity typeA) left) endpoint
+                targetAbstracted = if motiveName == targetName then motiveResult else substitute targetName (AST.Variable motiveName) motiveResult
+                generalized = case rightSource of
+                    Just name | name /= motiveName -> substitute name (AST.Variable rightName) targetAbstracted
+                    _ -> targetAbstracted
+                motiveExpression = AST.Lambda Explicit rightName (Just typeA) (AST.Lambda Explicit motiveName (Just (identityOf (AST.Variable rightName))) generalized)
+            body <- case branches of
+                [CaseBranch (PatCon constructor []) [GuardedRhs [] reflBody] []] | constructor == AST.Identifier "Refl" -> Right reflBody
+                [single] -> Left (UnsupportedCaseBranch single)
+                _ -> Left (UnsupportedReflBranches branches)
+            loweredMotive <- typeTerm context locals motiveExpression
+            let reflexivity = AST.Application Explicit (AST.Application Explicit AST.Reflexivity typeA) left
+                refined = maybe id (\name -> substitute name left) rightSource (substitute targetName reflexivity body)
+            loweredBody <- go context locals refined
+            loweredProof <- go context locals target
+            pure (Core.Case loweredProof loweredMotive [Core.ReflAlt loweredBody])
         literalType headType typeArguments = case (headType, map stripLocations typeArguments) of
             (AST.PrimType primitive, []) -> primitive `elem` [PTInt, PTFloat, PTChar]
             (AST.Variable list, [AST.PrimType PTChar]) -> list == AST.Identifier "List"
@@ -266,6 +301,12 @@ stripLocations :: Expression -> Expression
 stripLocations expression = case expression of
     AST.Located _ inner -> stripLocations inner
     _ -> expression
+
+-- | Like 'applicationSpine', keeping each application's visibility.
+visibleSpine :: Expression -> (Expression, [(Visibility, Expression)])
+visibleSpine expression = case stripLocations expression of
+    AST.Application visibility function argument -> let (headTerm, arguments) = visibleSpine function in (headTerm, arguments ++ [(visibility, argument)])
+    other -> (other, [])
 
 -- | A head and its arguments, with locations stripped from the spine.
 applicationSpine :: Expression -> (Expression, [Expression])

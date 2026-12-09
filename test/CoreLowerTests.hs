@@ -286,6 +286,54 @@ testCoreLowering prelude = do
                 )
                 "the cons alternative binds the hidden index and both explicit fields"
         Left failure -> assert False ("the indexed case lowers: " ++ show failure)
+    reflChecked <-
+        defineOrDie
+            prelude
+            "reflElim :: (x :: Nat) -> (y :: Nat) -> Id Nat x y -> Id Nat x y\nreflElim x y proof = case proof as p return Id Nat x y of\n    Refl -> Refl Nat x\n\nfixedRefl :: Id Nat Zero Zero -> Nat\nfixedRefl proof = case proof as p return Nat of\n    Refl -> Zero\n"
+    case realEnvironment reflChecked [Identifier "reflElim", Identifier "fixedRefl"] of
+        Right (environment, definitions) -> do
+            let zero = constructorTerm "Nat" "Zero"
+                one = Core.Application Explicit (constructorTerm "Nat" "Succ") zero
+                natT' = Core.Global (Core.DataRef natName)
+                reflNat value = reflOf natT' value
+                reflElimCall left right proof = Core.Application Explicit (Core.Application Explicit (Core.Application Explicit (Core.Global (Core.DefinitionRef (Identifier "reflElim"))) left) right) proof
+                fixedCall proof = Core.Application Explicit (Core.Global (Core.DefinitionRef (Identifier "fixedRefl"))) proof
+            assert (validateGlobalEnv environment == Right ()) "the lowered equality cases validate"
+            assert (either (const False) (\ty -> convertible environment ty (identityOf natT' zero zero) == Right True) (infer environment [] (reflElimCall zero zero (reflNat zero)))) "a closed equality elimination infers the identity"
+            assert (convertible environment (reflElimCall zero zero (reflNat zero)) (reflNat zero) == Right True) "equality elimination reduces at Zero"
+            assert (convertible environment (reflElimCall one one (reflNat one)) (reflNat one) == Right True) "equality elimination reduces at Succ Zero"
+            assert (convertible environment (fixedCall (reflNat zero)) zero == Right True) "a fixed endpoint case reduces"
+            assert
+                ( case Map.lookup (Identifier "reflElim") definitions of
+                    Just (Core.Lambda _ _ (Core.Lambda _ _ (Core.Lambda _ _ (Core.Case _ (Core.Lambda _ _ (Core.Lambda _ _ resultType)) [Core.ReflAlt _])))) ->
+                        resultType == identityOf natT' (Core.Bound 4) (Core.Bound 1)
+                    _ -> False
+                )
+                "the motive abstracts the right endpoint and keeps the left one"
+        Left failure -> assert False ("the equality cases lower: " ++ show failure)
+    let proofName = Identifier "proof"
+        proofContext ty = extendContextType proofName ty prelude
+        identityOfNat left right = AST.Application Explicit (AST.Application Explicit (AST.Application Explicit AST.Identity (AST.Variable natName)) left) right
+        zeroName = AST.Variable (Identifier "Zero")
+        reflCase motive branches = AST.Case (AST.Variable proofName) motive branches
+        reflMotive = Just (Identifier "p", AST.Variable natName)
+        reflBranch pattern = AST.CaseBranch pattern [AST.GuardedRhs [] zeroName] []
+        lowerProof context expression = lowerCheckedTerm context [proofName] expression
+        zeroProof = proofContext (identityOfNat zeroName zeroName)
+        reflPattern = AST.PatCon (Identifier "Refl") []
+    assert (lowerProof zeroProof (reflCase Nothing [reflBranch reflPattern]) == Left (MissingCaseMotive (reflCase Nothing [reflBranch reflPattern]))) "a missing motive is reported before dispatch"
+    assert (lowerProof (proofContext (AST.Variable natName)) (reflCase reflMotive [reflBranch reflPattern]) == Left (CaseConstructorMismatch natName (Identifier "Refl"))) "a Refl branch on a datatype target is a constructor mismatch"
+    let twoChildren = reflBranch (AST.PatCon (Identifier "Refl") [AST.PatVar (Identifier "a"), AST.PatVar (Identifier "b")])
+        wildcard = reflBranch AST.PatWild
+        variable = reflBranch (AST.PatVar (Identifier "q"))
+        guardedRefl = AST.CaseBranch reflPattern [AST.GuardedRhs [AST.BoolGuard zeroName] zeroName] []
+        whereRefl = AST.CaseBranch reflPattern [AST.GuardedRhs [] zeroName] [AST.Evaluation zeroName]
+    mapM_
+        (\rejected -> assert (lowerProof zeroProof (reflCase reflMotive [rejected]) == Left (UnsupportedCaseBranch rejected)) "an unsupported equality branch is rejected")
+        [twoChildren, wildcard, variable, guardedRefl, whereRefl]
+    assert (lowerProof zeroProof (reflCase reflMotive []) == Left (UnsupportedReflBranches [])) "an equality case needs its branch"
+    let malformed = proofContext (AST.Application Implicit (AST.Application Explicit (AST.Application Explicit AST.Identity (AST.Variable natName)) zeroName) zeroName)
+    assert (case lowerProof malformed (reflCase reflMotive [reflBranch reflPattern]) of Left (UnsupportedCaseTarget _) -> True; _ -> False) "an identity type with the wrong visibility is rejected"
     let xsName = Identifier "xs"
         vecIn ty = extendContextType xsName ty (extendContextType (Identifier "n") (AST.Variable natName) indexChecked)
         vecApp index = AST.Application Explicit (AST.Application Explicit (AST.Variable vecName) (AST.Variable natName)) index
