@@ -256,6 +256,11 @@ Implemented:
   it. The whole spine is cloned at each jump with the same budgets, so effect
   order is preserved; a case on an unrelated or already-consumed subject, nested
   control flow and returns are conservatively not candidates;
+- multi-parameter case-of-case joins: a join with several parameters is a
+  candidate when a case spine reaches any one of them; every parameter gets its
+  own fresh alias at each jump with a simultaneous renaming (so swapped and
+  duplicated arguments keep their parallel meaning), and the alias bindings count
+  in the insertion budget;
 - runtime dictionary arity is preserved from erasure through LIR and LCNF
   (`ldeclDictArity`/`funDictArity`), with lint rejecting inconsistent counts,
   and known over-applications are split into a saturated direct call plus an
@@ -274,7 +279,6 @@ Implemented:
 
 Remaining:
 
-- case-of-case for multi-parameter joins;
 - specialization of dictionaries built by constructors or partial applications,
   dynamic applications, and higher-kinded dictionaries;
 - worker/wrapper unboxing and CPR;
