@@ -176,6 +176,11 @@ Implemented:
 - a deterministic pure Haskell heap simulator that first runs `lintRC`, models
   owned and borrowed entry arguments, projection retains, recursive release,
   direct calls and joins, and the exact constructor `reset`/`reuse` contract;
+- the simulator also models partial applications: allocation with moved
+  captures, extension that retains every old capture, saturation with the
+  runtime's slow-entry ownership (owned captures retained for the callee, a
+  borrowed final argument released after the call), consumed arguments, and
+  release of intermediate partial applications;
 - independent simulator probes show four `mapInc` reuse hits with four
   allocations normally, zero hits and eight allocations under forced sharing,
   identical results, and balanced heaps in both modes;
@@ -195,7 +200,7 @@ Implemented:
 
 Remaining:
 
-- extend heap simulation to PAPs, boxed literals and heap-producing primitives;
+- extend heap simulation to boxed literals and heap-producing primitives;
 - larger heap-heavy differential and forced-sharing corpora.
 
 ### P6 — Optimization Without Semantic Drift
