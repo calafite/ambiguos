@@ -183,3 +183,116 @@ testCompilerCaseOfCase = do
     -- validation
     let broken = moduleOf [declaration "f" [param 0] (returning 9)]
     assert (caseOfCaseLCNF broken == Left (CaseOfCaseInvalid (either id (const []) (lintClosedLCNF broken)))) "malformed input maps the lint errors"
+    testSpines
+
+directTargets :: Code -> [Identifier]
+directTargets code = case code of
+    CLet _ value rest -> [target | LValDirect target _ <- [value]] ++ directTargets rest
+    CJoin _ _ rhs body -> directTargets rhs ++ directTargets body
+    CCase _ alternatives -> concatMap (directTargets . altBody) alternatives
+    CInc _ rest -> directTargets rest
+    CDec _ rest -> directTargets rest
+    _ -> []
+
+-- | Continuations that bind values before their case.
+testSpines :: IO ()
+testSpines = do
+    let j n = JoinId n
+        classify = declaration "classify" [param 0] (CLet (param 1) (LValPrim (LPrimPure IntEq) [local 0, lit 0]) (returning 1))
+        adder = declaration "adder" [param 0, param 1] (CLet (param 2) (LValPrim (LPrimPure IntAdd) [local 0, local 1]) (returning 2))
+        effect = declaration "effect" [param 0] (returning 0)
+        helpers = [classify, adder, effect]
+        branches = [AltLit (LitInt 1) (CReturn (lit 10)), AltDefault (CReturn (lit 20))]
+        number = CValLit . LitInt
+        agree original after entry probes = and [evalLCNF (moduleOf original) (ident entry) [number n] == evalLCNF after (ident entry) [number n] | n <- probes]
+        spine name declarations entry probes expectedJumps = case pass declarations of
+            Right (after, counts) ->
+                assert (removedCaseJoins counts == 1 && rewrittenCaseJumps counts == expectedJumps && lintClosedLCNF after == Right () && agree declarations after entry probes) (name ++ " is rewritten and keeps its meaning")
+            Left failure -> assert False (name ++ ": " ++ show failure)
+        unchanged name declarations = assert (pass declarations == Right (moduleOf declarations, mempty)) (name ++ " is not a candidate")
+        twoWay = CCase (var 0) [AltLit (LitInt 0) (CJump (j 0) [lit 0]), AltDefault (CJump (j 0) [lit 5])]
+
+    -- a primitive before the case
+    let pureSpine = declaration "f" [param 0] (CJoin (j 0) [param 1] (CLet (param 2) (LValPrim (LPrimPure IntAdd) [local 1, lit 1]) (CCase (var 2) branches)) twoWay)
+    spine "a primitive before the case" (pureSpine : helpers) "f" [0, 1] 2
+    case pass [pureSpine] of
+        Right (after, _) -> case simplifyLCNF after of
+            Right (simple, _) -> assert (bodyOf simple "f" == Just (CCase (var 0) [AltLit (LitInt 0) (CReturn (lit 10)), AltDefault (CReturn (lit 20))])) "the primitive folds into direct branch results"
+            Left _ -> assert False "the spine rewrite simplifies"
+        Left failure -> assert False (show failure)
+
+    -- a direct call before the case stays at the old jump point
+    let directSpine =
+            declaration "f" [param 0]
+                ( CJoin (j 0) [param 1]
+                    (CLet (param 2) (LValDirect (ident "classify") [local 1]) (CCase (var 2) [AltCtor trueTag [] (CReturn (lit 1)), AltDefault (CReturn (lit 0))]))
+                    (CLet (param 3) (LValPrim (LPrimPure IntAdd) [local 0, lit 1]) (CJump (j 0) [local 3]))
+                )
+    spine "a direct call before the case" (directSpine : helpers) "f" [-1, 3] 1
+    case pass (directSpine : helpers) of
+        Right (after, _) ->
+            assert
+                ( bodyOf after "f"
+                    == Just
+                        ( CLet (param 3) (LValPrim (LPrimPure IntAdd) [local 0, lit 1])
+                            ( CLet (param 4) (LValArg (local 3))
+                                (CLet (param 5) (LValDirect (ident "classify") [local 4]) (CCase (var 5) [AltCtor trueTag [] (CReturn (lit 1)), AltDefault (CReturn (lit 0))]))
+                            )
+                        )
+                )
+                "the call follows the producer's work inside the copy"
+        Left failure -> assert False (show failure)
+
+    -- a dynamic call before the case
+    let dynamicSpine =
+            declaration "f" [param 0]
+                ( CLet (param 1) (LValPap (ident "adder") [lit 1])
+                    ( CJoin (j 0) [param 2]
+                        (CLet (param 3) (LValApp (var 1) [local 2]) (CCase (var 3) branches))
+                        (CJump (j 0) [local 0])
+                    )
+                )
+    spine "a dynamic call before the case" (dynamicSpine : helpers) "f" [1, 5] 1
+
+    -- an independent binding keeps its place, in every copy
+    let sideSpine = declaration "f" [param 0] (CJoin (j 0) [param 1] (CLet (param 2) (LValDirect (ident "effect") [lit 0]) (CCase (var 1) branches)) twoWay)
+    spine "an independent call before the case" (sideSpine : helpers) "f" [0, 1] 2
+    case pass (sideSpine : helpers) of
+        Right (after, _) -> assert (fmap directTargets (bodyOf after "f") == Just [ident "effect", ident "effect"]) "the independent call is cloned into both copies"
+        Left failure -> assert False (show failure)
+
+    -- chained subjects
+    let chained = declaration "f" [param 0] (CJoin (j 0) [param 1] (CLet (param 2) (LValPrim (LPrimPure IntAdd) [local 1, lit 1]) (CLet (param 3) (LValPrim (LPrimPure IntMul) [local 2, lit 2]) (CCase (var 3) [AltLit (LitInt 4) (CReturn (lit 10)), AltDefault (CReturn (lit 20))]))) (CJump (j 0) [local 0]))
+    spine "chained bindings" (chained : helpers) "f" [1, 0] 1
+
+    -- conservative rejections
+    let lostSubject = declaration "f" [param 0] (CJoin (j 0) [param 1] (CLet (param 2) (LValDirect (ident "classify") [local 1]) (CCase (var 1) branches)) (CJump (j 0) [local 0]))
+    unchanged "a case on the original result after it was consumed" (lostSubject : helpers)
+    unchanged "a continuation that returns" (declaration "f" [param 0] (CJoin (j 0) [param 1] (CLet (param 2) (LValPrim (LPrimPure IntAdd) [local 1, lit 1]) (returning 2)) (CJump (j 0) [local 0])) : helpers)
+    unchanged "a continuation with a nested join" (declaration "f" [param 0] (CJoin (j 0) [param 1] (CJoin (j 1) [param 2] (returning 2) (CCase (var 1) branches)) (CJump (j 0) [local 0])) : helpers)
+
+    -- the budget prices the prefix
+    let longChain = foldr (\k inner -> CLet (param (2 + k)) (LValPrim (LPrimPure IntAdd) [local (1 + k), lit 1]) inner) (CCase (var 42) branches) [0 .. 40]
+    assert
+        ( pass (declaration "f" [param 0] (CJoin (j 0) [param 1] longChain (CJump (j 0) [local 0])) : helpers)
+            == Right (moduleOf (declaration "f" [param 0] (CJoin (j 0) [param 1] longChain (CJump (j 0) [local 0])) : helpers), stats 0 0 0 1)
+        )
+        "an oversized spine is skipped once"
+
+    -- every value form that reads the subject extends the spine
+    let formSpine form = declaration "f" [param 0] (CJoin (j 0) [param 1] (CLet (param 2) form (CCase (var 2) [AltDefault (CReturn (lit 0))])) (CJump (j 0) [lit 0]))
+        forms =
+            [ ("a copy", LValArg (local 1))
+            , ("an application of the result", LValApp (var 1) [lit 1])
+            , ("a direct call", LValDirect (ident "classify") [local 1])
+            , ("a partial application", LValPap (ident "adder") [local 1])
+            , ("a constructor", LValCtor pairTag [local 1, lit 1])
+            , ("a projection", LValProj 0 (var 1))
+            , ("a primitive", LValPrim (LPrimPure IntAdd) [local 1, lit 1])
+            ]
+    mapM_
+        ( \(name, form) -> case pass (formSpine form : helpers) of
+            Right (_, counts) -> assert (removedCaseJoins counts == 1) (name ++ " keeps the spine going")
+            Left failure -> assert False (name ++ ": " ++ show failure)
+        )
+        forms
