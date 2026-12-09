@@ -2,7 +2,7 @@
 -- executes the inserted @inc@, @dec@, @reset@ and @reuse@ operations against a
 -- model of the runtime heap, independently of the C runtime, and reports the
 -- allocation, free and reuse counts. Anything whose ownership is not modelled
--- (closures, partial applications, effects, boxed literals) is rejected.
+-- (closures, effects) is rejected.
 module Compiler.LCNF.Heap
     ( HeapOptions (..)
     , defaultHeapOptions
@@ -23,6 +23,7 @@ import Control.Monad (unless, when)
 import Control.Monad.State.Strict (StateT, get, gets, lift, modify', put, runStateT)
 import qualified Data.Map.Strict as Map
 import Data.Map.Strict (Map)
+import qualified Data.Text as Text
 
 data HeapOptions = HeapOptions
     { heapStepLimit :: !Int
@@ -54,7 +55,6 @@ data HeapFeature
     = FeatureLetRec
     | FeatureClosure
     | FeatureGlobalValue !Identifier
-    | FeatureLiteral !Literal
     | FeatureEffect !LPrimOp
     | FeatureHeapPrimitive !LPrimOp
     | FeatureInput
@@ -105,17 +105,19 @@ data Object = Object
 data ObjectPayload
     = ConstructorObject !CtorTag !Int ![HVal] !Bool
     | PapObject !Identifier !Int ![HVal]
+    | LiteralObject !Literal
 
 isResetObject :: Object -> Bool
 isResetObject object = case objPayload object of
     ConstructorObject _ _ _ isReset -> isReset
-    PapObject {} -> False
+    _ -> False
 
 -- | The references an object holds.
 children :: Object -> [HVal]
 children object = case objPayload object of
     ConstructorObject _ _ fields _ -> fields
     PapObject _ _ captures -> captures
+    LiteralObject _ -> []
 
 data HeapState = HeapState
     { hsObjects :: !(Map Int Object)
@@ -197,7 +199,7 @@ liveConstructor identifier = do
     object <- liveObject identifier
     case objPayload object of
         ConstructorObject tag capacity fields isReset -> pure (objRc object, tag, capacity, fields, isReset)
-        PapObject {} -> failWith (HeapExpectedConstructor identifier)
+        _ -> failWith (HeapExpectedConstructor identifier)
 
 store :: Int -> Object -> Sim ()
 store identifier object = modify' (\state -> state{hsObjects = Map.insert identifier object (hsObjects state)})
@@ -240,15 +242,42 @@ release value = case value of
 fixnumRange :: Integer -> Bool
 fixnumRange n = n >= -(2 ^ (62 :: Int)) && n <= 2 ^ (62 :: Int) - 1
 
-immediateLiteral :: Literal -> Sim HVal
-immediateLiteral literal = case literal of
-    LitInt n | fixnumRange n -> pure (HLit literal)
-    LitChar _ -> pure (HLit literal)
-    _ -> failWith (HeapUnsupported (FeatureLiteral literal))
+-- | A literal written in the program: floats and strings are immortal statics,
+-- so only an integer outside the fixnum range allocates.
+sourceLiteral :: Literal -> Sim HVal
+sourceLiteral literal = case literal of
+    LitInt n | not (fixnumRange n) -> allocateObject (LiteralObject literal)
+    _ -> pure (HLit literal)
+
+-- | A literal the runtime creates (a caller's argument or a primitive's
+-- result): every float, nonempty string and large integer is one object.
+runtimeLiteral :: Literal -> Sim HVal
+runtimeLiteral literal = case literal of
+    LitInt n | not (fixnumRange n) -> allocateObject (LiteralObject literal)
+    LitFloat _ -> allocateObject (LiteralObject literal)
+    LitString text | not (Text.null text) -> allocateObject (LiteralObject literal)
+    _ -> pure (HLit literal)
+
+-- | The literal a value holds, if it is one.
+literalValue :: HVal -> Sim (Maybe Literal)
+literalValue value = case value of
+    HLit literal -> pure (Just literal)
+    HPtr identifier -> do
+        object <- liveObject identifier
+        pure $ case objPayload object of
+            LiteralObject literal -> Just literal
+            _ -> Nothing
+    _ -> pure Nothing
+
+-- | Pattern equality as the runtime compares it: NaN matches nothing and the
+-- two zeros match.
+literalMatches :: Literal -> Literal -> Bool
+literalMatches (LitFloat actual) (LitFloat pattern) = not (isNaN actual || isNaN pattern) && actual == pattern
+literalMatches actual pattern = actual == pattern
 
 importValue :: CModule -> CValue -> Sim HVal
 importValue cmodule value = case value of
-    CValLit literal -> immediateLiteral literal
+    CValLit literal -> runtimeLiteral literal
     CValErased -> pure HErased
     CValCon tag fields
         | length fields /= ctorArity tag -> failWith (HeapConstructorArity tag (length fields))
@@ -266,6 +295,7 @@ exportValue value = case value of
         case objPayload object of
             ConstructorObject tag _ fields False -> CValCon tag <$> mapM exportValue fields
             ConstructorObject _ _ _ True -> failWith (HeapDeadObject identifier)
+            LiteralObject literal -> pure (CValLit literal)
             PapObject {} -> failWith (HeapUnsupported FeatureInput)
     _ -> failWith (HeapUnsupported FeatureInput)
 
@@ -284,7 +314,7 @@ evalArg :: CModule -> Frame -> Arg -> Sim HVal
 evalArg cmodule frame argument = case argument of
     AVar v -> lookupVar frame v
     AErased -> pure HErased
-    ALit literal -> immediateLiteral literal
+    ALit literal -> sourceLiteral literal
     AGlobal name -> case Map.lookup name (cmoduleConstructors cmodule) of
         Just tag | ctorArity tag == 0 -> pure (HNullary tag)
         _ -> failWith (HeapUnsupported (FeatureGlobalValue name))
@@ -325,9 +355,11 @@ select :: CModule -> Frame -> HVal -> [Alt] -> Sim HVal
 select cmodule frame value alternatives = case alternatives of
     [] -> failWith HeapNoMatchingAlternative
     AltDefault body : _ -> exec cmodule frame body
-    AltLit literal body : rest
-        | value == HLit literal -> exec cmodule frame body
-        | otherwise -> select cmodule frame value rest
+    AltLit literal body : rest -> do
+        actual <- literalValue value
+        if maybe False (`literalMatches` literal) actual
+            then exec cmodule frame body
+            else select cmodule frame value rest
     AltCtor tag binders body : rest -> case value of
         HNullary actual | actual == tag && null binders -> exec cmodule frame body
         HPtr identifier -> do
@@ -436,18 +468,28 @@ primitive cmodule frame operation arguments = case operation of
             Left failure -> failWith (HeapPrimitiveFailure operation failure)
             Right result -> fromLir result
   where
-    lirModule = LModule (Map.map (\tag -> LConTag (ctorIndex tag) (ctorName tag) (ctorArity tag)) (cmoduleConstructors cmodule)) Map.empty
+    unsupported = failWith (HeapUnsupported (FeatureHeapPrimitive operation))
+    lirTag tag = LConTag (ctorIndex tag) (ctorName tag) (ctorArity tag)
+    lirModule = LModule (Map.map lirTag (cmoduleConstructors cmodule)) Map.empty
+    -- Primitive inputs are borrowed: reading them leaves every count alone.
     toLir value = case value of
         HLit literal -> pure (LValLit literal)
         HErased -> pure LValErased
-        HNullary tag -> pure (LValCon (LConTag (ctorIndex tag) (ctorName tag) (ctorArity tag)) [])
-        _ -> failWith (HeapUnsupported (FeatureHeapPrimitive operation))
+        HNullary tag -> pure (LValCon (lirTag tag) [])
+        HPtr identifier -> do
+            object <- liveObject identifier
+            case objPayload object of
+                LiteralObject literal -> pure (LValLit literal)
+                ConstructorObject tag _ fields False -> LValCon (lirTag tag) <$> mapM toLir fields
+                _ -> unsupported
+        _ -> unsupported
+    -- Results are fresh values, allocated as the runtime allocates them.
     fromLir result = case result of
-        LValLit literal -> immediateLiteral literal
+        LValLit literal -> runtimeLiteral literal
         LValErased -> pure HErased
-        LValCon tag []
-            | Just known <- Map.lookup (conName tag) (cmoduleConstructors cmodule) -> pure (HNullary known)
-        _ -> failWith (HeapUnsupported (FeatureHeapPrimitive operation))
+        LValCon tag fields
+            | Just known <- Map.lookup (conName tag) (cmoduleConstructors cmodule) -> mapM fromLir fields >>= build known
+        _ -> unsupported
 
 -- | Applies a function value to arguments one at a time, as the runtime's
 -- generic application does. The original function is borrowed, every argument
@@ -484,5 +526,5 @@ applyOne cmodule current argument = case current of
                         when (any borrowedParam (drop (length captures) params)) (release argument)
                         pure result
                     GT -> failWith (HeapArityMismatch target arity (length everything))
-            ConstructorObject {} -> failWith (HeapExpectedApplication current)
+            _ -> failWith (HeapExpectedApplication current)
     _ -> failWith (HeapExpectedApplication current)
