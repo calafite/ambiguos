@@ -1,6 +1,8 @@
 -- | Bounded case-of-case. A join whose body is a linear run of bindings ending
--- in a case on the join's result (or on a value computed from it) is the
--- continuation of a producer that jumps to it. When the
+-- in a case on one of the join's parameters (or on a value computed from it)
+-- is the continuation of a producer that jumps to it. Every parameter is bound
+-- to its own fresh variable at each jump, so the arguments keep their parallel
+-- meaning. When the
 -- continuation is small and the producer jumps to it only a few times, every
 -- jump is replaced by a fresh copy of the continuation, so the producer's
 -- result meets the case directly (and the simplifier can then pick a branch
@@ -182,7 +184,7 @@ rewrite code = case code of
         rhs' <- rewrite rhs
         body' <- rewrite body
         case (params, rhs') of
-            ([resultParam], _) | caseSpine (paramId resultParam) rhs' -> candidate join resultParam rhs' body'
+            (_ : _, _) | any (\param -> caseSpine (paramId param) rhs') params -> candidate join params rhs' body'
             _ -> pure (CJoin join params rhs' body')
     CCase scrutinee alternatives -> CCase scrutinee <$> mapM rewriteAlternative alternatives
     CInc v rest -> CInc v <$> rewrite rest
@@ -198,28 +200,31 @@ rewrite code = case code of
         _ -> pure value
 
 -- | The producer's jumps are replaced when the continuation passes every guard.
-candidate :: JoinId -> Param -> Code -> Code -> Rewrite Code
-candidate join resultParam continuation producer
+candidate :: JoinId -> [Param] -> Code -> Code -> Rewrite Code
+candidate join params continuation producer
     | sites == 0 = pure unchanged
-    | mentionsJoin join continuation || sites > maxSites || size > maxContinuationSize || sites * (1 + size) > maxInsertedNodes = do
+    | mentionsJoin join continuation || sites > maxSites || size > maxContinuationSize || sites * perSite > maxInsertedNodes = do
         record mempty{skippedCaseCandidates = 1}
         pure unchanged
     | otherwise = do
         rewritten <- substitute producer
-        record (CaseOfCaseStats 1 sites (sites * (1 + size)) 0)
+        record (CaseOfCaseStats 1 sites (sites * perSite) 0)
         pure rewritten
   where
-    unchanged = CJoin join [resultParam] continuation producer
+    unchanged = CJoin join params continuation producer
     sites = jumpsTo join producer
     size = codeSize continuation
+    -- One alias binding per join argument, plus the copied continuation.
+    perSite = length params + size
     substitute code = case code of
-        CJump target [argument] | target == join -> do
-            result <- freshVar
-            copy <- cloneCode (Map.singleton (paramId resultParam) result) Map.empty continuation
-            pure (CLet resultParam{paramId = result} (LValArg argument) copy)
+        CJump target arguments | target == join, length arguments == length params -> do
+            fresh <- mapM (\param -> (\v -> param{paramId = v}) <$> freshVar) params
+            let renaming = Map.fromList [(paramId old, paramId new) | (old, new) <- zip params fresh]
+            copy <- cloneCode renaming Map.empty continuation
+            pure (foldr (\(param, argument) rest -> CLet param (LValArg argument) rest) copy (zip fresh arguments))
         CLet param value rest -> CLet param value <$> substitute rest
         CLetRec bindings rest -> CLetRec bindings <$> substitute rest
-        CJoin other params rhs body -> CJoin other params <$> substitute rhs <*> substitute body
+        CJoin other otherParams rhs body -> CJoin other otherParams <$> substitute rhs <*> substitute body
         CCase scrutinee alternatives -> CCase scrutinee <$> mapM substituteAlternative alternatives
         CInc v rest -> CInc v <$> substitute rest
         CDec v rest -> CDec v <$> substitute rest
