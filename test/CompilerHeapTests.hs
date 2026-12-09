@@ -10,6 +10,7 @@ import Compiler.LCNF.RC (RCLintError (..))
 import Compiler.LIR (LPrimOp (..))
 import qualified Data.Map.Strict as Map
 import qualified Data.Text as Text
+import GHC.Float (castWord64ToDouble)
 import Support (assert)
 
 var :: Int -> VarId
@@ -30,10 +31,12 @@ lit = ALit . LitInt
 ident :: String -> Identifier
 ident = Identifier . Text.pack
 
-nilTag, consTag, tripleTag :: CtorTag
+nilTag, consTag, tripleTag, nothingTag, justTag :: CtorTag
 nilTag = CtorTag 0 (Identifier "[]") 0 False
 consTag = CtorTag 1 (Identifier ":") 2 False
 tripleTag = CtorTag 2 (Identifier "Triple") 3 False
+nothingTag = CtorTag 0 (Identifier "Nothing") 0 False
+justTag = CtorTag 1 (Identifier "Just") 1 False
 
 declaration :: String -> [Param] -> Code -> FunDecl
 declaration name params body = FunDecl (ident name) params RBoxed body False Small 0
@@ -41,7 +44,7 @@ declaration name params body = FunDecl (ident name) params RBoxed body False Sma
 moduleOf :: [FunDecl] -> CModule
 moduleOf declarations =
     CModule
-        { cmoduleConstructors = Map.fromList [(ctorName t, t) | t <- [nilTag, consTag, tripleTag]]
+        { cmoduleConstructors = Map.fromList [(ctorName t, t) | t <- [nilTag, consTag, tripleTag, nothingTag, justTag]]
         , cmoduleDeclarations = Map.fromList [(funName d, d) | d <- declarations]
         }
 
@@ -185,6 +188,49 @@ testCompilerHeap = do
     assert (case simulate defaultHeapOptions [badApply] "badApply" [] of Left (HeapExpectedApplication _) -> True; _ -> False) "applying a non-function is a structured error"
     assert (simulate defaultHeapOptions [pair2, saturate] "saturate" [list [1], list [2]] == simulate defaultHeapOptions [pair2, saturate] "saturate" [list [1], list [2]]) "applications are deterministic"
 
+    -- boxed values and heap-producing primitives
+    let boxed result = fmap (\r -> (heapValue r, heapAllocations (heapStats r), heapFrees (heapStats r))) result
+        literalOf = CValLit
+        staticFloat = declaration "staticFloat" [] (CLet (param 0) (LValArg (ALit (LitFloat 1.5))) (returning 0))
+        staticFloatWrapped = declaration "staticFloatWrapped" [] (CLet (param 0) (LValDirect (ident "staticFloat") []) (returning 0))
+        staticString = declaration "staticString" [] (CLet (param 0) (LValArg (ALit (LitString "hello"))) (returning 0))
+        bigLiteral = declaration "bigLiteral" [] (CLet (param 0) (LValArg (ALit (LitInt (2 ^ (62 :: Int))))) (returning 0))
+        identity1 = declaration "identity1" [param 0] (returning 0)
+        floatAdd = declaration "floatAdd" [] (CLet (param 0) (LValArg (ALit (LitFloat 1.5))) (CLet (param 1) (LValArg (ALit (LitFloat 2.5))) (CLet (param 2) (LValPrim (LPrimPure FloatAdd) [local 0, local 1]) (CDec (var 0) (CDec (var 1) (returning 2))))))
+        stringAppend = declaration "stringAppend" [] (CLet (param 0) (LValArg (ALit (LitString "ab"))) (CLet (param 1) (LValArg (ALit (LitString "cd"))) (CLet (param 2) (LValPrim (LPrimPure StringAppend) [local 0, local 1]) (CDec (var 0) (CDec (var 1) (returning 2))))))
+        bigAdd = declaration "bigAdd" [] (CLet (param 0) (LValArg (ALit (LitInt (2 ^ (62 :: Int))))) (CLet (param 1) (LValArg (ALit (LitInt (2 ^ (62 :: Int))))) (CLet (param 2) (LValPrim (LPrimPure IntAdd) [local 0, local 1]) (CDec (var 0) (CDec (var 1) (returning 2))))))
+        toList = declaration "toList" [] (CLet (param 0) (LValArg (ALit (LitString "ab"))) (CLet (param 1) (LValPrim (LPrimPure StringToList) [local 0]) (CDec (var 0) (returning 1))))
+        indexed = declaration "indexed" [] (CLet (param 0) (LValArg (ALit (LitString "ab"))) (CLet (param 1) (LValPrim (LPrimPure StringIndex) [local 0, lit 1]) (CDec (var 0) (returning 1))))
+        fromList = declaration "fromList" [param 0] (CLet (param 1) (LValPrim (LPrimPure ListToString) [local 0]) (CDec (var 0) (returning 1)))
+        floatCase name literal =
+            declaration name []
+                ( CLet (param 0) (LValArg (ALit literal))
+                    ( CLet (param 1) (LValPrim (LPrimPure FloatAdd) [local 0, local 0])
+                        (CDec (var 0) (CCase (var 1) [AltLit (LitFloat 0.0) (CDec (var 1) (CReturn (lit 1))), AltDefault (CDec (var 1) (CReturn (lit 2)))]))
+                    )
+                )
+        negativeZero = declaration "negativeZero" [] (CLet (param 0) (LValArg (ALit (LitFloat 0.0))) (CLet (param 1) (LValPrim (LPrimPure FloatNeg) [local 0]) (CDec (var 0) (CCase (var 1) [AltLit (LitFloat 0.0) (CDec (var 1) (CReturn (lit 1))), AltDefault (CDec (var 1) (CReturn (lit 2)))]))))
+        notANumber = floatCase "notANumber" (LitFloat (castWord64ToDouble 0x7FF8000000000000))
+        run declarations name arguments = simulate defaultHeapOptions declarations name arguments
+        chars :: String -> CValue
+        chars = foldr (\c rest -> CValCon consTag [CValLit (LitChar c), rest]) nil
+    assert (boxed (run [staticFloat] "staticFloat" []) == Right (literalOf (LitFloat 1.5), 0, 0)) "a source float literal is a static object"
+    assert (boxed (run [staticFloat, staticFloatWrapped] "staticFloatWrapped" []) == Right (literalOf (LitFloat 1.5), 0, 0)) "a static float returned through a call allocates nothing"
+    assert (boxed (run [staticString] "staticString" []) == Right (literalOf (LitString "hello"), 0, 0)) "a source string literal is a static object"
+    assert (boxed (run [bigLiteral] "bigLiteral" []) == Right (literalOf (LitInt (2 ^ (62 :: Int))), 1, 1)) "a source big integer allocates once"
+    assert (boxed (run [identity1] "identity1" [literalOf (LitFloat 2.5)]) == Right (literalOf (LitFloat 2.5), 1, 1)) "an external float argument is one object"
+    assert (boxed (run [identity1] "identity1" [literalOf (LitString "ab")]) == Right (literalOf (LitString "ab"), 1, 1)) "an external string argument is one object"
+    assert (boxed (run [identity1] "identity1" [literalOf (LitString "")]) == Right (literalOf (LitString ""), 0, 0)) "an external empty string is immediate"
+    assert (boxed (run [floatAdd] "floatAdd" []) == Right (literalOf (LitFloat 4.0), 1, 1)) "a float sum allocates one object"
+    assert (boxed (run [stringAppend] "stringAppend" []) == Right (literalOf (LitString "abcd"), 1, 1)) "a string append allocates one object"
+    assert (boxed (run [bigAdd] "bigAdd" []) == Right (literalOf (LitInt (2 ^ (63 :: Int))), 3, 3) && fmap (heapPeakLiveObjects . heapStats) (run [bigAdd] "bigAdd" []) == Right 3) "a boxed integer sum allocates two operands and a result"
+    assert (boxed (run [toList] "toList" []) == Right (chars "ab", 2, 2)) "a string becomes freshly allocated cells"
+    assert (boxed (run [indexed] "indexed" []) == Right (CValCon justTag [CValLit (LitChar 'b')], 1, 1)) "an index result allocates its constructor"
+    assert (boxed (run [fromList] "fromList" [chars "hi"]) == Right (literalOf (LitString "hi"), 3, 3)) "a primitive reads an imported list recursively"
+    assert (boxed (run [negativeZero] "negativeZero" []) == Right (literalOf (LitInt 1), 1, 1)) "negative zero matches a zero pattern"
+    assert (boxed (run [notANumber] "notANumber" []) == Right (literalOf (LitInt 2), 1, 1)) "a NaN never matches a literal pattern"
+    assert (run [floatAdd] "floatAdd" [] == run [floatAdd] "floatAdd" []) "boxed results are deterministic"
+
     -- rejections
     let leak = declaration "leak" [param 0] (CReturn (lit 1))
     assert (simulate defaultHeapOptions [leak] "leak" [list [1]] == Left (HeapInvalidModule [RCLeakedReferences (ident "leak") [(var 0, 1)]])) "an unbalanced module is rejected before execution"
@@ -193,7 +239,5 @@ testCompilerHeap = do
     assert (simulate defaultHeapOptions{heapStepLimit = 0} [spin] "spin" [] == Left (HeapInvalidStepLimit 0)) "a non-positive step limit is rejected"
     let target = declaration "target" [param 0, param 1] (CDec (var 1) (CReturn (local 0)))
         papper = declaration "papper" [] (CLet (param 0) (LValPap (ident "target") [lit 1]) (CReturn (local 0)))
-        floater = declaration "floater" [] (CLet (param 0) (LValArg (ALit (LitFloat 1.5))) (CReturn (local 0)))
     assert (simulate defaultHeapOptions [target, papper] "papper" [] == Left (HeapUnsupported FeatureInput)) "a partial application has no public value representation"
-    assert (simulate defaultHeapOptions [floater] "floater" [] == Left (HeapUnsupported (FeatureLiteral (LitFloat 1.5)))) "boxed literals are unsupported"
     assert (simulate defaultHeapOptions [mapInc] "mapInc" [] == Left (HeapArityMismatch (ident "mapInc") 1 0)) "the entry arity is checked"

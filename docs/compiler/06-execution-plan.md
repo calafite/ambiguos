@@ -181,6 +181,13 @@ Implemented:
   runtime's slow-entry ownership (owned captures retained for the callee, a
   borrowed final argument released after the call), consumed arguments, and
   release of intermediate partial applications;
+- the simulator models boxed values: source float and string literals are
+  immortal statics (no allocation), a source big integer allocates per
+  evaluation, external boxed arguments and primitive results allocate exactly
+  as the runtime does (every float, nonempty string and out-of-fixnum integer
+  is one object, constructor results recursively), primitive inputs are read
+  recursively and borrowed, and literal cases match with runtime IEEE semantics
+  (NaN matches nothing, the two zeros match);
 - independent simulator probes show four `mapInc` reuse hits with four
   allocations normally, zero hits and eight allocations under forced sharing,
   identical results, and balanced heaps in both modes;
@@ -200,7 +207,6 @@ Implemented:
 
 Remaining:
 
-- extend heap simulation to boxed literals and heap-producing primitives;
 - larger heap-heavy differential and forced-sharing corpora.
 
 ### P6 — Optimization Without Semantic Drift
