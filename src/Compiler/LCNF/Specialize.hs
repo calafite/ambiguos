@@ -1,8 +1,9 @@
 -- | Bounded dictionary specialization. A call to a function whose leading
 -- runtime parameters are dictionaries, made with dictionary arguments that are
--- pure recipes (calls of nullary or already specialized instance builders),
--- is redirected to a clone of the callee with those parameters bound to the
--- rebuilt recipes. Evidence bindings that the rewrite leaves dead are removed.
+-- pure recipes (calls of nullary or already specialized instance builders, and
+-- constructors applied to recipes), is redirected to a clone of the callee with
+-- those parameters bound to the rebuilt recipes. Evidence bindings that the
+-- rewrite leaves dead are removed.
 -- Later inlining and simplification resolve the selected methods.
 module Compiler.LCNF.Specialize
     ( SpecializeError (..)
@@ -48,11 +49,20 @@ maxClonesPerTarget = 16
 maxClonesTotal = 128
 
 -- | A pure recipe for a dictionary value.
-data DictShape = DictCall Identifier [DictShape]
+data DictShape
+    = DictCall !Identifier ![DictShape]
+    | DictCtor !CtorTag ![DictShape]
     deriving (Eq, Ord, Show)
 
 depth :: DictShape -> Int
-depth (DictCall _ children) = 1 + maximum (0 : map depth children)
+depth shape = case shape of
+    DictCall _ children -> 1 + maximum (0 : map depth children)
+    DictCtor _ children -> 1 + maximum (0 : map depth children)
+
+-- | One evidence binding of a rebuilt recipe.
+data RecipeBinding
+    = BindCall !VarId !Identifier ![VarId]
+    | BindCtor !VarId !CtorTag ![VarId]
 
 -- | A recipe together with every local variable that builds it.
 data Recipe = Recipe
@@ -127,7 +137,10 @@ buildClone decls original shapes name = do
         firstFresh = 1 + maximum (0 : map unVarId (map paramId (funParams original) ++ binderIds (funBody original)))
         (roots, (_, bindings, recipes)) = runState (mapM materialize shapes) (firstFresh, [], Map.empty)
         substituted = renameCode (Map.fromList (zip dictionaries roots)) (funBody original)
-        prefixed = foldr (\(v, target, children) acc -> CLet (Param v RBoxed False) (LValDirect target (map AVar children)) acc) substituted bindings
+        prefixed = foldr bindEvidence substituted bindings
+        bindEvidence binding acc = case binding of
+            BindCall v target children -> CLet (Param v RBoxed False) (LValDirect target (map AVar children)) acc
+            BindCtor v tag children -> CLet (Param v RBoxed False) (LValCtor tag (map AVar children)) acc
     body <- processBody decls recipes prefixed
     let clone =
             original
@@ -140,14 +153,20 @@ buildClone decls original shapes name = do
     modify' (\state -> state{ssClones = Map.insert name clone (ssClones state)})
 
 -- | Rebuilds a recipe, children first, returning the root variable.
-materialize :: DictShape -> State (Int, [(VarId, Identifier, [VarId])], Env) VarId
-materialize shape@(DictCall target children) = do
-    childVars <- mapM materialize children
+materialize :: DictShape -> State (Int, [RecipeBinding], Env) VarId
+materialize shape = do
+    childVars <- mapM materialize (shapeChildren shape)
     (next, bindings, recipes) <- get
     let v = VarId next
         evidence = Set.insert v (Set.unions [maybe Set.empty recipeEvidence (Map.lookup c recipes) | c <- childVars])
-    put (next + 1, bindings ++ [(v, target, childVars)], Map.insert v (Recipe shape evidence) recipes)
+        binding = case shape of
+            DictCall target _ -> BindCall v target childVars
+            DictCtor tag _ -> BindCtor v tag childVars
+    put (next + 1, bindings ++ [binding], Map.insert v (Recipe shape evidence) recipes)
     pure v
+  where
+    shapeChildren (DictCall _ children) = children
+    shapeChildren (DictCtor _ children) = children
 
 binderIds :: Code -> [VarId]
 binderIds code = case code of
@@ -309,6 +328,7 @@ rewrite decls = go
         LValClosure params body -> do
             body' <- go Map.empty body
             pure (LValClosure params body', Nothing)
+        LValCtor tag arguments -> pure (value, constructorRecipe env param tag arguments)
         _ -> pure (value, Nothing)
 
 -- | A call is a recipe when every argument is one.
@@ -316,6 +336,12 @@ recipeOf :: Env -> Param -> Identifier -> [Arg] -> Maybe Recipe
 recipeOf env param target arguments = do
     recipes <- mapM (lookupRecipe env) arguments
     pure (Recipe (DictCall target (map recipeShape recipes)) (Set.insert (paramId param) (Set.unions (map recipeEvidence recipes))))
+
+-- | A constructor is a recipe when every field is one.
+constructorRecipe :: Env -> Param -> CtorTag -> [Arg] -> Maybe Recipe
+constructorRecipe env param tag arguments = do
+    recipes <- mapM (lookupRecipe env) arguments
+    pure (Recipe (DictCtor tag (map recipeShape recipes)) (Set.insert (paramId param) (Set.unions (map recipeEvidence recipes))))
 
 -- | Drops marked evidence bindings nothing uses any more, bottom-up.
 cleanup :: Set VarId -> Code -> Spec Code
@@ -345,4 +371,5 @@ cleanup marked = go
     removable value = case value of
         LValDirect _ _ -> True
         LValArg _ -> True
+        LValCtor _ _ -> True
         _ -> False
