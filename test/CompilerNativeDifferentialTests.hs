@@ -4,7 +4,7 @@ module CompilerNativeDifferentialTests (testCompilerNativeDifferential) where
 
 import AST (Expression (..), Identifier (..), Literal (..))
 import Compiler.Codegen.LLVM (renderLLVM)
-import Compiler.LCNF (CModule)
+import Compiler.LCNF (CModule (..), FunDecl (..))
 import Compiler.LCNF.CaseOfCase (caseOfCaseLCNF)
 import Compiler.LCNF.Calls (prepareCalls)
 import Compiler.LCNF.ClosureConvert (closureConvert)
@@ -18,6 +18,7 @@ import Compiler.LCNF.RC (lintRC)
 import Compiler.LCNF.Reachable (retainReachable)
 import Compiler.LCNF.Simplify (simplifyLCNF)
 import Compiler.LCNF.Specialize (specializeDictionaries)
+import Compiler.LCNF.WorkerWrapper (WorkerWrapperStats (..), workerWrapperLCNF)
 import Compiler.LIR.Erase (eraseContext)
 import Compiler.LIR.Eval (LValue (..), evalModule)
 import Control.Exception (finally)
@@ -60,15 +61,22 @@ testCompilerNativeDifferential =
                 Right (LValLit (LitInt value)) -> Right value
                 other -> Left ("LIR returned " ++ show other)
         lowered <- stage "lowering" (lowerLIR lir)
-        optimized <-
-            foldM
-                (\cmodule (name, step) -> step name cmodule)
+        let run = foldM (\cmodule (name, step) -> step name cmodule)
+        specialized <-
+            run
                 lowered
                 [ ("closure conversion", \name -> stage name . closureConvert)
                 , ("simplification", pass' simplifyLCNF)
                 , ("call preparation", \name -> stage name . prepareCalls)
                 , ("dictionary specialization", pass' specializeDictionaries)
-                , ("inlining", pass' inlineLCNF)
+                ]
+        (workers, workerStats) <- stage "worker specialization" (workerWrapperLCNF specialized)
+        assert (workerClones workerStats >= 1 && workerRewrittenSites workerStats >= 1) ("the corpus has a specialized scalar call: " ++ show workerStats)
+        assert (any (\declaration -> "affine$ww" `Text.isPrefixOf` unIdentifier (funName declaration) && null (funParams declaration)) (Map.elems (cmoduleDeclarations workers))) "an affine worker without parameters exists right after specialization"
+        optimized <-
+            run
+                workers
+                [ ("inlining", pass' inlineLCNF)
                 , ("simplification", pass' simplifyLCNF)
                 , ("call preparation", \name -> stage name . prepareCalls)
                 , ("simplification", pass' simplifyLCNF)
@@ -131,7 +139,7 @@ testCompilerNativeDifferential =
                 , nativeNormal
                 , nativeForced
                 ]
-        assert (observations == replicate 8 (Right 140)) ("all eight stages agree on 140: " ++ show observations)
+        assert (observations == replicate 8 (Right 155)) ("all eight stages agree on 155: " ++ show observations)
     )
         `finally` mapM_ removeIfPresent [sourcePath, llvmPath, binaryPath]
   where
@@ -203,8 +211,14 @@ testCompilerNativeDifferential =
             , "floatPart :: Int"
             , "floatPart = primFloatToInt (primFloatAdd 1.5 2.5)"
             , ""
+            , "affine :: Int -> Int -> Int"
+            , "affine factor x = primIntAdd (primIntMul factor x) factor"
+            , ""
+            , "scalarPart :: Int"
+            , "scalarPart = affine 3 4"
+            , ""
             , "main :: Int"
-            , "main = primIntAdd listPart (primIntAdd filterPart (primIntAdd treePart (primIntAdd arrayPart (primIntAdd closurePart (primIntAdd stringPart (primIntAdd bigPart floatPart))))))"
+            , "main = primIntAdd scalarPart (primIntAdd listPart (primIntAdd filterPart (primIntAdd treePart (primIntAdd arrayPart (primIntAdd closurePart (primIntAdd stringPart (primIntAdd bigPart floatPart)))))))"
             ]
     removeIfPresent path = doesFileExist path >>= \exists -> when exists (removeFile path)
     requireTool name = do

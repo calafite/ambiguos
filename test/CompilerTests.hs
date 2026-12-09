@@ -197,7 +197,7 @@ testCompiler = do
     closedRepeat <- TextIO.readFile closedOutput
     assert
         ( case closed of
-            Right summary -> summaryOutput summary == Just closedOutput && summaryTarget summary == EmitClosedLCNF && summaryDefinitionCount summary == 62
+            Right summary -> summaryOutput summary == Just closedOutput && summaryTarget summary == EmitClosedLCNF && summaryDefinitionCount summary == 64
             Left _ -> False
         )
         "compileFile writes closed LCNF"
