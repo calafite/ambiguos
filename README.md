@@ -17,7 +17,8 @@
 - **Type Classes, Superclasses & Higher-Kinded Types**: Dictionary-passing elaboration supporting superclass hierarchies (`class Eq a => Ord a`, `class Semigroup a => Monoid a`), higher-kinded parameters (`Functor`, `Monad`), automatic constraint generalisation on unannotated definitions, and global instance coherence verification.
 - **Interactive Proof Assistant**: Named typed holes (`?goal`) reporting expected types, local contexts, dependent index refinements, and active class constraints; `:hole` inspection; type-directed `:split` case-splitting that omits impossible constructors; binder-named metavariables; compact side-by-side type mismatch diagnostics; and context-aware tab completion.
 - **Glued NbE Kernel**: De Bruijn level (`NLevel`) single-pass capture-avoiding quotation, lazy glued definitions (`VGlued`) that preserve folded calls such as `addition x y` in types and diagnostics while short-circuiting syntactic conversion checks, and true weak-head normalisation (`evaluateWeakHeadNormalForm`).
-- **Ergonomic Surface Language & CLI**: Algebraic records with `.field` projections, Haskell-style offside layout, boolean and pattern guards (`| cond = ...`, `| Just x <- expr -> ...`), `where` clauses, qualified/selective module imports, pure `IO` effects with polymorphic `do`-notation, and CLI `check`, `format`, and `run` subcommands.
+- **Native Compiler & Ownership-Checked Runtime**: Whole-program compilation through erased LIR, ANF/closure-converted LCNF, bounded optimization, explicit reference counting, deterministic LLVM IR, and a packaged C99 runtime. The backend supports algebraic data and cases, higher-order functions and partial applications, tail recursion, arbitrary-precision integers, floats, UTF-8 strings, and suspended `IO`, then links a standalone executable with `clang`.
+- **Ergonomic Surface Language & CLI**: Algebraic records with `.field` projections, Haskell-style offside layout, boolean and pattern guards (`| cond = ...`, `| Just x <- expr -> ...`), `where` clauses, qualified/selective module imports, pure `IO` effects with polymorphic `do`-notation, and CLI `check`, `compile`, `format`, and `run` subcommands.
 
 ---
 
@@ -27,6 +28,7 @@
 
 - **GHC** `>= 9.10`
 - **cabal-install** `>= 3.4`
+- **clang** (required only for `ambiguos compile`'s default native executable target)
 
 ### Building, Installing & Running
 
@@ -51,6 +53,16 @@ cabal run ambiguos -- format filter.amb
 
 # Typecheck and execute `main :: IO a`
 cabal run ambiguos -- run program.amb
+
+# Compile main :: IO a to a standalone native executable (clang required)
+cabal run ambiguos -- compile program.amb -o program
+./program
+
+# Inspect deterministic compiler stages instead of linking
+cabal run ambiguos -- compile program.amb --emit-lir
+cabal run ambiguos -- compile program.amb --emit-lcnf
+cabal run ambiguos -- compile program.amb --emit-closed-lcnf
+cabal run ambiguos -- compile program.amb --emit-ll
 ```
 
 > **Note on `emptyContext` and `import prelude`**: Standalone `.amb` files start from `emptyContext` and do not implicitly import `prelude.amb`. Any file using standard types (`Bool`, `Nat`, `Maybe`, `List`, `Ordering`), type classes (`Eq`, `Ord`, `Functor`, `Monad`), guards/conditionals, or `IO` helpers should begin with `import prelude`.
@@ -61,8 +73,9 @@ cabal run ambiguos -- run program.amb
 | :--- | :--- |
 | `ambiguos [file.amb]` | Start the interactive REPL (optionally verifying and loading `file.amb`). |
 | `ambiguos check <file.amb>...` | Typecheck one or more `.amb` files (including transitive imports and goal checks) without starting the REPL. |
+| `ambiguos compile <file.amb> [-o out] [--emit-exe\|--emit-ll\|--emit-lir\|--emit-lcnf\|--emit-closed-lcnf]` | Compile a goal-free module. The default (`--emit-exe`) validates `main :: IO a`, emits LLVM, and links a standalone executable with `clang -O2` and the packaged C99 runtime. The other flags write deterministic textual compiler stages. |
 | `ambiguos format <file.amb>` | Parse and print formatted source to `stdout` (respecting declared operator fixities; comments are not preserved in the AST). Formatting never changes a program: the output parses back to the same syntax tree, keeping explicit implicit `{e}` and instance `{{e}}` arguments. |
-| `ambiguos run <file.amb>` | Typecheck `file.amb` and execute `main :: IO a`. |
+| `ambiguos run <file.amb>` | Typecheck `file.amb` and execute `main :: IO a` through the NbE/interpreter path (not the native compiler; see `compile`). |
 | `ambiguos --help` | Print CLI usage summary. |
 
 ### REPL Commands
@@ -332,15 +345,30 @@ Fixity declarations travel with their operators across imports, transitively: `i
 
 ```mermaid
 flowchart LR
-    Src["Source (.amb / REPL)"] --> Lex["Lexer (Regex -> NFA -> DFA)"]
-    Lex --> Lay["Offside Layout"]
-    Lay --> Par["Recursive Descent Parser"]
-    Par --> PM["Pattern Compiler"]
-    PM --> TC["Bidirectional Elaboration & Unification"]
-    TC <--> NbE["Glued NbE Kernel (NLevel / VGlued / WHNF)"]
+    Src["Source (.amb / REPL)"] --> Lex["Lexer + Offside Layout"]
+    Lex --> Par["Parser + Pattern Compiler"]
+    Par --> TC["Bidirectional Elaboration"]
+    TC <--> NbE["Glued NbE Kernel"]
     TC --> Eval["Normaliser / IO Runner"]
-    Par --> Pretty["Fixity-Aware Pretty Formatter"]
+    TC -. "partial lowering; trust gate not default" .-> Core["Independent Core Checker"]
+    TC --> Erase["Erasure + LIR lint"]
+    Erase --> LCNF["ANF LCNF + Closure Conversion"]
+    LCNF --> Opt["Bounded Optimization + Reachability"]
+    Opt --> RC["Ownership + RC Verification"]
+    RC --> LLVM["LLVM IR"]
+    LLVM --> Native["clang + C99 Runtime"]
+    Par --> Pretty["Fixity-Aware Formatter"]
 ```
+
+### Native Compilation Pipeline
+
+`ambiguos compile` loads imports, rejects unsolved goals, erases proof-only terms, and lints executable LIR. It lowers to ANF LCNF, lifts closures, prepares direct/tail/PAP calls, then runs bounded simplification, dictionary specialization, inlining, case-of-case, and dead-argument elimination. Native and LLVM targets retain declarations reachable from `main`, insert and independently lint reference-count operations, emit deterministic LLVM 21-compatible IR, and link against `rts/amb_rts.c`.
+
+The runtime uses tagged 64-bit values, canonical arbitrary-precision integers beyond the fixnum range, boxed floats and strings, constructors, PAPs, suspended IO, and checked `reset`/`reuse`. Borrowed-parameter inference, last-use ownership moves, ASan/UBSan fixtures, forced-sharing probes, and zero-live-object checks protect the native path. Intermediate emit flags are intended both for debugging and for keeping each compiler boundary independently inspectable.
+
+### Trusted Core Status
+
+`Core.Syntax`, `Core.Check`, and `Core.Validate` form an independent de Bruijn-based checker for universes, dependent functions, identity types, data declarations, positivity, qualified globals, and dependent constructor/literal/`Refl` cases. Surface lowering now covers real explicit-motive constructor, indexed-family, literal/default, and equality cases, but full definition lowering and independent termination certificates are still in progress. The Core checker is therefore not yet the default CLI trust gate; there is no `check --core` command today, and malformed lowered Core is rejected in its focused test path rather than silently accepted.
 
 ### Module Map
 
@@ -353,8 +381,11 @@ flowchart LR
 | `src/TypeChecker.hs`, `src/TypeChecker/` | Bidirectional checking/synthesis (`Elaboration.hs`), metavariable store (`Meta.hs`), universe constraint solver (`Universe.hs`), higher-order/index unification & deferred instance resolution (`Unify.hs`), operator elaboration (`Operators.hs`), exhaustiveness & positivity checks (`PatternCheck.hs`), interactive `:split` (`CaseSplit.hs`), mutual groups (`Mutual.hs`), size-change termination (`Termination.hs`), diagnostics (`Diagnostics.hs`), and declaration checkers (`Declarations/`). |
 | `src/Evaluation.hs`, `src/Evaluation/` | Glued NbE semantic domain (`Value.hs`), primitive evaluators & `IO` runner (`Primitive.hs`), evaluator (`Eval.hs`), single-pass de Bruijn level quotation (`Quote.hs`), and definitional equality (`Equality.hs`). |
 | `src/Substitution.hs`, `src/Substitution/` | Free variable analysis (`FreeVariables.hs`), capture-avoiding substitution (`Substitute.hs`), and alpha-equivalence (`AlphaEquivalence.hs`). |
-| `src/AST.hs`, `src/Diagnostics.hs`, `src/Pretty.hs`, `src/Module.hs` | Core AST, source spans, fixity-aware pretty-printer/formatter, and transitive module loader (`qualified`, `as`, selective, `hiding`). |
-| `app/Main.hs`, `app/Repl/` | CLI entrypoint (`check`, `format`, `run`, REPL) and interactive Haskeline shell (`Commands.hs`, `Completion.hs`, `Display.hs`, `Input.hs`, `Load.hs`, `State.hs`, `Statement.hs`). |
+| `src/Core/` | Independent explicit Core syntax, bidirectional checker, data/namespace/positivity validation, dependent case checking, normalization helpers, and the untrusted surface-to-Core adapter. |
+| `src/Compiler/` | Erasure to executable LIR; LIR/LCNF syntax, evaluators and linters; ANF lowering, closure conversion, calling conventions, bounded optimization, reachability, ownership/RC insertion and linting, LLVM emission, and compiler-driver orchestration. |
+| `rts/` | Packaged C99 native launcher/runtime: tagged values, constructors, PAP application, BigInt/float/string primitives, IO, reference counting, and reset/reuse support. |
+| `src/AST.hs`, `src/Diagnostics.hs`, `src/Pretty.hs`, `src/Module.hs` | Surface AST, source spans, fixity-aware pretty-printer/formatter, and transitive module loader (`qualified`, `as`, selective, `hiding`). |
+| `app/Main.hs`, `app/Repl/` | CLI entrypoint (`check`, `compile`, `format`, `run`, REPL) and interactive Haskeline shell (`Commands.hs`, `Completion.hs`, `Display.hs`, `Input.hs`, `Load.hs`, `State.hs`, `Statement.hs`). |
 
 ---
 
@@ -367,18 +398,15 @@ flowchart LR
 - [`filter.amb`](filter.amb) — Higher-order list filtering, `partition`, `takeWhileP`, `dropWhileP`, and `count`.
 - [`chuddy.amb`](chuddy.amb) — Polymorphic `lastElement` via list pattern matching and `partial fibonacci` using guarded equations.
 
-### Building with `-Werror` and Running Tests
+### Building Warning-Free and Running Tests
 
 ```sh
-# Build all targets strictly warning-free
-cabal build all -j1 --ghc-options="-j1 -Werror"
+# Build all targets (must stay free of warnings)
+nice -n 19 cabal build all -j1 --ghc-options=-j1
 
 # Run the full test suite (recommended memory & timeout caps)
 T=$(cabal list-bin ambiguos-test)
 bash -c "ulimit -v 2500000; timeout 120 $T +RTS -M1g -RTS"
-
-# Or via cabal directly
-cabal test --enable-tests
 ```
 
 The test suite (`test/Main.hs`) exercises:
@@ -387,7 +415,8 @@ The test suite (`test/Main.hs`) exercises:
 - **Evaluation Tests** (`test/EvaluationTests.hs`) — NbE normalisation, glued conversion, primitive operations, `J` reduction, and `case` evaluation.
 - **Inference & Proof Assistant Tests** (`test/InferenceTests.hs`) — Constraint generalisation, typed holes, `:split` refinement/pruning, glued mismatch diagnostics, and `IO` execution.
 - **Regression Suite** (`test/Regressions.hs`) — Table-driven `Evaluates`, `Total`, `Accepts`, `Rejects`, and `RejectsExpression` probes across type classes, superclasses, records, mutual recursion, indexed families, modules (`test/fixtures/`), and termination.
-- **Property-Based Suite** (`test/PropertyTests.hs`) — 21 deterministic properties (6,000 generated test cases) checking idempotence of normalisation, capture-avoiding substitution, $\alpha$-equivalence, $\beta$-soundness, definitional equality, parse/pretty round-tripping, and algebraic laws.
+- **Core, Compiler & Runtime Tests** (`test/Core*`, `test/Compiler*`, `test/RuntimeTests.hs`) — Independent Core rejection/normalisation, NbE/LIR/LCNF/native differential checks, IR linting and optimization shape tests, LLVM verification/execution, C99 ABI, ownership simulation, RC balance, sanitizer, and constructor-reuse coverage.
+- **Property-Based Suite** (`test/PropertyTests.hs`) — 22 deterministic properties (6,400 generated test cases) checking idempotence of normalisation, capture-avoiding substitution, $\alpha$-equivalence, $\beta$-soundness, definitional equality, parse/pretty round-tripping, and algebraic laws.
 
 ---
 
