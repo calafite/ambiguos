@@ -219,13 +219,19 @@ Implemented:
 - an owned copy-on-write `AmbArray` runtime: custom recursive tracing, bounds
   and type checks that abort loudly, borrowed `new`/`length`/`get`, and a
   consuming `set` that updates a unique array in place with no allocation and
-  copies a shared one so other owners see it unchanged (runtime only; not yet
-  exposed to the language or compiler);
-- strict C99, ASan/UBSan, zero-live-object, and normal/forced-share native gates.
+  copies a shared one so other owners see it unchanged;
+- strict C99, ASan/UBSan, zero-live-object, and normal/forced-share native gates;
+- a bounded heap-heavy regression corpus (lists, a tree, a shared copy-on-write
+  array, a closure, and boxed string, big integer and float primitives) whose
+  `main` must equal 140 at eight stages: NbE, LIR, optimized LCNF, counted LCNF,
+  the heap simulator with and without forced sharing, and the native executable
+  with and without `AMB_RTS_FORCE_SHARE`; the simulator runs drain every object
+  (18/18 normally with 6 reuse hits, 24/24 forced with none) and the pass order
+  mirrors the driver's middle-end
 
 Remaining:
 
-- larger heap-heavy differential and forced-sharing corpora.
+- arbitrary generated heap programs beyond the fixed corpus.
 
 ### P6 — Optimization Without Semantic Drift
 
