@@ -319,12 +319,23 @@ Implemented:
   J-style elimination with the motive `(right :: A) -> (proof :: Id A left
   right) -> Type u` and reduces on `Refl A x`, adding no axiom;
 
-Current limitation: the type-oriented context adapter resolves a same-spelled
-data/constructor name to the datatype. Full definition lowering needs
-elaborator-resolved global tags for same-spelled constructor values in
-dependent indices.
+- first surface `Case` adapter (`lowerCheckedTerm`): a real elaborated
+  explicit-motive case over a variable of an unparameterized, non-indexed
+  datatype (flat constructor patterns of plain variables, explicit fields only)
+  or over a primitive or String type (literal patterns and a wildcard default),
+  with unconditional branches, lowers to Core, checks against its declared type
+  and reduces (`explicitNat`). Anything else, and any free name that is both a
+  datatype and a constructor, is rejected explicitly. This is a slice, not full
+  definition lowering;
 
-Remaining: surface `Case` lowering, full definition lowering, independent
+Current limitations: the type-oriented context adapter resolves a same-spelled
+data/constructor name to the datatype, and the checked adapter rejects it; the
+case adapter does not yet handle parameterized or indexed motives, `Refl`
+cases, implicit constructor fields, nested patterns, guards or `where`
+bindings, or variable defaults. Full definition lowering needs
+elaborator-resolved global tags for same-spelled constructor values.
+
+Remaining: the surface `Case` forms above, full definition lowering, independent
 termination certificates, and enabling `check --core` by default.
 
 ### P8 — Modules, Packages, FFI, and Separate Compilation

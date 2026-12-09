@@ -4,14 +4,15 @@ module CoreLowerTests (testCoreLowering) where
 
 import AST (Identifier (..), Literal (..), PrimType (..), UniverseLevel (..), Visibility (..))
 import qualified AST
-import Core.Check (CoreError (..))
-import Core.Lower (LowerError (..), lowerContextTerm, lowerDataDeclarations, lowerGlobalEnv, lowerTerm)
+import Core.Check (CoreError (..), convertible, infer)
+import Core.Lower (LowerError (..), lowerCheckedTerm, lowerContextTerm, lowerDataDeclarations, lowerGlobalEnv, lowerTerm)
 import qualified Core.Syntax as Core
 import Core.Validate (ValidationError (..), validateGlobalEnv)
 import Diagnostics (SourcePos (..), SourceSpan (..))
 import qualified Data.Map.Strict as Map
-import Support (assert)
+import Support (assert, defineOrDie)
 import TypeChecker (Context (..), DataInfo (..))
+import TypeChecker.Types (extendContextType)
 
 var :: Identifier -> AST.Expression
 var = AST.Variable
@@ -153,3 +154,74 @@ testCoreLowering prelude = do
     let nat = Identifier "Nat"
         succ' = Identifier "Succ"
     assert (lowerDataDeclarations prelude{contextTypes = Map.delete succ' (contextTypes prelude)} == Left (MissingConstructorType nat succ')) "a missing constructor type is reported"
+
+    -- surface case lowering
+    checked <- defineOrDie prelude "explicitNat :: Nat -> Nat\nexplicitNat n = case n as m return Nat of { Zero -> Zero; Succ k -> k }"
+    let explicitNat = Identifier "explicitNat"
+        natName = Identifier "Nat"
+        stringEntry name = case (Map.lookup name (contextTypes checked), Map.lookup name (contextValues checked)) of
+            (Just ty, Just value) -> either (const []) (\pair -> [pair]) ((,) <$> lowerContextTerm checked [] ty <*> lowerContextTerm checked [] value)
+            _ -> []
+        loweredCase = do
+            declarations <- lowerDataDeclarations checked
+            value <- maybe (Left (MissingLetType explicitNat)) (lowerCheckedTerm checked []) (Map.lookup explicitNat (contextValues checked))
+            declared <- maybe (Left (MissingLetType explicitNat)) (lowerContextTerm checked []) (Map.lookup explicitNat (contextTypes checked))
+            pure (declarations, declared, value)
+    case loweredCase of
+        Right (declarations, declared, value) -> do
+            let environment =
+                    Core.emptyGlobalEnv
+                        { Core.globalDataDeclarations = declarations
+                        , Core.globalTypes = Map.fromList ([(Identifier "String", ty) | (ty, _) <- stringEntry (Identifier "String")] ++ [(explicitNat, declared)])
+                        , Core.globalDefinitions = Map.fromList ([(Identifier "String", def) | (_, def) <- stringEntry (Identifier "String")] ++ [(explicitNat, value)])
+                        }
+                zero = Core.Global (Core.ConstructorRef natName (Identifier "Zero"))
+                successor = Core.Application Explicit (Core.Global (Core.ConstructorRef natName (Identifier "Succ")))
+                call argument = Core.Application Explicit (Core.Global (Core.DefinitionRef explicitNat)) argument
+            assert (validateGlobalEnv environment == Right ()) "the lowered explicit Nat case validates against its declared type"
+            assert (infer environment [] (call zero) == Right (Core.Global (Core.DataRef natName))) "a call infers Nat"
+            assert (convertible environment (call zero) zero == Right True) "the case reduces on Zero"
+            assert (convertible environment (call (successor zero)) zero == Right True) "the case reduces on Succ Zero"
+        Left failure -> assert False ("the explicit Nat case lowers: " ++ show failure)
+    let n = Identifier "n"
+        k = Identifier "k"
+        varN = AST.Variable n
+        withTarget ty = extendContextType n ty prelude
+        natContext = withTarget (AST.Variable natName)
+        intContext = withTarget (AST.PrimType PTInt)
+        branch pattern body = AST.CaseBranch pattern [AST.GuardedRhs [] body] []
+        caseOf motive branches = AST.Case varN motive branches
+        explicitMotive result = Just (Identifier "m", result)
+        natResult = AST.Variable natName
+        zeroBranch = branch (AST.PatCon (Identifier "Zero") []) (AST.Variable (Identifier "Zero"))
+        lowerIn context expression = lowerCheckedTerm context [n] expression
+    assert (lowerIn natContext (caseOf Nothing [zeroBranch]) == Left (MissingCaseMotive (caseOf Nothing [zeroBranch]))) "a case without an explicit motive is rejected"
+    assert
+        ( lowerIn (withTarget (AST.Application Explicit (AST.Variable (Identifier "List")) (AST.Variable natName))) (caseOf (explicitMotive natResult) [zeroBranch])
+            == Left (UnsupportedDependentCase (caseOf (explicitMotive natResult) [zeroBranch]))
+        )
+        "a parameterized datatype is rejected"
+    let nested = branch (AST.PatCon (Identifier "Succ") [AST.PatCon (Identifier "Succ") [AST.PatVar k]]) (AST.Variable k)
+        guarded = AST.CaseBranch (AST.PatCon (Identifier "Zero") []) [AST.GuardedRhs [AST.BoolGuard (AST.Variable (Identifier "True"))] (AST.Variable (Identifier "Zero"))] []
+        withWhere = AST.CaseBranch (AST.PatCon (Identifier "Zero") []) [AST.GuardedRhs [] (AST.Variable (Identifier "Zero"))] [AST.Evaluation (AST.Variable k)]
+        wrongOwner = branch (AST.PatCon (Identifier "True") []) (AST.Variable (Identifier "Zero"))
+    assert (lowerIn natContext (caseOf (explicitMotive natResult) [nested]) == Left (UnsupportedCaseBranch nested)) "a nested constructor pattern is rejected"
+    assert (lowerIn natContext (caseOf (explicitMotive natResult) [guarded]) == Left (UnsupportedCaseBranch guarded)) "a guarded branch is rejected"
+    assert (lowerIn natContext (caseOf (explicitMotive natResult) [withWhere]) == Left (UnsupportedCaseBranch withWhere)) "a branch with where bindings is rejected"
+    assert (lowerIn natContext (caseOf (explicitMotive natResult) [wrongOwner]) == Left (CaseConstructorMismatch natName (Identifier "True"))) "a constructor of another datatype is rejected"
+    let intResult = AST.PrimType PTInt
+        literalCase = caseOf (explicitMotive intResult) [branch (AST.PatLit (LitInt 0)) (AST.Literal (LitInt 1)), branch AST.PatWild (AST.Literal (LitInt 2))]
+        variableDefault = branch (AST.PatVar k) (AST.Literal (LitInt 2))
+    assert
+        ( lowerIn intContext literalCase
+            == Right
+                ( Core.Case
+                    (Core.Bound 0)
+                    (Core.Lambda Explicit (Core.PrimitiveType PTInt) (Core.PrimitiveType PTInt))
+                    [Core.LiteralAlt (LitInt 0) (Core.Literal (LitInt 1)), Core.DefaultAlt (Core.Literal (LitInt 2))]
+                )
+        )
+        "a literal case with a wildcard default lowers"
+    assert (lowerIn intContext (caseOf (explicitMotive intResult) [variableDefault]) == Left (UnsupportedCaseBranch variableDefault)) "a variable default is rejected"
+    assert (lowerCheckedTerm prelude [] (AST.Variable (Identifier "Unit")) == Left (AmbiguousGlobalReference (Identifier "Unit"))) "a same-spelled datatype and constructor is rejected"
+    assert (lowerCheckedTerm prelude [] (AST.Variable (Identifier "Zero")) == Right (Core.Global (Core.ConstructorRef natName (Identifier "Zero")))) "a constructor name resolves to its owner"
