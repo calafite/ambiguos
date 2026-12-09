@@ -762,7 +762,137 @@ static void test_pap_extension(int free_original_first) {
     assert(amb_live_objects() == live);
 }
 
-int main(void) {
+static uint32_t rc_of(AmbVal value) {
+    return ((AmbObj *)value)->rc;
+}
+
+static AmbVal make_child(int64_t number) {
+    AmbVal child = amb_alloc_con(1, 1);
+    amb_con_set(child, 0, amb_fixnum(number));
+    return child;
+}
+
+static void test_arrays(void) {
+    uint64_t live = amb_live_objects();
+
+    /* a zero-length array is still a heap array */
+    uint64_t allocs = amb_total_allocs();
+    uint64_t frees = amb_total_frees();
+    AmbVal empty = amb_array_new(amb_fixnum(0), amb_fixnum(7));
+    assert(amb_is_heap(empty) && ((AmbObj *)empty)->kind == AMB_KIND_ARRAY);
+    assert(((AmbObj *)empty)->tag == 0 && ((AmbObj *)empty)->num_ptrs == 0 && rc_of(empty) == 1);
+    assert(((AmbArray *)empty)->len == 0 && ((AmbArray *)empty)->cap == 0);
+    assert(amb_array_length(empty) == amb_fixnum(0));
+    assert(amb_total_allocs() == allocs + 1 && amb_live_objects() == live + 1);
+    amb_dec(empty);
+    assert(amb_total_frees() == frees + 1 && amb_live_objects() == live);
+
+    /* immediate elements */
+    AmbVal numbers = amb_array_new(amb_fixnum(3), amb_fixnum(5));
+    assert(amb_array_length(numbers) == amb_fixnum(3) && ((AmbArray *)numbers)->cap == 3);
+    for (int64_t index = 0; index < 3; index++) {
+        assert(amb_array_get(numbers, amb_fixnum(index)) == amb_fixnum(5));
+    }
+    amb_dec(numbers);
+    assert(amb_live_objects() == live);
+
+    /* a heap initial value is retained once per element */
+    AmbVal child = make_child(1);
+    AmbVal shared_child = amb_array_new(amb_fixnum(3), child);
+    assert(rc_of(child) == 4);
+    AmbVal fetched = amb_array_get(shared_child, amb_fixnum(2));
+    assert(fetched == child && rc_of(child) == 5);
+    amb_dec(fetched);
+    amb_dec(child);
+    assert(rc_of(child) == 3 && amb_live_objects() == live + 2);
+    amb_dec(shared_child);
+    assert(amb_live_objects() == live);
+
+    /* a unique set updates in place without allocating */
+    AmbVal array = amb_array_new(amb_fixnum(3), amb_fixnum(0));
+    AmbVal old = make_child(10);
+    array = amb_array_set(array, amb_fixnum(1), old);
+    AmbVal replacement = make_child(20);
+    AmbVal before = array;
+    allocs = amb_total_allocs();
+    array = amb_array_set(array, amb_fixnum(1), replacement);
+    assert(array == before && amb_total_allocs() == allocs);
+    assert(amb_live_objects() == live + 2 && rc_of(replacement) == 1);
+    assert(amb_array_get(array, amb_fixnum(0)) == amb_fixnum(0) && amb_array_get(array, amb_fixnum(2)) == amb_fixnum(0));
+    AmbVal element = amb_array_get(array, amb_fixnum(1));
+    assert(element == replacement && rc_of(replacement) == 2);
+    amb_dec(element);
+    amb_dec(array);
+    assert(amb_live_objects() == live);
+
+    /* a shared set copies and leaves the other owner unchanged */
+    for (int array_first = 0; array_first < 2; array_first++) {
+        AmbVal kept = make_child(1);
+        AmbVal original = amb_array_new(amb_fixnum(3), kept);
+        amb_dec(kept);
+        amb_inc(original);
+        AmbVal fresh = make_child(2);
+        allocs = amb_total_allocs();
+        AmbVal updated = amb_array_set(original, amb_fixnum(1), fresh);
+        assert(updated != original && amb_total_allocs() == allocs + 1);
+        assert(rc_of(original) == 1 && rc_of(updated) == 1 && rc_of(fresh) == 1);
+        assert(rc_of(kept) == 5);
+        AmbVal other = amb_array_get(original, amb_fixnum(1));
+        assert(other == kept);
+        amb_dec(other);
+        AmbVal changed = amb_array_get(updated, amb_fixnum(1));
+        assert(changed == fresh);
+        amb_dec(changed);
+        if (array_first) {
+            amb_dec(original);
+            amb_dec(updated);
+        } else {
+            amb_dec(updated);
+            assert(rc_of(kept) == 3);
+            amb_dec(original);
+        }
+        assert(amb_live_objects() == live);
+    }
+
+    /* storing the value an element already holds is safe */
+    AmbVal same = make_child(3);
+    AmbVal aliased = amb_array_new(amb_fixnum(2), same);
+    amb_dec(same);
+    amb_inc(same);
+    aliased = amb_array_set(aliased, amb_fixnum(0), same);
+    assert(rc_of(same) == 2);
+    amb_dec(aliased);
+    assert(amb_live_objects() == live);
+
+    /* arrays nest and drain recursively */
+    AmbVal inner = amb_array_new(amb_fixnum(2), amb_fixnum(1));
+    AmbVal outer = amb_array_new(amb_fixnum(2), inner);
+    amb_dec(inner);
+    assert(rc_of(inner) == 2 && amb_live_objects() == live + 2);
+    amb_dec(outer);
+    assert(amb_live_objects() == live);
+}
+
+static int array_death(const char *mode) {
+    AmbVal one = amb_array_new(amb_fixnum(1), amb_fixnum(0));
+    if (strcmp(mode, "array-get-negative") == 0) {
+        amb_array_get(one, amb_fixnum(-1));
+    } else if (strcmp(mode, "array-get-high") == 0) {
+        amb_array_get(one, amb_fixnum(1));
+    } else if (strcmp(mode, "array-set-high") == 0) {
+        amb_array_set(one, amb_fixnum(1), amb_fixnum(2));
+    } else if (strcmp(mode, "array-negative-length") == 0) {
+        amb_array_new(amb_fixnum(-1), amb_fixnum(0));
+    } else if (strcmp(mode, "array-wrong-kind") == 0) {
+        amb_array_length(amb_alloc_con(1, 1));
+    }
+    return 3;
+}
+
+int main(int argc, char **argv) {
+    if (argc > 1) {
+        return array_death(argv[1]);
+    }
     test_layout();
     test_fixnums();
     test_immediates();
@@ -785,6 +915,7 @@ int main(void) {
     test_pap_heap_argument();
     test_pap_extension(1);
     test_pap_extension(0);
+    test_arrays();
     assert(amb_live_objects() == 0);
     assert(amb_run_main(unit_action_entry) == 0);
     assert(amb_total_allocs() == amb_total_frees());

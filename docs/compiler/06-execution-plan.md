@@ -203,10 +203,17 @@ Implemented:
   String is one static immutable object laid out like the runtime structs
   (checked by ABI assertions), the empty String is the immediate empty list, and
   repeated execution of a literal allocates nothing;
+- an owned copy-on-write `AmbArray` runtime: custom recursive tracing, bounds
+  and type checks that abort loudly, borrowed `new`/`length`/`get`, and a
+  consuming `set` that updates a unique array in place with no allocation and
+  copies a shared one so other owners see it unchanged (runtime only; not yet
+  exposed to the language or compiler);
 - strict C99, ASan/UBSan, zero-live-object, and normal/forced-share native gates.
 
 Remaining:
 
+- array primitives through LIR, LCNF, LLVM and the prelude, with heap-simulator
+  coverage;
 - larger heap-heavy differential and forced-sharing corpora.
 
 ### P6 — Optimization Without Semantic Drift

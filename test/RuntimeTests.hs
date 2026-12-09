@@ -2,6 +2,7 @@ module RuntimeTests (testRuntimeABI) where
 
 import Control.Exception (finally)
 import Control.Monad (when)
+import Data.List (isInfixOf)
 import System.Directory (doesFileExist, findExecutable, removeFile)
 import System.Environment (getEnvironment)
 import System.Exit (ExitCode (..))
@@ -37,6 +38,17 @@ testRuntimeABI = do
                 (sharedCode, sharedOut, sharedErr) <-
                     readCreateProcessWithExitCode ((proc plainBinary []){env = Just (("AMB_RTS_FORCE_SHARE", "1") : environment)}) ""
                 assert (sharedCode == ExitSuccess) ("runtime ABI fixture passes with reuse disabled: " ++ sharedOut ++ sharedErr)
+                mapM_
+                    ( \(mode, message) -> do
+                        (deathCode, _, deathErr) <- readCreateProcessWithExitCode (proc plainBinary [mode]) ""
+                        assert (deathCode /= ExitSuccess && message `isInfixOf` deathErr) ("the array fixture aborts for " ++ mode ++ ": " ++ deathErr)
+                    )
+                    [ ("array-get-negative", "array index out of bounds")
+                    , ("array-get-high", "array index out of bounds")
+                    , ("array-set-high", "array index out of bounds")
+                    , ("array-negative-length", "array length out of range")
+                    , ("array-wrong-kind", "expected an array")
+                    ]
                 (sanitizeCode, sanitizeOut, sanitizeErr) <-
                     readCreateProcessWithExitCode
                         (proc compiler (compileArguments ["-fsanitize=address,undefined", "-fno-omit-frame-pointer"] sanitizedBinary))
