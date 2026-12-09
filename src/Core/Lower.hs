@@ -25,7 +25,7 @@ import Data.List (elemIndex, sort)
 import Data.Map.Strict (Map)
 import qualified Data.Map.Strict as Map
 import qualified Data.Set as Set
-import Substitution (substitute)
+import Substitution (freeVariables, freshIdentifier, substitute)
 import TypeChecker.Types (Context (..), DataInfo (..), emptyContext, extendContextDefinition, extendContextType, weakHeadNormalType)
 
 data LowerError
@@ -43,6 +43,8 @@ data LowerError
     | UnsupportedCaseBranch !CaseBranch
     | CaseConstructorMismatch !Identifier !Identifier
     | UnsupportedConstructorBinders !Identifier
+    | UnsupportedCaseIndex !Expression
+    | ShadowedCaseIndex !Identifier
     deriving (Eq, Show)
 
 -- | Lower under a local scope listed innermost first. Free names are
@@ -141,10 +143,12 @@ lowerDataDeclarations context =
 
 -- | Lowers an elaborated value, tracking lambda and let locals. Types are
 -- lowered type-orientedly. It also understands one limited @Case@ shape: an
--- explicit motive over a variable of a non-indexed datatype with concrete
--- parameters (flat constructor patterns of plain variables) or of a primitive
--- or String type (literal patterns and a wildcard default), all branches
--- unconditional.
+-- explicit motive over a variable of a datatype with concrete parameters and
+-- indices that are distinct bound variables (flat constructor patterns of
+-- plain variables; hidden constructor binders become Core branch binders and
+-- index variables are refined to the constructor's indices in each branch), or
+-- of a primitive or String type (literal patterns and a wildcard default). All
+-- branches are unconditional.
 -- A free name that is both a datatype and a constructor is rejected instead of
 -- guessed. The result is untrusted: Core checks it independently.
 lowerCheckedTerm :: Context -> [Identifier] -> Expression -> Either LowerError Term
@@ -188,29 +192,69 @@ lowerCheckedTerm context0 locals0 expression0 = do
                     Core.Case <$> scrutinee <*> (Core.Lambda AST.Explicit loweredType <$> loweredMotiveResult) <*> pure alternatives
                 else case headType of
                     AST.Variable dataName | Just info <- Map.lookup dataName declared -> do
-                        unless (length typeArguments == length (dataParams info) && not (isPi (weakHeadNormalType context (dataUniverse info)))) (Left (UnsupportedDependentCase expression))
-                        loweredType <- typeTerm context locals (weakHeadNormalType context targetType)
-                        alternatives <- mapM (constructorAlternative context locals dataName info typeArguments) branches
-                        Core.Case <$> scrutinee <*> (Core.Lambda AST.Explicit loweredType <$> loweredMotiveResult) <*> pure alternatives
+                        let parameterCount = length (dataParams info)
+                            (parameterArguments, indexArguments) = splitAt parameterCount typeArguments
+                        unless (length typeArguments == parameterCount + length (dataIndices info)) (Left (UnsupportedDependentCase expression))
+                        indexSources <- indexVariables (Set.fromList (contextLocals context ++ locals)) indexArguments
+                        let used = Set.unions [Set.fromList (contextLocals context ++ locals), Set.fromList [motiveName, targetName], freeVariables motiveResult, Set.unions (map freeVariables typeArguments)]
+                            (indexNames, _) = foldl (\(names, taken) (_, binder, _) -> let name = freshIdentifier (if binder == AST.Identifier "_" then AST.Identifier "index" else binder) taken in (names ++ [name], Set.insert name taken)) ([], used) (dataIndices info)
+                            indexBinders = zip3 [visibility | (visibility, _, _) <- dataIndices info] indexNames (indexDomains info parameterArguments indexNames)
+                            family = foldl (\function (visibility, argument) -> AST.Application visibility function argument) (AST.Variable dataName) (zip ([visibility | (visibility, _, _) <- dataParams info] ++ [visibility | (visibility, _, _) <- dataIndices info]) (parameterArguments ++ map AST.Variable indexNames))
+                            -- A source index named like the motive binder is shadowed by it in the motive
+                            -- result, so only the other indices are generalized.
+                            generalized = foldl (\body (source, name) -> substitute source (AST.Variable name) body) (if motiveName == targetName then motiveResult else substitute targetName (AST.Variable motiveName) motiveResult) [(source, name) | (source, name) <- zip indexSources indexNames, source /= motiveName]
+                            motiveExpression = foldr (\(visibility, name, domain) body -> AST.Lambda visibility name (Just domain) body) (AST.Lambda AST.Explicit motiveName (Just family) generalized) indexBinders
+                        loweredMotive <- typeTerm context locals motiveExpression
+                        alternatives <- mapM (constructorAlternative context locals dataName info parameterArguments indexSources) branches
+                        Core.Case <$> scrutinee <*> pure loweredMotive <*> pure alternatives
                     _ -> Left (UnsupportedCaseTarget (weakHeadNormalType context targetType))
         literalType headType typeArguments = case (headType, map stripLocations typeArguments) of
             (AST.PrimType primitive, []) -> primitive `elem` [PTInt, PTFloat, PTChar]
             (AST.Variable list, [AST.PrimType PTChar]) -> list == AST.Identifier "List"
             _ -> False
-        constructorAlternative context locals dataName info typeArguments branch = case branch of
+        constructorAlternative context locals dataName info parameterArguments indexSources branch = case branch of
             CaseBranch (PatCon constructor patterns) [GuardedRhs [] body] []
                 | Just variables <- mapM patternVariable patterns -> do
                     unless (constructor `elem` map fst (dataConstructors info) && [dataName] == owners constructor) (Left (CaseConstructorMismatch dataName constructor))
+                    case [source | source <- indexSources, source `elem` variables] of
+                        source : _ -> Left (ShadowedCaseIndex source)
+                        [] -> Right ()
                     constructorType <- maybe (Left (CaseConstructorMismatch dataName constructor)) Right (Map.lookup constructor (contextTypes context))
-                    fieldTelescope <- maybe (Left (UnsupportedConstructorBinders constructor)) Right (instantiateLeadingParameters typeArguments constructorType)
-                    let binders = leadingPis fieldTelescope
-                    unless (all (\(visibility, _, _) -> visibility == Explicit) binders && length binders == length variables) (Left (UnsupportedConstructorBinders constructor))
-                    let extend (current, earlier) ((_, binder, domain), variable) =
-                            let fieldType = foldl (\acc (name, replacement) -> substitute name (AST.Variable replacement) acc) domain earlier
-                             in (extendContextType variable fieldType current, earlier ++ [(binder, variable)])
-                        (bodyContext, _) = foldl extend (context, []) (zip binders variables)
-                    Core.ConstructorAlt (Core.ConstructorRef dataName constructor) (length variables) <$> go bodyContext (reverse variables ++ locals) body
+                    remaining <- maybe (Left (UnsupportedConstructorBinders constructor)) Right (instantiateLeadingParameters parameterArguments constructorType)
+                    let localType = maybe (AST.Variable dataName) id (lookup constructor (dataConstructors info))
+                        usedParameters = snd (foldr (\parameter@(_, name, domain) (needed, found) -> if Set.member name needed then (Set.union needed (freeVariables domain), parameter : found) else (needed, found)) (freeVariables localType, []) (dataParams info))
+                        reserved = foldl (\taken (_, name, _) -> Set.insert (freshIdentifier name taken) taken) (Set.fromList (contextLocals context ++ variables)) usedParameters
+                    (binders, result) <- replayBinders context constructor reserved variables remaining
+                    let (_, resultArguments) = applicationSpine result
+                        refinements = zip indexSources (drop (length (dataParams info)) resultArguments)
+                        refinedBody = foldl (\acc (source, refinement) -> substitute source refinement acc) body refinements
+                        bodyContext = foldl (\current (_, name, domain) -> extendContextType name domain current) context binders
+                        names = [name | (_, name, _) <- binders]
+                    Core.ConstructorAlt (Core.ConstructorRef dataName constructor) (length binders) <$> go bodyContext (reverse names ++ locals) refinedBody
             _ -> Left (UnsupportedCaseBranch branch)
+        replayBinders context constructor taken variables expression = case (weakHeadNormalType context expression, variables) of
+            (AST.Pi visibility binder domain codomain, _)
+                | visibility /= Explicit ->
+                    let name = freshIdentifier binder taken
+                     in prepend (visibility, name, domain) <$> replayBinders context constructor (Set.insert name taken) variables (substitute binder (AST.Variable name) codomain)
+            (AST.Pi _ binder domain codomain, name : rest) ->
+                prepend (Explicit, name, domain) <$> replayBinders context constructor taken rest (substitute binder (AST.Variable name) codomain)
+            (AST.Pi {}, []) -> Left (UnsupportedConstructorBinders constructor)
+            (_, _ : _) -> Left (UnsupportedConstructorBinders constructor)
+            (result, []) -> Right ([], result)
+        prepend binder (binders, result) = (binder : binders, result)
+        indexVariables bound = go' Set.empty
+          where
+            go' _ [] = Right []
+            go' seen (argument : rest) = case stripLocations argument of
+                AST.Variable name
+                    | Set.member name bound && Set.notMember name seen -> (name :) <$> go' (Set.insert name seen) rest
+                _ -> Left (UnsupportedCaseIndex argument)
+        indexDomains info parameterArguments indexNames =
+            let parameterNames = [name | (_, name, _) <- dataParams info]
+                instantiate domain = foldl (\acc (name, argument) -> substitute name argument acc) domain (zip parameterNames parameterArguments)
+                rename earlier domain = foldl (\acc (binder, fresh) -> if binder == AST.Identifier "_" then acc else substitute binder (AST.Variable fresh) acc) domain earlier
+             in [rename (zip [binder | (_, binder, _) <- take position (dataIndices info)] (take position indexNames)) (instantiate domain) | (position, (_, _, domain)) <- zip [0 ..] (dataIndices info)]
         literalAlternative context locals branch = case branch of
             CaseBranch (PatLit literal) [GuardedRhs [] body] [] -> Core.LiteralAlt literal <$> go context locals body
             CaseBranch PatWild [GuardedRhs [] body] [] -> Core.DefaultAlt <$> go context locals body
@@ -228,16 +272,6 @@ applicationSpine :: Expression -> (Expression, [Expression])
 applicationSpine expression = case stripLocations expression of
     AST.Application _ function argument -> let (headTerm, arguments) = applicationSpine function in (headTerm, arguments ++ [argument])
     other -> (other, [])
-
-isPi :: Expression -> Bool
-isPi expression = case stripLocations expression of
-    AST.Pi {} -> True
-    _ -> False
-
-leadingPis :: Expression -> [(Visibility, Identifier, Expression)]
-leadingPis expression = case stripLocations expression of
-    AST.Pi visibility name domain codomain -> (visibility, name, domain) : leadingPis codomain
-    _ -> []
 
 patternVariable :: Pattern -> Maybe Identifier
 patternVariable pattern = case pattern of
