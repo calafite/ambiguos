@@ -203,11 +203,19 @@ Implemented:
   String is one static immutable object laid out like the runtime structs
   (checked by ABI assertions), the empty String is the immediate empty list, and
   repeated execution of a literal allocates nothing;
-- typed primitive `Array`: the `Array :: Type -> Type` constructor, the four
-  surface primitives (`primArrayNew`, `primArrayLength`, `primArrayGet`,
-  `primArraySet`) with independent Core signatures, bounded persistent
-  reference semantics in the evaluator (out-of-range operations stay stuck);
-  erasure rejects them structurally, so nothing reaches the native backend yet;
+- typed primitive `Array` through the whole pipeline: the `Array :: Type -> Type`
+  constructor, `primArrayNew`/`primArrayLength`/`primArrayGet`/`primArraySet`
+  with independent Core signatures, bounded persistent reference semantics in
+  the evaluators (out-of-range operations are stuck or structured errors, and
+  runtime-fatal natively), erasure to pure LIR primitives with runtime arities
+  2/1/2/3, `LValArray`/`CValArray` in the LIR and LCNF evaluators, and prelude
+  `arrayNew`/`arrayLength`/`arrayGet`/`arraySet` wrappers; the set operation
+  consumes its array and replacement and borrows its index in borrow
+  inference, RC lint and RC insertion, so a shared array is retained before
+  an update and a unique one is updated in place; the heap simulator models
+  array objects with the runtime's copy-on-write semantics; LLVM calls the
+  runtime helpers, and a native program checks unique, shared and heap-element
+  updates with zero live objects;
 - an owned copy-on-write `AmbArray` runtime: custom recursive tracing, bounds
   and type checks that abort loudly, borrowed `new`/`length`/`get`, and a
   consuming `set` that updates a unique array in place with no allocation and
@@ -217,8 +225,6 @@ Implemented:
 
 Remaining:
 
-- array primitives through LIR, LCNF, ownership and LLVM, with heap-simulator
-  coverage, and the prelude `array*` wrappers once the backend accepts them;
 - larger heap-heavy differential and forced-sharing corpora.
 
 ### P6 — Optimization Without Semantic Drift

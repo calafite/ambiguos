@@ -10,12 +10,13 @@ module Compiler.LCNF.Ownership
     , insertReferenceCounts
     ) where
 
-import AST (Identifier, Literal (..))
+import AST (Identifier, Literal (..), PrimOp (..))
 import Compiler.LCNF
 import Compiler.LCNF.ClosureConvert (freeVariablesCode)
 import Compiler.LCNF.Lint (LCNFLintError, lintClosedLCNF)
 import Compiler.LCNF.RC (RCLintError, lintRC)
 import Compiler.LCNF.Reuse (reuseConstructors, reusableAlternative)
+import Compiler.LIR (LPrimOp (..))
 import Control.Monad.State.Strict (State, evalState, get, put)
 import qualified Data.Map.Strict as Map
 import Data.Map.Strict (Map)
@@ -107,6 +108,8 @@ analyzeCode tailOwners demands name = go
         LValClosure params body ->
             (go (foldr (\param acc -> Map.insert (paramId param) Set.empty acc) aliases params) body, Set.empty)
         LValProj _ _ -> (Set.empty, Set.empty)
+        -- An array update consumes the array and the replacement; the index is borrowed.
+        LValPrim (LPrimPure ArraySet) [array, _, replacement] -> (Set.union (owners aliases array) (owners aliases replacement), Set.empty)
         LValPrim _ _ -> (Set.empty, Set.empty)
     -- Only arguments passed to a parameter that is currently owned are consumed.
     consumeWhere = consumeIn demands
@@ -328,6 +331,7 @@ insertCounts cmodule = go
         LValPap _ arguments -> [v | AVar v <- arguments]
         LValCtor _ arguments -> [v | AVar v <- arguments]
         LValReuse _ _ arguments -> [v | AVar v <- arguments]
+        LValPrim (LPrimPure ArraySet) arguments -> [v | (index, AVar v) <- zip [0 :: Int ..] arguments, index /= 1]
         _ -> []
     increments vars code = foldr CInc code vars
     decrements owned code = foldr CDec code (Set.toAscList owned)

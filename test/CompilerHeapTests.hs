@@ -231,6 +231,45 @@ testCompilerHeap = do
     assert (boxed (run [notANumber] "notANumber" []) == Right (literalOf (LitInt 2), 1, 1)) "a NaN never matches a literal pattern"
     assert (run [floatAdd] "floatAdd" [] == run [floatAdd] "floatAdd" []) "boxed results are deterministic"
 
+    -- arrays
+    let newOf count initial = LValPrim (LPrimPure ArrayNew) [count, initial]
+        setOf array index replacement = LValPrim (LPrimPure ArraySet) [array, index, replacement]
+        arrayNewed = declaration "arrayNewed" [] (CLet (param 0) (newOf (lit 3) (lit 7)) (returning 0))
+        arrayEmpty = declaration "arrayEmpty" [] (CLet (param 0) (newOf (lit 0) (lit 7)) (returning 0))
+        arrayUnique = declaration "arrayUnique" [] (CLet (param 0) (newOf (lit 2) (lit 0)) (CLet (param 1) (setOf (local 0) (lit 1) (lit 9)) (returning 1)))
+        arrayShared =
+            declaration "arrayShared" []
+                ( CLet (param 0) (newOf (lit 2) (lit 0))
+                    ( CInc (var 0)
+                        ( CLet (param 1) (setOf (local 0) (lit 0) (lit 5))
+                            ( CLet (param 2) (LValPrim (LPrimPure ArrayGet) [local 0, lit 0])
+                                (CDec (var 0) (CLet (param 3) (LValCtor consTag [local 2, local 1]) (returning 3)))
+                            )
+                        )
+                    )
+                )
+        arrayOfLists =
+            declaration "arrayOfLists" []
+                ( CLet (param 0) (LValCtor nilTag [])
+                    ( CLet (param 1) (LValCtor consTag [lit 1, local 0])
+                        (CLet (param 2) (newOf (lit 2) (local 1)) (CDec (var 1) (returning 2)))
+                    )
+                )
+        arrayInput = declaration "arrayInput" [param 0] (CLet (param 1) (LValPrim (LPrimPure ArrayGet) [local 0, lit 1]) (CDec (var 0) (returning 1)))
+        listOne = CValCon consTag [CValLit (LitInt 1), nil]
+        ints = map (CValLit . LitInt)
+    assert (boxed (run [arrayNewed] "arrayNewed" []) == Right (CValArray (ints [7, 7, 7]), 1, 1)) "a new array is one object"
+    assert (boxed (run [arrayEmpty] "arrayEmpty" []) == Right (CValArray [], 1, 1)) "a zero-length array is still an object"
+    assert (boxed (run [arrayUnique] "arrayUnique" []) == Right (CValArray (ints [0, 9]), 1, 1)) "a unique update allocates nothing more"
+    assert
+        ( boxed (run [arrayShared] "arrayShared" [])
+            == Right (CValCon consTag [CValLit (LitInt 0), CValArray (ints [5, 0])], 3, 3)
+        )
+        "a shared update copies and leaves the original readable"
+    assert (boxed (run [arrayOfLists] "arrayOfLists" []) == Right (CValArray [listOne, listOne], 2, 2)) "an array holds one reference per slot to a heap element"
+    assert (boxed (run [arrayInput] "arrayInput" [CValArray [listOne, nil]]) == Right (nil, 2, 2)) "an imported array drains with its elements"
+    assert (run [arrayUnique] "arrayUnique" [] == run [arrayUnique] "arrayUnique" []) "array runs are deterministic"
+
     -- rejections
     let leak = declaration "leak" [param 0] (CReturn (lit 1))
     assert (simulate defaultHeapOptions [leak] "leak" [list [1]] == Left (HeapInvalidModule [RCLeakedReferences (ident "leak") [(var 0, 1)]])) "an unbalanced module is rejected before execution"

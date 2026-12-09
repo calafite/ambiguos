@@ -198,7 +198,8 @@ stringGlobals pool =
         | (text, index) <- sortOn snd (Map.toList pool)
         , let bytes = Encoding.encodeUtf8 text
         ]
-        ++ [ "declare i64 @" <> helper <> "(i64, i64)" | helper <- ["amb_string_append", "amb_string_eq", "amb_string_index", "amb_string_slice"]]
+        ++ [ "declare i64 @" <> helper <> "(i64, i64)" | helper <- ["amb_string_append", "amb_string_eq", "amb_string_index", "amb_string_slice", "amb_array_new", "amb_array_get"]]
+        ++ ["declare i64 @amb_array_length(i64)", "declare i64 @amb_array_set(i64, i64, i64)"]
         ++ [ "declare i64 @" <> helper <> "(i64)" | helper <- ["amb_string_length", "amb_string_to_list", "amb_list_to_string", "amb_int_to_string", "amb_float_to_string", "amb_char_to_string"]]
         ++ [ "declare i64 @" <> helper <> "(i64, i64)" | helper <- ["amb_io_putstr", "amb_io_putstrln", "amb_io_readfile"]]
         ++ ["declare i64 @amb_io_getline(i64)", "declare i64 @amb_io_writefile(i64, i64, i64)"]
@@ -616,6 +617,10 @@ primitiveHelper operation = case operation of
     StringEq -> Just "amb_string_eq"
     StringIndex -> Just "amb_string_index"
     StringSlice -> Just "amb_string_slice"
+    ArrayNew -> Just "amb_array_new"
+    ArrayLength -> Just "amb_array_length"
+    ArrayGet -> Just "amb_array_get"
+    ArraySet -> Just "amb_array_set"
     StringToList -> Just "amb_string_to_list"
     ListToString -> Just "amb_list_to_string"
     IntToString -> Just "amb_int_to_string"

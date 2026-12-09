@@ -98,7 +98,7 @@ testCompiler = do
     assert
         ( case emitted of
             Right summary ->
-                summaryOutput summary == Just temporary && summaryTarget summary == EmitLIR && summaryDefinitionCount summary == 56
+                summaryOutput summary == Just temporary && summaryTarget summary == EmitLIR && summaryDefinitionCount summary == 60
             Left _ -> False
         )
         "compileFile writes LIR"
@@ -163,7 +163,7 @@ testCompiler = do
     lcnfContents <- doesFileExist lcnfOutput >>= \present -> if present then TextIO.readFile lcnfOutput else pure Text.empty
     assert
         ( case lcnf of
-            Right summary -> summaryOutput summary == Just lcnfOutput && summaryTarget summary == EmitLCNF && summaryDefinitionCount summary == 56
+            Right summary -> summaryOutput summary == Just lcnfOutput && summaryTarget summary == EmitLCNF && summaryDefinitionCount summary == 60
             Left _ -> False
         )
         "compileFile writes LCNF"
@@ -197,7 +197,7 @@ testCompiler = do
     closedRepeat <- TextIO.readFile closedOutput
     assert
         ( case closed of
-            Right summary -> summaryOutput summary == Just closedOutput && summaryTarget summary == EmitClosedLCNF && summaryDefinitionCount summary == 58
+            Right summary -> summaryOutput summary == Just closedOutput && summaryTarget summary == EmitClosedLCNF && summaryDefinitionCount summary == 62
             Left _ -> False
         )
         "compileFile writes closed LCNF"
