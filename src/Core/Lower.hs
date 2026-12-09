@@ -1,3 +1,5 @@
+{-# LANGUAGE OverloadedStrings #-}
+
 -- | The untrusted adapter from surface expressions into 'Core.Syntax'.
 --
 -- It accepts fully elaborated expressions only: annotations were already
@@ -9,19 +11,22 @@ module Core.Lower
     ( LowerError (..)
     , lowerTerm
     , lowerContextTerm
+    , lowerCheckedTerm
     , lowerGlobalEnv
     , lowerDataDeclarations
     ) where
 
-import AST (Expression, Identifier, UniverseLevel (..))
+import AST (CaseBranch (..), Expression, GuardedRhs (..), Identifier, Pattern (..), PrimType (..), UniverseLevel (..), Visibility (..))
 import qualified AST
 import Core.Syntax (DataDecl (..), GlobalEnv (..), Term)
 import qualified Core.Syntax as Core
+import Control.Monad (unless)
 import Data.List (elemIndex, sort)
 import Data.Map.Strict (Map)
 import qualified Data.Map.Strict as Map
 import qualified Data.Set as Set
-import TypeChecker.Types (Context (..), DataInfo (..), emptyContext)
+import Substitution (substitute)
+import TypeChecker.Types (Context (..), DataInfo (..), emptyContext, extendContextDefinition, extendContextType, weakHeadNormalType)
 
 data LowerError
     = UnsupportedExpression !Expression
@@ -30,6 +35,14 @@ data LowerError
     | MissingLetType !Identifier
     | MissingConstructorType !Identifier !Identifier
     | AmbiguousConstructorOwner !Identifier ![Identifier]
+    | AmbiguousGlobalReference !Identifier
+    | MissingCaseTargetType !Identifier
+    | MissingCaseMotive !Expression
+    | UnsupportedCaseTarget !Expression
+    | UnsupportedDependentCase !Expression
+    | UnsupportedCaseBranch !CaseBranch
+    | CaseConstructorMismatch !Identifier !Identifier
+    | UnsupportedConstructorBinders !Identifier
     deriving (Eq, Show)
 
 -- | Lower under a local scope listed innermost first. Free names are
@@ -125,3 +138,105 @@ lowerDataDeclarations context =
                 )
                 (dataConstructors info)
         pure (DataDecl dataType (length (dataParams info)) (Map.fromList constructors))
+
+-- | Lowers an elaborated value, tracking lambda and let locals. Types are
+-- lowered type-orientedly. It also understands one limited @Case@ shape: an
+-- explicit motive over a variable of an unparameterized, non-indexed datatype
+-- (flat constructor patterns of plain variables) or of a primitive or String
+-- type (literal patterns and a wildcard default), all branches unconditional.
+-- A free name that is both a datatype and a constructor is rejected instead of
+-- guessed. The result is untrusted: Core checks it independently.
+lowerCheckedTerm :: Context -> [Identifier] -> Expression -> Either LowerError Term
+lowerCheckedTerm context0 locals0 expression0 = do
+    resolve <- contextResolver context0
+    let declared = Map.difference (contextData context0) (contextData emptyContext)
+        constructorSpellings = Set.fromList [constructor | info <- Map.elems declared, (constructor, _) <- dataConstructors info]
+        resolveValue name
+            | Map.member name declared && Set.member name constructorSpellings = Left (AmbiguousGlobalReference name)
+            | otherwise = Right (resolve name)
+        typeTerm context locals = lowerContextTerm context locals
+        go context locals expression = case expression of
+            AST.Variable name -> case elemIndex name locals of
+                Just index -> Right (Core.Bound index)
+                Nothing -> Core.Global <$> resolveValue name
+            AST.Lambda visibility name (Just domain) body ->
+                Core.Lambda visibility <$> typeTerm context locals domain <*> go (extendContextType name domain context) (name : locals) body
+            AST.Lambda _ name Nothing _ -> Left (MissingLambdaDomain name)
+            AST.Application visibility function argument ->
+                Core.Application visibility <$> go context locals function <*> go context locals argument
+            AST.Let name (Just annotation) value body ->
+                Core.Let <$> typeTerm context locals annotation <*> go context locals value <*> go (extendContextDefinition name annotation value context) (name : locals) body
+            AST.Let name Nothing _ _ -> Left (MissingLetType name)
+            AST.Located _ inner -> go context locals inner
+            AST.Annotation term _ -> go context locals term
+            AST.Case target motive branches -> lowerCase context locals expression target motive branches
+            _ -> lowerContextTerm context locals expression
+        lowerCase context locals expression target motive branches = do
+            targetName <- case stripLocations target of
+                AST.Variable name -> Right name
+                _ -> Left (UnsupportedCaseTarget target)
+            (motiveName, motiveResult) <- maybe (Left (MissingCaseMotive expression)) Right motive
+            targetType <- maybe (Left (MissingCaseTargetType targetName)) Right (Map.lookup targetName (contextTypes context))
+            let (headType, typeArguments) = applicationSpine (weakHeadNormalType context targetType)
+                loweredMotiveResult = typeTerm context (motiveName : locals) motiveResult
+                scrutinee = go context locals target
+            if literalType headType typeArguments
+                then do
+                    loweredType <- typeTerm context locals (weakHeadNormalType context targetType)
+                    alternatives <- mapM (literalAlternative context locals) branches
+                    Core.Case <$> scrutinee <*> (Core.Lambda AST.Explicit loweredType <$> loweredMotiveResult) <*> pure alternatives
+                else case headType of
+                    AST.Variable dataName | Just info <- Map.lookup dataName declared -> do
+                        unless (null typeArguments && null (dataParams info) && not (isPi (weakHeadNormalType context (dataUniverse info)))) (Left (UnsupportedDependentCase expression))
+                        alternatives <- mapM (constructorAlternative context locals dataName info) branches
+                        Core.Case <$> scrutinee <*> (Core.Lambda AST.Explicit (Core.Global (Core.DataRef dataName)) <$> loweredMotiveResult) <*> pure alternatives
+                    _ -> Left (UnsupportedCaseTarget (weakHeadNormalType context targetType))
+        literalType headType typeArguments = case (headType, map stripLocations typeArguments) of
+            (AST.PrimType primitive, []) -> primitive `elem` [PTInt, PTFloat, PTChar]
+            (AST.Variable list, [AST.PrimType PTChar]) -> list == AST.Identifier "List"
+            _ -> False
+        constructorAlternative context locals dataName info branch = case branch of
+            CaseBranch (PatCon constructor patterns) [GuardedRhs [] body] []
+                | Just variables <- mapM patternVariable patterns -> do
+                    unless (constructor `elem` map fst (dataConstructors info) && [dataName] == owners constructor) (Left (CaseConstructorMismatch dataName constructor))
+                    constructorType <- maybe (Left (CaseConstructorMismatch dataName constructor)) Right (Map.lookup constructor (contextTypes context))
+                    let binders = leadingPis constructorType
+                    unless (all (\(visibility, _, _) -> visibility == Explicit) binders && length binders == length variables) (Left (UnsupportedConstructorBinders constructor))
+                    let extend (current, earlier) ((_, binder, domain), variable) =
+                            let fieldType = foldl (\acc (name, replacement) -> substitute name (AST.Variable replacement) acc) domain earlier
+                             in (extendContextType variable fieldType current, earlier ++ [(binder, variable)])
+                        (bodyContext, _) = foldl extend (context, []) (zip binders variables)
+                    Core.ConstructorAlt (Core.ConstructorRef dataName constructor) (length variables) <$> go bodyContext (reverse variables ++ locals) body
+            _ -> Left (UnsupportedCaseBranch branch)
+        literalAlternative context locals branch = case branch of
+            CaseBranch (PatLit literal) [GuardedRhs [] body] [] -> Core.LiteralAlt literal <$> go context locals body
+            CaseBranch PatWild [GuardedRhs [] body] [] -> Core.DefaultAlt <$> go context locals body
+            _ -> Left (UnsupportedCaseBranch branch)
+        owners constructor = [owner | (owner, info) <- Map.toList declared, constructor `elem` map fst (dataConstructors info)]
+    go context0 locals0 expression0
+
+stripLocations :: Expression -> Expression
+stripLocations expression = case expression of
+    AST.Located _ inner -> stripLocations inner
+    _ -> expression
+
+-- | A head and its arguments, with locations stripped from the spine.
+applicationSpine :: Expression -> (Expression, [Expression])
+applicationSpine expression = case stripLocations expression of
+    AST.Application _ function argument -> let (headTerm, arguments) = applicationSpine function in (headTerm, arguments ++ [argument])
+    other -> (other, [])
+
+isPi :: Expression -> Bool
+isPi expression = case stripLocations expression of
+    AST.Pi {} -> True
+    _ -> False
+
+leadingPis :: Expression -> [(Visibility, Identifier, Expression)]
+leadingPis expression = case stripLocations expression of
+    AST.Pi visibility name domain codomain -> (visibility, name, domain) : leadingPis codomain
+    _ -> []
+
+patternVariable :: Pattern -> Maybe Identifier
+patternVariable pattern = case pattern of
+    PatVar name -> Just name
+    _ -> Nothing
