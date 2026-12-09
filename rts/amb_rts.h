@@ -94,6 +94,12 @@ AMB_STATIC_ASSERT(sizeof(AmbVal) == 8, values_are_eight_bytes);
 AMB_STATIC_ASSERT(sizeof(AmbVal) == sizeof(void *), values_are_pointer_wide);
 AMB_STATIC_ASSERT(sizeof(AmbVal) == sizeof(uintptr_t), values_are_uintptr);
 AMB_STATIC_ASSERT(offsetof(AmbCon, fields) == 8, constructor_fields_follow_header);
+AMB_STATIC_ASSERT(offsetof(AmbFloat, value) == 8, float_payload_follows_header);
+AMB_STATIC_ASSERT(offsetof(AmbString, byte_len) == 8, string_length_follows_header);
+AMB_STATIC_ASSERT(offsetof(AmbString, char_len) == 16, string_character_length_offset);
+AMB_STATIC_ASSERT(offsetof(AmbString, data) == 24, string_data_offset);
+AMB_STATIC_ASSERT(offsetof(AmbString, owner) == 32, string_owner_offset);
+AMB_STATIC_ASSERT(sizeof(AmbString) == 40, string_object_size);
 
 #define AMB_TAG_MASK ((AmbVal)3)
 #define AMB_HEAP_BITS ((AmbVal)0)
