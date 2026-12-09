@@ -1,5 +1,6 @@
--- | Bounded case-of-case. A join whose body is exactly a case on its result
--- parameter is the continuation of a producer that jumps to it. When the
+-- | Bounded case-of-case. A join whose body is a linear run of bindings ending
+-- in a case on the join's result (or on a value computed from it) is the
+-- continuation of a producer that jumps to it. When the
 -- continuation is small and the producer jumps to it only a few times, every
 -- jump is replaced by a fresh copy of the continuation, so the producer's
 -- result meets the case directly (and the simplifier can then pick a branch
@@ -146,6 +147,33 @@ mentionsJoin target code = case code of
         LValClosure _ body -> mentionsJoin target body
         _ -> False
 
+-- | A continuation that only binds values and ends in a case on the join's
+-- result, or on the latest binding computed from it. A binding that mentions
+-- the current subject becomes the subject; an unrelated binding keeps it.
+caseSpine :: VarId -> Code -> Bool
+caseSpine = go
+  where
+    go subject code = case code of
+        CLet param value rest -> go (if usesVar subject value then paramId param else subject) rest
+        CCase scrutinee _ -> scrutinee == subject
+        _ -> False
+
+-- | Whether a value reads the variable in any position.
+usesVar :: VarId -> LetVal -> Bool
+usesVar v value = case value of
+    LValArg argument -> inArgument argument
+    LValApp function arguments -> function == v || any inArgument arguments
+    LValDirect _ arguments -> any inArgument arguments
+    LValPap _ arguments -> any inArgument arguments
+    LValCtor _ arguments -> any inArgument arguments
+    LValProj _ source -> source == v
+    LValPrim _ arguments -> any inArgument arguments
+    LValReset source _ -> source == v
+    LValReuse token _ arguments -> token == v || any inArgument arguments
+    LValClosure _ _ -> False
+  where
+    inArgument argument = argument == AVar v
+
 rewrite :: Code -> Rewrite Code
 rewrite code = case code of
     CLet param value rest -> CLet param <$> rewriteValue value <*> rewrite rest
@@ -154,7 +182,7 @@ rewrite code = case code of
         rhs' <- rewrite rhs
         body' <- rewrite body
         case (params, rhs') of
-            ([resultParam], CCase scrutinee _) | scrutinee == paramId resultParam -> candidate join resultParam rhs' body'
+            ([resultParam], _) | caseSpine (paramId resultParam) rhs' -> candidate join resultParam rhs' body'
             _ -> pure (CJoin join params rhs' body')
     CCase scrutinee alternatives -> CCase scrutinee <$> mapM rewriteAlternative alternatives
     CInc v rest -> CInc v <$> rewrite rest
