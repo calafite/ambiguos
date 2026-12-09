@@ -18,7 +18,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 8
     container:
-      image: ghcr.io/calafite/ambiguos-ci@sha256:2c3682590ccfd9234bcb0f023c1f2b11f8dac4d9d0f45a4df6922604dd59110d
+      image: ghcr.io/calafite/ambiguos-ci@sha256:f6a11a4ee6305b9448eff003705266221255e1d5cc4dd4c14ad9f6f8681add99
       credentials:
         username: ${{ github.actor }}
         password: ${{ secrets.GITHUB_TOKEN }}
