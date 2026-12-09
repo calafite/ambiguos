@@ -324,16 +324,59 @@ testCoreLowering prelude = do
     assert (lowerProof zeroProof (reflCase Nothing [reflBranch reflPattern]) == Left (MissingCaseMotive (reflCase Nothing [reflBranch reflPattern]))) "a missing motive is reported before dispatch"
     assert (lowerProof (proofContext (AST.Variable natName)) (reflCase reflMotive [reflBranch reflPattern]) == Left (CaseConstructorMismatch natName (Identifier "Refl"))) "a Refl branch on a datatype target is a constructor mismatch"
     let twoChildren = reflBranch (AST.PatCon (Identifier "Refl") [AST.PatVar (Identifier "a"), AST.PatVar (Identifier "b")])
-        wildcard = reflBranch AST.PatWild
-        variable = reflBranch (AST.PatVar (Identifier "q"))
+        nestedAs = reflBranch (AST.PatAs (Identifier "q") (AST.PatTuple []))
         guardedRefl = AST.CaseBranch reflPattern [AST.GuardedRhs [AST.BoolGuard zeroName] zeroName] []
         whereRefl = AST.CaseBranch reflPattern [AST.GuardedRhs [] zeroName] [AST.Evaluation zeroName]
     mapM_
         (\rejected -> assert (lowerProof zeroProof (reflCase reflMotive [rejected]) == Left (UnsupportedCaseBranch rejected)) "an unsupported equality branch is rejected")
-        [twoChildren, wildcard, variable, guardedRefl, whereRefl]
+        [twoChildren, nestedAs, guardedRefl, whereRefl]
     assert (lowerProof zeroProof (reflCase reflMotive []) == Left (UnsupportedReflBranches [])) "an equality case needs its branch"
+    let zeroRefl = Core.Application Explicit (Core.Application Explicit Core.Reflexivity (Core.Global (Core.DataRef natName))) (Core.Global (Core.ConstructorRef natName (Identifier "Zero")))
+        reflAlternatives context pattern body = case lowerProof context (reflCase reflMotive [AST.CaseBranch pattern [AST.GuardedRhs [] body] []]) of
+            Right (Core.Case _ _ alternatives) -> Just alternatives
+            _ -> Nothing
+    assert (reflAlternatives zeroProof AST.PatWild zeroName == Just [Core.ReflAlt (Core.Global (Core.ConstructorRef natName (Identifier "Zero")))]) "a wildcard equality branch lowers"
+    assert (reflAlternatives zeroProof (AST.PatVar (Identifier "q")) (AST.Variable (Identifier "q")) == Just [Core.ReflAlt zeroRefl]) "a variable equality branch is replaced by the reflexivity proof"
+    assert (reflAlternatives zeroProof (AST.PatAs (Identifier "q") reflPattern) (AST.Variable (Identifier "q")) == Just [Core.ReflAlt zeroRefl]) "an as-pattern over Refl is replaced by the reflexivity proof"
+    assert (reflAlternatives zeroProof (AST.PatAs (Identifier "q") AST.PatWild) (AST.Variable (Identifier "q")) == Just [Core.ReflAlt zeroRefl]) "an as-pattern over a wildcard is replaced by the reflexivity proof"
+    let endpoints = extendContextType (Identifier "y") (AST.Variable natName) (extendContextType (Identifier "x") (AST.Variable natName) prelude)
+        shadowContext = extendContextType proofName (identityOfNat (AST.Variable (Identifier "x")) (AST.Variable (Identifier "y"))) endpoints
+        shadowRefl = Core.Application Explicit (Core.Application Explicit Core.Reflexivity (Core.Global (Core.DataRef natName))) (Core.Bound 2)
+    assert
+        ( case lowerCheckedTerm shadowContext [proofName, Identifier "y", Identifier "x"] (reflCase reflMotive [AST.CaseBranch (AST.PatVar (Identifier "y")) [AST.GuardedRhs [] (AST.Variable (Identifier "y"))] []]) of
+            Right (Core.Case _ _ [Core.ReflAlt body]) -> body == shadowRefl
+            _ -> False
+        )
+        "a branch binder named like the right endpoint shadows it"
     let malformed = proofContext (AST.Application Implicit (AST.Application Explicit (AST.Application Explicit AST.Identity (AST.Variable natName)) zeroName) zeroName)
     assert (case lowerProof malformed (reflCase reflMotive [reflBranch reflPattern]) of Left (UnsupportedCaseTarget _) -> True; _ -> False) "an identity type with the wrong visibility is rejected"
+    irrefutableChecked <-
+        defineOrDie
+            prelude
+            "literalDefault :: Int -> Int\nliteralDefault n = case n as m return Int of { 0 -> 1; other -> other }\n\nreflVar :: (x :: Nat) -> (y :: Nat) -> Id Nat x y -> Id Nat x y\nreflVar x y proof = case proof as p return Id Nat x y of\n    q -> q\n"
+    case realEnvironment irrefutableChecked [Identifier "literalDefault", Identifier "reflVar"] of
+        Right (environment, definitions) -> do
+            let zero = constructorTerm "Nat" "Zero"
+                one = Core.Application Explicit (constructorTerm "Nat" "Succ") zero
+                natT' = Core.Global (Core.DataRef natName)
+                definitionCall name = Core.Global (Core.DefinitionRef (Identifier name))
+                int value = Core.Literal (LitInt value)
+                literalCall value = Core.Application Explicit (definitionCall "literalDefault") (int value)
+                reflVarCall left right proof = Core.Application Explicit (Core.Application Explicit (Core.Application Explicit (definitionCall "reflVar") left) right) proof
+                proofOf value = reflOf natT' value
+            assert (validateGlobalEnv environment == Right ()) "the irrefutable defaults validate"
+            assert (convertible environment (literalCall 0) (int 1) == Right True && convertible environment (literalCall 7) (int 7) == Right True) "a variable default returns the scrutinee"
+            assert (convertible environment (reflVarCall one one (proofOf one)) (proofOf one) == Right True) "a variable equality branch returns the proof"
+            assert
+                ( case Map.lookup (Identifier "literalDefault") definitions of
+                    Just (Core.Lambda _ _ (Core.Case _ _ alternatives)) -> [body | Core.DefaultAlt body <- alternatives] == [Core.Bound 0]
+                    _ -> False
+                )
+                "the default body is the bound scrutinee"
+            assert
+                (maybe False hasOnlyReflAlt (Map.lookup (Identifier "reflVar") definitions))
+                "the equality alternatives bind nothing"
+        Left failure -> assert False ("the irrefutable cases lower: " ++ show failure)
     let xsName = Identifier "xs"
         vecIn ty = extendContextType xsName ty (extendContextType (Identifier "n") (AST.Variable natName) indexChecked)
         vecApp index = AST.Application Explicit (AST.Application Explicit (AST.Variable vecName) (AST.Variable natName)) index
@@ -430,7 +473,6 @@ testCoreLowering prelude = do
     assert (lowerIn natContext (caseOf (explicitMotive natResult) [wrongOwner]) == Left (CaseConstructorMismatch natName (Identifier "True"))) "a constructor of another datatype is rejected"
     let intResult = AST.PrimType PTInt
         literalCase = caseOf (explicitMotive intResult) [branch (AST.PatLit (LitInt 0)) (AST.Literal (LitInt 1)), branch AST.PatWild (AST.Literal (LitInt 2))]
-        variableDefault = branch (AST.PatVar k) (AST.Literal (LitInt 2))
     assert
         ( lowerIn intContext literalCase
             == Right
@@ -441,6 +483,19 @@ testCoreLowering prelude = do
                 )
         )
         "a literal case with a wildcard default lowers"
-    assert (lowerIn intContext (caseOf (explicitMotive intResult) [variableDefault]) == Left (UnsupportedCaseBranch variableDefault)) "a variable default is rejected"
+    let intMotive = Core.Lambda Explicit (Core.PrimitiveType PTInt) (Core.PrimitiveType PTInt)
+        literalAlternatives pattern = case lowerIn intContext (caseOf (explicitMotive intResult) [branch pattern (AST.Variable k)]) of
+            Right (Core.Case (Core.Bound 0) motive alternatives) | motive == intMotive -> Just alternatives
+            _ -> Nothing
+    assert (literalAlternatives (AST.PatVar k) == Just [Core.DefaultAlt (Core.Bound 0)]) "a variable default is replaced by the scrutinee"
+    assert (literalAlternatives (AST.PatAs k AST.PatWild) == Just [Core.DefaultAlt (Core.Bound 0)]) "an as-pattern default is replaced by the scrutinee"
+    assert (literalAlternatives (AST.PatAs k (AST.PatLit (LitInt 0))) == Just [Core.LiteralAlt (LitInt 0) (Core.Literal (LitInt 0))]) "an as-pattern over a literal is replaced by the literal"
+    assert (lowerIn intContext (caseOf (explicitMotive intResult) [branch (AST.PatAs k (AST.PatTuple [])) (AST.Variable k)]) == Left (UnsupportedCaseBranch (branch (AST.PatAs k (AST.PatTuple [])) (AST.Variable k)))) "a nested as-pattern default is rejected"
     assert (lowerCheckedTerm prelude [] (AST.Variable (Identifier "Unit")) == Left (AmbiguousGlobalReference (Identifier "Unit"))) "a same-spelled datatype and constructor is rejected"
     assert (lowerCheckedTerm prelude [] (AST.Variable (Identifier "Zero")) == Right (Core.Global (Core.ConstructorRef natName (Identifier "Zero")))) "a constructor name resolves to its owner"
+
+hasOnlyReflAlt :: Core.Term -> Bool
+hasOnlyReflAlt term = case term of
+    Core.Lambda _ _ body -> hasOnlyReflAlt body
+    Core.Case _ _ [Core.ReflAlt _] -> True
+    _ -> False

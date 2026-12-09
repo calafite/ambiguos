@@ -340,16 +340,20 @@ Implemented:
   a bound variable (a constant endpoint is left alone), the scrutinee is
   replaced by its motive binder, and the branch is refined with `Refl A left`
   for the proof and the left endpoint for a variable right endpoint. Evidence:
-  `reflElim` over `Id Nat x y` and `fixedRefl` over `Id Nat Zero Zero`. This
+  `reflElim` over `Id Nat x y` and `fixedRefl` over `Id Nat Zero Zero`;
+- irrefutable defaults: a variable or as-pattern default in a literal or
+  equality case, and a wildcard, variable or as-pattern `Refl` branch, lower
+  by substituting the bound name with the matched value (Core alternatives
+  bind nothing); a branch binder shadows an outer name of the same spelling.
+  Evidence: `literalDefault` (`other -> other`) and `reflVar` (`q -> q`). This
   is a slice, not full definition lowering;
 
 Current limitations: checked value references reject a same-spelled datatype
 and constructor (`Pair`, `Unit`), while type-oriented lowering still resolves
 that spelling to the datatype. The case adapter does not yet handle
-non-variable or repeated indices, two-argument or wildcard `Refl` patterns,
-nested patterns, guards or `where` bindings, or variable defaults. Full
-definition lowering needs elaborator-resolved global tags for same-spelled
-constructor values.
+non-variable or repeated indices, two-argument `Refl` patterns, nested
+patterns, or guards and `where` bindings. Full definition lowering needs
+elaborator-resolved global tags for same-spelled constructor values.
 
 Remaining: the surface `Case` forms above, full definition lowering, independent
 termination certificates, and enabling `check --core` by default.
