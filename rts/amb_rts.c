@@ -136,6 +136,14 @@ void amb_free_slow(AmbObj *object) {
     case AMB_KIND_BIGINT:
         size = offsetof(AmbBigInt, limbs) + (size_t)((AmbBigInt *)object)->len * sizeof(uint32_t);
         break;
+    case AMB_KIND_ARRAY: {
+        AmbArray *array = (AmbArray *)object;
+        for (uint64_t index = 0; index < array->len; index++) {
+            amb_dec(array->elems[index]);
+        }
+        size = offsetof(AmbArray, elems) + (size_t)array->cap * sizeof(AmbVal);
+        break;
+    }
     case AMB_KIND_STRING: {
         AmbString *string = (AmbString *)object;
         if (string->owner != NULL) {
@@ -1333,6 +1341,83 @@ static int64_t amb_index_operand(AmbVal value) {
         amb_fatal("expected an integer");
     }
     return ((const AmbBigInt *)value)->sign < 0 ? INT64_MIN : INT64_MAX;
+}
+
+/* ---- arrays ---- */
+
+static AmbArray *amb_expect_array(AmbVal value) {
+    if (!amb_is_heap(value) || amb_object(value)->kind != AMB_KIND_ARRAY) {
+        amb_fatal("expected an array");
+    }
+    return (AmbArray *)value;
+}
+
+static AmbArray *amb_array_allocate(uint64_t length) {
+    if (length > (uint64_t)((SIZE_MAX - offsetof(AmbArray, elems)) / sizeof(AmbVal))) {
+        amb_fatal("array length out of range");
+    }
+    AmbArray *array = amb_allocate(offsetof(AmbArray, elems), (size_t)length, sizeof(AmbVal));
+    array->hdr.rc = 1;
+    array->hdr.tag = 0;
+    array->hdr.kind = AMB_KIND_ARRAY;
+    array->hdr.num_ptrs = 0;
+    array->len = length;
+    array->cap = length;
+    return array;
+}
+
+static uint64_t amb_array_position(const AmbArray *array, AmbVal index) {
+    int64_t position = amb_index_operand(index);
+    if (position < 0 || (uint64_t)position >= array->len) {
+        amb_fatal("array index out of bounds");
+    }
+    return (uint64_t)position;
+}
+
+AmbVal amb_array_new(AmbVal length, AmbVal initial) {
+    int64_t requested = amb_index_operand(length);
+    if (requested < 0 || requested > AMB_FIXNUM_MAX) {
+        amb_fatal("array length out of range");
+    }
+    AmbArray *array = amb_array_allocate((uint64_t)requested);
+    for (uint64_t index = 0; index < array->len; index++) {
+        array->elems[index] = initial;
+        amb_inc(initial);
+    }
+    return (AmbVal)array;
+}
+
+AmbVal amb_array_length(AmbVal array) {
+    return amb_fixnum((int64_t)amb_expect_array(array)->len);
+}
+
+AmbVal amb_array_get(AmbVal array, AmbVal index) {
+    AmbArray *checked = amb_expect_array(array);
+    AmbVal element = checked->elems[amb_array_position(checked, index)];
+    amb_inc(element);
+    return element;
+}
+
+AmbVal amb_array_set(AmbVal array, AmbVal index, AmbVal value) {
+    AmbArray *checked = amb_expect_array(array);
+    uint64_t position = amb_array_position(checked, index);
+    if (checked->hdr.rc == 1) {
+        AmbVal old = checked->elems[position];
+        checked->elems[position] = value;
+        amb_dec(old);
+        return array;
+    }
+    AmbArray *copy = amb_array_allocate(checked->len);
+    for (uint64_t slot = 0; slot < checked->len; slot++) {
+        if (slot == position) {
+            copy->elems[slot] = value;
+        } else {
+            copy->elems[slot] = checked->elems[slot];
+            amb_inc(copy->elems[slot]);
+        }
+    }
+    amb_dec(array);
+    return (AmbVal)copy;
 }
 
 static double amb_num_to_double(AmbNum number) {

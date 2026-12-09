@@ -88,12 +88,25 @@ typedef struct {
     AmbObj *owner;
 } AmbString;
 
+/* Owned copy-on-write array of values. len elements are live; cap is the
+ * allocated capacity (always equal to len today). The elements are traced by
+ * amb_free_slow, not through num_ptrs. */
+typedef struct {
+    AmbObj hdr; /* kind ARRAY, num_ptrs 0 */
+    uint64_t len;
+    uint64_t cap;
+    AmbVal elems[];
+} AmbArray;
+
 AMB_STATIC_ASSERT(sizeof(uint32_t) == 4, limbs_are_thirty_two_bits);
 AMB_STATIC_ASSERT(sizeof(AmbObj) == 8, object_header_is_eight_bytes);
 AMB_STATIC_ASSERT(sizeof(AmbVal) == 8, values_are_eight_bytes);
 AMB_STATIC_ASSERT(sizeof(AmbVal) == sizeof(void *), values_are_pointer_wide);
 AMB_STATIC_ASSERT(sizeof(AmbVal) == sizeof(uintptr_t), values_are_uintptr);
 AMB_STATIC_ASSERT(offsetof(AmbCon, fields) == 8, constructor_fields_follow_header);
+AMB_STATIC_ASSERT(offsetof(AmbArray, len) == 8, array_length_follows_header);
+AMB_STATIC_ASSERT(offsetof(AmbArray, cap) == 16, array_capacity_offset);
+AMB_STATIC_ASSERT(offsetof(AmbArray, elems) == 24, array_elements_offset);
 AMB_STATIC_ASSERT(offsetof(AmbFloat, value) == 8, float_payload_follows_header);
 AMB_STATIC_ASSERT(offsetof(AmbString, byte_len) == 8, string_length_follows_header);
 AMB_STATIC_ASSERT(offsetof(AmbString, char_len) == 16, string_character_length_offset);
@@ -273,6 +286,23 @@ AmbVal amb_reset(AmbVal value, uint8_t min_fields);
 AmbVal amb_reuse(AmbVal token, uint16_t tag, uint8_t num_fields);
 uint64_t amb_reuse_hits(void);
 uint64_t amb_reuse_misses(void);
+
+/* Arrays. new borrows length and initial and returns one owned array of exactly
+ * length elements, each holding its own reference to initial; length must be an
+ * Int in [0, AMB_FIXNUM_MAX] ("array length out of range" otherwise), and a
+ * zero length is still a heap array. length borrows the array and returns a
+ * fixnum. get borrows the array and index and returns an owned element. set
+ * CONSUMES one owned array reference and one owned replacement and returns one
+ * owned array: a unique array (rc 1) is updated in place with no allocation,
+ * releasing the old element after storing the replacement; a shared or
+ * immortal array is copied exactly (unchanged elements retained, the input
+ * reference released) so every other owner sees it unchanged. The index is
+ * checked before anything is consumed. Out-of-range indices abort with "array
+ * index out of bounds" and a non-array operand with "expected an array". */
+AmbVal amb_array_new(AmbVal length, AmbVal initial);
+AmbVal amb_array_length(AmbVal array);
+AmbVal amb_array_get(AmbVal array, AmbVal index);
+AmbVal amb_array_set(AmbVal array, AmbVal index, AmbVal value);
 
 uint64_t amb_live_objects(void);
 uint64_t amb_total_allocs(void);
