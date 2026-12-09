@@ -53,6 +53,7 @@ library
                     , Compiler.LCNF.Reuse
                     , Compiler.LCNF.Simplify
                     , Compiler.LCNF.Specialize
+                    , Compiler.LCNF.WorkerWrapper
                     , Compiler.LCNF.Reachable
                     , Compiler.LIR
                     , Compiler.LIR.DesugarCase
@@ -150,6 +151,7 @@ test-suite ambiguos-test
     other-modules:    CompilerLIRTests
                     , CompilerCallTests
                     , CompilerCaseOfCaseTests
+                    , CompilerWorkerWrapperTests
                     , CompilerClosureTests
                     , CompilerDeadArgumentTests
                     , CompilerHeapTests
