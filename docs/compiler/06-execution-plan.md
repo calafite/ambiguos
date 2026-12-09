@@ -250,6 +250,12 @@ Implemented:
   candidates are counted and left byte-for-byte unchanged. Known-constructor
   producers then collapse to direct branch results after simplification, and
   calls stay at their original jump points;
+- case-of-case through linear continuation spines: the join body may be a run
+  of bindings (primitives, constructors, projections, direct and dynamic calls)
+  ending in a case on the join's result or on the latest binding computed from
+  it. The whole spine is cloned at each jump with the same budgets, so effect
+  order is preserved; a case on an unrelated or already-consumed subject, nested
+  control flow and returns are conservatively not candidates;
 - runtime dictionary arity is preserved from erasure through LIR and LCNF
   (`ldeclDictArity`/`funDictArity`), with lint rejecting inconsistent counts,
   and known over-applications are split into a saturated direct call plus an
@@ -268,8 +274,7 @@ Implemented:
 
 Remaining:
 
-- case-of-case for continuations that are not a bare case on the join result
-  (calls or bindings before the case), and for multi-parameter joins;
+- case-of-case for multi-parameter joins;
 - specialization of dictionaries built by constructors or partial applications,
   dynamic applications, and higher-kinded dictionaries;
 - worker/wrapper unboxing and CPR;
