@@ -333,15 +333,23 @@ Implemented:
   `explicitNat`, `listHead` over `List Nat`, `selfEq` over `Bool`, and
   `indexRefl` over an indexed `VecCore` whose cons branch binds a hidden
   index. Anything else is rejected explicitly, including a constant or
-  repeated index and a pattern variable that shadows an index. This is a
-  slice, not full definition lowering;
+  repeated index and a pattern variable that shadows an index;
+- surface equality elimination: a case over a variable proof of
+  `Id A left right` with an explicit motive and one flat `Refl` branch lowers
+  to the Core J-style case. The motive abstracts the right endpoint when it is
+  a bound variable (a constant endpoint is left alone), the scrutinee is
+  replaced by its motive binder, and the branch is refined with `Refl A left`
+  for the proof and the left endpoint for a variable right endpoint. Evidence:
+  `reflElim` over `Id Nat x y` and `fixedRefl` over `Id Nat Zero Zero`. This
+  is a slice, not full definition lowering;
 
 Current limitations: checked value references reject a same-spelled datatype
 and constructor (`Pair`, `Unit`), while type-oriented lowering still resolves
 that spelling to the datatype. The case adapter does not yet handle
-non-variable or repeated indices, `Refl` cases, nested patterns, guards or
-`where` bindings, or variable defaults. Full definition lowering needs
-elaborator-resolved global tags for same-spelled constructor values.
+non-variable or repeated indices, two-argument or wildcard `Refl` patterns,
+nested patterns, guards or `where` bindings, or variable defaults. Full
+definition lowering needs elaborator-resolved global tags for same-spelled
+constructor values.
 
 Remaining: the surface `Case` forms above, full definition lowering, independent
 termination certificates, and enabling `check --core` by default.
