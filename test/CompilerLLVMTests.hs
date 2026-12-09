@@ -1,6 +1,6 @@
 {-# LANGUAGE OverloadedStrings #-}
 
-module CompilerLLVMTests (testCompilerLLVM, testLLVMDriver, testLLVMHigherOrder, testLLVMFloats, testLLVMStrings, testLLVMIO) where
+module CompilerLLVMTests (testCompilerLLVM, testLLVMDriver, testLLVMHigherOrder, testLLVMFloats, testLLVMStrings, testLLVMIO, testLLVMArrays) where
 
 import AST (Identifier (..), Literal (..), PrimOp (..))
 import Compiler.Codegen.LLVM (LLVMError (..), mangleIdentifier, renderLLVM)
@@ -639,3 +639,74 @@ functionBody name text =
 
 floatObject :: Int -> Text.Text -> Text.Text
 floatObject index bits = "@.amb.float." <> Text.pack (show index) <> " = private constant { i32, i16, i8, i8, double } { i32 -1, i16 0, i8 2, i8 0, double " <> bits <> " }, align 8"
+
+-- | Arrays through LLVM: runtime helper calls and real native programs whose
+-- shared and unique updates must leave no live objects.
+testLLVMArrays :: IO ()
+testLLVMArrays = do
+    let arrayModule =
+            moduleOf
+                [ declaration "make" [param 0] (CLet (param 1) (prim ArrayNew [lit 3, local 0]) (returning 1))
+                , declaration "size" [param 0] (CLet (param 1) (prim ArrayLength [local 0]) (returning 1))
+                , declaration "fetch" [param 0] (CLet (param 1) (prim ArrayGet [local 0, lit 1]) (returning 1))
+                , declaration "store" [param 0, param 1] (CLet (param 2) (prim ArraySet [local 0, lit 1, local 1]) (returning 2))
+                ]
+    text <- either (\failure -> fail ("array module fails to render: " ++ show failure)) pure (renderLLVM arrayModule)
+    mapM_
+        (\fragment -> assert (fragment `Text.isInfixOf` text) ("the array IR contains " ++ Text.unpack fragment))
+        [ "declare i64 @amb_array_new(i64, i64)", "declare i64 @amb_array_get(i64, i64)", "declare i64 @amb_array_length(i64)", "declare i64 @amb_array_set(i64, i64, i64)"
+        , "call i64 @amb_array_new(i64 7, i64 %v0)", "call i64 @amb_array_length(i64 %v0)", "call i64 @amb_array_get(i64 %v0, i64 3)", "call i64 @amb_array_set(i64 %v0, i64 3, i64 %v1)"
+        ]
+    verifier <- findExecutable "opt"
+    clang <- findExecutable "clang"
+    assert (verifier /= Nothing && clang /= Nothing) "opt and clang are required for the native array test"
+    let program =
+            Text.unlines
+                [ "data Bool :: Type where"
+                , "    False :: Bool"
+                , "    True :: Bool"
+                , ""
+                , "data Unit :: Type where"
+                , "    Unit :: Unit"
+                , ""
+                , "data List a = [] | (:) a (List a)"
+                , ""
+                , "say :: Int -> IO Unit"
+                , "say n = primIOPutStrLn (primIntToString n)"
+                , ""
+                , "andThen :: IO Unit -> IO Unit -> IO Unit"
+                , "andThen first second = primIOBind first (\\ignored -> second)"
+                , ""
+                , "len :: List Int -> Int"
+                , "len [] = 0"
+                , "len (x : rest) = primIntAdd 1 (len rest)"
+                , ""
+                , "unique :: Int"
+                , "unique = primArrayGet (primArraySet (primArrayNew 3 1) 1 9) 1"
+                , ""
+                , "shared :: Int"
+                , "shared = let xs = primArrayNew 3 1 in let ys = primArraySet xs 1 9 in primIntAdd (primIntMul (primArrayGet xs 1) 100) (primIntAdd (primArrayGet ys 1) (primIntMul (primArrayLength ys) 1000))"
+                , ""
+                , "oldList :: Int"
+                , "oldList = len (primArrayGet (primArraySet (primArrayNew 2 (1 : 2 : [])) 0 (7 : [])) 1)"
+                , ""
+                , "newList :: Int"
+                , "newList = len (primArrayGet (primArraySet (primArrayNew 2 (1 : 2 : [])) 0 (7 : [])) 0)"
+                , ""
+                , "main :: IO Unit"
+                , "main = andThen (say unique) (andThen (say shared) (andThen (say oldList) (say newList)))"
+                ]
+        base = "/tmp/ambiguos-llvm-arrays"
+        cleanup path = doesFileExist path >>= \exists -> when exists (removeFile path)
+    case (verifier, clang) of
+        (Just _, Just _) ->
+            ( do
+                TextIO.writeFile (base ++ ".amb") program
+                built <- compileFile (CompileOptions (base ++ ".amb") (Just base) EmitNative)
+                assert (either (const False) (\summary -> summaryTarget summary == EmitNative) built) ("the array program builds a native executable: " ++ show built)
+                (runCode, runOut, runErr) <- readCreateProcessWithExitCode (proc base []) ""
+                assert (runCode == ExitSuccess) ("the array executable exits cleanly with no leaked objects: " ++ runErr)
+                assert (runOut == "9\n3109\n2\n1\n") ("the array executable prints its updates: " ++ show runOut)
+            )
+                `finally` mapM_ cleanup [base ++ ".amb", base]
+        _ -> pure ()

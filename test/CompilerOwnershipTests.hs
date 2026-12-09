@@ -4,12 +4,13 @@ module CompilerOwnershipTests (testCompilerOwnership) where
 
 import AST (Identifier (..), Literal (..), PrimOp (..))
 import Compiler.LCNF
-import Compiler.LCNF.Eval (CValue (..), evalLCNF)
+import Compiler.LCNF.Eval (CValue (..), LCNFEvalError (..), evalLCNF)
 import Compiler.LCNF.Lint (lintClosedLCNF)
 import Compiler.LCNF.Ownership (OwnershipError (..), inferBorrowing, insertReferenceCounts)
 import Compiler.LCNF.Pretty (renderCModule)
 import Compiler.LCNF.Reuse (reuseConstructors)
 import Compiler.LIR (LPrimOp (..))
+import Compiler.LIR.Eval (EvalError (..))
 import qualified Data.Map.Strict as Map
 import qualified Data.Text as Text
 import Support (assert)
@@ -267,6 +268,7 @@ testReferenceCountInsertion = do
         "a duplicated use of a live value takes two references and keeps the original"
 
     let annotated name = declaration name [param 0] (inc 0 (returning 0))
+    testArrayOwnership
     assert (insertReferenceCounts (moduleOf [annotated "b", annotated "a"]) == Left (OwnershipAlreadyAnnotated (ident "a"))) "annotated input is rejected by declaration order"
     let broken = moduleOf [declaration "broken" [param 0] (returning 9)]
     assert (insertReferenceCounts broken == Left (OwnershipInvalid (either id (const []) (lintClosedLCNF broken)))) "malformed input maps the lint errors"
@@ -396,3 +398,60 @@ testConstructorReuse = do
             Left _ -> False
         )
         "a scrutinee that could be reused becomes an owned parameter"
+
+-- | Array updates consume the array and the replacement and borrow the index.
+testArrayOwnership :: IO ()
+testArrayOwnership = do
+    let setOf array index replacement = LValPrim (LPrimPure ArraySet) [array, index, replacement]
+        number n = CValLit (LitInt n)
+        input = CValArray [number 1, number 2]
+        incrementCount code = case code of
+            CInc _ rest -> 1 + incrementCount rest
+            CDec _ rest -> incrementCount rest
+            CLet _ _ rest -> incrementCount rest
+            _ -> 0 :: Int
+        decrementCount code = case code of
+            CDec _ rest -> 1 + decrementCount rest
+            CInc _ rest -> decrementCount rest
+            CLet _ _ rest -> decrementCount rest
+            _ -> 0 :: Int
+        counted declarations = either (const Nothing) Just (insertReferenceCounts (moduleOf declarations))
+        bodyOfCounted declarations name = counted declarations >>= \m -> funBody <$> Map.lookup (ident name) (cmoduleDeclarations m)
+        unique = declaration "unique" [param 0] (CLet (param 1) (setOf (local 0) (lit 0) (lit 5)) (returning 1))
+        shared = declaration "shared" [param 0] (CLet (param 1) (setOf (local 0) (lit 0) (lit 5)) (CLet (param 2) (LValPrim (LPrimPure ArrayLength) [local 0]) (CLet (param 3) (LValPrim (LPrimPure ArrayGet) [local 1, lit 0]) (returning 3))))
+        moved = declaration "moved" [param 0, param 1] (CLet (param 2) (setOf (local 0) (lit 0) (local 1)) (returning 2))
+        indexed = declaration "indexed" [param 0, param 1] (CLet (param 2) (setOf (local 0) (local 1) (lit 7)) (returning 2))
+    assert (borrowedFlags [unique] "unique" == Just [False]) "an updated array parameter is owned"
+    assert (borrowedFlags [moved] "moved" == Just [False, False]) "an array and its replacement are both owned"
+    assert (borrowedFlags [indexed] "indexed" == Just [False, True]) "the index stays borrowed"
+    assert (bodyOfCounted [unique] "unique" == Just (funBody unique)) "a unique update moves the array with no counts"
+    assert (bodyOfCounted [moved] "moved" == Just (funBody moved)) "a replacement is moved into the array"
+    assert (fmap incrementCount (bodyOfCounted [shared] "shared") == Just 1) "an array used after its update is retained first"
+    assert
+        ( case bodyOfCounted [shared] "shared" of
+            Just (CInc _ (CLet _ (LValPrim (LPrimPure ArraySet) _) _)) -> True
+            _ -> False
+        )
+        "the retain precedes the consuming update"
+    assert (fmap decrementCount (bodyOfCounted [shared] "shared") == Just 3) "the retained array, the updated array and the unused length are released"
+    assert
+        ( case counted [unique] of
+            Just m -> evalLCNF m (ident "unique") [input] == Right (CValArray [number 5, number 2])
+            Nothing -> False
+        )
+        "the update evaluates"
+    assert
+        ( case counted [shared] of
+            Just m -> evalLCNF m (ident "shared") [input] == Right (number 5)
+            Nothing -> False
+        )
+        "a shared update leaves the original readable"
+    let outOfBounds = declaration "outOfBounds" [param 0] (CLet (param 1) (LValPrim (LPrimPure ArrayGet) [local 0, lit 5]) (returning 1))
+        tooLong = declaration "tooLong" [] (CLet (param 0) (LValPrim (LPrimPure ArrayNew) [lit 2000000, lit 0]) (returning 0))
+    assert (evalLCNF (moduleOf [outOfBounds]) (ident "outOfBounds") [input] == Left (LCNFPrimitiveFailure (ArrayIndexOutOfBounds 5 2))) "an out-of-range read is a structured error"
+    assert (evalLCNF (moduleOf [tooLong]) (ident "tooLong") [] == Left (LCNFPrimitiveFailure (ArrayLengthOutOfRange 2000000))) "an oversized array is a structured error"
+    let callable = CValConstructor succTag []
+        keepsCallable = declaration "keepsCallable" [param 0] (CLet (param 1) (LValPrim (LPrimPure ArrayNew) [lit 2, local 0]) (CLet (param 2) (LValPrim (LPrimPure ArrayGet) [local 1, lit 1]) (returning 2)))
+        storesCallable = declaration "storesCallable" [param 0, param 1] (CLet (param 2) (LValPrim (LPrimPure ArraySet) [local 0, lit 0, local 1]) (CLet (param 3) (LValPrim (LPrimPure ArrayGet) [local 2, lit 0]) (returning 3)))
+    assert (evalLCNF (moduleOf [keepsCallable]) (ident "keepsCallable") [callable] == Right callable) "an array keeps an opaque callable element"
+    assert (evalLCNF (moduleOf [storesCallable]) (ident "storesCallable") [input, callable] == Right callable) "an update stores an opaque callable element"

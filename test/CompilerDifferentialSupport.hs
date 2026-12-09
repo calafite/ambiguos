@@ -21,6 +21,7 @@ toCValue :: E.LValue -> Maybe CValue
 toCValue value = case value of
     E.LValLit literal -> Just (CValLit literal)
     E.LValCon tag fields -> CValCon (CtorTag (L.conTagIndex tag) (L.conName tag) (L.conArity tag) False) <$> mapM toCValue fields
+    E.LValArray elements -> CValArray <$> mapM toCValue elements
     E.LValErased -> Just CValErased
     E.LValClosure {} -> Nothing
 

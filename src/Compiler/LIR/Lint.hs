@@ -66,9 +66,12 @@ primRuntimeArity primitive = case primitive of
         IOWriteFile -> Just 3
         _ -> Nothing
   where
-    pureArity operation = if operation `elem` unaryOperations then 1 else 2
+    pureArity operation
+        | operation == ArraySet = 3
+        | operation `elem` unaryOperations = 1
+        | otherwise = 2
     unaryOperations =
-        [ NatToInt, IntNeg, FloatNeg, CharToInt, IntToChar, StringLength
+        [ ArrayLength, NatToInt, IntNeg, FloatNeg, CharToInt, IntToChar, StringLength
         , IntToFloat, FloatToInt, FloatTruncate, IntToString, FloatToString, CharToString
         , StringToList, ListToString, FloatSqrt, FloatSin, FloatCos, FloatExp, FloatLog
         ]

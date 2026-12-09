@@ -8,9 +8,10 @@ module Compiler.LCNF.RC
     , lintRC
     ) where
 
-import AST (Identifier)
+import AST (Identifier, PrimOp (..))
 import Compiler.LCNF
 import Compiler.LCNF.Lint (LCNFLintError, lintClosedLCNF)
+import Compiler.LIR (LPrimOp (..))
 import qualified Data.Map.Strict as Map
 import Data.Map.Strict (Map)
 
@@ -132,6 +133,7 @@ valueUses env value = case value of
     LValPap _ arguments -> [Consume v | AVar v <- arguments]
     LValCtor _ arguments -> [Consume v | AVar v <- arguments]
     LValProj _ source -> [Borrow source]
+    LValPrim (LPrimPure ArraySet) arguments -> [if index == 1 then Borrow v else Consume v | (index, AVar v) <- zip [0 :: Int ..] arguments]
     LValPrim _ arguments -> [Borrow v | AVar v <- arguments]
     LValReset source _ -> [Consume source]
     LValReuse token _ arguments -> Consume token : [Consume v | AVar v <- arguments]
