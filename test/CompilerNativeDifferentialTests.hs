@@ -4,15 +4,24 @@ module CompilerNativeDifferentialTests (testCompilerNativeDifferential) where
 
 import AST (Expression (..), Identifier (..), Literal (..))
 import Compiler.Codegen.LLVM (renderLLVM)
+import Compiler.LCNF (CModule)
+import Compiler.LCNF.CaseOfCase (caseOfCaseLCNF)
 import Compiler.LCNF.Calls (prepareCalls)
 import Compiler.LCNF.ClosureConvert (closureConvert)
+import Compiler.LCNF.DeadArgs (eliminateDeadArguments)
 import Compiler.LCNF.Eval (CValue (..), evalLCNF)
+import Compiler.LCNF.Heap (HeapOptions (..), HeapResult (..), HeapStats (..), defaultHeapOptions, simulateHeap)
+import Compiler.LCNF.Inline (inlineLCNF)
 import Compiler.LCNF.Lower (lowerLIR)
+import Compiler.LCNF.Ownership (insertReferenceCounts)
+import Compiler.LCNF.RC (lintRC)
 import Compiler.LCNF.Reachable (retainReachable)
+import Compiler.LCNF.Simplify (simplifyLCNF)
+import Compiler.LCNF.Specialize (specializeDictionaries)
 import Compiler.LIR.Erase (eraseContext)
 import Compiler.LIR.Eval (LValue (..), evalModule)
 import Control.Exception (finally)
-import Control.Monad (when)
+import Control.Monad (foldM, when)
 import qualified Data.Map.Strict as Map
 import qualified Data.Text as Text
 import qualified Data.Text.IO as TextIO
@@ -20,14 +29,16 @@ import Evaluation (normalize)
 import qualified Module
 import Support (assert)
 import System.Directory (doesFileExist, findExecutable, removeFile)
+import System.Environment (getEnvironment)
 import System.Exit (ExitCode (..))
-import System.Process (proc, readCreateProcessWithExitCode)
+import System.Process (CreateProcess (..), proc, readCreateProcessWithExitCode)
 import Text.Read (readMaybe)
 import TypeChecker (Context (..), emptyContext)
 
--- This is the first permanent four-stage native gate. It deliberately uses
--- allocation-free scalar code until ownership insertion can prove leak freedom
--- for source-level closures and constructors.
+-- | One heap-heavy program (lists, a tree, a shared array, a closure and boxed
+-- strings, integers and floats) must give the same answer at eight stages: NbE,
+-- LIR, optimized LCNF, counted LCNF, the heap simulator with and without forced
+-- sharing, and the native executable with and without forced sharing.
 testCompilerNativeDifferential :: IO ()
 testCompilerNativeDifferential =
     (do
@@ -48,16 +59,49 @@ testCompilerNativeDifferential =
         let lirValue = case evalModule lir mainName of
                 Right (LValLit (LitInt value)) -> Right value
                 other -> Left ("LIR returned " ++ show other)
-        lowered <- either (fail . ("native differential lowering failed: " ++) . show) pure (lowerLIR lir)
-        closed <- either (fail . ("native differential closure conversion failed: " ++) . show) pure (closureConvert lowered)
-        prepared <- either (fail . ("native differential call preparation failed: " ++) . show) pure (prepareCalls closed)
-        let lcnfValue = case evalLCNF prepared mainName [] of
+        lowered <- stage "lowering" (lowerLIR lir)
+        optimized <-
+            foldM
+                (\cmodule (name, step) -> step name cmodule)
+                lowered
+                [ ("closure conversion", \name -> stage name . closureConvert)
+                , ("simplification", pass' simplifyLCNF)
+                , ("call preparation", \name -> stage name . prepareCalls)
+                , ("dictionary specialization", pass' specializeDictionaries)
+                , ("inlining", pass' inlineLCNF)
+                , ("simplification", pass' simplifyLCNF)
+                , ("call preparation", \name -> stage name . prepareCalls)
+                , ("simplification", pass' simplifyLCNF)
+                , ("case-of-case", pass' caseOfCaseLCNF)
+                , ("simplification", pass' simplifyLCNF)
+                , ("dead arguments", pass' eliminateDeadArguments)
+                , ("simplification", pass' simplifyLCNF)
+                ]
+        reachable <- stage "reachability" (retainReachable [mainName] optimized)
+        counted <- stage "reference counting" (insertReferenceCounts reachable)
+        assert (lintRC counted == Right ()) "the counted corpus passes the RC lint"
+        let evaluated cmodule = case evalLCNF cmodule mainName [] of
                 Right (CValLit (LitInt value)) -> Right value
                 other -> Left ("LCNF returned " ++ show other)
-        reachable <- either (fail . ("native differential reachability failed: " ++) . show) pure (retainReachable [mainName] prepared)
-        llvm <- either (fail . ("native differential LLVM failed: " ++) . show) pure (renderLLVM reachable)
-        TextIO.writeFile llvmPath llvm
+            simulated options = case simulateHeap options counted mainName [] of
+                Right result -> case heapValue result of
+                    CValLit (LitInt value) -> Right (value, heapStats result)
+                    other -> Left ("the heap simulator returned " ++ show other)
+                Left failure -> Left ("the heap simulator failed: " ++ show failure)
+            normalHeap = simulated defaultHeapOptions
+            forcedHeap = simulated defaultHeapOptions{heapForceShared = True}
+        assert (normalHeap == simulated defaultHeapOptions && forcedHeap == simulated defaultHeapOptions{heapForceShared = True}) "heap simulation is deterministic"
+        case (normalHeap, forcedHeap) of
+            (Right (_, normal), Right (_, forced)) -> do
+                assert (heapAllocations normal == heapFrees normal && heapAllocations forced == heapFrees forced) "both heap runs drain every object"
+                assert (heapReuseHits normal > 0) "normal execution reuses constructor blocks"
+                assert (heapReuseHits forced == 0 && heapReuseMisses forced > 0) "forced sharing never reuses a block"
+                assert (heapAllocations forced > heapAllocations normal) "forced sharing allocates more"
+                assert (all (\stats -> heapPeakLiveObjects stats > 0 && heapPeakLiveObjects stats <= 128) [normal, forced]) ("peak live objects stay small: " ++ show (heapPeakLiveObjects normal, heapPeakLiveObjects forced))
+            other -> assert False ("both heap runs succeed: " ++ show other)
 
+        llvm <- either (fail . ("native differential LLVM failed: " ++) . show) pure (renderLLVM counted)
+        TextIO.writeFile llvmPath llvm
         opt <- requireTool "opt"
         clang <- requireTool "clang"
         (verifyCode, verifyOut, verifyErr) <-
@@ -68,14 +112,33 @@ testCompilerNativeDifferential =
                 (proc clang ["-DAMB_DEBUG", "-Irts", "test/native_differential_harness.c", "rts/amb_rts.c", llvmPath, "-lm", "-o", binaryPath])
                 ""
         assert (buildCode == ExitSuccess) ("native differential executable links: " ++ buildOut ++ buildErr)
-        (runCode, runOut, runErr) <- readCreateProcessWithExitCode (proc binaryPath []) ""
-        let nativeValue = maybe (Left ("native returned " ++ show runOut)) Right (readMaybe (Text.unpack (Text.strip (Text.pack runOut))))
-            observations = [surface, lirValue, lcnfValue, nativeValue]
-        assert (runCode == ExitSuccess) ("native differential executable succeeds: " ++ runOut ++ runErr)
-        assert (observations == replicate 4 (Right 26)) ("NbE, LIR, LCNF and native agree: " ++ show observations)
+        environment <- getEnvironment
+        let without = [(key, value) | (key, value) <- environment, key /= "AMB_RTS_FORCE_SHARE"]
+            nativeRun extra = do
+                (code, out, err) <- readCreateProcessWithExitCode ((proc binaryPath []){env = Just (extra ++ without)}) ""
+                pure (code, maybe (Left ("native returned " ++ show out)) Right (readMaybe (Text.unpack (Text.strip (Text.pack out)))) :: Either String Integer, err)
+        (normalCode, nativeNormal, normalErr) <- nativeRun []
+        (forcedCode, nativeForced, forcedErr) <- nativeRun [("AMB_RTS_FORCE_SHARE", "1")]
+        assert (normalCode == ExitSuccess) ("the native executable exits cleanly with no live objects: " ++ normalErr)
+        assert (forcedCode == ExitSuccess) ("the native executable exits cleanly under forced sharing: " ++ forcedErr)
+        let observations =
+                [ surface
+                , lirValue
+                , evaluated reachable
+                , evaluated counted
+                , fst <$> normalHeap
+                , fst <$> forcedHeap
+                , nativeNormal
+                , nativeForced
+                ]
+        assert (observations == replicate 8 (Right 140)) ("all eight stages agree on 140: " ++ show observations)
     )
         `finally` mapM_ removeIfPresent [sourcePath, llvmPath, binaryPath]
   where
+    stage :: Show e => String -> Either e a -> IO a
+    stage name = either (\failure -> fail ("native differential " ++ name ++ " failed: " ++ show failure)) pure
+    pass' :: Show e => (CModule -> Either e (CModule, stats)) -> String -> CModule -> IO CModule
+    pass' run name cmodule = stage name (fmap fst (run cmodule))
     sourcePath = "/tmp/ambiguos-native-differential.amb"
     llvmPath = "/tmp/ambiguos-native-differential.ll"
     binaryPath = "/tmp/ambiguos-native-differential"
@@ -85,11 +148,63 @@ testCompilerNativeDifferential =
             , "    False :: Bool"
             , "    True :: Bool"
             , ""
-            , "step :: Int -> Int"
-            , "step x = primIntAdd (primIntMul x 3) 5"
+            , "data List a = [] | (:) a (List a)"
+            , ""
+            , "data Tree = Leaf | Node Int Tree Tree"
+            , ""
+            , "mapInc :: List Int -> List Int"
+            , "mapInc [] = []"
+            , "mapInc (x : xs) = primIntAdd x 1 : mapInc xs"
+            , ""
+            , "filterNonZero :: List Int -> List Int"
+            , "filterNonZero [] = []"
+            , "filterNonZero (x : xs) = case primIntEq x 0 of"
+            , "    True -> filterNonZero xs"
+            , "    False -> x : filterNonZero xs"
+            , ""
+            , "sumList :: List Int -> Int"
+            , "sumList [] = 0"
+            , "sumList (x : xs) = primIntAdd x (sumList xs)"
+            , ""
+            , "updateTree :: Int -> Int -> Tree -> Tree"
+            , "updateTree target replacement Leaf = Leaf"
+            , "updateTree target replacement (Node key left right) = case primIntEq target key of"
+            , "    True -> Node replacement left right"
+            , "    False -> Node key (updateTree target replacement left) right"
+            , ""
+            , "sumTree :: Tree -> Int"
+            , "sumTree Leaf = 0"
+            , "sumTree (Node key left right) = primIntAdd key (primIntAdd (sumTree left) (sumTree right))"
+            , ""
+            , "twice :: (Int -> Int) -> Int -> Int"
+            , "twice f x = f (f x)"
+            , ""
+            , "listPart :: Int"
+            , "listPart = sumList (mapInc (1 : 2 : 3 : 4 : []))"
+            , ""
+            , "filterPart :: Int"
+            , "filterPart = sumList (filterNonZero (0 : 1 : 0 : 2 : []))"
+            , ""
+            , "treePart :: Int"
+            , "treePart = sumTree (updateTree 2 9 (Node 0 (Node 2 Leaf Leaf) Leaf))"
+            , ""
+            , "arrayPart :: Int"
+            , "arrayPart = let base = primArrayNew 3 1 in let changed = primArraySet base 1 9 in primIntAdd (primArrayGet base 1) (primIntAdd (primArrayGet changed 1) (primArrayLength changed))"
+            , ""
+            , "closurePart :: Int"
+            , "closurePart = twice (\\x -> primIntAdd x 2) 1"
+            , ""
+            , "stringPart :: Int"
+            , "stringPart = primStringLength (primStringAppend \"ab\" \"cd\")"
+            , ""
+            , "bigPart :: Int"
+            , "bigPart = primIntMod (primIntAdd 4611686018427387903 1) 97"
+            , ""
+            , "floatPart :: Int"
+            , "floatPart = primFloatToInt (primFloatAdd 1.5 2.5)"
             , ""
             , "main :: Int"
-            , "main = step 7"
+            , "main = primIntAdd listPart (primIntAdd filterPart (primIntAdd treePart (primIntAdd arrayPart (primIntAdd closurePart (primIntAdd stringPart (primIntAdd bigPart floatPart))))))"
             ]
     removeIfPresent path = doesFileExist path >>= \exists -> when exists (removeFile path)
     requireTool name = do
