@@ -6,6 +6,7 @@ import AST (Identifier (..), Literal (..), PrimOp (..))
 import Compiler.LCNF
 import Compiler.LCNF.CaseOfCase (CaseOfCaseError (..), CaseOfCaseStats (..), caseOfCaseLCNF)
 import Compiler.LCNF.Eval (CValue (..), evalLCNF)
+import Compiler.LCNF.Inline (codeSize)
 import Compiler.LCNF.Lint (lintClosedLCNF)
 import Compiler.LCNF.Simplify (simplifyLCNF)
 import Compiler.LIR (LPrimOp (..))
@@ -184,6 +185,7 @@ testCompilerCaseOfCase = do
     let broken = moduleOf [declaration "f" [param 0] (returning 9)]
     assert (caseOfCaseLCNF broken == Left (CaseOfCaseInvalid (either id (const []) (lintClosedLCNF broken)))) "malformed input maps the lint errors"
     testSpines
+    testMultiParameter
 
 directTargets :: Code -> [Identifier]
 directTargets code = case code of
@@ -296,3 +298,77 @@ testSpines = do
             Left failure -> assert False (name ++ ": " ++ show failure)
         )
         forms
+
+-- | Joins that take several parameters.
+testMultiParameter :: IO ()
+testMultiParameter = do
+    let j n = JoinId n
+        number = CValLit . LitInt
+        agree original after entry probes = and [evalLCNF (moduleOf original) (ident entry) [number n] == evalLCNF after (ident entry) [number n] | n <- probes]
+        rewritten name declarations entry probes sites paramCount continuation = case pass declarations of
+            Right (after, counts) -> do
+                assert (counts == stats 1 sites (sites * (paramCount + codeSize continuation)) 0) (name ++ " has its exact stats")
+                assert (lintClosedLCNF after == Right () && agree declarations after entry probes) (name ++ " lints and keeps its meaning")
+                assert (maybe False (\body -> j 0 `notElem` joinsOf body) (bodyOf after entry)) (name ++ " drops the join")
+                pure (Just after)
+            Left failure -> assert False (name ++ ": " ++ show failure) >> pure Nothing
+        twoSites first second = CCase (var 0) [AltLit (LitInt 0) (CJump (j 0) first), AltDefault (CJump (j 0) second)]
+
+    -- a case on the first of two parameters, the second used in a branch
+    let firstCont = CCase (var 1) [AltLit (LitInt 0) (returning 2), AltDefault (CLet (param 3) (LValPrim (LPrimPure IntAdd) [local 2, lit 1]) (returning 3))]
+        firstJoin = declaration "f" [param 0] (CJoin (j 0) [param 1, param 2] firstCont (twoSites [lit 0, lit 7] [lit 1, lit 9]))
+    firstResult <- rewritten "a case on the first parameter" [firstJoin] "f" [0, 1] 2 2 firstCont
+    case firstResult of
+        Just after -> assert (fmap fst (caseOfCaseLCNF after) == Right after && caseOfCaseLCNF after == Right (after, mempty)) "the rewrite is idempotent"
+        Nothing -> pure ()
+    assert (pass [firstJoin] == pass [firstJoin]) "the rewrite is deterministic"
+
+    -- a subject computed from both parameters
+    let sumCont = CLet (param 3) (LValPrim (LPrimPure IntAdd) [local 1, local 2]) (CCase (var 3) [AltLit (LitInt 5) (CReturn (lit 10)), AltDefault (CReturn (lit 20))])
+    _ <- rewritten "a subject computed from both parameters" [declaration "f" [param 0] (CJoin (j 0) [param 1, param 2] sumCont (CJump (j 0) [local 0, lit 2]))] "f" [3, 0] 1 2 sumCont
+
+    -- arguments that swap keep their parallel meaning
+    let swapCont = CLet (param 4) (LValPrim (LPrimPure IntSub) [local 2, local 3]) (CCase (var 4) [AltDefault (returning 4)])
+        swapped = declaration "f" [param 0, param 1] (CJoin (j 0) [param 2, param 3] swapCont (CJump (j 0) [local 1, local 0]))
+    case pass [swapped] of
+        Right (after, _) -> do
+            assert
+                ( bodyOf after "f"
+                    == Just
+                        ( CLet (param 5) (LValArg (local 1))
+                            ( CLet (param 6) (LValArg (local 0))
+                                (CLet (param 7) (LValPrim (LPrimPure IntSub) [local 5, local 6]) (CCase (var 7) [AltDefault (returning 7)]))
+                            )
+                        )
+                )
+                "swapped arguments are bound to fresh parameters in order"
+            assert (and [evalLCNF (moduleOf [swapped]) (ident "f") [number p, number q] == evalLCNF after (ident "f") [number p, number q] | (p, q) <- [(5, 2), (1, 9)]]) "swapping keeps the meaning"
+        Left failure -> assert False (show failure)
+
+    -- a duplicated argument
+    let duplicated = CCase (var 3) [AltLit (LitInt 6) (CReturn (lit 10)), AltDefault (CReturn (lit 20))]
+        duplicatedCont = CLet (param 3) (LValPrim (LPrimPure IntAdd) [local 1, local 2]) duplicated
+    _ <- rewritten "a duplicated argument" [declaration "f" [param 0] (CJoin (j 0) [param 1, param 2] duplicatedCont (CJump (j 0) [local 0, local 0]))] "f" [3, 1] 1 2 duplicatedCont
+
+    -- a case on the middle of three parameters
+    let middleCont = CCase (var 2) [AltLit (LitInt 0) (returning 1), AltDefault (returning 3)]
+    _ <- rewritten "a case on the middle parameter" [declaration "f" [param 0] (CJoin (j 0) [param 1, param 2, param 3] middleCont (twoSites [lit 1, lit 0, lit 2] [lit 3, lit 4, lit 5]))] "f" [0, 1] 2 3 middleCont
+
+    -- binders and joins in the copies stay unique
+    let localCont = CCase (var 1) [AltDefault (CLet (param 3) (LValPrim (LPrimPure IntAdd) [local 1, local 2]) (CJoin (j 1) [param 4] (returning 4) (CJump (j 1) [local 3])))]
+    freshResult <- rewritten "a continuation with local binders" [declaration "f" [param 0] (CJoin (j 0) [param 1, param 2] localCont (twoSites [lit 1, lit 2] [lit 3, lit 4]))] "f" [0, 1] 2 2 localCont
+    case freshResult >>= \after -> bodyOf after "f" of
+        Just body -> assert (length (binders body) == length (nub (binders body)) && length (joinsOf body) == length (nub (joinsOf body))) "every copy has its own binders and joins"
+        Nothing -> pure ()
+
+    -- a case on a free variable is not a candidate
+    let freeCase = declaration "f" [param 0] (CJoin (j 0) [param 1, param 2] (CCase (var 0) [AltDefault (CReturn (lit 1))]) (CJump (j 0) [lit 1, lit 2]))
+    assert (pass [freeCase] == Right (moduleOf [freeCase], mempty)) "a case on a free variable is not a candidate"
+
+    -- the aliases count against the budget
+    let wide = CCase (var 1) ([AltLit (LitInt k) (CReturn (lit k)) | k <- [0 .. 11]] ++ [AltDefault (CReturn (lit 0))])
+        eightParams = [param (1 + k) | k <- [0 .. 7]]
+        eightJumps = CCase (var 0) ([AltLit (LitInt k) (CJump (j 0) (replicate 8 (lit k))) | k <- [0 .. 6]] ++ [AltDefault (CJump (j 0) (replicate 8 (lit 9)))])
+        budget = declaration "f" [param 0] (CJoin (j 0) eightParams wide eightJumps)
+    assert (codeSize wide == 27 && 8 * (1 + codeSize wide) <= 256 && 8 * (8 + codeSize wide) > 256) "the budget fixture crosses the limit only because of the aliases"
+    assert (pass [budget] == Right (moduleOf [budget], stats 0 0 0 1)) "eight parameters at eight sites exceed the budget"
