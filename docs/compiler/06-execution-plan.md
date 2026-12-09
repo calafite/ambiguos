@@ -203,6 +203,11 @@ Implemented:
   String is one static immutable object laid out like the runtime structs
   (checked by ABI assertions), the empty String is the immediate empty list, and
   repeated execution of a literal allocates nothing;
+- typed primitive `Array`: the `Array :: Type -> Type` constructor, the four
+  surface primitives (`primArrayNew`, `primArrayLength`, `primArrayGet`,
+  `primArraySet`) with independent Core signatures, bounded persistent
+  reference semantics in the evaluator (out-of-range operations stay stuck);
+  erasure rejects them structurally, so nothing reaches the native backend yet;
 - an owned copy-on-write `AmbArray` runtime: custom recursive tracing, bounds
   and type checks that abort loudly, borrowed `new`/`length`/`get`, and a
   consuming `set` that updates a unique array in place with no allocation and
@@ -212,8 +217,8 @@ Implemented:
 
 Remaining:
 
-- array primitives through LIR, LCNF, LLVM and the prelude, with heap-simulator
-  coverage;
+- array primitives through LIR, LCNF, ownership and LLVM, with heap-simulator
+  coverage, and the prelude `array*` wrappers once the backend accepts them;
 - larger heap-heavy differential and forced-sharing corpora.
 
 ### P6 — Optimization Without Semantic Drift

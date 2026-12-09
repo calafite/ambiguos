@@ -35,6 +35,7 @@ allPrimOps =
     , CharEq, CharToInt, IntToChar
     , StringAppend, StringLength, StringEq, StringIndex, StringSlice
     , StringToList, ListToString
+    , ArrayNew, ArrayLength, ArrayGet, ArraySet
     , IntToString, FloatToString, CharToString
     , IOPure, IOBind, IOPutStr, IOPutStrLn, IOGetLine, IOReadFile, IOWriteFile
     ]
@@ -103,3 +104,15 @@ testCore = do
     assert (all (wellFormedSignature signatureEnv . PrimitiveOp) allPrimOps) "every primitive operation has a well-formed type"
     assert (all (wellFormedSignature signatureEnv) [Identity, Reflexivity, J, Abort]) "built-in constants have well-formed types"
     assert (infers Void == Right (Sort (-1))) "Void is a type"
+
+    let arrayOf = Application Explicit (PrimitiveType PTArray)
+        applyAll = foldl (\function (visibility, argument) -> Application visibility function argument)
+        newInts = applyAll (PrimitiveOp ArrayNew) [(Implicit, int), (Explicit, Literal (LitInt 3)), (Explicit, Literal (LitInt 7))]
+        setWith replacement = applyAll (PrimitiveOp ArraySet) [(Implicit, int), (Explicit, newInts), (Explicit, Literal (LitInt 0)), (Explicit, replacement)]
+    assert (infers (PrimitiveType PTArray) == Right (Pi Explicit (Sort (-1)) (Sort (-1)))) "Array has the kind Type -> Type"
+    assert (infers (PrimitiveOp ArrayNew) == Right (Pi Implicit (Sort (-1)) (Pi Explicit int (Pi Explicit (Bound 1) (arrayOf (Bound 2)))))) "ArrayNew has its exact type"
+    assert (infers newInts == Right (arrayOf int)) "a new array has the array type"
+    assert (infers (applyAll (PrimitiveOp ArrayLength) [(Implicit, int), (Explicit, newInts)]) == Right int) "the length is an Int"
+    assert (infers (applyAll (PrimitiveOp ArrayGet) [(Implicit, int), (Explicit, newInts), (Explicit, Literal (LitInt 1))]) == Right int) "an element has the element type"
+    assert (infers (setWith (Literal (LitInt 9))) == Right (arrayOf int)) "an update keeps the array type"
+    assert (infers (setWith (Literal (LitChar 'c'))) /= Right (arrayOf int)) "an update of the wrong element type is rejected"

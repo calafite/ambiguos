@@ -779,8 +779,22 @@ testFlatCases prelude = do
         )
         "an unexpected where statement is rejected"
 
-    let wholePrelude = eraseSelectedDefinitions prelude (Map.keys (contextValues prelude))
-        parsedAndErased source = case parseExpressionWith (contextFixities prelude) source of
+    let arrayPrimitive value = case value of
+            PrimOp operation -> operation `elem` [ArrayNew, ArrayLength, ArrayGet, ArraySet]
+            _ -> False
+        supportedNames = [name | (name, value) <- Map.toList (contextValues prelude), not (arrayPrimitive value)]
+        wholePrelude = eraseSelectedDefinitions prelude supportedNames
+    assert (wholePrelude == eraseContext prelude) "whole-context erasure skips only the bare array primitives"
+    assert
+        ( all
+            (\name -> case eraseSelectedDefinitions prelude [Identifier name] of
+                Left [UnsupportedErasurePrimitive _] -> True
+                _ -> False
+            )
+            ["primArrayNew", "primArrayLength", "primArrayGet", "primArraySet"]
+        )
+        "selecting a bare array primitive is rejected"
+    let parsedAndErased source = case parseExpressionWith (contextFixities prelude) source of
             Right expression -> eraseExpression prelude expression
             Left _ -> Left (UnsupportedErasureExpression (Variable (Identifier source)))
     assert
@@ -857,6 +871,7 @@ testFlatCases prelude = do
 
     testGeneralizedRecursion prelude
     testDictionaryArity prelude
+    testArraysUnsupported prelude
 
 -- | The stored value of a definition, without source locations.
 storedValue :: Context -> String -> Maybe Expression
@@ -1003,3 +1018,13 @@ testDictionaryArity prelude = do
     assert (builderArity "instance_Eq_" "Eq (List a)" == [1]) "a constrained instance builder carries its dictionary"
     assert (builderArity "instance_Eq_" "Eq (Either a b)" == [2]) "a builder with two constraints carries both dictionaries"
     assert (either (const False) (\lmodule -> lintModule lmodule == Right ()) preludeModule) "no dictionary arity exceeds its runtime lambdas"
+
+testArraysUnsupported :: Context -> IO ()
+testArraysUnsupported prelude = do
+    context <- defineOrDie prelude "arrayUse :: Int\narrayUse = primArrayLength (primArrayNew 2 0)"
+    assert
+        ( case eraseSelectedDefinitions context [Identifier "arrayUse"] of
+            Left [UnsupportedErasurePrimitive operation] -> operation `elem` [ArrayNew, ArrayLength]
+            _ -> False
+        )
+        "an array primitive is rejected structurally by erasure"
