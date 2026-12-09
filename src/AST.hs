@@ -69,6 +69,7 @@ data PrimType
     | PTFloat
     | PTChar
     | PTIO
+    | PTArray
     deriving (Eq, Ord, Show)
 
 data PrimOp
@@ -81,6 +82,7 @@ data PrimOp
     | CharEq | CharToInt | IntToChar
     | StringAppend | StringLength | StringEq | StringIndex | StringSlice
     | StringToList | ListToString
+    | ArrayNew | ArrayLength | ArrayGet | ArraySet
     | IntToString | FloatToString | CharToString
     | IOPure | IOBind | IOPutStr | IOPutStrLn | IOGetLine | IOReadFile | IOWriteFile
     deriving (Eq, Ord, Show)

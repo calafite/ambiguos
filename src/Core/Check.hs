@@ -122,6 +122,7 @@ infer env locals term = case term of
         LitChar _ -> PrimitiveType PTChar
         LitString _ -> charList
     PrimitiveType PTIO -> Right (Pi Explicit typeSort typeSort)
+    PrimitiveType PTArray -> Right (Pi Explicit typeSort typeSort)
     PrimitiveType _ -> Right typeSort
     PrimitiveOp operation -> Right (primitiveOpType operation)
     Identity -> Right identityType
@@ -238,6 +239,10 @@ primitiveOpType operation = case operation of
     FloatLog -> unary float float
     StringIndex -> binary charList int (Application Explicit (Global (DataRef (Identifier "Maybe"))) char)
     StringSlice -> binary charList int charList
+    ArrayNew -> Pi Implicit typeSort (Pi Explicit int (Pi Explicit (Bound 1) (arrayOf (Bound 2))))
+    ArrayLength -> Pi Implicit typeSort (Pi Explicit (arrayOf (Bound 0)) int)
+    ArrayGet -> Pi Implicit typeSort (Pi Explicit (arrayOf (Bound 0)) (Pi Explicit int (Bound 2)))
+    ArraySet -> Pi Implicit typeSort (Pi Explicit (arrayOf (Bound 0)) (Pi Explicit int (Pi Explicit (Bound 2) (arrayOf (Bound 3)))))
     IntFold ->
         Pi Implicit typeSort $ -- A
             Pi Explicit int $ -- n
@@ -265,3 +270,4 @@ primitiveOpType operation = case operation of
     bool = Global (DataRef (Identifier "Bool"))
     unit = Global (DataRef (Identifier "Unit"))
     ioOf = Application Explicit (PrimitiveType PTIO)
+    arrayOf = Application Explicit (PrimitiveType PTArray)
