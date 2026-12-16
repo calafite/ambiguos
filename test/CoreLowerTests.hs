@@ -5,13 +5,13 @@ module CoreLowerTests (testCoreLowering) where
 import AST (Identifier (..), Literal (..), PrimType (..), UniverseLevel (..), Visibility (..))
 import qualified AST
 import Core.Check (CoreError (..), convertible, infer)
-import Core.Lower (LowerError (..), lowerCheckedTerm, lowerContextTerm, lowerDataDeclarations, lowerGlobalEnv, lowerTerm)
+import Core.Lower (LowerError (..), lowerCheckedContext, lowerCheckedTerm, lowerCheckedTermWithType, lowerContextTerm, lowerDataDeclarations, lowerGlobalEnv, lowerTerm)
 import qualified Core.Syntax as Core
-import Core.Validate (ValidationError (..), validateGlobalEnv)
+import Core.Validate (ValidationError (..), validateClosedGlobalEnv, validateGlobalEnv)
 import Diagnostics (SourcePos (..), SourceSpan (..))
 import qualified Data.Map.Strict as Map
 import Support (assert, defineOrDie)
-import TypeChecker (Context (..), DataInfo (..))
+import TypeChecker (Context (..), DataInfo (..), emptyContext)
 import TypeChecker.Types (extendContextType)
 
 var :: Identifier -> AST.Expression
@@ -493,6 +493,143 @@ testCoreLowering prelude = do
     assert (lowerIn intContext (caseOf (explicitMotive intResult) [branch (AST.PatAs k (AST.PatTuple [])) (AST.Variable k)]) == Left (UnsupportedCaseBranch (branch (AST.PatAs k (AST.PatTuple [])) (AST.Variable k)))) "a nested as-pattern default is rejected"
     assert (lowerCheckedTerm prelude [] (AST.Variable (Identifier "Unit")) == Left (AmbiguousGlobalReference (Identifier "Unit"))) "a same-spelled datatype and constructor is rejected"
     assert (lowerCheckedTerm prelude [] (AST.Variable (Identifier "Zero")) == Right (Core.Global (Core.ConstructorRef natName (Identifier "Zero")))) "a constructor name resolves to its owner"
+
+    -- end-to-end context lowering and closed kernel validation
+    let batch2bProgram =
+            "data Unit = Unit\n"
+                <> "data Bool = False | True\n"
+                <> "data Nat = Zero | Succ Nat\n"
+                <> "data LazyNat = LZ | LS (Unit -> LazyNat)\n"
+                <> "class Inhabited a where\n"
+                <> "    default :: a\n"
+                <> "instance Inhabited LazyNat where\n"
+                <> "    default = LZ\n"
+                <> "add :: Nat -> Nat -> Nat\n"
+                <> "add Zero y = y\n"
+                <> "add (Succ m) y = Succ (add m y)\n"
+                <> "hasAtLeast :: Nat -> LazyNat -> Bool\n"
+                <> "hasAtLeast Zero _ = True\n"
+                <> "hasAtLeast (Succ _) LZ = False\n"
+                <> "hasAtLeast (Succ m) (LS rest) = hasAtLeast m (rest Unit)\n"
+                <> "partial nonstandard :: Unit -> LazyNat\n"
+                <> "nonstandard u = LS nonstandard\n"
+    batch2bContext <- defineOrDie emptyContext batch2bProgram
+    case lowerCheckedContext batch2bContext of
+        Left failure -> assert False ("batch2b context lowers: " ++ show failure)
+        Right env -> do
+            assert (validateClosedGlobalEnv env == Right ()) "lowered context validates as closed global environment"
+            let nonstandardName = Identifier "nonstandard"
+                addName = Identifier "add"
+                zeroTerm = constructorTerm "Nat" "Zero"
+                succTerm arg = Core.Application Explicit (constructorTerm "Nat" "Succ") arg
+                oneTerm = succTerm zeroTerm
+                twoTerm = succTerm oneTerm
+                unitTerm = constructorTerm "Unit" "Unit"
+                lsTerm = constructorTerm "LazyNat" "LS"
+                nonstandardRef = Core.Global (Core.DefinitionRef nonstandardName)
+                addCall leftArg rightArg = Core.Application Explicit (Core.Application Explicit (Core.Global (Core.DefinitionRef addName)) leftArg) rightArg
+            assert (Map.member nonstandardName (Core.globalPartialWitnesses env)) "partial definition has a witness in globalPartialWitnesses"
+            assert (Map.notMember nonstandardName (Core.globalDefinitions env)) "partial definition is omitted from globalDefinitions"
+            assert
+                ( convertible env (Core.Application Explicit nonstandardRef unitTerm) (Core.Application Explicit lsTerm nonstandardRef)
+                    == Right False
+                )
+                "partial definition stays opaque under conversion"
+            assert (convertible env (addCall oneTerm oneTerm) twoTerm == Right True) "total add reduces in lowered core environment"
+            let withoutWitness = env{Core.globalPartialWitnesses = Map.delete nonstandardName (Core.globalPartialWitnesses env)}
+            assert
+                (validateClosedGlobalEnv withoutWitness == Left (UnjustifiedGlobalAxiom nonstandardName))
+                "dropping partial witness is rejected as an unjustified global axiom"
+            case (Map.lookup nonstandardName (contextTypes batch2bContext), Map.lookup nonstandardName (contextValues batch2bContext)) of
+                (Just nsTy, Just nsBody) -> case lowerCheckedTermWithType batch2bContext [] (Just nsTy) nsBody of
+                    Right loweredBody -> do
+                        let forgedEnv =
+                                env
+                                    { Core.globalPartialWitnesses = Map.delete nonstandardName (Core.globalPartialWitnesses env)
+                                    , Core.globalDefinitions = Map.insert nonstandardName loweredBody (Core.globalDefinitions env)
+                                    }
+                        assert
+                            (validateClosedGlobalEnv forgedEnv == Left (NonTerminatingCoreDefinition nonstandardName))
+                            "copying partial recursive body into globalDefinitions is rejected by termination check"
+                    Left failure -> assert False ("nonstandard body lowers: " ++ show failure)
+                _ -> assert False "nonstandard type and value exist in checked context"
+
+    -- GADT non-uniform parameter prefix and Batch 2B surface lowering forms
+    gadtChecked <-
+        defineOrDie
+            emptyContext
+            ( "data Bool = False | True\n"
+                <> "data Nat = Zero | Succ Nat\n"
+                <> "addition :: Nat -> Nat -> Nat\n"
+                <> "addition Zero y = y\n"
+                <> "addition (Succ x1) y = Succ (addition x1 y)\n"
+                <> "data VecGADT (n :: Nat) (a :: Type) :: Type 1 where\n"
+                <> "    VNilGADT :: VecGADT Zero a\n"
+                <> "    VConsGADT :: a -> VecGADT n a -> VecGADT (Succ n) a\n"
+                <> "isZeroDefault :: Nat -> Bool\n"
+                <> "isZeroDefault Zero = True\n"
+                <> "isZeroDefault _ = False\n"
+                <> "whereHelper :: Nat -> Nat\n"
+                <> "whereHelper n1 = case n1 of\n"
+                <> "    Zero -> res\n"
+                <> "      where\n"
+                <> "        res :: Nat\n"
+                <> "        res = Zero\n"
+                <> "    Succ m -> m\n"
+                <> "nonVarScrutinee :: Nat -> Bool\n"
+                <> "nonVarScrutinee n1 = case addition n1 Zero of\n"
+                <> "    Zero -> True\n"
+                <> "    Succ _ -> False\n"
+            )
+    case lowerDataDeclarations gadtChecked of
+        Right decls ->
+            assert
+                (fmap Core.coreDataParameterCount (Map.lookup (Identifier "VecGADT") decls) == Just 0)
+                "GADT with non-uniform leading parameter gets coreDataParameterCount = 0"
+        Left failure -> assert False ("GADT data declaration lowers: " ++ show failure)
+    case lowerCheckedContext gadtChecked of
+        Right env -> do
+            let vecDecl = Map.lookup (Identifier "VecGADT") (Core.globalDataDeclarations env)
+            assert (fmap Core.coreDataParameterCount vecDecl == Just 0) "VecGADT keeps 0 uniform parameters in lowered context"
+            assert
+                ( convertible env (Core.Application Explicit (Core.Global (Core.DefinitionRef (Identifier "isZeroDefault"))) (constructorTerm "Nat" "Zero")) (constructorTerm "Bool" "True") == Right True
+                    && convertible env (Core.Application Explicit (Core.Global (Core.DefinitionRef (Identifier "isZeroDefault"))) (Core.Application Explicit (constructorTerm "Nat" "Succ") (constructorTerm "Nat" "Zero"))) (constructorTerm "Bool" "False") == Right True
+                )
+                "trailing wildcard branch expands and evaluates"
+            let patVarCase =
+                    AST.Case
+                        (AST.Variable (Identifier "n"))
+                        Nothing
+                        [ branch (AST.PatCon (Identifier "Zero") []) (AST.Variable (Identifier "Zero"))
+                        , branch (AST.PatVar (Identifier "other")) (AST.Variable (Identifier "other"))
+                        ]
+            assert
+                ( case lowerCheckedTermWithType natContext [Identifier "n"] (Just (AST.Variable natName)) patVarCase of
+                    Right (Core.Case (Core.Bound 0) _ [Core.ConstructorAlt (Core.ConstructorRef _ (Identifier "Zero")) 0 _, Core.ConstructorAlt (Core.ConstructorRef _ (Identifier "Succ")) 1 (Core.Application Explicit (Core.Global (Core.ConstructorRef _ (Identifier "Succ"))) (Core.Bound 0))]) -> True
+                    _ -> False
+                )
+                "trailing variable default branch expands and reconstructs constructor application"
+            assert
+                ( convertible env (Core.Application Explicit (Core.Global (Core.DefinitionRef (Identifier "whereHelper"))) (constructorTerm "Nat" "Zero")) (constructorTerm "Nat" "Zero") == Right True
+                )
+                "where definition in case branch lowers to Core.Let"
+            assert
+                ( convertible env (Core.Application Explicit (Core.Global (Core.DefinitionRef (Identifier "nonVarScrutinee"))) (constructorTerm "Nat" "Zero")) (constructorTerm "Bool" "True") == Right True
+                )
+                "non-variable scrutinee case lowers via Core.Let"
+        Left failure -> assert False ("GADT / Batch 2B context lowers: " ++ show failure)
+    assert
+        (lowerCheckedTermWithType prelude [] (Just (AST.Variable (Identifier "Unit"))) (AST.Tuple []) == Right (Core.Global (Core.ConstructorRef (Identifier "Unit") (Identifier "Unit"))))
+        "empty tuple lowers to Unit constructor in value mode"
+    assert
+        (lowerCheckedTermWithType prelude [] (Just typeUniverse) (AST.Tuple []) == Right (Core.Global (Core.DataRef (Identifier "Unit"))))
+        "empty tuple lowers to Unit type in type mode"
+    assert
+        (lowerCheckedTermWithType prelude [] (Just (AST.Pi Explicit (Identifier "a") (AST.Variable natName) (AST.Variable natName))) (AST.Lambda Explicit (Identifier "y") Nothing (AST.Variable (Identifier "y"))) == Right (Core.Lambda Explicit (Core.Global (Core.DataRef natName)) (Core.Bound 0)))
+        "unannotated lambda lowers from expected Pi type"
+    assert
+        (lowerCheckedTermWithType prelude [] (Just (AST.PrimType PTInt)) (AST.Let (Identifier "v") Nothing (AST.Literal (LitInt 42)) (AST.Variable (Identifier "v"))) == Right (Core.Let (Core.PrimitiveType PTInt) (Core.Literal (LitInt 42)) (Core.Bound 0)))
+        "unannotated let lowers by inferring value type"
 
 hasOnlyReflAlt :: Core.Term -> Bool
 hasOnlyReflAlt term = case term of

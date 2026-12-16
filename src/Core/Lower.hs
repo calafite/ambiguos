@@ -12,22 +12,30 @@ module Core.Lower
     , lowerTerm
     , lowerContextTerm
     , lowerCheckedTerm
+    , lowerCheckedTermWithType
+    , lowerCheckedContext
     , lowerGlobalEnv
     , lowerDataDeclarations
     ) where
 
-import AST (CaseBranch (..), Expression, GuardedRhs (..), Identifier, Pattern (..), PrimType (..), UniverseLevel (..), Visibility (..))
+import AST (CaseBranch (..), Expression, GuardedRhs (..), Identifier (..), Pattern (..), PrimType (..), Statement (..), UniverseLevel (..), Visibility (..))
 import qualified AST
+import Control.Monad (unless)
+import qualified Core.Check as Core
 import Core.Syntax (DataDecl (..), GlobalEnv (..), Term)
 import qualified Core.Syntax as Core
-import Control.Monad (unless)
+import qualified Core.Term as Core
+import Data.Graph (SCC (..), stronglyConnComp)
 import Data.List (elemIndex, sort)
-import Data.Maybe (isJust)
 import Data.Map.Strict (Map)
 import qualified Data.Map.Strict as Map
+import Data.Maybe (isJust)
+import Data.Set (Set)
 import qualified Data.Set as Set
+import qualified Data.Text as Text
+import Evaluation (areDefinitionallyEqual)
 import Substitution (freeVariables, freshIdentifier, substitute)
-import TypeChecker.Types (Context (..), DataInfo (..), emptyContext, extendContextDefinition, extendContextType, weakHeadNormalType)
+import TypeChecker.Types (Context (..), DataInfo (..), emptyContext, extendContextDefinition, extendContextType, resolveAlias, typeConstructorContext, weakHeadNormalType)
 
 data LowerError
     = UnsupportedExpression !Expression
@@ -49,10 +57,15 @@ data LowerError
     | UnsupportedReflBranches ![CaseBranch]
     deriving (Eq, Show)
 
+data NameMode
+    = ValueMode
+    | TypeMode
+    deriving (Eq)
+
 -- | Lower under a local scope listed innermost first. Free names are
 -- definitions.
 lowerTerm :: [Identifier] -> Expression -> Either LowerError Term
-lowerTerm = lowerWith (Right . Core.DefinitionRef)
+lowerTerm = lowerWith (Right . Left . Core.DefinitionRef)
 
 -- | Lowers a type-oriented expression of a checked context: free names that
 -- are datatypes become datatype references, constructors become references
@@ -66,7 +79,7 @@ lowerContextTerm context locals expression = do
     resolve <- contextResolver context
     lowerWith (Right . resolve) locals expression
 
-contextResolver :: Context -> Either LowerError (Identifier -> Core.GlobalRef)
+contextResolver :: Context -> Either LowerError (Identifier -> Either Core.GlobalRef Term)
 contextResolver context = do
     let declared = Map.difference (contextData context) (contextData emptyContext)
         owners = Map.fromListWith (++) [(constructor, [owner]) | (owner, info) <- Map.toList declared, (constructor, _) <- dataConstructors info]
@@ -74,20 +87,32 @@ contextResolver context = do
         (\(constructor, many) -> Left (AmbiguousConstructorOwner constructor (sort many)))
         (take 1 [(constructor, many) | (constructor, many) <- Map.toAscList owners, length many > 1])
     let dataNames = Map.keysSet declared
-    pure $ \name ->
-        if Set.member name dataNames
-            then Core.DataRef name
-            else case Map.lookup name owners of
-                Just [owner] -> Core.ConstructorRef owner name
-                _ -> Core.DefinitionRef name
+        primitiveNames = Map.keysSet (contextTypes emptyContext)
+    pure $ \rawName ->
+        let name = resolveAlias context rawName
+         in case primitiveTerm context primitiveNames name of
+                Just primTerm -> Right primTerm
+                Nothing
+                    | Set.member name dataNames -> Left (Core.DataRef name)
+                    | otherwise -> case Map.lookup name owners of
+                        Just [owner] -> Left (Core.ConstructorRef owner name)
+                        _ -> Left (Core.DefinitionRef name)
 
-lowerWith :: (Identifier -> Either LowerError Core.GlobalRef) -> [Identifier] -> Expression -> Either LowerError Term
+primitiveTerm :: Context -> Set Identifier -> Identifier -> Maybe Term
+primitiveTerm context primitiveNames name
+    | Set.member name primitiveNames = case Map.lookup name (contextValues context) of
+        Just (AST.PrimType primitive) -> Just (Core.PrimitiveType primitive)
+        Just (AST.PrimOp operation) -> Just (Core.PrimitiveOp operation)
+        _ -> Nothing
+    | otherwise = Nothing
+
+lowerWith :: (Identifier -> Either LowerError (Either Core.GlobalRef Term)) -> [Identifier] -> Expression -> Either LowerError Term
 lowerWith resolve = go
   where
     go locals expression = case expression of
         AST.Variable name -> case elemIndex name locals of
             Just index -> Right (Core.Bound index)
-            Nothing -> Core.Global <$> resolve name
+            Nothing -> either Core.Global id <$> resolve name
         AST.Universe (UFixed level) -> Right (Core.Sort level)
         AST.Universe level -> Left (UnsupportedUniverse level)
         AST.Lambda visibility name (Just domain) body ->
@@ -141,7 +166,51 @@ lowerDataDeclarations context =
                     (,) constructor <$> maybe (Left (MissingConstructorType name constructor)) (lowerContextTerm context []) (Map.lookup constructor (contextTypes context))
                 )
                 (dataConstructors info)
-        pure (DataDecl dataType (length (dataParams info)) (Map.fromList constructors))
+        let paramCount = uniformPrefixCount context name info
+        pure (DataDecl dataType paramCount (Map.fromList constructors))
+
+uniformPrefixCount :: Context -> Identifier -> DataInfo -> Int
+uniformPrefixCount context dataName info =
+    let params = dataParams info
+        paramCount = length params
+     in if paramCount == 0
+            then 0
+            else foldl min paramCount [constructorPrefix context dataName params conType | (conName, _) <- dataConstructors info, Just conType <- [Map.lookup conName (contextTypes context)]]
+
+constructorPrefix :: Context -> Identifier -> [(Visibility, Identifier, Expression)] -> Expression -> Int
+constructorPrefix context dataName params conType =
+    let used0 =
+            Set.unions
+                ( Map.keysSet (contextTypes context)
+                    : freeVariables conType
+                    : Set.fromList [p | (_, p, _) <- params]
+                    : [freeVariables dom | (_, _, dom) <- params]
+                )
+        (resCtx, peeledBinders, returnExpr) = peelBinders context used0 [] conType
+        (headExpr, returnArgs) = applicationSpine (weakHeadNormalType (typeConstructorContext resCtx) returnExpr)
+     in if headExpr /= AST.Variable dataName || length returnArgs < length params
+            then 0
+            else matchingPrefix resCtx 0 [] params peeledBinders returnArgs
+  where
+    peelBinders ctx used acc expr = case weakHeadNormalType ctx expr of
+        AST.Pi _ binder domain codomain ->
+            let fresh = freshIdentifier (if binder == AST.Identifier "_" then AST.Identifier "_p" else binder) used
+                used' = Set.insert fresh used
+                codomain' = if binder == fresh then codomain else substitute binder (AST.Variable fresh) codomain
+                ctx' = extendContextType fresh domain ctx
+             in peelBinders ctx' used' (acc ++ [(fresh, domain)]) codomain'
+        other -> (ctx, acc, other)
+
+    matchingPrefix resCtx count renamings (param : restParams) (binder : restBinders) (retArg : restArgs) =
+        let (_, paramName, paramDomain) = param
+            (binderName, binderDomain) = binder
+            expectedDomain = foldl (\e (old, new) -> substitute old (AST.Variable new) e) paramDomain renamings
+            domainOk = areDefinitionallyEqual (contextEnv (typeConstructorContext resCtx)) expectedDomain binderDomain
+            argOk = stripLocations (weakHeadNormalType (typeConstructorContext resCtx) retArg) == AST.Variable binderName
+         in if domainOk && argOk
+                then matchingPrefix resCtx (count + 1) (renamings ++ [(paramName, binderName)]) restParams restBinders restArgs
+                else count
+    matchingPrefix _ count _ _ _ _ = count
 
 -- | Lowers an elaborated value, tracking lambda and let locals. Types are
 -- lowered type-orientedly. It also understands one limited @Case@ shape: an
@@ -154,103 +223,414 @@ lowerDataDeclarations context =
 -- A free name that is both a datatype and a constructor is rejected instead of
 -- guessed. The result is untrusted: Core checks it independently.
 lowerCheckedTerm :: Context -> [Identifier] -> Expression -> Either LowerError Term
-lowerCheckedTerm context0 locals0 expression0 = do
+lowerCheckedTerm context0 locals0 expression0 =
+    lowerCheckedTermWith False Core.emptyGlobalEnv ValueMode context0 locals0 (initialCoreLocals context0 locals0) Nothing expression0
+
+lowerCheckedTermWithType :: Context -> [Identifier] -> Maybe Expression -> Expression -> Either LowerError Term
+lowerCheckedTermWithType context locals expected expression = do
+    declarations <- lowerDataDeclarations context
+    let declaredData = Map.difference (contextData context) (contextData emptyContext)
+        constructorNames = Set.fromList [con | info <- Map.elems declaredData, (con, _) <- dataConstructors info]
+        primitiveNames = Map.keysSet (contextTypes emptyContext)
+        aliasNames = Map.keysSet (contextAliases context)
+        dataNames = Map.keysSet (contextData context)
+        localSet = Set.fromList locals
+        ordinaryTypes =
+            Map.fromList
+                [ (name, loweredTy)
+                | (name, ty) <- Map.toList (contextTypes context)
+                , Set.notMember name primitiveNames
+                , Set.notMember name dataNames
+                , Set.notMember name constructorNames
+                , Set.notMember name aliasNames
+                , Set.notMember name localSet
+                , Right loweredTy <- [lowerContextTerm context [] ty]
+                ]
+        env = Core.emptyGlobalEnv{Core.globalTypes = ordinaryTypes, Core.globalDataDeclarations = declarations}
+        coreLocals = initialCoreLocalsWith True env context locals
+    expectedCore <- traverse (lowerCheckedTermWith True env TypeMode context locals coreLocals Nothing) expected
+    lowerCheckedTermWith True env ValueMode context locals coreLocals expectedCore expression
+
+lowerCheckedContext :: Context -> Either LowerError GlobalEnv
+lowerCheckedContext context = do
+    declarations <- lowerDataDeclarations context
+    let declaredData = Map.difference (contextData context) (contextData emptyContext)
+        constructorNames = Set.fromList [con | info <- Map.elems declaredData, (con, _) <- dataConstructors info]
+        primitiveNames = Map.keysSet (contextTypes emptyContext)
+        aliasNames = Map.keysSet (contextAliases context)
+        dataNames = Map.keysSet (contextData context)
+        ordinaryNames =
+            [ name
+            | name <- Map.keys (contextTypes context)
+            , Set.notMember name primitiveNames
+            , Set.notMember name dataNames
+            , Set.notMember name constructorNames
+            , Set.notMember name aliasNames
+            ]
+        ordinarySet = Set.fromList ordinaryNames
+        typeDeps name = case Map.lookup name (contextTypes context) of
+            Nothing -> []
+            Just ty -> Set.toAscList (Set.intersection ordinarySet (Set.map (resolveAlias context) (freeVariables ty)))
+        typeSccs = stronglyConnComp [(name, name, typeDeps name) | name <- ordinaryNames]
+        baseEnv = Core.emptyGlobalEnv{Core.globalDataDeclarations = declarations}
+    envWithTypes <- foldM_lowerTypes baseEnv typeSccs
+    let defNames = [name | name <- ordinaryNames, Map.notMember name (contextPartialWitnesses context), Map.member name (contextValues context)]
+        defSet = Set.fromList defNames
+        defDeps name = case Map.lookup name (contextValues context) of
+            Nothing -> []
+            Just val -> Set.toAscList (Set.intersection defSet (Set.map (resolveAlias context) (freeVariables val)))
+        defSccs = stronglyConnComp [(name, name, defDeps name) | name <- defNames]
+    envWithDefs <- foldM_lowerDefs envWithTypes defSccs
+    let partialNames = [name | name <- ordinaryNames, Map.member name (contextPartialWitnesses context)]
+    foldM_lowerPartials envWithDefs partialNames
+  where
+    foldM_lowerTypes env [] = Right env
+    foldM_lowerTypes env (scc : rest) = do
+        let names = sccNames scc
+        pairs <- traverse (lowerTypeEntry env) names
+        let env' = env{Core.globalTypes = Map.union (Map.fromList pairs) (Core.globalTypes env)}
+        foldM_lowerTypes env' rest
+
+    lowerTypeEntry env name = do
+        ty <- maybe (Left (MissingLetType name)) Right (Map.lookup name (contextTypes context))
+        coreTy <- lowerCheckedTermWith True env TypeMode context [] [] Nothing ty
+        pure (name, coreTy)
+
+    foldM_lowerDefs env [] = Right env
+    foldM_lowerDefs env (scc : rest) = do
+        env' <- foldl (\acc name -> acc >>= \e -> lowerDefEntry e name) (Right env) (sccNames scc)
+        foldM_lowerDefs env' rest
+
+    lowerDefEntry env name = do
+        val <- maybe (Left (MissingLetType name)) Right (Map.lookup name (contextValues context))
+        let expectedCore = Map.lookup name (Core.globalTypes env)
+        coreVal <- lowerCheckedTermWith True env ValueMode context [] [] expectedCore val
+        pure env{Core.globalDefinitions = Map.insert name coreVal (Core.globalDefinitions env)}
+
+    foldM_lowerPartials env [] = Right env
+    foldM_lowerPartials env (name : rest) = do
+        witness <- maybe (Left (MissingLetType name)) Right (Map.lookup name (contextPartialWitnesses context))
+        let expectedCore = Map.lookup name (Core.globalTypes env)
+        coreWitness <- lowerCheckedTermWith True env ValueMode context [] [] expectedCore witness
+        let env' = env{Core.globalPartialWitnesses = Map.insert name coreWitness (Core.globalPartialWitnesses env)}
+        foldM_lowerPartials env' rest
+
+    sccNames (AcyclicSCC n) = [n]
+    sccNames (CyclicSCC ns) = ns
+
+initialCoreLocals :: Context -> [Identifier] -> [Maybe Term]
+initialCoreLocals context locals = case locals of
+    [] -> []
+    name : rest ->
+        let outer = initialCoreLocals context rest
+            entry = Map.lookup name (contextTypes context) >>= either (const Nothing) Just . lowerContextTerm context rest
+         in entry : outer
+
+initialCoreLocalsWith :: Bool -> GlobalEnv -> Context -> [Identifier] -> [Maybe Term]
+initialCoreLocalsWith allowAmbiguous env context locals = case locals of
+    [] -> []
+    name : rest ->
+        let outer = initialCoreLocalsWith allowAmbiguous env context rest
+            entry = Map.lookup name (contextTypes context) >>= either (const Nothing) Just . lowerCheckedTermWith allowAmbiguous env TypeMode context rest outer Nothing
+         in entry : outer
+
+lowerCheckedTermWith ::
+    Bool ->
+    GlobalEnv ->
+    NameMode ->
+    Context ->
+    [Identifier] ->
+    [Maybe Term] ->
+    Maybe Term ->
+    Expression ->
+    Either LowerError Term
+lowerCheckedTermWith allowAmbiguous coreEnv mode0 context0 locals0 coreLocals0 expectedCore0 expression0 = do
     resolve <- contextResolver context0
     let declared = Map.difference (contextData context0) (contextData emptyContext)
+        ownersMap = Map.fromListWith (++) [(constructor, [owner]) | (owner, info) <- Map.toList declared, (constructor, _) <- dataConstructors info]
+        dataNames = Map.keysSet declared
+        primitiveNames = Map.keysSet (contextTypes emptyContext)
         constructorSpellings = Set.fromList [constructor | info <- Map.elems declared, (constructor, _) <- dataConstructors info]
-        resolveValue name
-            | Map.member name declared && Set.member name constructorSpellings = Left (AmbiguousGlobalReference name)
-            | otherwise = Right (resolve name)
-        typeTerm context locals = lowerContextTerm context locals
-        go context locals expression = case expression of
-            AST.Variable name -> case elemIndex name locals of
-                Just index -> Right (Core.Bound index)
-                Nothing -> Core.Global <$> resolveValue name
-            AST.Lambda visibility name (Just domain) body ->
-                Core.Lambda visibility <$> typeTerm context locals domain <*> go (extendContextType name domain context) (name : locals) body
-            AST.Lambda _ name Nothing _ -> Left (MissingLambdaDomain name)
-            AST.Application visibility function argument ->
-                Core.Application visibility <$> go context locals function <*> go context locals argument
-            AST.Let name (Just annotation) value body ->
-                Core.Let <$> typeTerm context locals annotation <*> go context locals value <*> go (extendContextDefinition name annotation value context) (name : locals) body
-            AST.Let name Nothing _ _ -> Left (MissingLetType name)
-            AST.Located _ inner -> go context locals inner
-            AST.Annotation term _ -> go context locals term
-            AST.Case target motive branches -> lowerCase context locals expression target motive branches
-            _ -> lowerContextTerm context locals expression
-        lowerCase context locals expression target motive branches = do
-            targetName <- case stripLocations target of
-                AST.Variable name -> Right name
+
+        resolveGlobal mode rawName =
+            let name = resolveAlias context0 rawName
+             in case primitiveTerm context0 primitiveNames name of
+                    Just primTerm -> Right primTerm
+                    Nothing
+                        | not allowAmbiguous ->
+                            if Map.member name declared && Set.member name constructorSpellings
+                                then Left (AmbiguousGlobalReference name)
+                                else Right (either Core.Global id (resolve name))
+                        | mode == TypeMode ->
+                            if Set.member name dataNames
+                                then Right (Core.Global (Core.DataRef name))
+                                else case Map.lookup name ownersMap of
+                                    Just [owner] -> Right (Core.Global (Core.ConstructorRef owner name))
+                                    _ -> Right (Core.Global (Core.DefinitionRef name))
+                        | otherwise ->
+                            case Map.lookup name ownersMap of
+                                Just [owner] -> Right (Core.Global (Core.ConstructorRef owner name))
+                                _
+                                    | Set.member name dataNames -> Right (Core.Global (Core.DataRef name))
+                                    | otherwise -> Right (Core.Global (Core.DefinitionRef name))
+
+        effectiveModeFor mode expectedCore = case mode of
+            TypeMode -> TypeMode
+            ValueMode -> case expectedCore >>= whnfMaybe coreEnv of
+                Just (Core.Sort _) -> TypeMode
+                _ -> ValueMode
+
+        isDataHead expr = case fst (applicationSpine expr) of
+            AST.Variable name -> Set.member (resolveAlias context0 name) dataNames
+            _ -> False
+
+        typeTerm context locals coreLocals expr
+            | allowAmbiguous = go TypeMode context locals coreLocals Nothing expr
+            | otherwise = lowerContextTerm context locals expr
+
+        go mode context locals coreLocals expectedCore expression =
+            let effMode = effectiveModeFor mode expectedCore
+             in case expression of
+                    AST.Variable name -> case elemIndex name locals of
+                        Just index -> Right (Core.Bound index)
+                        Nothing -> resolveGlobal effMode name
+                    AST.Universe (UFixed level) -> Right (Core.Sort level)
+                    AST.Universe level -> Left (UnsupportedUniverse level)
+                    AST.Tuple []
+                        | allowAmbiguous ->
+                            Right
+                                ( Core.Global
+                                    ( if effMode == TypeMode
+                                        then Core.DataRef (Identifier "Unit")
+                                        else Core.ConstructorRef (Identifier "Unit") (Identifier "Unit")
+                                    )
+                                )
+                    AST.Tuple [inner]
+                        | allowAmbiguous ->
+                            go effMode context locals coreLocals expectedCore inner
+                    AST.Lambda visibility name (Just domain) body -> do
+                        coreDomain <- typeTerm context locals coreLocals domain
+                        let bodyExpected = case expectedCore >>= whnfMaybe coreEnv of
+                                Just (Core.Pi _ _ codom) -> Just codom
+                                _ -> Nothing
+                            extContext = extendContextType name domain context
+                        coreBody <- go ValueMode extContext (name : locals) (Just coreDomain : coreLocals) bodyExpected body
+                        pure (Core.Lambda visibility coreDomain coreBody)
+                    AST.Lambda visibility name Nothing body
+                        | allowAmbiguous
+                        , Just (Core.Pi _ coreDomain coreCodom) <- expectedCore >>= whnfMaybe coreEnv -> do
+                            let surfaceDomain = coreToSurface (Set.union (Set.fromList (contextLocals context ++ locals)) (Map.keysSet (contextTypes context))) locals coreDomain
+                                extContext = extendContextType name surfaceDomain context
+                            coreBody <- go ValueMode extContext (name : locals) (Just coreDomain : coreLocals) (Just coreCodom) body
+                            pure (Core.Lambda visibility coreDomain coreBody)
+                    AST.Lambda _ name Nothing _ -> Left (MissingLambdaDomain name)
+                    AST.Application visibility function argument -> do
+                        let fnMode = if effMode == TypeMode && isDataHead function then TypeMode else ValueMode
+                        coreFunction <- go fnMode context locals coreLocals Nothing function
+                        let (argMode, argExpected) = case inferCore coreEnv coreLocals coreFunction >>= whnfMaybe coreEnv of
+                                Just (Core.Pi _ coreDom _) -> (ValueMode, Just coreDom)
+                                _ -> (if allowAmbiguous then effMode else ValueMode, Nothing)
+                        coreArgument <- go argMode context locals coreLocals argExpected argument
+                        pure (Core.Application visibility coreFunction coreArgument)
+                    AST.Pi visibility name domain codomain -> do
+                        coreDomain <- typeTerm context locals coreLocals domain
+                        let extContext = extendContextType name domain context
+                        coreCodomain <- typeTerm extContext (name : locals) (Just coreDomain : coreLocals) codomain
+                        pure (Core.Pi visibility coreDomain coreCodomain)
+                    AST.Let name (Just annotation) value body -> do
+                        coreAnnotation <- typeTerm context locals coreLocals annotation
+                        coreValue <- go ValueMode context locals coreLocals (Just coreAnnotation) value
+                        let extContext = extendContextDefinition name annotation value context
+                            bodyExpected = fmap (Core.shift 1 0) expectedCore
+                        coreBody <- go effMode extContext (name : locals) (Just coreAnnotation : coreLocals) bodyExpected body
+                        pure (Core.Let coreAnnotation coreValue coreBody)
+                    AST.Let name Nothing value body
+                        | allowAmbiguous -> do
+                            coreValue <- go ValueMode context locals coreLocals Nothing value
+                            case inferCore coreEnv coreLocals coreValue of
+                                Just coreAnnotation -> do
+                                    let surfaceAnnotation = coreToSurface (Set.union (Set.fromList (contextLocals context ++ locals)) (Map.keysSet (contextTypes context))) locals coreAnnotation
+                                        extContext = extendContextDefinition name surfaceAnnotation value context
+                                        bodyExpected = fmap (Core.shift 1 0) expectedCore
+                                    coreBody <- go effMode extContext (name : locals) (Just coreAnnotation : coreLocals) bodyExpected body
+                                    pure (Core.Let coreAnnotation coreValue coreBody)
+                                Nothing -> Left (MissingLetType name)
+                    AST.Let name Nothing _ _ -> Left (MissingLetType name)
+                    AST.Located _ inner -> go effMode context locals coreLocals expectedCore inner
+                    AST.Annotation term _ -> go effMode context locals coreLocals expectedCore term
+                    AST.Case target motive branches ->
+                        lowerCaseEntry context locals coreLocals expectedCore expression target motive branches
+                    AST.Literal literal -> Right (Core.Literal literal)
+                    AST.PrimType primitive -> Right (Core.PrimitiveType primitive)
+                    AST.PrimOp operation -> Right (Core.PrimitiveOp operation)
+                    AST.Identity -> Right Core.Identity
+                    AST.Reflexivity -> Right Core.Reflexivity
+                    AST.J -> Right Core.J
+                    AST.VoidType -> Right Core.Void
+                    AST.Abort -> Right Core.Abort
+                    AST.Hole _ -> Left (UnsupportedExpression expression)
+                    AST.MetaVar _ -> Left (UnsupportedExpression expression)
+                    AST.Projection {} -> Left (UnsupportedExpression expression)
+                    AST.RecordLiteral {} -> Left (UnsupportedExpression expression)
+                    AST.Tuple _ -> Left (UnsupportedExpression expression)
+
+        lowerCaseEntry context locals coreLocals expectedCore expression target motive branches =
+            case stripLocations target of
+                AST.Variable name
+                    | name `elem` locals || (not allowAmbiguous && Map.member name (contextTypes context)) ->
+                        lowerDirectCase context locals coreLocals expectedCore expression name target motive branches
+                _
+                    | allowAmbiguous ->
+                        lowerLetCase context locals coreLocals expectedCore expression target motive branches
                 _ -> Left (UnsupportedCaseTarget target)
-            (motiveName, motiveResult) <- maybe (Left (MissingCaseMotive expression)) Right motive
+
+        lowerLetCase context locals coreLocals expectedCore expression target motive branches = do
+            coreScrutinee <- go ValueMode context locals coreLocals Nothing target
+            scrutineeType <- case inferCore coreEnv coreLocals coreScrutinee of
+                Just ty -> Right (maybe ty id (whnfMaybe coreEnv ty))
+                Nothing -> Left (UnsupportedCaseTarget target)
+            let taken = Set.unions [Set.fromList (contextLocals context ++ locals), Map.keysSet (contextTypes context), freeVariables target, maybe Set.empty (freeVariables . snd) motive]
+                scrutVar = freshIdentifier (Identifier "_scrut") taken
+                surfaceType = coreToSurface taken locals scrutineeType
+                context' = extendContextType scrutVar surfaceType context
+                locals' = scrutVar : locals
+                coreLocals' = Just scrutineeType : coreLocals
+                expectedCore' = fmap (Core.shift 1 0) expectedCore
+            innerCase <- lowerDirectCase context' locals' coreLocals' expectedCore' expression scrutVar (AST.Variable scrutVar) motive branches
+            pure (Core.Let scrutineeType coreScrutinee innerCase)
+
+        lowerDirectCase context locals coreLocals expectedCore expression targetName target motive branches = do
             targetType <- maybe (Left (MissingCaseTargetType targetName)) Right (Map.lookup targetName (contextTypes context))
-            let (headType, typeArguments) = applicationSpine (weakHeadNormalType context targetType)
-                loweredMotiveResult = typeTerm context (motiveName : locals) motiveResult
-                -- Evaluation drops the visibility of identity applications, so the
-                -- declared type is checked as well.
+            let whnfTarget = weakHeadNormalType (typeConstructorContext context) targetType
+                (headType, typeArguments) = applicationSpine whnfTarget
                 declaredVisibilities = case visibleSpine targetType of
                     (AST.Identity, arguments) -> all ((== Explicit) . fst) arguments
                     _ -> True
-                identitySpine = case visibleSpine (weakHeadNormalType context targetType) of
+                identitySpine = case visibleSpine whnfTarget of
                     (AST.Identity, [(Explicit, typeA), (Explicit, left), (Explicit, right)]) | declaredVisibilities -> Just (typeA, left, right)
                     _ -> Nothing
-                scrutinee = go context locals target
-            if isJust identitySpine
-                then maybe (Left (UnsupportedCaseTarget target)) (\spine -> lowerRefl context locals targetName motiveName motiveResult spine branches target) identitySpine
-            else if literalType headType typeArguments
-                then do
-                    loweredType <- typeTerm context locals (weakHeadNormalType context targetType)
-                    alternatives <- mapM (literalAlternative context locals target) branches
-                    Core.Case <$> scrutinee <*> (Core.Lambda AST.Explicit loweredType <$> loweredMotiveResult) <*> pure alternatives
-                else case headType of
-                    AST.Variable dataName | Just info <- Map.lookup dataName declared -> do
-                        let parameterCount = length (dataParams info)
-                            (parameterArguments, indexArguments) = splitAt parameterCount typeArguments
-                        unless (length typeArguments == parameterCount + length (dataIndices info)) (Left (UnsupportedDependentCase expression))
-                        indexSources <- indexVariables (Set.fromList (contextLocals context ++ locals)) indexArguments
-                        let used = Set.unions [Set.fromList (contextLocals context ++ locals), Set.fromList [motiveName, targetName], freeVariables motiveResult, Set.unions (map freeVariables typeArguments)]
-                            (indexNames, _) = foldl (\(names, taken) (_, binder, _) -> let name = freshIdentifier (if binder == AST.Identifier "_" then AST.Identifier "index" else binder) taken in (names ++ [name], Set.insert name taken)) ([], used) (dataIndices info)
-                            indexBinders = zip3 [visibility | (visibility, _, _) <- dataIndices info] indexNames (indexDomains info parameterArguments indexNames)
-                            family = foldl (\function (visibility, argument) -> AST.Application visibility function argument) (AST.Variable dataName) (zip ([visibility | (visibility, _, _) <- dataParams info] ++ [visibility | (visibility, _, _) <- dataIndices info]) (parameterArguments ++ map AST.Variable indexNames))
-                            -- A source index named like the motive binder is shadowed by it in the motive
-                            -- result, so only the other indices are generalized.
-                            generalized = foldl (\body (source, name) -> substitute source (AST.Variable name) body) (if motiveName == targetName then motiveResult else substitute targetName (AST.Variable motiveName) motiveResult) [(source, name) | (source, name) <- zip indexSources indexNames, source /= motiveName]
-                            motiveExpression = foldr (\(visibility, name, domain) body -> AST.Lambda visibility name (Just domain) body) (AST.Lambda AST.Explicit motiveName (Just family) generalized) indexBinders
-                        loweredMotive <- typeTerm context locals motiveExpression
-                        alternatives <- mapM (constructorAlternative context locals dataName info parameterArguments indexSources) branches
+                scrutinee = go ValueMode context locals coreLocals Nothing target
+            case (motive, expectedCore) of
+                (Nothing, Nothing) -> Left (MissingCaseMotive expression)
+                _
+                    | isJust identitySpine ->
+                        maybe (Left (UnsupportedCaseTarget target)) (\spine -> lowerRefl context locals coreLocals expectedCore motive spine branches targetName target) identitySpine
+                    | literalType headType typeArguments && (headType /= AST.Variable (Identifier "List") || any isLiteralBranch branches) -> do
+                        loweredType <- typeTerm context locals coreLocals whnfTarget
+                        loweredMotive <- case (motive, expectedCore) of
+                            (Just (motiveName, motiveResult), _) ->
+                                Core.Lambda AST.Explicit loweredType <$> typeTerm (extendContextType motiveName targetType context) (motiveName : locals) (Just loweredType : coreLocals) motiveResult
+                            (_, Just expCore) ->
+                                Right (Core.Lambda AST.Explicit loweredType (Core.shift 1 0 expCore))
+                        alternatives <- mapM (literalAlternative context locals coreLocals expectedCore loweredMotive motive target) branches
                         Core.Case <$> scrutinee <*> pure loweredMotive <*> pure alternatives
-                    _ -> Left (UnsupportedCaseTarget (weakHeadNormalType context targetType))
-        lowerRefl context locals targetName motiveName motiveResult (typeA, left, right) branches target = do
+                    | AST.Variable dataName <- headType
+                    , Just info <- Map.lookup dataName declared -> do
+                        let effectiveParamCount = maybe (uniformPrefixCount context dataName info) Core.coreDataParameterCount (Map.lookup dataName (Core.globalDataDeclarations coreEnv))
+                            allBinders = dataParams info ++ dataIndices info
+                            (paramBinders, indexBindersInfo) = splitAt effectiveParamCount allBinders
+                            (parameterArguments, indexArguments) = splitAt effectiveParamCount typeArguments
+                        unless (length typeArguments == length allBinders) (Left (UnsupportedDependentCase expression))
+                        (maybeIndexSources, loweredMotive) <- case (motive, expectedCore) of
+                            (Just (motiveName, motiveResult), _) -> do
+                                indexSources <- indexVariables (Set.fromList (contextLocals context ++ locals)) indexArguments
+                                let used = Set.unions [Set.fromList (contextLocals context ++ locals), Set.fromList [motiveName, targetName], freeVariables motiveResult, Set.unions (map freeVariables typeArguments)]
+                                    (indexNames, _) = foldl (\(names, taken) (_, binder, _) -> let name = freshIdentifier (if binder == AST.Identifier "_" then AST.Identifier "index" else binder) taken in (names ++ [name], Set.insert name taken)) ([], used) indexBindersInfo
+                                    indexBinders = zip3 [visibility | (visibility, _, _) <- indexBindersInfo] indexNames (indexDomains paramBinders indexBindersInfo parameterArguments indexNames)
+                                    family = foldl (\function (visibility, argument) -> AST.Application visibility function argument) (AST.Variable dataName) (zip (map (\(v, _, _) -> v) allBinders) (parameterArguments ++ map AST.Variable indexNames))
+                                    generalized = foldl (\body (source, name) -> substitute source (AST.Variable name) body) (if motiveName == targetName then motiveResult else substitute targetName (AST.Variable motiveName) motiveResult) [(source, name) | (source, name) <- zip indexSources indexNames, source /= motiveName]
+                                    motiveExpression = foldr (\(visibility, name, domain) body -> AST.Lambda visibility name (Just domain) body) (AST.Lambda AST.Explicit motiveName (Just family) generalized) indexBinders
+                                lm <- typeTerm context locals coreLocals motiveExpression
+                                pure (map Just indexSources, lm)
+                            (_, Just expCore) -> do
+                                let maybeSources = optionalIndexVariables (Set.fromList (contextLocals context ++ locals)) indexArguments
+                                lm <- buildNonDependentDataMotive context locals coreLocals dataName info effectiveParamCount paramBinders indexBindersInfo parameterArguments expCore
+                                pure (maybeSources, lm)
+                        loweredParams <- lowerParameterArguments context locals coreLocals dataName paramBinders parameterArguments
+                        alternatives <- lowerDataBranches context locals coreLocals expectedCore motive loweredMotive dataName info effectiveParamCount indexBindersInfo parameterArguments loweredParams maybeIndexSources targetName branches
+                        Core.Case <$> scrutinee <*> pure loweredMotive <*> pure alternatives
+                    | otherwise -> Left (UnsupportedCaseTarget (weakHeadNormalType context targetType))
+
+        lowerParameterArguments context locals coreLocals dataName paramBinders parameterArguments =
+            case Map.lookup dataName (Core.globalDataDeclarations coreEnv) of
+                Just decl -> peelAndLower (Core.coreDataType decl) parameterArguments
+                Nothing -> mapM (\(vis, arg) -> (,) vis <$> go TypeMode context locals coreLocals Nothing arg) (zip (map (\(v, _, _) -> v) paramBinders) parameterArguments)
+          where
+            peelAndLower _ [] = Right []
+            peelAndLower ty (arg : rest) = case whnfMaybe coreEnv ty of
+                Just (Core.Pi vis dom cod) -> do
+                    coreArg <- go ValueMode context locals coreLocals (Just dom) arg
+                    restArgs <- peelAndLower (Core.substituteTop coreArg cod) rest
+                    pure ((vis, coreArg) : restArgs)
+                _ -> mapM (\a -> (,) Explicit <$> go TypeMode context locals coreLocals Nothing a) (arg : rest)
+
+        buildNonDependentDataMotive context locals coreLocals dataName info effectiveParamCount paramBinders indexBindersInfo parameterArguments expCore = do
+            decl <- case Map.lookup dataName (Core.globalDataDeclarations coreEnv) of
+                Just d -> Right d
+                Nothing -> do
+                    let surfaceType = foldr (\(vis, p, d) cod -> AST.Pi vis p d cod) (dataUniverse info) (dataParams info)
+                    dt <- typeTerm context [] [] surfaceType
+                    pure (DataDecl dt effectiveParamCount Map.empty)
+            loweredParams <- lowerParameterArguments context locals coreLocals dataName paramBinders parameterArguments
+            let indexTelescope = instantiateCorePis (map snd loweredParams) (Core.coreDataType decl)
+                (indexCoreBinders, _) = peelCorePis (length indexBindersInfo) indexTelescope
+                indexCount = length indexCoreBinders
+                familyArgs =
+                    [(vis, Core.shift indexCount 0 arg) | (vis, arg) <- loweredParams]
+                        ++ [(vis, Core.Bound (indexCount - 1 - i)) | (i, (vis, _)) <- zip [0 ..] indexCoreBinders]
+                familyCore = Core.applyMany (Core.Global (Core.DataRef dataName)) familyArgs
+            pure (foldr (\(vis, dom) acc -> Core.Lambda vis dom acc) (Core.Lambda Explicit familyCore (Core.shift (indexCount + 1) 0 expCore)) indexCoreBinders)
+
+        lowerRefl context locals coreLocals expectedCore motive (typeA, left, right) branches targetName target = do
             let bound = Set.fromList (contextLocals context ++ locals)
-                used = Set.unions [bound, Set.fromList [targetName, motiveName], freeVariables motiveResult, freeVariables typeA, freeVariables left, freeVariables right]
-                rightName = freshIdentifier (AST.Identifier "right") used
                 rightSource = case stripLocations right of
                     AST.Variable name | Set.member name bound -> Just name
                     _ -> Nothing
-                identityOf endpoint = AST.Application Explicit (AST.Application Explicit (AST.Application Explicit AST.Identity typeA) left) endpoint
-                targetAbstracted = if motiveName == targetName then motiveResult else substitute targetName (AST.Variable motiveName) motiveResult
-                generalized = case rightSource of
-                    Just name | name /= motiveName -> substitute name (AST.Variable rightName) targetAbstracted
-                    _ -> targetAbstracted
-                motiveExpression = AST.Lambda Explicit rightName (Just typeA) (AST.Lambda Explicit motiveName (Just (identityOf (AST.Variable rightName))) generalized)
-            (binder, body) <- case branches of
-                [CaseBranch pattern [GuardedRhs [] reflBody] []] | Just named <- reflBinder pattern -> Right (named, reflBody)
+            (singleBranch, binder, body, wheres) <- case branches of
+                [br@(CaseBranch pattern [GuardedRhs [] reflBody] branchWheres)] | Just named <- reflBinder pattern -> Right (br, named, reflBody, branchWheres)
                 [single] -> Left (UnsupportedCaseBranch single)
                 _ -> Left (UnsupportedReflBranches branches)
-            loweredMotive <- typeTerm context locals motiveExpression
+            loweredMotive <- case (motive, expectedCore) of
+                (Just (motiveName, motiveResult), _) -> do
+                    let used = Set.unions [bound, Set.fromList [targetName, motiveName], freeVariables motiveResult, freeVariables typeA, freeVariables left, freeVariables right]
+                        rightName = freshIdentifier (AST.Identifier "right") used
+                        identityOf endpoint = AST.Application Explicit (AST.Application Explicit (AST.Application Explicit AST.Identity typeA) left) endpoint
+                        targetAbstracted = if motiveName == targetName then motiveResult else substitute targetName (AST.Variable motiveName) motiveResult
+                        generalized = case rightSource of
+                            Just name | name /= motiveName -> substitute name (AST.Variable rightName) targetAbstracted
+                            _ -> targetAbstracted
+                        motiveExpression = AST.Lambda Explicit rightName (Just typeA) (AST.Lambda Explicit motiveName (Just (identityOf (AST.Variable rightName))) generalized)
+                    typeTerm context locals coreLocals motiveExpression
+                (_, Just expCore) -> do
+                    coreTypeA <- typeTerm context locals coreLocals typeA
+                    coreLeft <- go ValueMode context locals coreLocals Nothing left
+                    let proofDomain = Core.applyMany Core.Identity [(Explicit, Core.shift 1 0 coreTypeA), (Explicit, Core.shift 1 0 coreLeft), (Explicit, Core.Bound 0)]
+                    pure (Core.Lambda Explicit coreTypeA (Core.Lambda Explicit proofDomain (Core.shift 2 0 expCore)))
+                (_, Nothing) -> Left (MissingCaseMotive (AST.Case target motive branches))
+            branchExpected <- case (motive, expectedCore) of
+                (Nothing, Just expCore) -> pure (Just expCore)
+                (Just _, _) -> do
+                    coreTypeA <- typeTerm context locals coreLocals typeA
+                    coreLeft <- go ValueMode context locals coreLocals Nothing left
+                    let coreRefl = Core.applyMany Core.Reflexivity [(Explicit, coreTypeA), (Explicit, coreLeft)]
+                    pure (whnfMaybe coreEnv (Core.applyMany loweredMotive [(Explicit, coreLeft), (Explicit, coreRefl)]))
+                _ -> pure Nothing
             let reflexivity = AST.Application Explicit (AST.Application Explicit AST.Reflexivity typeA) left
-                -- The branch binder shadows an outer name of the same spelling, so
-                -- it is replaced first and its spelling is left out of the outer
-                -- refinements.
                 named = maybe body (\name -> substitute name reflexivity body) binder
                 afterProof = if binder == Just targetName then named else substitute targetName reflexivity named
                 refined = case rightSource of
                     Just name | binder /= Just name -> substitute name left afterProof
                     _ -> afterProof
-            loweredBody <- go context locals refined
-            loweredProof <- go context locals target
+                substWheres f = map (substWhereStmt f) wheres
+                namedWheres = maybe wheres (\name -> substWheres (substitute name reflexivity)) binder
+                afterProofWheres = if binder == Just targetName then namedWheres else map (substWhereStmt (substitute targetName reflexivity)) namedWheres
+                refinedWheres = case rightSource of
+                    Just name | binder /= Just name -> map (substWhereStmt (substitute name left)) afterProofWheres
+                    _ -> afterProofWheres
+            loweredBody <- lowerBranchBodyWithWheres singleBranch refinedWheres refined context locals coreLocals branchExpected
+            loweredProof <- go ValueMode context locals coreLocals Nothing target
             pure (Core.Case loweredProof loweredMotive [Core.ReflAlt loweredBody])
-        -- The name an irrefutable or reflexivity pattern binds, if it is accepted.
+
         reflBinder pattern = case pattern of
             PatCon constructor [] | constructor == AST.Identifier "Refl" -> Just Nothing
             PatWild -> Just Nothing
@@ -258,30 +638,140 @@ lowerCheckedTerm context0 locals0 expression0 = do
             PatAs name (PatCon constructor []) | constructor == AST.Identifier "Refl" -> Just (Just name)
             PatAs name PatWild -> Just (Just name)
             _ -> Nothing
+
         literalType headType typeArguments = case (headType, map stripLocations typeArguments) of
             (AST.PrimType primitive, []) -> primitive `elem` [PTInt, PTFloat, PTChar]
             (AST.Variable list, [AST.PrimType PTChar]) -> list == AST.Identifier "List"
             _ -> False
-        constructorAlternative context locals dataName info parameterArguments indexSources branch = case branch of
-            CaseBranch (PatCon constructor patterns) [GuardedRhs [] body] []
-                | Just variables <- mapM patternVariable patterns -> do
+
+        isLiteralBranch (CaseBranch pat _ _) = case pat of
+            PatLit _ -> True
+            PatAs _ (PatLit _) -> True
+            _ -> False
+
+        lowerDataBranches context locals coreLocals expectedCore motive loweredMotive dataName info effectiveParamCount indexBindersInfo parameterArguments loweredParams maybeIndexSources targetName branches =
+            case reverse branches of
+                lastBranch@(CaseBranch pat [GuardedRhs [] defBody] defWheres) : revInit
+                    | Just maybeVar <- defaultPatternBinder pat
+                    , allowAmbiguous -> do
+                        let initBranches = reverse revInit
+                        initAlts <- mapM (constructorAlternative context locals coreLocals expectedCore motive loweredMotive dataName info effectiveParamCount indexBindersInfo parameterArguments loweredParams maybeIndexSources) initBranches
+                        let matchedCons = [con | CaseBranch (PatCon con _) _ _ <- initBranches]
+                            remainingCons = [con | (con, _) <- dataConstructors info, con `notElem` matchedCons]
+                        expandedAlts <- mapM (expandDefaultAlternative context locals coreLocals expectedCore motive loweredMotive dataName effectiveParamCount indexBindersInfo parameterArguments loweredParams maybeIndexSources targetName lastBranch maybeVar defBody defWheres) remainingCons
+                        pure (initAlts ++ expandedAlts)
+                _ ->
+                    mapM (constructorAlternative context locals coreLocals expectedCore motive loweredMotive dataName info effectiveParamCount indexBindersInfo parameterArguments loweredParams maybeIndexSources) branches
+
+        defaultPatternBinder pat = case pat of
+            PatWild -> Just Nothing
+            PatVar x -> Just (Just x)
+            PatAs x PatWild -> Just (Just x)
+            _ -> Nothing
+
+        expandDefaultAlternative context locals coreLocals expectedCore motive loweredMotive dataName effectiveParamCount indexBindersInfo parameterArguments loweredParams maybeIndexSources targetName branch maybeVar defBody defWheres constructor = do
+            constructorType <- maybe (Left (CaseConstructorMismatch dataName constructor)) Right (Map.lookup constructor (contextTypes context))
+            (paramVisibilities, remaining) <- maybe (Left (UnsupportedConstructorBinders constructor)) Right (peelLeadingParameters parameterArguments constructorType)
+            let reserved = Set.unions [Set.fromList (contextLocals context ++ locals), Map.keysSet (contextTypes context), Set.fromList [s | Just s <- maybeIndexSources], maybe Set.empty Set.singleton maybeVar, freeVariables defBody]
+            (binders, result) <- replayAllBinders context reserved remaining
+            let (_, resultArguments) = applicationSpine result
+                refinements = [(source, refinement) | (Just source, refinement) <- zip maybeIndexSources (drop effectiveParamCount resultArguments)]
+                conWithParams = foldl (\fn (vis, arg) -> AST.Application vis fn arg) (AST.Variable constructor) (zip paramVisibilities parameterArguments)
+                reconstructed = foldl (\fn (vis, fname, _) -> AST.Application vis fn (AST.Variable fname)) conWithParams binders
+                substVar = maybe id (\x -> substitute x reconstructed) maybeVar
+                substTarget = case motive of
+                    Just _ -> substitute targetName reconstructed
+                    Nothing -> id
+                applyAll = (\e -> foldl (\acc (src, ref) -> substitute src ref acc) e refinements) . substTarget . substVar
+                refinedBody = applyAll defBody
+                refinedWheres = map (substWhereStmt applyAll) defWheres
+            buildConstructorAlt context locals coreLocals expectedCore motive loweredMotive dataName constructor indexBindersInfo loweredParams binders resultArguments branch refinedWheres refinedBody
+
+        constructorAlternative context locals coreLocals expectedCore motive loweredMotive dataName info effectiveParamCount indexBindersInfo parameterArguments loweredParams maybeIndexSources branch = case branch of
+            CaseBranch (PatCon constructor patterns) [GuardedRhs [] body] wheres
+                | Just maybeVars <- mapM patternBinder patterns -> do
                     unless (constructor `elem` map fst (dataConstructors info) && [dataName] == owners constructor) (Left (CaseConstructorMismatch dataName constructor))
-                    case [source | source <- indexSources, source `elem` variables] of
+                    let explicitTaken0 = Set.fromList (contextLocals context ++ locals ++ [v | Just v <- maybeVars] ++ [s | Just s <- maybeIndexSources])
+                        (variables, _) =
+                            foldr
+                                (\mv (acc, taken) -> case mv of
+                                    Just v -> (v : acc, taken)
+                                    Nothing ->
+                                        let fresh = freshIdentifier (Identifier "_pat") taken
+                                         in (fresh : acc, Set.insert fresh taken))
+                                ([], explicitTaken0)
+                                (reverse maybeVars)
+                        variablesOrdered = reverse variables
+                    case [source | Just source <- maybeIndexSources, source `elem` variablesOrdered] of
                         source : _ -> Left (ShadowedCaseIndex source)
                         [] -> Right ()
                     constructorType <- maybe (Left (CaseConstructorMismatch dataName constructor)) Right (Map.lookup constructor (contextTypes context))
                     remaining <- maybe (Left (UnsupportedConstructorBinders constructor)) Right (instantiateLeadingParameters parameterArguments constructorType)
                     let localType = maybe (AST.Variable dataName) id (lookup constructor (dataConstructors info))
                         usedParameters = snd (foldr (\parameter@(_, name, domain) (needed, found) -> if Set.member name needed then (Set.union needed (freeVariables domain), parameter : found) else (needed, found)) (freeVariables localType, []) (dataParams info))
-                        reserved = foldl (\taken (_, name, _) -> Set.insert (freshIdentifier name taken) taken) (Set.fromList (contextLocals context ++ variables)) usedParameters
-                    (binders, result) <- replayBinders context constructor reserved variables remaining
+                        reserved = foldl (\taken (_, name, _) -> Set.insert (freshIdentifier name taken) taken) (Set.fromList (contextLocals context ++ variablesOrdered)) usedParameters
+                    (binders, result) <- replayBinders context constructor reserved variablesOrdered remaining
                     let (_, resultArguments) = applicationSpine result
-                        refinements = zip indexSources (drop (length (dataParams info)) resultArguments)
-                        refinedBody = foldl (\acc (source, refinement) -> substitute source refinement acc) body refinements
-                        bodyContext = foldl (\current (_, name, domain) -> extendContextType name domain current) context binders
-                        names = [name | (_, name, _) <- binders]
-                    Core.ConstructorAlt (Core.ConstructorRef dataName constructor) (length binders) <$> go bodyContext (reverse names ++ locals) refinedBody
+                        refinements = [(source, refinement) | (Just source, refinement) <- zip maybeIndexSources (drop effectiveParamCount resultArguments)]
+                        applyRefs e = foldl (\acc (source, refinement) -> substitute source refinement acc) e refinements
+                        refinedBody = applyRefs body
+                        refinedWheres = map (substWhereStmt applyRefs) wheres
+                    buildConstructorAlt context locals coreLocals expectedCore motive loweredMotive dataName constructor indexBindersInfo loweredParams binders resultArguments branch refinedWheres refinedBody
             _ -> Left (UnsupportedCaseBranch branch)
+
+        buildConstructorAlt context locals coreLocals expectedCore motive loweredMotive dataName constructor indexBindersInfo loweredParams binders resultArguments branch wheres body = do
+            (bodyContext, bodyLocals, bodyCoreLocals) <- foldM_extendBinders context locals coreLocals binders
+            let fieldCount = length binders
+                branchExpected = case (motive, expectedCore) of
+                    (Nothing, Just expCore) -> Just (Core.shift fieldCount 0 expCore)
+                    (Just _, _) ->
+                        let indexVisibilities = [v | (v, _, _) <- indexBindersInfo]
+                            surfaceIndices = drop (length loweredParams) resultArguments
+                            coreIndicesEither = mapM (typeTerm bodyContext bodyLocals bodyCoreLocals) surfaceIndices
+                            constructorValue =
+                                Core.applyMany
+                                    (Core.applyMany (Core.Global (Core.ConstructorRef dataName constructor)) [(vis, Core.shift fieldCount 0 p) | (vis, p) <- loweredParams])
+                                    [(vis, Core.Bound (fieldCount - 1 - pos)) | (pos, (vis, _, _)) <- zip [0 ..] binders]
+                         in case coreIndicesEither of
+                                Right coreIndices ->
+                                    whnfMaybe coreEnv (Core.applyMany (Core.shift fieldCount 0 loweredMotive) (zip indexVisibilities coreIndices ++ [(Explicit, constructorValue)]))
+                                Left _ -> Nothing
+                    _ -> Nothing
+            loweredBody <- lowerBranchBodyWithWheres branch wheres body bodyContext bodyLocals bodyCoreLocals branchExpected
+            pure (Core.ConstructorAlt (Core.ConstructorRef dataName constructor) fieldCount loweredBody)
+
+        foldM_extendBinders context locals coreLocals [] = Right (context, locals, coreLocals)
+        foldM_extendBinders context locals coreLocals ((_, name, domain) : rest) = do
+            coreDomain <- either (const Nothing) Just <$> pure (typeTerm context locals coreLocals domain)
+            let context' = extendContextType name domain context
+            foldM_extendBinders context' (name : locals) (coreDomain : coreLocals) rest
+
+        lowerBranchBodyWithWheres _ [] body context locals coreLocals branchExpected =
+            go ValueMode context locals coreLocals branchExpected body
+        lowerBranchBodyWithWheres branch (stmt : rest) body context locals coreLocals branchExpected =
+            case stmt of
+                AST.Definition False name maybeAnn val
+                    | Set.notMember name (freeVariables val) -> do
+                        (coreAnn, coreVal, surfaceAnn) <- case maybeAnn of
+                            Just ann -> do
+                                cAnn <- typeTerm context locals coreLocals ann
+                                cVal <- go ValueMode context locals coreLocals (Just cAnn) val
+                                pure (cAnn, cVal, ann)
+                            Nothing -> do
+                                cVal <- go ValueMode context locals coreLocals Nothing val
+                                case inferCore coreEnv coreLocals cVal of
+                                    Just cAnn ->
+                                        let taken = Set.union (Set.fromList (contextLocals context ++ locals)) (Map.keysSet (contextTypes context))
+                                         in pure (cAnn, cVal, coreToSurface taken locals cAnn)
+                                    Nothing -> Left (MissingLetType name)
+                        let context' = extendContextDefinition name surfaceAnn val context
+                            locals' = name : locals
+                            coreLocals' = Just coreAnn : coreLocals
+                            branchExpected' = fmap (Core.shift 1 0) branchExpected
+                        coreRest <- lowerBranchBodyWithWheres branch rest body context' locals' coreLocals' branchExpected'
+                        pure (Core.Let coreAnn coreVal coreRest)
+                _ -> Left (UnsupportedCaseBranch branch)
+
         replayBinders context constructor taken variables expression = case (weakHeadNormalType context expression, variables) of
             (AST.Pi visibility binder domain codomain, _)
                 | visibility /= Explicit ->
@@ -292,7 +782,16 @@ lowerCheckedTerm context0 locals0 expression0 = do
             (AST.Pi {}, []) -> Left (UnsupportedConstructorBinders constructor)
             (_, _ : _) -> Left (UnsupportedConstructorBinders constructor)
             (result, []) -> Right ([], result)
+
+        replayAllBinders context taken expression = case weakHeadNormalType context expression of
+            AST.Pi visibility binder domain codomain ->
+                let baseName = if binder == AST.Identifier "_" then Identifier "_f" else binder
+                    name = freshIdentifier baseName taken
+                 in prepend (visibility, name, domain) <$> replayAllBinders context (Set.insert name taken) (substitute binder (AST.Variable name) codomain)
+            result -> Right ([], result)
+
         prepend binder (binders, result) = (binder : binders, result)
+
         indexVariables bound = go' Set.empty
           where
             go' _ [] = Right []
@@ -300,50 +799,167 @@ lowerCheckedTerm context0 locals0 expression0 = do
                 AST.Variable name
                     | Set.member name bound && Set.notMember name seen -> (name :) <$> go' (Set.insert name seen) rest
                 _ -> Left (UnsupportedCaseIndex argument)
-        indexDomains info parameterArguments indexNames =
-            let parameterNames = [name | (_, name, _) <- dataParams info]
+
+        optionalIndexVariables bound = go' Set.empty
+          where
+            go' _ [] = []
+            go' seen (argument : rest) = case stripLocations argument of
+                AST.Variable name
+                    | Set.member name bound && Set.notMember name seen -> Just name : go' (Set.insert name seen) rest
+                _ -> Nothing : go' seen rest
+
+        indexDomains paramBinders indexBindersInfo parameterArguments indexNames =
+            let parameterNames = [name | (_, name, _) <- paramBinders]
                 instantiate domain = foldl (\acc (name, argument) -> substitute name argument acc) domain (zip parameterNames parameterArguments)
                 rename earlier domain = foldl (\acc (binder, fresh) -> if binder == AST.Identifier "_" then acc else substitute binder (AST.Variable fresh) acc) domain earlier
-             in [rename (zip [binder | (_, binder, _) <- take position (dataIndices info)] (take position indexNames)) (instantiate domain) | (position, (_, _, domain)) <- zip [0 ..] (dataIndices info)]
-        -- Core alternatives bind nothing, so an irrefutable name is replaced by
-        -- the matched value.
-        literalAlternative context locals target branch = case branch of
-            CaseBranch (PatLit literal) [GuardedRhs [] body] [] -> Core.LiteralAlt literal <$> go context locals body
-            CaseBranch PatWild [GuardedRhs [] body] [] -> Core.DefaultAlt <$> go context locals body
-            CaseBranch (PatVar name) [GuardedRhs [] body] [] -> Core.DefaultAlt <$> go context locals (substitute name target body)
-            CaseBranch (PatAs name PatWild) [GuardedRhs [] body] [] -> Core.DefaultAlt <$> go context locals (substitute name target body)
-            CaseBranch (PatAs name (PatLit literal)) [GuardedRhs [] body] [] -> Core.LiteralAlt literal <$> go context locals (substitute name (AST.Literal literal) body)
+             in [rename (zip [binder | (_, binder, _) <- take position indexBindersInfo] (take position indexNames)) (instantiate domain) | (position, (_, _, domain)) <- zip [0 ..] indexBindersInfo]
+
+        literalAlternative context locals coreLocals expectedCore loweredMotive motive target branch = case branch of
+            CaseBranch (PatLit literal) [GuardedRhs [] body] wheres ->
+                let branchExpected = case (motive, expectedCore) of
+                        (Nothing, Just expCore) -> Just expCore
+                        (Just _, _) -> whnfMaybe coreEnv (Core.Application Explicit loweredMotive (Core.Literal literal))
+                        _ -> Nothing
+                 in Core.LiteralAlt literal <$> lowerBranchBodyWithWheres branch wheres body context locals coreLocals branchExpected
+            CaseBranch PatWild [GuardedRhs [] body] wheres ->
+                let branchExpected = defaultBranchExpected context locals coreLocals expectedCore loweredMotive motive target
+                 in Core.DefaultAlt <$> lowerBranchBodyWithWheres branch wheres body context locals coreLocals branchExpected
+            CaseBranch (PatVar name) [GuardedRhs [] body] wheres ->
+                let branchExpected = defaultBranchExpected context locals coreLocals expectedCore loweredMotive motive target
+                    body' = substitute name target body
+                    wheres' = map (substWhereStmt (substitute name target)) wheres
+                 in Core.DefaultAlt <$> lowerBranchBodyWithWheres branch wheres' body' context locals coreLocals branchExpected
+            CaseBranch (PatAs name PatWild) [GuardedRhs [] body] wheres ->
+                let branchExpected = defaultBranchExpected context locals coreLocals expectedCore loweredMotive motive target
+                    body' = substitute name target body
+                    wheres' = map (substWhereStmt (substitute name target)) wheres
+                 in Core.DefaultAlt <$> lowerBranchBodyWithWheres branch wheres' body' context locals coreLocals branchExpected
+            CaseBranch (PatAs name (PatLit literal)) [GuardedRhs [] body] wheres ->
+                let branchExpected = case (motive, expectedCore) of
+                        (Nothing, Just expCore) -> Just expCore
+                        (Just _, _) -> whnfMaybe coreEnv (Core.Application Explicit loweredMotive (Core.Literal literal))
+                        _ -> Nothing
+                    body' = substitute name (AST.Literal literal) body
+                    wheres' = map (substWhereStmt (substitute name (AST.Literal literal))) wheres
+                 in Core.LiteralAlt literal <$> lowerBranchBodyWithWheres branch wheres' body' context locals coreLocals branchExpected
             _ -> Left (UnsupportedCaseBranch branch)
+
+        defaultBranchExpected context locals coreLocals expectedCore loweredMotive motive target = case (motive, expectedCore) of
+            (Nothing, Just expCore) -> Just expCore
+            (Just _, _) -> case go ValueMode context locals coreLocals Nothing target of
+                Right scrutTerm -> whnfMaybe coreEnv (Core.Application Explicit loweredMotive scrutTerm)
+                Left _ -> Nothing
+            _ -> Nothing
+
         owners constructor = [owner | (owner, info) <- Map.toList declared, constructor `elem` map fst (dataConstructors info)]
-    go context0 locals0 expression0
+
+    go mode0 context0 locals0 coreLocals0 expectedCore0 expression0
+
+whnfMaybe :: GlobalEnv -> Term -> Maybe Term
+whnfMaybe env term = either (const Nothing) Just (Core.weakHeadNormalize env term)
+
+inferCore :: GlobalEnv -> [Maybe Term] -> Term -> Maybe Term
+inferCore env maybeLocals term = do
+    locals <- sequence maybeLocals
+    either (const Nothing) Just (Core.infer env locals term)
+
+instantiateCorePis :: [Term] -> Term -> Term
+instantiateCorePis [] term = term
+instantiateCorePis (arg : rest) term = case term of
+    Core.Pi _ _ cod -> instantiateCorePis rest (Core.substituteTop arg cod)
+    _ -> term
+
+peelCorePis :: Int -> Term -> ([(Visibility, Term)], Term)
+peelCorePis 0 term = ([], term)
+peelCorePis n (Core.Pi vis dom cod) =
+    let (rest, res) = peelCorePis (n - 1) cod
+     in ((vis, dom) : rest, res)
+peelCorePis _ term = ([], term)
+
+substWhereStmt :: (Expression -> Expression) -> Statement -> Statement
+substWhereStmt f stmt = case stmt of
+    AST.Definition isP name mTy val -> AST.Definition isP name (fmap f mTy) (f val)
+    _ -> stmt
+
+coreToSurface :: Set Identifier -> [Identifier] -> Term -> Expression
+coreToSurface = go
+  where
+    go taken locals term = case term of
+        Core.Bound i
+            | i >= 0, i < length locals -> AST.Variable (locals !! i)
+            | otherwise -> AST.Variable (Identifier ("_b" <> Text.pack (show i)))
+        Core.Global (Core.DefinitionRef name) -> AST.Variable name
+        Core.Global (Core.DataRef name) -> AST.Variable name
+        Core.Global (Core.ConstructorRef _ name) -> AST.Variable name
+        Core.Sort level -> AST.Universe (UFixed level)
+        Core.Lambda vis dom body ->
+            let v = freshIdentifier (Identifier "_x") taken
+             in AST.Lambda vis v (Just (go taken locals dom)) (go (Set.insert v taken) (v : locals) body)
+        Core.Application vis fn arg ->
+            AST.Application vis (go taken locals fn) (go taken locals arg)
+        Core.Pi vis dom cod ->
+            let v = freshIdentifier (Identifier "_x") taken
+             in AST.Pi vis v (go taken locals dom) (go (Set.insert v taken) (v : locals) cod)
+        Core.Let ann val body ->
+            let v = freshIdentifier (Identifier "_x") taken
+             in AST.Let v (Just (go taken locals ann)) (go taken locals val) (go (Set.insert v taken) (v : locals) body)
+        Core.Literal lit -> AST.Literal lit
+        Core.PrimitiveType pt -> AST.PrimType pt
+        Core.PrimitiveOp op -> AST.PrimOp op
+        Core.Identity -> AST.Identity
+        Core.Reflexivity -> AST.Reflexivity
+        Core.J -> AST.J
+        Core.Void -> AST.VoidType
+        Core.Abort -> AST.Abort
+        Core.Case scrut _ alts ->
+            AST.Case (go taken locals scrut) Nothing (map (altToSurface taken locals) alts)
+    altToSurface taken locals alt = case alt of
+        Core.ConstructorAlt (Core.ConstructorRef _ con) count body ->
+            let (vs, taken') = allocFresh count taken []
+             in CaseBranch (PatCon con (map PatVar vs)) [GuardedRhs [] (go taken' (reverse vs ++ locals) body)] []
+        Core.ConstructorAlt _ count body ->
+            let (vs, taken') = allocFresh count taken []
+             in CaseBranch (PatCon (Identifier "_") (map PatVar vs)) [GuardedRhs [] (go taken' (reverse vs ++ locals) body)] []
+        Core.LiteralAlt lit body ->
+            CaseBranch (PatLit lit) [GuardedRhs [] (go taken locals body)] []
+        Core.DefaultAlt body ->
+            CaseBranch PatWild [GuardedRhs [] (go taken locals body)] []
+        Core.ReflAlt body ->
+            CaseBranch (PatCon (Identifier "Refl") []) [GuardedRhs [] (go taken locals body)] []
+    allocFresh 0 taken acc = (reverse acc, taken)
+    allocFresh n taken acc =
+        let v = freshIdentifier (Identifier "_p") taken
+         in allocFresh (n - 1) (Set.insert v taken) (v : acc)
 
 stripLocations :: Expression -> Expression
 stripLocations expression = case expression of
     AST.Located _ inner -> stripLocations inner
     _ -> expression
 
--- | Like 'applicationSpine', keeping each application's visibility.
 visibleSpine :: Expression -> (Expression, [(Visibility, Expression)])
 visibleSpine expression = case stripLocations expression of
     AST.Application visibility function argument -> let (headTerm, arguments) = visibleSpine function in (headTerm, arguments ++ [(visibility, argument)])
     other -> (other, [])
 
--- | A head and its arguments, with locations stripped from the spine.
 applicationSpine :: Expression -> (Expression, [Expression])
 applicationSpine expression = case stripLocations expression of
     AST.Application _ function argument -> let (headTerm, arguments) = applicationSpine function in (headTerm, arguments ++ [argument])
     other -> (other, [])
 
-patternVariable :: Pattern -> Maybe Identifier
-patternVariable pattern = case pattern of
-    PatVar name -> Just name
+patternBinder :: Pattern -> Maybe (Maybe Identifier)
+patternBinder pattern = case pattern of
+    PatVar name -> Just (Just name)
+    PatWild -> Just Nothing
     _ -> Nothing
 
--- | Consumes the datatype's uniform parameter binders of a constructor type,
--- whatever their visibility, replacing each by the target's argument. What
--- remains starts with the constructor's fields.
 instantiateLeadingParameters :: [Expression] -> Expression -> Maybe Expression
-instantiateLeadingParameters [] expression = Just expression
-instantiateLeadingParameters (argument : rest) expression = case stripLocations expression of
-    AST.Pi _ binder _ codomain -> instantiateLeadingParameters rest (substitute binder argument codomain)
+instantiateLeadingParameters arguments expression =
+    snd <$> peelLeadingParameters arguments expression
+
+peelLeadingParameters :: [Expression] -> Expression -> Maybe ([Visibility], Expression)
+peelLeadingParameters [] expression = Just ([], expression)
+peelLeadingParameters (argument : rest) expression = case stripLocations expression of
+    AST.Pi visibility binder _ codomain -> do
+        (visibilities, remaining) <- peelLeadingParameters rest (substitute binder argument codomain)
+        pure (visibility : visibilities, remaining)
     _ -> Nothing

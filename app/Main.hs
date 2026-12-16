@@ -7,6 +7,8 @@ import AST (Expression (..), Identifier (..), PrimType (..), Statement (..), Vis
 import qualified Compiler.Driver as Compiler
 import qualified Control.Exception as Exception
 import Control.Monad (void)
+import Core.Lower (lowerCheckedContext)
+import Core.Validate (validateClosedGlobalEnv)
 import qualified Data.List as List
 import Data.IORef (IORef, newIORef)
 import Data.Text (Text)
@@ -55,11 +57,15 @@ main = do
             printWelcomeBanner
             runReplWithHaskeline emptyReplState
         ["--help"] -> TextIO.putStrLn usage
-        "check" : filePaths
-            | not (null filePaths) -> do
-                terminal <- hIsTerminalDevice stdout
-                results <- mapM (checkFile terminal) filePaths
-                if and results then pure () else exitFailure
+        "check" : checkArgs ->
+            let verifyCore = "--core" `elem` checkArgs
+                filePaths = filter (/= "--core") checkArgs
+             in if null filePaths
+                    then TextIO.putStrLn usage >> exitFailure
+                    else do
+                        terminal <- hIsTerminalDevice stdout
+                        results <- mapM (checkFile terminal verifyCore) filePaths
+                        if and results then pure () else exitFailure
         "compile" : compileArgs -> runCompileCommand compileArgs
         ["format", filePath] -> formatFile filePath
         ["run", filePath] -> runProgramFile filePath
@@ -83,7 +89,7 @@ usage =
     Text.unlines
         [ "Usage:"
         , "  ambiguos [file.amb]              start the REPL (optionally loading a file)"
-        , "  ambiguos check <file.amb>...     typecheck files without starting the REPL"
+        , "  ambiguos check [--core] <file.amb>...  typecheck files (with optional core verification) without starting the REPL"
         , "  ambiguos compile <file.amb> [-o out] [--emit-exe|--emit-ll|--emit-lir|--emit-lcnf|--emit-closed-lcnf]"
         , "                                   by default (--emit-exe) builds a native executable for main :: IO a"
         , "                                   (needs clang); --emit-ll writes LLVM 21 IR for main;"
@@ -189,8 +195,8 @@ runCompileCommand compileArgs = case Compiler.parseCompileOptions compileArgs of
                         <> maybe "nothing" Text.pack (Compiler.summaryOutput summary)
                     )
 
-checkFile :: Bool -> FilePath -> IO Bool
-checkFile terminal filePath = do
+checkFile :: Bool -> Bool -> FilePath -> IO Bool
+checkFile terminal verifyCore filePath = do
     moduleResult <- Module.loadModuleWithGoals emptyContext filePath
     case moduleResult of
         Left err -> do
@@ -198,14 +204,29 @@ checkFile terminal filePath = do
             rendered <- renderModuleErrorWithSource filePath err
             TextIO.putStrLn (prefix <> rendered)
             pure False
-        Right (_, goals)
-            | null goals -> do
+        Right (ctx, goals)
+            | null goals && not verifyCore -> do
                 let prefix = if terminal then green "✓" else "✓"
                 TextIO.putStrLn (prefix <> " " <> Text.pack filePath)
                 pure True
+            | null goals ->
+                case verifyCoreContext ctx of
+                    Right () -> do
+                        let prefix = if terminal then green "✓" else "✓"
+                        TextIO.putStrLn (prefix <> " " <> Text.pack filePath <> " (core verified)")
+                        pure True
+                    Left msg -> do
+                        let prefix = if terminal then red "✗ " else "✗ "
+                        TextIO.putStrLn (prefix <> Text.pack filePath <> ": core verification failed: " <> Text.pack msg)
+                        pure False
             | otherwise -> do
                 printUnsolvedGoals terminal filePath goals
                 pure False
+
+verifyCoreContext :: Context -> Either String ()
+verifyCoreContext ctx = do
+    env <- either (Left . show) Right (lowerCheckedContext ctx)
+    either (Left . show) Right (validateClosedGlobalEnv env)
 
 printUnsolvedGoals :: Bool -> FilePath -> [Goal] -> IO ()
 printUnsolvedGoals terminal filePath goals =
