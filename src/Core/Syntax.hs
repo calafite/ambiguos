@@ -78,11 +78,12 @@ data GlobalEnv = GlobalEnv
     { globalTypes :: !(Map Identifier Term) -- ordinary constants and definitions
     , globalDefinitions :: !(Map Identifier Term)
     , globalDataDeclarations :: !(Map Identifier DataDecl)
+    , globalPartialWitnesses :: !(Map Identifier Term)
     }
     deriving (Eq, Show)
 
 emptyGlobalEnv :: GlobalEnv
-emptyGlobalEnv = GlobalEnv Map.empty Map.empty Map.empty
+emptyGlobalEnv = GlobalEnv Map.empty Map.empty Map.empty Map.empty
 
 -- | An unambiguous reference to a global: a definition or constant, a
 -- datatype, or a constructor qualified by its owning datatype.

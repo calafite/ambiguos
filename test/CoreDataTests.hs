@@ -3,9 +3,9 @@
 module CoreDataTests (testCoreData) where
 
 import AST (Identifier (..), Literal (..), PrimType (..), Visibility (..))
-import Core.Check (CoreError (..), infer)
-import Core.Syntax (DataDecl (..), GlobalEnv (..), GlobalRef (..), Term (..), emptyGlobalEnv, globalTypeOf)
-import Core.Validate (GlobalNamespace (..), ValidationError (..), validateGlobalEnv)
+import Core.Check (CoreError (..), convertible, infer)
+import Core.Syntax (CaseAlt (..), DataDecl (..), GlobalEnv (..), GlobalRef (..), Term (..), emptyGlobalEnv, globalTypeOf)
+import Core.Validate (GlobalNamespace (..), ValidationError (..), validateClosedGlobalEnv, validateGlobalEnv)
 import qualified Data.Map.Strict as Map
 import qualified Data.Text as Text
 import Support (assert)
@@ -174,3 +174,85 @@ testCoreData = do
             == Left (DuplicateGlobalName (ident "Unit") [OrdinaryType, DataType, DataConstructor])
         )
         "an ordinary global may not share a datatype and constructor spelling"
+
+    -- universe, parameter domain, termination, closed environments, and partial witnesses
+    assert
+        (validated [("BadKind", declaration (Pi Explicit int int) 0 [])] == Left (DataResultNotSort (ident "BadKind") int))
+        "a datatype result must be a sort"
+    assert
+        ( validated [("Box", declaration typeSort 0 [("MkBox", Pi Explicit typeSort (Pi Explicit (Bound 0) (dataType "Box")))])]
+            == Left (ConstructorFieldUniverseTooLarge (ident "Box") (ident "MkBox") 0 (-1))
+        )
+        "constructor field universe cannot exceed datatype sort"
+    assert
+        ( validated [("D", declaration (Pi Explicit (Sort 0) typeSort) 1 [("C", Pi Explicit typeSort (apply (dataType "D") (Bound 0)))])]
+            == Left (ConstructorParameterDomainMismatch (ident "D") (ident "C") 0 (Sort 0) typeSort)
+        )
+        "constructor parameter domain must match datatype parameter domain"
+
+    let badVoid =
+            emptyGlobalEnv
+                { globalTypes = Map.singleton (ident "bad") Void
+                , globalDefinitions = Map.singleton (ident "bad") (Global (DefinitionRef (ident "bad")))
+                }
+    assert (validateGlobalEnv badVoid == Left (NonTerminatingCoreDefinition (ident "bad"))) "direct non-termination is rejected"
+
+    let natToNat = Pi Explicit (dataType "Nat") (dataType "Nat")
+        mutualNonTerm =
+            (environment base)
+                { globalTypes = Map.fromList [(ident "f", natToNat), (ident "g", natToNat)]
+                , globalDefinitions =
+                    Map.fromList
+                        [ (ident "f", Lambda Explicit (dataType "Nat") (apply (Global (DefinitionRef (ident "g"))) (Bound 0)))
+                        , (ident "g", Lambda Explicit (dataType "Nat") (apply (Global (DefinitionRef (ident "f"))) (Bound 0)))
+                        ]
+                }
+    assert (validateGlobalEnv mutualNonTerm == Left (NonTerminatingCoreDefinition (ident "f"))) "mutual non-termination is rejected"
+
+    let addType = Pi Explicit (dataType "Nat") (Pi Explicit (dataType "Nat") (dataType "Nat"))
+        addDef =
+            Lambda Explicit (dataType "Nat") $
+                Lambda Explicit (dataType "Nat") $
+                    Case
+                        (Bound 1)
+                        (Lambda Explicit (dataType "Nat") (dataType "Nat"))
+                        [ ConstructorAlt (ConstructorRef (ident "Nat") (ident "Zero")) 0 (Bound 0)
+                        , ConstructorAlt
+                            (ConstructorRef (ident "Nat") (ident "Succ"))
+                            1
+                            (apply (constructor "Nat" "Succ") (apply (apply (Global (DefinitionRef (ident "add"))) (Bound 0)) (Bound 1)))
+                        ]
+        addEnv =
+            (environment base)
+                { globalTypes = Map.singleton (ident "add") addType
+                , globalDefinitions = Map.singleton (ident "add") addDef
+                }
+    assert (validateGlobalEnv addEnv == Right ()) "structurally recursive add validates in open env"
+    assert (validateClosedGlobalEnv addEnv == Right ()) "structurally recursive add validates in closed env"
+
+    let axiomEnv = (environment base){globalTypes = Map.singleton (ident "ax") (dataType "Nat")}
+    assert (validateGlobalEnv axiomEnv == Right ()) "axiom is accepted in open env"
+    assert (validateClosedGlobalEnv axiomEnv == Left (UnjustifiedGlobalAxiom (ident "ax"))) "axiom is rejected in closed env"
+
+    let partialEnv =
+            (environment base)
+                { globalTypes = Map.singleton (ident "p") (dataType "Nat")
+                , globalPartialWitnesses = Map.singleton (ident "p") (constructor "Nat" "Zero")
+                }
+    assert (validateClosedGlobalEnv partialEnv == Right ()) "partial definition with total witness validates in closed env"
+    assert (convertible partialEnv (Global (DefinitionRef (ident "p"))) (constructor "Nat" "Zero") == Right False) "partial definition stays opaque during conversion"
+
+    let cyclicPartialEnv =
+            (environment base)
+                { globalTypes = Map.singleton (ident "p") (dataType "Nat")
+                , globalPartialWitnesses = Map.singleton (ident "p") (Global (DefinitionRef (ident "p")))
+                }
+    assert (validateGlobalEnv cyclicPartialEnv == Left (CyclicPartialWitness (ident "p"))) "self-witnessed partial definition is rejected"
+
+    let partialAndDefinedEnv =
+            (environment base)
+                { globalTypes = Map.singleton (ident "p") (dataType "Nat")
+                , globalDefinitions = Map.singleton (ident "p") (constructor "Nat" "Zero")
+                , globalPartialWitnesses = Map.singleton (ident "p") (constructor "Nat" "Zero")
+                }
+    assert (validateGlobalEnv partialAndDefinedEnv == Left (PartialAlsoDefined (ident "p"))) "definition cannot be both total and partial"

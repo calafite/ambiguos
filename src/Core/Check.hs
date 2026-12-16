@@ -19,7 +19,7 @@ import Data.Set (Set)
 import qualified Data.Set as Set
 import Core.Check.Case (CaseOps (..), inferCase, reduceCase)
 import Core.Error (CoreError (..))
-import Core.Syntax (GlobalEnv (..), GlobalRef (..), Term (..), alternativeBody, globalTypeOf, withAlternativeBody)
+import Core.Syntax (CaseAlt (..), GlobalEnv (..), GlobalRef (..), Term (..), alternativeBody, globalTypeOf, withAlternativeBody)
 import Core.Term (shift, substituteTop)
 
 
@@ -38,33 +38,29 @@ tick = do
     when (fuel <= 0) (StateT (const (Left ConversionFuelExhausted)))
     put (fuel - 1)
 
--- | Weak-head normal form. Returns the globals unfolded on the way so that
--- later normalization of subterms leaves them neutral instead of looping on
--- recursive definitions.
-whnf :: GlobalEnv -> Set Identifier -> Term -> Normalize (Term, Set Identifier)
+whnf :: GlobalEnv -> Set Identifier -> Term -> Normalize Term
 whnf env unfolding term = tick >> case term of
     Application v f a -> do
-        (f', unfolding') <- whnf env unfolding f
+        f' <- whnf env unfolding f
         case f' of
-            Lambda _ _ body -> whnf env unfolding' (substituteTop a body)
-            _ -> pure (Application v f' a, unfolding')
+            Lambda _ _ body -> whnf env unfolding (substituteTop a body)
+            _ -> pure (Application v f' a)
     Let _ value body -> whnf env unfolding (substituteTop value body)
     Global (DefinitionRef name)
         | not (Set.member name unfolding)
         , Just definition <- Map.lookup name (globalDefinitions env) ->
             whnf env (Set.insert name unfolding) definition
     Case scrutinee motive alternatives -> do
-        (scrutinee', unfolding') <- whnf env unfolding scrutinee
+        scrutinee' <- whnf env unfolding scrutinee
         case reduceCase env scrutinee' alternatives of
-            Just reduced -> whnf env unfolding' reduced
-            Nothing -> pure (Case scrutinee' motive alternatives, unfolding')
-    _ -> pure (term, unfolding)
-
+            Just reduced -> whnf env unfolding reduced
+            Nothing -> pure (Case scrutinee' motive alternatives)
+    _ -> pure term
 
 normalize :: GlobalEnv -> Set Identifier -> Term -> Normalize Term
 normalize env unfolding term = do
-    (head', unfolding') <- whnf env unfolding term
-    let go = normalize env unfolding'
+    head' <- whnf env unfolding term
+    let go = normalize env unfolding
     case head' of
         Lambda v d b -> Lambda v <$> go d <*> go b
         Pi v d b -> Pi v <$> go d <*> go b
@@ -73,14 +69,48 @@ normalize env unfolding term = do
             Case <$> go scrutinee <*> go motive <*> mapM (\alternative -> withAlternativeBody alternative <$> go (alternativeBody alternative)) alternatives
         _ -> pure head'
 
+sameCoreTerm :: Term -> Term -> Bool
+sameCoreTerm left right = case (left, right) of
+    (Bound i, Bound j) -> i == j
+    (Global a, Global b) -> a == b
+    (Sort a, Sort b) -> a == b
+    (Lambda v1 d1 b1, Lambda v2 d2 b2) -> v1 == v2 && sameCoreTerm d1 d2 && sameCoreTerm b1 b2
+    (Application v1 f1 a1, Application v2 f2 a2) -> v1 == v2 && sameCoreTerm f1 f2 && sameCoreTerm a1 a2
+    (Pi v1 d1 b1, Pi v2 d2 b2) -> v1 == v2 && sameCoreTerm d1 d2 && sameCoreTerm b1 b2
+    (Let t1 v1 b1, Let t2 v2 b2) -> sameCoreTerm t1 t2 && sameCoreTerm v1 v2 && sameCoreTerm b1 b2
+    (Literal (LitFloat a), Literal (LitFloat b)) -> (isNaN a && isNaN b) || a == b
+    (Literal a, Literal b) -> a == b
+    (PrimitiveType a, PrimitiveType b) -> a == b
+    (PrimitiveOp a, PrimitiveOp b) -> a == b
+    (Identity, Identity) -> True
+    (Reflexivity, Reflexivity) -> True
+    (J, J) -> True
+    (Void, Void) -> True
+    (Abort, Abort) -> True
+    (Case s1 m1 alts1, Case s2 m2 alts2) ->
+        sameCoreTerm s1 s2
+            && sameCoreTerm m1 m2
+            && length alts1 == length alts2
+            && and (zipWith sameCaseAlt alts1 alts2)
+    _ -> False
+
+sameCaseAlt :: CaseAlt -> CaseAlt -> Bool
+sameCaseAlt left right = case (left, right) of
+    (ConstructorAlt r1 c1 b1, ConstructorAlt r2 c2 b2) -> r1 == r2 && c1 == c2 && sameCoreTerm b1 b2
+    (LiteralAlt (LitFloat a) b1, LiteralAlt (LitFloat b) b2) -> ((isNaN a && isNaN b) || a == b) && sameCoreTerm b1 b2
+    (LiteralAlt l1 b1, LiteralAlt l2 b2) -> l1 == l2 && sameCoreTerm b1 b2
+    (DefaultAlt b1, DefaultAlt b2) -> sameCoreTerm b1 b2
+    (ReflAlt b1, ReflAlt b2) -> sameCoreTerm b1 b2
+    _ -> False
+
 convertible :: GlobalEnv -> Term -> Term -> Either CoreError Bool
 convertible env left right = runNormalize $ do
     left' <- normalize env Set.empty left
     right' <- normalize env Set.empty right
-    pure (left' == right')
+    pure (sameCoreTerm left' right')
 
 whnfPure :: GlobalEnv -> Term -> Either CoreError Term
-whnfPure env term = fst <$> runNormalize (whnf env Set.empty term)
+whnfPure env term = runNormalize (whnf env Set.empty term)
 
 -- | Weak-head normal form under the global definitions.
 weakHeadNormalize :: GlobalEnv -> Term -> Either CoreError Term

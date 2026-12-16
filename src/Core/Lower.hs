@@ -119,7 +119,7 @@ lowerWith resolve = go
 
 lowerGlobalEnv :: Map Identifier Expression -> Map Identifier Expression -> Either LowerError GlobalEnv
 lowerGlobalEnv types definitions =
-    (\loweredTypes loweredDefinitions -> GlobalEnv loweredTypes loweredDefinitions Map.empty)
+    (\loweredTypes loweredDefinitions -> GlobalEnv loweredTypes loweredDefinitions Map.empty Map.empty)
         <$> traverse (lowerTerm []) types
         <*> traverse (lowerTerm []) definitions
 

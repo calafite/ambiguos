@@ -1,3 +1,5 @@
+{-# LANGUAGE OverloadedStrings #-}
+
 -- | Independent validation of a Core signature: deterministic namespaces,
 -- well-sorted types, inductive-family telescopes with uniform parameters,
 -- conservative strict positivity per mutual group, and checked definitions.
@@ -7,13 +9,17 @@ module Core.Validate
     ( GlobalNamespace (..)
     , ValidationError (..)
     , validateGlobalEnv
+    , validateClosedGlobalEnv
     ) where
 
-import AST (Identifier, Visibility)
+import AST (Identifier (..), Literal (..), PrimOp (..), Visibility (..))
+import Control.Monad (forM_, unless)
 import Core.Check (CoreError, check, convertible, inferSort, weakHeadNormalize)
-import Core.Syntax (DataDecl (..), GlobalEnv (..), GlobalRef (..), Term (..), alternativeBody)
+import Core.Syntax (CaseAlt (..), DataDecl (..), GlobalEnv (..), GlobalRef (..), Term (..), alternativeBody)
+import Core.Term (applicationSpine)
 import Data.Graph (SCC (..), stronglyConnComp)
 import Data.List (sort)
+import Data.Map.Strict (Map)
 import qualified Data.Map.Strict as Map
 import Data.Set (Set)
 import qualified Data.Set as Set
@@ -29,6 +35,7 @@ data ValidationError
     | DefinitionOfDataConstant !Identifier
     | InvalidGlobalDefinition !Identifier !CoreError
     | InvalidDataType !Identifier !CoreError
+    | DataResultNotSort !Identifier !Term
     | InvalidDataParameterCount !Identifier !Int !Int
     | InvalidConstructorType !Identifier !Identifier !CoreError
     | ConstructorTelescopeTooShort !Identifier !Identifier !Int !Int
@@ -36,7 +43,15 @@ data ValidationError
     | ConstructorResultArity !Identifier !Identifier !Int !Int
     | ConstructorResultVisibility !Identifier !Identifier !Int !Visibility !Visibility
     | NonUniformDataParameter !Identifier !Identifier !Int !Term !Term
+    | ConstructorParameterDomainMismatch !Identifier !Identifier !Int !Term !Term
+    | ConstructorFieldUniverseTooLarge !Identifier !Identifier !Int !Int
     | NonStrictlyPositive !Identifier !Identifier !Identifier
+    | PartialWitnessWithoutType !Identifier
+    | PartialAlsoDefined !Identifier
+    | InvalidPartialWitness !Identifier !CoreError
+    | CyclicPartialWitness !Identifier
+    | NonTerminatingCoreDefinition !Identifier
+    | UnjustifiedGlobalAxiom !Identifier
     deriving (Eq, Show)
 
 validateGlobalEnv :: GlobalEnv -> Either ValidationError ()
@@ -46,12 +61,21 @@ validateGlobalEnv env = do
     mapM_ (validateData env) (Map.toAscList (globalDataDeclarations env))
     validatePositivity env
     mapM_ validateDefinition (Map.toAscList (globalDefinitions env))
+    validateTermination env
+    validatePartialWitnesses env
   where
     validateType (name, ty) =
         either (Left . InvalidGlobalType name) (const (Right ())) (inferSort env [] ty)
     validateDefinition (name, body) = case Map.lookup name (globalTypes env) of
         Nothing -> Left (DefinitionWithoutType name)
         Just ty -> either (Left . InvalidGlobalDefinition name) Right (check env [] body ty)
+
+validateClosedGlobalEnv :: GlobalEnv -> Either ValidationError ()
+validateClosedGlobalEnv env = do
+    validateGlobalEnv env
+    case [name | name <- Map.keys (globalTypes env), Map.notMember name (globalDefinitions env), Map.notMember name (globalPartialWitnesses env)] of
+        axiom : _ -> Left (UnjustifiedGlobalAxiom axiom)
+        [] -> Right ()
 
 validateNamespaces :: GlobalEnv -> Either ValidationError ()
 validateNamespaces env = do
@@ -63,23 +87,26 @@ validateNamespaces env = do
     ownersOf = Map.fromListWith (++) [(constructor, [owner]) | (owner, declaration) <- Map.toList (globalDataDeclarations env), constructor <- Map.keys (coreDataConstructors declaration)]
     constructorNames = Map.keysSet ownersOf
     dataNames = Map.keysSet (globalDataDeclarations env)
-    names = Set.unions [Map.keysSet (globalTypes env), Map.keysSet (globalDefinitions env), dataNames, constructorNames]
+    names = Set.unions [Map.keysSet (globalTypes env), Map.keysSet (globalDefinitions env), Map.keysSet (globalPartialWitnesses env), dataNames, constructorNames]
     checkName name =
         let declared =
                 [OrdinaryType | Map.member name (globalTypes env)]
                     ++ [DataType | Set.member name dataNames]
                     ++ [DataConstructor | Set.member name constructorNames]
-         in -- A datatype and a constructor may share a spelling: references
-            -- are qualified, so only an ordinary global may not reuse either.
-            if length declared > 1 && OrdinaryType `elem` declared
+         in if length declared > 1 && OrdinaryType `elem` declared
                 then Left (DuplicateGlobalName name declared)
                 else
-                    if Map.member name (globalDefinitions env) && (Set.member name dataNames || Set.member name constructorNames)
+                    if (Map.member name (globalDefinitions env) || Map.member name (globalPartialWitnesses env))
+                        && (Set.member name dataNames || Set.member name constructorNames)
                         then Left (DefinitionOfDataConstant name)
-                        else Right ()
+                        else
+                            if Map.member name (globalDefinitions env) && Map.member name (globalPartialWitnesses env)
+                                then Left (PartialAlsoDefined name)
+                                else
+                                    if Map.member name (globalPartialWitnesses env) && Map.notMember name (globalTypes env)
+                                        then Left (PartialWitnessWithoutType name)
+                                        else Right ()
 
--- | The Pi binders of a type after normalizing at every step, so a telescope
--- hidden behind a definition or a let is still counted.
 peelNormalized :: GlobalEnv -> Term -> Either CoreError ([(Visibility, Term)], Term)
 peelNormalized env term = do
     normalized <- weakHeadNormalize env term
@@ -89,36 +116,31 @@ peelNormalized env term = do
             pure ((visibility, domain) : rest, result)
         _ -> Right ([], normalized)
 
--- | A head with its arguments, outermost application last.
-spine :: Term -> (Term, [(Visibility, Term)])
-spine = go []
-  where
-    go arguments term = case term of
-        Application visibility function argument -> go ((visibility, argument) : arguments) function
-        _ -> (term, arguments)
-
 validateData :: GlobalEnv -> (Identifier, DataDecl) -> Either ValidationError ()
 validateData env (name, declaration) = do
     either (Left . InvalidDataType name) (const (Right ())) (inferSort env [] (coreDataType declaration))
-    (dataBinders, _) <- either (Left . InvalidDataType name) Right (peelNormalized env (coreDataType declaration))
+    (dataBinders, dataResult) <- either (Left . InvalidDataType name) Right (peelNormalized env (coreDataType declaration))
+    dataSort <- case dataResult of
+        Sort level | level >= -1 -> Right level
+        _ -> Left (DataResultNotSort name dataResult)
     let total = length dataBinders
         parameters = coreDataParameterCount declaration
     if parameters < 0 || parameters > total then Left (InvalidDataParameterCount name parameters total) else Right ()
-    mapM_ (validateConstructor total parameters (map fst dataBinders)) (Map.toAscList (coreDataConstructors declaration))
+    mapM_ (validateConstructor dataSort total parameters dataBinders) (Map.toAscList (coreDataConstructors declaration))
   where
-    validateConstructor total parameters dataVisibilities (constructor, constructorType) = do
+    validateConstructor dataSort total parameters dataBinders (constructor, constructorType) = do
         either (Left . InvalidConstructorType name constructor) (const (Right ())) (inferSort env [] constructorType)
         (binders, normalized) <- either (Left . InvalidConstructorType name constructor) Right (peelNormalized env constructorType)
         let binderCount = length binders
         if binderCount < parameters then Left (ConstructorTelescopeTooShort name constructor binderCount parameters) else Right ()
-        let (headTerm, arguments) = spine normalized
+        let (headTerm, arguments) = applicationSpine normalized
         if headTerm /= Global (DataRef name) then Left (ConstructorResultMismatch name constructor normalized) else Right ()
         if length arguments /= total then Left (ConstructorResultArity name constructor total (length arguments)) else Right ()
         mapM_
             ( \(position, expected, (actual, _)) ->
                 if expected /= actual then Left (ConstructorResultVisibility name constructor position expected actual) else Right ()
             )
-            (zip3 [0 ..] dataVisibilities arguments)
+            (zip3 [0 ..] (map fst dataBinders) arguments)
         mapM_
             ( \position -> do
                 let expected = Bound (binderCount - 1 - position)
@@ -127,8 +149,20 @@ validateData env (name, declaration) = do
                 if same then Right () else Left (NonUniformDataParameter name constructor position expected actual)
             )
             [0 .. parameters - 1]
+        checkBinders parameters [] (zip [0 ..] binders)
+      where
+        checkBinders _ _ [] = Right ()
+        checkBinders parametersCount locals ((position, (_, fieldDomain)) : rest) = do
+            if position < parametersCount
+                then do
+                    let expectedDomain = snd (dataBinders !! position)
+                    same <- either (Left . InvalidConstructorType name constructor) Right (convertible env expectedDomain fieldDomain)
+                    unless same (Left (ConstructorParameterDomainMismatch name constructor position expectedDomain fieldDomain))
+                else do
+                    fieldSort <- either (Left . InvalidConstructorType name constructor) Right (inferSort env locals fieldDomain)
+                    unless (fieldSort <= dataSort) (Left (ConstructorFieldUniverseTooLarge name constructor fieldSort dataSort))
+            checkBinders parametersCount (fieldDomain : locals) rest
 
--- | Data names occurring in a type, looking through definitions.
 occurrences :: GlobalEnv -> Term -> Either CoreError (Set Identifier)
 occurrences env = go
   where
@@ -144,7 +178,6 @@ occurrences env = go
             Case scrutinee motive alternatives -> Set.unions <$> mapM go (scrutinee : motive : map alternativeBody alternatives)
             _ -> Right Set.empty
 
--- | The field types of a constructor: its binder domains after the parameters.
 fieldsOf :: GlobalEnv -> Identifier -> Identifier -> DataDecl -> Term -> Either ValidationError [Term]
 fieldsOf env owner constructor declaration constructorType =
     either
@@ -186,7 +219,7 @@ validatePositivity env = do
                 rejectIf group owner constructor domainOccurs
                 positive group owner constructor codomain
             _ -> do
-                let (headTerm, arguments) = spine normalized
+                let (headTerm, arguments) = applicationSpine normalized
                 case headTerm of
                     Global (DataRef name)
                         | Set.member name group -> do
@@ -199,3 +232,245 @@ validatePositivity env = do
     rejectIf group owner constructor occurring = case Set.toAscList (Set.intersection group occurring) of
         offender : _ -> Left (NonStrictlyPositive owner constructor offender)
         [] -> Right ()
+
+definitionRefs :: Term -> Set Identifier
+definitionRefs term = case term of
+    Global (DefinitionRef name) -> Set.singleton name
+    Lambda _ domain body -> Set.union (definitionRefs domain) (definitionRefs body)
+    Application _ function argument -> Set.union (definitionRefs function) (definitionRefs argument)
+    Pi _ domain codomain -> Set.union (definitionRefs domain) (definitionRefs codomain)
+    Let annotation value body -> Set.unions [definitionRefs annotation, definitionRefs value, definitionRefs body]
+    Case scrutinee motive alternatives ->
+        Set.unions (definitionRefs scrutinee : definitionRefs motive : map (definitionRefs . alternativeBody) alternatives)
+    _ -> Set.empty
+
+validatePartialWitnesses :: GlobalEnv -> Either ValidationError ()
+validatePartialWitnesses env = do
+    forM_ (Map.toAscList (globalPartialWitnesses env)) $ \(name, witness) ->
+        case Map.lookup name (globalTypes env) of
+            Nothing -> Left (PartialWitnessWithoutType name)
+            Just ty -> either (Left . InvalidPartialWitness name) Right (check env [] witness ty)
+    let partials = Map.keysSet (globalPartialWitnesses env)
+        allNames = Set.union (Map.keysSet (globalDefinitions env)) partials
+        termFor name = case Map.lookup name (globalPartialWitnesses env) of
+            Just witness -> Just witness
+            Nothing -> Map.lookup name (globalDefinitions env)
+        edgeMap =
+            Map.fromList
+                [ ( name
+                  , Set.intersection
+                        allNames
+                        ( Set.union
+                            (maybe Set.empty definitionRefs (Map.lookup name (globalTypes env)))
+                            (maybe Set.empty definitionRefs (termFor name))
+                        )
+                  )
+                | name <- Set.toAscList allNames
+                ]
+        components =
+            stronglyConnComp
+                [ (name, name, Set.toAscList (Map.findWithDefault Set.empty name edgeMap))
+                | name <- Set.toAscList allNames
+                ]
+        cyclicPartials =
+            sort
+                [ name
+                | component <- components
+                , name <- case component of
+                    CyclicSCC members -> filter (`Set.member` partials) members
+                    AcyclicSCC single
+                        | Set.member single partials
+                        , Set.member single (Map.findWithDefault Set.empty single edgeMap) ->
+                            [single]
+                        | otherwise -> []
+                ]
+    case cyclicPartials of
+        offender : _ -> Left (CyclicPartialWitness offender)
+        [] -> Right ()
+
+data SizeRelation
+    = StrictlySmaller
+    | NotLarger
+    deriving (Eq, Ord, Show)
+
+data SizeMatrix = SizeMatrix !Int !Int !(Map (Int, Int) SizeRelation)
+    deriving (Eq, Ord, Show)
+
+bestRelation :: SizeRelation -> SizeRelation -> SizeRelation
+bestRelation StrictlySmaller _ = StrictlySmaller
+bestRelation _ StrictlySmaller = StrictlySmaller
+bestRelation NotLarger NotLarger = NotLarger
+
+composeMatrix :: SizeMatrix -> SizeMatrix -> SizeMatrix
+composeMatrix (SizeMatrix rows inner e1) (SizeMatrix _ cols e2) =
+    SizeMatrix rows cols $
+        Map.fromList
+            [ ((p, q), foldr1 bestRelation rels)
+            | p <- [0 .. rows - 1]
+            , q <- [0 .. cols - 1]
+            , let rels =
+                    [ bestRelation r1 r2
+                    | mid <- [0 .. inner - 1]
+                    , Just r1 <- [Map.lookup (p, mid) e1]
+                    , Just r2 <- [Map.lookup (mid, q) e2]
+                    ]
+            , not (null rels)
+            ]
+
+closeEdges :: Set (Identifier, Identifier, SizeMatrix) -> Set (Identifier, Identifier, SizeMatrix)
+closeEdges initial = go initial
+  where
+    go current =
+        let edgeList = Set.toList current
+            composed =
+                Set.fromList
+                    [ (f, h, composeMatrix m1 m2)
+                    | (f, g, m1) <- edgeList
+                    , (g', h, m2) <- edgeList
+                    , g == g'
+                    ]
+            next = Set.union current composed
+         in if Set.size next == Set.size current
+                then current
+                else go next
+
+peelLambdas :: Term -> (Int, Term)
+peelLambdas = go 0
+  where
+    go count term = case term of
+        Lambda _ _ body -> go (count + 1) body
+        _ -> (count, term)
+
+argumentRelation :: Int -> Map Int (Int, SizeRelation) -> Set Int -> Term -> Maybe (Int, SizeRelation)
+argumentRelation depth sizeMap bounded argument = case argument of
+    Bound idx -> Map.lookup (depth - 1 - idx) sizeMap
+    Application Explicit (Application Explicit (PrimitiveOp IntSub) (Bound idx)) (Literal (LitInt d))
+        | d >= 1
+        , let lvl = depth - 1 - idx
+        , Just (origin, _) <- Map.lookup lvl sizeMap
+        , Set.member lvl bounded ->
+            Just (origin, StrictlySmaller)
+    _ -> Nothing
+
+validateTermination :: GlobalEnv -> Either ValidationError ()
+validateTermination env = mapM_ checkComponent components
+  where
+    definitions = globalDefinitions env
+    defNames = Map.keysSet definitions
+    components =
+        stronglyConnComp
+            [ (name, name, Set.toAscList (Set.intersection defNames (definitionRefs body)))
+            | (name, body) <- Map.toAscList definitions
+            ]
+    checkComponent component = case component of
+        CyclicSCC clique -> checkClique (sort clique)
+        AcyclicSCC single -> case Map.lookup single definitions of
+            Just body | Set.member single (definitionRefs body) -> checkClique [single]
+            _ -> Right ()
+    checkClique clique =
+        let parsed =
+                [ (name, arity, body)
+                | name <- clique
+                , Just def <- [Map.lookup name definitions]
+                , let (arity, body) = peelLambdas def
+                ]
+            arities = Map.fromList [(name, arity) | (name, arity, _) <- parsed]
+            initialEdges =
+                Set.fromList
+                    [ edge
+                    | (caller, callerArity, body) <- parsed
+                    , let initialSizes = Map.fromList [(p, (p, NotLarger)) | p <- [0 .. callerArity - 1]]
+                    , edge <- collectEdges arities caller callerArity callerArity initialSizes Set.empty body
+                    ]
+            closed = closeEdges initialEdges
+         in forM_ parsed $ \(name, _, _) ->
+                let selfLoops =
+                        [ matrix
+                        | (src, dst, matrix) <- Set.toList closed
+                        , src == name
+                        , dst == name
+                        , composeMatrix matrix matrix == matrix
+                        ]
+                    hasDecrease (SizeMatrix rows _ entries) =
+                        any (\i -> Map.lookup (i, i) entries == Just StrictlySmaller) [0 .. rows - 1]
+                 in unless (all hasDecrease selfLoops) (Left (NonTerminatingCoreDefinition name))
+
+collectEdges ::
+    Map Identifier Int ->
+    Identifier ->
+    Int ->
+    Int ->
+    Map Int (Int, SizeRelation) ->
+    Set Int ->
+    Term ->
+    [(Identifier, Identifier, SizeMatrix)]
+collectEdges arities caller callerArity = go
+  where
+    go depth sizeMap bounded term = case term of
+        Global (DefinitionRef callee)
+            | Just calleeArity <- Map.lookup callee arities ->
+                [(caller, callee, SizeMatrix callerArity calleeArity Map.empty)]
+        Application {} ->
+            let (headTerm, arguments) = applicationSpine term
+                argEdges = concatMap (go depth sizeMap bounded . snd) arguments
+             in case headTerm of
+                    Global (DefinitionRef callee)
+                        | Just calleeArity <- Map.lookup callee arities ->
+                            let entries =
+                                    if length arguments >= calleeArity
+                                        then
+                                            Map.fromListWith
+                                                bestRelation
+                                                [ ((origin, q), rel)
+                                                | (q, (_, argument)) <- zip [0 .. calleeArity - 1] arguments
+                                                , Just (origin, rel) <- [argumentRelation depth sizeMap bounded argument]
+                                                ]
+                                        else Map.empty
+                             in (caller, callee, SizeMatrix callerArity calleeArity entries) : argEdges
+                    _ -> go depth sizeMap bounded headTerm ++ argEdges
+        Lambda _ domain body ->
+            go depth sizeMap bounded domain ++ go (depth + 1) sizeMap bounded body
+        Pi _ domain codomain ->
+            go depth sizeMap bounded domain ++ go (depth + 1) sizeMap bounded codomain
+        Let annotation value body ->
+            let sizeMap' = case value of
+                    Bound idx
+                        | Just size <- Map.lookup (depth - 1 - idx) sizeMap ->
+                            Map.insert depth size sizeMap
+                    _ -> sizeMap
+                bounded' = case value of
+                    Bound idx
+                        | Set.member (depth - 1 - idx) bounded ->
+                            Set.insert depth bounded
+                    _ -> bounded
+             in go depth sizeMap bounded annotation
+                    ++ go depth sizeMap bounded value
+                    ++ go (depth + 1) sizeMap' bounded' body
+        Case scrutinee motive alternatives ->
+            go depth sizeMap bounded scrutinee
+                ++ go depth sizeMap bounded motive
+                ++ concatMap (altEdges depth sizeMap bounded scrutinee) alternatives
+        _ -> []
+    altEdges depth sizeMap bounded scrutinee alternative = case alternative of
+        ConstructorAlt (ConstructorRef owner (Identifier outcome)) count body ->
+            let sizeMap' = case scrutinee of
+                    Bound idx
+                        | Just (origin, _) <- Map.lookup (depth - 1 - idx) sizeMap ->
+                            foldr (`Map.insert` (origin, StrictlySmaller)) sizeMap [depth .. depth + count - 1]
+                    _ -> sizeMap
+                bounded' = case scrutinee of
+                    Application Explicit (Application Explicit (PrimitiveOp comparison) (Bound idx)) (Literal (LitInt _))
+                        | owner == Identifier "Bool"
+                        , count == 0
+                        , (comparison, outcome) `elem` [(IntLe, "False"), (IntLt, "False"), (IntGt, "True"), (IntGe, "True")] ->
+                            let lvl = depth - 1 - idx
+                             in if lvl >= 0 && lvl < depth then Set.insert lvl bounded else bounded
+                    Application Explicit (Application Explicit (PrimitiveOp comparison) (Literal (LitInt _))) (Bound idx)
+                        | owner == Identifier "Bool"
+                        , count == 0
+                        , (comparison, outcome) `elem` [(IntGe, "False"), (IntGt, "False"), (IntLt, "True"), (IntLe, "True")] ->
+                            let lvl = depth - 1 - idx
+                             in if lvl >= 0 && lvl < depth then Set.insert lvl bounded else bounded
+                    _ -> bounded
+             in go (depth + count) sizeMap' bounded' body
+        _ -> go depth sizeMap bounded (alternativeBody alternative)

@@ -88,6 +88,10 @@ testCore = do
     assert (convertible withId (Global (DefinitionRef idName)) identityLambda == Right True) "delta unfolds a global definition"
     assert (convertible withId (Application Explicit (Application Explicit (Global (DefinitionRef idName)) int) (Literal (LitInt 1))) (Literal (LitInt 1)) == Right True)
         "delta and beta reduce a global application"
+    assert (convertible withId (Application Explicit (Application Explicit (Global (DefinitionRef idName)) int) (Application Explicit (Application Explicit (Global (DefinitionRef idName)) int) (Literal (LitInt 1)))) (Literal (LitInt 1)) == Right True)
+        "nested delta-beta reduction unfolds all occurrences"
+    assert (convertible env (Literal (LitFloat (0 / 0))) (Literal (LitFloat (0 / 0))) == Right True)
+        "NaN is convertible with NaN"
     assert (convertible withId int (PrimitiveType PTFloat) == Right False) "distinct primitive types differ"
 
     let loop = Identifier "loop"
