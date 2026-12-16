@@ -353,8 +353,32 @@ peelLambdas = go 0
         Lambda _ _ body -> go (count + 1) body
         _ -> (count, term)
 
-argumentRelation :: Int -> Map Int (Int, SizeRelation) -> Set Int -> Term -> Maybe (Int, SizeRelation)
-argumentRelation depth sizeMap bounded argument = case argument of
+intLowerBound :: Int -> Term -> Maybe (Int, Identifier)
+intLowerBound depth term = case term of
+    Application Explicit (Application Explicit (PrimitiveOp comparison) (Bound idx)) (Literal (LitInt _)) ->
+        let lvl = depth - 1 - idx
+         in if lvl >= 0 && lvl < depth
+                then case comparison of
+                    IntLe -> Just (lvl, Identifier "False")
+                    IntLt -> Just (lvl, Identifier "False")
+                    IntGt -> Just (lvl, Identifier "True")
+                    IntGe -> Just (lvl, Identifier "True")
+                    _ -> Nothing
+                else Nothing
+    Application Explicit (Application Explicit (PrimitiveOp comparison) (Literal (LitInt _))) (Bound idx) ->
+        let lvl = depth - 1 - idx
+         in if lvl >= 0 && lvl < depth
+                then case comparison of
+                    IntGe -> Just (lvl, Identifier "False")
+                    IntGt -> Just (lvl, Identifier "False")
+                    IntLt -> Just (lvl, Identifier "True")
+                    IntLe -> Just (lvl, Identifier "True")
+                    _ -> Nothing
+                else Nothing
+    _ -> Nothing
+
+argumentRelation :: GlobalEnv -> Int -> Map Int (Int, SizeRelation) -> Map (GlobalRef, [Int]) (Int, SizeRelation) -> Set Int -> Term -> Maybe (Int, SizeRelation)
+argumentRelation env depth sizeMap conSizes bounded argument = case argument of
     Bound idx -> Map.lookup (depth - 1 - idx) sizeMap
     Application Explicit (Application Explicit (PrimitiveOp IntSub) (Bound idx)) (Literal (LitInt d))
         | d >= 1
@@ -362,7 +386,17 @@ argumentRelation depth sizeMap bounded argument = case argument of
         , Just (origin, _) <- Map.lookup lvl sizeMap
         , Set.member lvl bounded ->
             Just (origin, StrictlySmaller)
-    _ -> Nothing
+    _ -> case applicationSpine argument of
+        (Global ref@(ConstructorRef owner _), args)
+            | Just decl <- Map.lookup owner (globalDataDeclarations env)
+            , let paramCount = coreDataParameterCount decl
+            , length args >= paramCount
+            , Just lvls <- mapM (boundLevel depth . snd) (drop paramCount args) ->
+                Map.lookup (ref, lvls) conSizes
+        _ -> Nothing
+  where
+    boundLevel d (Bound idx) = Just (d - 1 - idx)
+    boundLevel _ _ = Nothing
 
 validateTermination :: GlobalEnv -> Either ValidationError ()
 validateTermination env = mapM_ checkComponent components
@@ -392,7 +426,7 @@ validateTermination env = mapM_ checkComponent components
                     [ edge
                     | (caller, callerArity, body) <- parsed
                     , let initialSizes = Map.fromList [(p, (p, NotLarger)) | p <- [0 .. callerArity - 1]]
-                    , edge <- collectEdges arities caller callerArity callerArity initialSizes Set.empty body
+                    , edge <- collectEdges env arities caller callerArity callerArity initialSizes Map.empty Set.empty Map.empty body
                     ]
             closed = closeEdges initialEdges
          in forM_ parsed $ \(name, _, _) ->
@@ -408,23 +442,26 @@ validateTermination env = mapM_ checkComponent components
                  in unless (all hasDecrease selfLoops) (Left (NonTerminatingCoreDefinition name))
 
 collectEdges ::
+    GlobalEnv ->
     Map Identifier Int ->
     Identifier ->
     Int ->
     Int ->
     Map Int (Int, SizeRelation) ->
+    Map (GlobalRef, [Int]) (Int, SizeRelation) ->
     Set Int ->
+    Map Int (Int, Identifier) ->
     Term ->
     [(Identifier, Identifier, SizeMatrix)]
-collectEdges arities caller callerArity = go
+collectEdges env arities caller callerArity = go
   where
-    go depth sizeMap bounded term = case term of
+    go depth sizeMap conSizes bounded letConds term = case term of
         Global (DefinitionRef callee)
             | Just calleeArity <- Map.lookup callee arities ->
                 [(caller, callee, SizeMatrix callerArity calleeArity Map.empty)]
         Application {} ->
             let (headTerm, arguments) = applicationSpine term
-                argEdges = concatMap (go depth sizeMap bounded . snd) arguments
+                argEdges = concatMap (go depth sizeMap conSizes bounded letConds . snd) arguments
              in case headTerm of
                     Global (DefinitionRef callee)
                         | Just calleeArity <- Map.lookup callee arities ->
@@ -435,55 +472,63 @@ collectEdges arities caller callerArity = go
                                                 bestRelation
                                                 [ ((origin, q), rel)
                                                 | (q, (_, argument)) <- zip [0 .. calleeArity - 1] arguments
-                                                , Just (origin, rel) <- [argumentRelation depth sizeMap bounded argument]
+                                                , Just (origin, rel) <- [argumentRelation env depth sizeMap conSizes bounded argument]
                                                 ]
                                         else Map.empty
                              in (caller, callee, SizeMatrix callerArity calleeArity entries) : argEdges
-                    _ -> go depth sizeMap bounded headTerm ++ argEdges
+                    _ -> go depth sizeMap conSizes bounded letConds headTerm ++ argEdges
         Lambda _ domain body ->
-            go depth sizeMap bounded domain ++ go (depth + 1) sizeMap bounded body
+            go depth sizeMap conSizes bounded letConds domain ++ go (depth + 1) sizeMap conSizes bounded letConds body
         Pi _ domain codomain ->
-            go depth sizeMap bounded domain ++ go (depth + 1) sizeMap bounded codomain
+            go depth sizeMap conSizes bounded letConds domain ++ go (depth + 1) sizeMap conSizes bounded letConds codomain
         Let annotation value body ->
-            let sizeMap' = case value of
-                    Bound idx
-                        | Just size <- Map.lookup (depth - 1 - idx) sizeMap ->
-                            Map.insert depth size sizeMap
-                    _ -> sizeMap
+            let sizeMap' = case argumentRelation env depth sizeMap conSizes bounded value of
+                    Just size -> Map.insert depth size sizeMap
+                    Nothing -> sizeMap
                 bounded' = case value of
                     Bound idx
                         | Set.member (depth - 1 - idx) bounded ->
                             Set.insert depth bounded
                     _ -> bounded
-             in go depth sizeMap bounded annotation
-                    ++ go depth sizeMap bounded value
-                    ++ go (depth + 1) sizeMap' bounded' body
+                letConds' = case intLowerBound depth value of
+                    Just info -> Map.insert depth info letConds
+                    Nothing -> case value of
+                        Bound idx
+                            | Just info <- Map.lookup (depth - 1 - idx) letConds ->
+                                Map.insert depth info letConds
+                        _ -> letConds
+             in go depth sizeMap conSizes bounded letConds annotation
+                    ++ go depth sizeMap conSizes bounded letConds value
+                    ++ go (depth + 1) sizeMap' conSizes bounded' letConds' body
         Case scrutinee motive alternatives ->
-            go depth sizeMap bounded scrutinee
-                ++ go depth sizeMap bounded motive
-                ++ concatMap (altEdges depth sizeMap bounded scrutinee) alternatives
-        ByRun body -> go depth sizeMap bounded body
+            go depth sizeMap conSizes bounded letConds scrutinee
+                ++ go depth sizeMap conSizes bounded letConds motive
+                ++ concatMap (altEdges depth sizeMap conSizes bounded letConds scrutinee) alternatives
+        ByRun body -> go depth sizeMap conSizes bounded letConds body
         _ -> []
-    altEdges depth sizeMap bounded scrutinee alternative = case alternative of
-        ConstructorAlt (ConstructorRef owner (Identifier outcome)) count body ->
-            let sizeMap' = case scrutinee of
-                    Bound idx
-                        | Just (origin, _) <- Map.lookup (depth - 1 - idx) sizeMap ->
-                            foldr (`Map.insert` (origin, StrictlySmaller)) sizeMap [depth .. depth + count - 1]
-                    _ -> sizeMap
-                bounded' = case scrutinee of
-                    Application Explicit (Application Explicit (PrimitiveOp comparison) (Bound idx)) (Literal (LitInt _))
+    altEdges depth sizeMap conSizes bounded letConds scrutinee alternative = case alternative of
+        ConstructorAlt ref@(ConstructorRef owner outcome) count body ->
+            let scrutSize = case scrutinee of
+                    Bound idx -> Map.lookup (depth - 1 - idx) sizeMap
+                    _ -> Nothing
+                sizeMap' = case scrutSize of
+                    Just (origin, _) ->
+                        foldr (`Map.insert` (origin, StrictlySmaller)) sizeMap [depth .. depth + count - 1]
+                    Nothing -> sizeMap
+                conSizes' = case scrutSize of
+                    Just size -> Map.insert (ref, [depth .. depth + count - 1]) size conSizes
+                    Nothing -> conSizes
+                guardInfo = case intLowerBound depth scrutinee of
+                    Just info -> Just info
+                    Nothing -> case scrutinee of
+                        Bound idx -> Map.lookup (depth - 1 - idx) letConds
+                        _ -> Nothing
+                bounded' = case guardInfo of
+                    Just (lvl, required)
                         | owner == Identifier "Bool"
                         , count == 0
-                        , (comparison, outcome) `elem` [(IntLe, "False"), (IntLt, "False"), (IntGt, "True"), (IntGe, "True")] ->
-                            let lvl = depth - 1 - idx
-                             in if lvl >= 0 && lvl < depth then Set.insert lvl bounded else bounded
-                    Application Explicit (Application Explicit (PrimitiveOp comparison) (Literal (LitInt _))) (Bound idx)
-                        | owner == Identifier "Bool"
-                        , count == 0
-                        , (comparison, outcome) `elem` [(IntGe, "False"), (IntGt, "False"), (IntLt, "True"), (IntLe, "True")] ->
-                            let lvl = depth - 1 - idx
-                             in if lvl >= 0 && lvl < depth then Set.insert lvl bounded else bounded
+                        , outcome == required ->
+                            Set.insert lvl bounded
                     _ -> bounded
-             in go (depth + count) sizeMap' bounded' body
-        _ -> go depth sizeMap bounded (alternativeBody alternative)
+             in go (depth + count) sizeMap' conSizes' bounded' letConds body
+        _ -> go depth sizeMap conSizes bounded letConds (alternativeBody alternative)

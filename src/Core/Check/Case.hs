@@ -35,7 +35,7 @@ reduceCase env scrutinee alternatives = case (scrutinee, applicationSpine scruti
         body <- case [(count, body) | ConstructorAlt candidate count body <- alternatives, candidate == reference, count == length fields] of
             [(_, body)] -> Just body
             _ -> Nothing
-        Just (foldl (flip substituteTop) body (reverse fields))
+        Just (foldr (\(remaining, field) acc -> substituteTop (shift remaining 0 field) acc) body (zip [0 ..] fields))
     (_, (Reflexivity, [(Explicit, _), (Explicit, _)])) -> case alternatives of
         [ReflAlt body] -> Just body
         _ -> Nothing

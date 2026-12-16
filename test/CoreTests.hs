@@ -4,7 +4,7 @@ module CoreTests (testCore) where
 
 import AST (Identifier (..), Literal (..), PrimOp (..), PrimType (..), Visibility (..))
 import Core.Check (CoreError (..), check, convertible, infer)
-import Core.Syntax (DataDecl (..), GlobalEnv (..), GlobalRef (..), Term (..), emptyGlobalEnv)
+import Core.Syntax (CaseAlt (..), DataDecl (..), GlobalEnv (..), GlobalRef (..), Term (..), emptyGlobalEnv)
 import qualified Data.Map.Strict as Map
 import Support (assert)
 
@@ -120,3 +120,45 @@ testCore = do
     assert (infers (applyAll (PrimitiveOp ArrayGet) [(Implicit, int), (Explicit, newInts), (Explicit, Literal (LitInt 1))]) == Right int) "an element has the element type"
     assert (infers (setWith (Literal (LitInt 9))) == Right (arrayOf int)) "an update keeps the array type"
     assert (infers (setWith (Literal (LitChar 'c'))) /= Right (arrayOf int)) "an update of the wrong element type is rejected"
+
+    let natRef = DataRef (Identifier "Nat")
+        natType = Global natRef
+        zeroRef = ConstructorRef (Identifier "Nat") (Identifier "Zero")
+        succRef = ConstructorRef (Identifier "Nat") (Identifier "Succ")
+        zeroTerm = Global zeroRef
+        succTerm arg = Application Explicit (Global succRef) arg
+        natDecl =
+            DataDecl
+                (Sort (-1))
+                0
+                (Map.fromList [(Identifier "Zero", natType), (Identifier "Succ", Pi Explicit natType natType)])
+        addName = Identifier "addition"
+        addType = Pi Explicit natType (Pi Explicit natType natType)
+        addCall left right = Application Explicit (Application Explicit (Global (DefinitionRef addName)) left) right
+        addBody =
+            Lambda
+                Explicit
+                natType
+                ( Lambda
+                    Explicit
+                    natType
+                    ( Case
+                        (Bound 1)
+                        (Lambda Explicit natType natType)
+                        [ ConstructorAlt zeroRef 0 (Bound 0)
+                        , ConstructorAlt succRef 1 (succTerm (addCall (Bound 0) (Bound 1)))
+                        ]
+                    )
+                )
+        addEnv =
+            emptyGlobalEnv
+                { globalDataDeclarations = Map.singleton (Identifier "Nat") natDecl
+                , globalTypes = Map.singleton addName addType
+                , globalDefinitions = Map.singleton addName addBody
+                }
+    assert
+        (convertible addEnv (addCall (succTerm (Bound 0)) zeroTerm) (succTerm (addCall (Bound 0) zeroTerm)) == Right True)
+        "addition reduces one step on Succ of neutral"
+    assert
+        (convertible addEnv (addCall (Bound 0) zeroTerm) zeroTerm == Right False)
+        "stuck recursive addition fails conversion without exhausting fuel"

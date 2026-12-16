@@ -644,6 +644,35 @@ testCoreLowering prelude = do
         (lowerCheckedTermWithType prelude [] (Just (AST.PrimType PTInt)) (AST.Let (Identifier "v") Nothing (AST.Literal (LitInt 42)) (AST.Variable (Identifier "v"))) == Right (Core.Let (Core.PrimitiveType PTInt) (Core.Literal (LitInt 42)) (Core.Bound 0)))
         "unannotated let lowers by inferring value type"
 
+    case lowerCheckedContext prelude of
+        Right env -> assert (validateClosedGlobalEnv env == Right ()) "entire lowered prelude passes closed kernel validation"
+        Left err -> assert False ("prelude lowers cleanly: " ++ show err)
+
+    addZeroChecked <- defineOrDie prelude "additionZeroRight :: (x :: Nat) -> Id Nat (addition x Zero) x\nadditionZeroRight Zero = Refl Nat Zero\nadditionZeroRight (Succ k) = cong Succ (additionZeroRight k)"
+    case lowerCheckedContext addZeroChecked of
+        Right env -> assert (validateClosedGlobalEnv env == Right ()) "additionZeroRight over prelude passes closed kernel validation"
+        Left err -> assert False ("additionZeroRight lowers cleanly: " ++ show err)
+
+    convoyChecked <-
+        defineOrDie
+            prelude
+            ( "convoyIsTrue :: (b :: Bool) -> IsTrue b -> Id Bool b True\n"
+                <> "convoyIsTrue b p = case b of\n"
+                <> "    True -> Refl Bool True\n"
+                <> "    False -> abort (Id Bool False True) p\n"
+            )
+    case lowerCheckedContext convoyChecked of
+        Right env -> do
+            assert (validateClosedGlobalEnv env == Right ()) "convoy dependent case passes closed kernel validation"
+            assert
+                ( case Map.lookup (Identifier "convoyIsTrue") (Core.globalDefinitions env) of
+                    Just (Core.Lambda _ _ (Core.Lambda _ _ (Core.Application Explicit (Core.Case _ _ alts) (Core.Bound 0)))) ->
+                        length alts == 2
+                    _ -> False
+                )
+                "convoy dependent case generalizes and applies the dependent binder"
+        Left err -> assert False ("convoy dependent case lowers cleanly: " ++ show err)
+
 hasOnlyReflAlt :: Core.Term -> Bool
 hasOnlyReflAlt term = case term of
     Core.Lambda _ _ body -> hasOnlyReflAlt body

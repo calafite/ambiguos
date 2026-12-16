@@ -19,8 +19,8 @@ import Data.Set (Set)
 import qualified Data.Set as Set
 import Core.Check.Case (CaseOps (..), inferCase, reduceCase)
 import Core.Error (CoreError (..))
-import Core.Syntax (CaseAlt (..), GlobalEnv (..), GlobalRef (..), Term (..), alternativeBody, globalTypeOf, withAlternativeBody)
-import Core.Term (isClosedCore, shift, substituteTop)
+import Core.Syntax (CaseAlt (..), GlobalEnv (..), GlobalRef (..), Term (..), globalTypeOf)
+import Core.Term (applicationSpine, applyMany, isClosedCore, shift, substituteTop)
 
 
 initialFuel :: Int
@@ -57,18 +57,96 @@ whnf env unfolding term = tick >> case term of
             Nothing -> pure (Case scrutinee' motive alternatives)
     _ -> pure term
 
-normalize :: GlobalEnv -> Set Identifier -> Term -> Normalize Term
-normalize env unfolding term = do
-    head' <- whnf env unfolding term
-    let go = normalize env unfolding
-    case head' of
-        Lambda v d b -> Lambda v <$> go d <*> go b
-        Pi v d b -> Pi v <$> go d <*> go b
-        Application v f a -> Application v <$> go f <*> go a
-        Case scrutinee motive alternatives ->
-            Case <$> go scrutinee <*> go motive <*> mapM (\alternative -> withAlternativeBody alternative <$> go (alternativeBody alternative)) alternatives
-        ByRun body -> ByRun <$> go body
-        _ -> pure head'
+whnfNoDelta :: GlobalEnv -> Term -> Normalize (Term, Bool)
+whnfNoDelta env term = tick >> case term of
+    Application v f a -> do
+        (f', r1) <- whnfNoDelta env f
+        case f' of
+            Lambda _ _ body -> do
+                (res, _) <- whnfNoDelta env (substituteTop a body)
+                pure (res, True)
+            _ -> pure (Application v f' a, r1)
+    Let _ value body -> do
+        (res, _) <- whnfNoDelta env (substituteTop value body)
+        pure (res, True)
+    Case scrutinee motive alternatives -> do
+        scrutinee' <- whnf env Set.empty scrutinee
+        case reduceCase env scrutinee' alternatives of
+            Just reduced -> do
+                (res, _) <- whnfNoDelta env reduced
+                pure (res, True)
+            Nothing -> pure (Case scrutinee motive alternatives, False)
+    _ -> pure (term, False)
+
+unfoldHead :: GlobalEnv -> Set Identifier -> Term -> Maybe (Identifier, Term)
+unfoldHead env unfolded term = case applicationSpine term of
+    (Global (DefinitionRef name), args)
+        | not (Set.member name unfolded)
+        , Just def <- Map.lookup name (globalDefinitions env) ->
+            Just (name, applyMany def args)
+    _ -> Nothing
+
+allM :: Monad m => (a -> m Bool) -> [a] -> m Bool
+allM _ [] = pure True
+allM predicate (x : xs) = do
+    ok <- predicate x
+    if ok then allM predicate xs else pure False
+
+(&&^) :: Monad m => m Bool -> m Bool -> m Bool
+left &&^ right = do
+    ok <- left
+    if ok then right else pure False
+
+conv :: GlobalEnv -> Set Identifier -> Set Identifier -> Term -> Term -> Normalize Bool
+conv env unfoldedL unfoldedR left right = do
+    tick
+    (l, reducedL) <- whnfNoDelta env left
+    (r, reducedR) <- whnfNoDelta env right
+    let uL = if reducedL then Set.empty else unfoldedL
+        uR = if reducedR then Set.empty else unfoldedR
+    if sameCoreTerm l r
+        then pure True
+        else case (applicationSpine l, applicationSpine r) of
+            ((Global (DefinitionRef nL), lArgs), (Global (DefinitionRef nR), rArgs))
+                | nL == nR
+                , length lArgs == length rArgs
+                , map fst lArgs == map fst rArgs -> do
+                    sameArgs <- allM (\((_, a), (_, b)) -> conv env Set.empty Set.empty a b) (zip lArgs rArgs)
+                    if sameArgs then pure True else unfoldStep uL uR l r
+            _ -> unfoldStep uL uR l r
+  where
+    unfoldStep uL uR l r = case (unfoldHead env uL l, unfoldHead env uR r) of
+        (Just (nL, l'), Nothing) -> conv env (Set.insert nL uL) uR l' r
+        (Nothing, Just (nR, r')) -> conv env uL (Set.insert nR uR) l r'
+        (Just (nL, l'), Just (nR, r')) -> conv env (Set.insert nL uL) (Set.insert nR uR) l' r'
+        (Nothing, Nothing) -> structural uL uR l r
+
+    structural uL uR l r = case (l, r) of
+        (Lambda v1 d1 b1, Lambda v2 d2 b2) ->
+            pure (v1 == v2) &&^ conv env Set.empty Set.empty d1 d2 &&^ conv env Set.empty Set.empty b1 b2
+        (Pi v1 d1 b1, Pi v2 d2 b2) ->
+            pure (v1 == v2) &&^ conv env Set.empty Set.empty d1 d2 &&^ conv env Set.empty Set.empty b1 b2
+        (Application v1 f1 a1, Application v2 f2 a2) ->
+            pure (v1 == v2) &&^ conv env Set.empty Set.empty f1 f2 &&^ conv env Set.empty Set.empty a1 a2
+        (ByRun a, ByRun b) ->
+            conv env Set.empty Set.empty a b
+        (Case s1 m1 alts1, Case s2 m2 alts2) ->
+            pure (length alts1 == length alts2)
+                &&^ conv env Set.empty Set.empty s1 s2
+                &&^ conv env Set.empty Set.empty m1 m2
+                &&^ allM (uncurry (sameAlt uL uR)) (zip alts1 alts2)
+        _ -> pure (sameCoreTerm l r)
+
+    sameAlt uL uR alt1 alt2 = case (alt1, alt2) of
+        (ConstructorAlt r1 c1 b1, ConstructorAlt r2 c2 b2)
+            | r1 == r2 && c1 == c2 -> conv env uL uR b1 b2
+        (LiteralAlt (LitFloat a) b1, LiteralAlt (LitFloat b) b2)
+            | (isNaN a && isNaN b) || a == b -> conv env uL uR b1 b2
+        (LiteralAlt l1 b1, LiteralAlt l2 b2)
+            | l1 == l2 -> conv env uL uR b1 b2
+        (DefaultAlt b1, DefaultAlt b2) -> conv env uL uR b1 b2
+        (ReflAlt b1, ReflAlt b2) -> conv env uL uR b1 b2
+        _ -> pure False
 
 sameCoreTerm :: Term -> Term -> Bool
 sameCoreTerm left right = case (left, right) of
@@ -106,10 +184,7 @@ sameCaseAlt left right = case (left, right) of
     _ -> False
 
 convertible :: GlobalEnv -> Term -> Term -> Either CoreError Bool
-convertible env left right = runNormalize $ do
-    left' <- normalize env Set.empty left
-    right' <- normalize env Set.empty right
-    pure (sameCoreTerm left' right')
+convertible env left right = runNormalize (conv env Set.empty Set.empty left right)
 
 whnfPure :: GlobalEnv -> Term -> Either CoreError Term
 whnfPure env term = runNormalize (whnf env Set.empty term)
