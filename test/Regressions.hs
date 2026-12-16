@@ -871,6 +871,19 @@ testRegressions prelude = do
             , Evaluates "hasAtLeast (Succ Zero) (nonstandard unit)" "True"
             , Evaluates "hasAtLeast (Succ (Succ (Succ Zero))) (nonstandard unit)" "True"
             ]
+        , runGroup prelude "byRun decide-by-running" byRunSetup
+            [ Accepts "has3 :: Id Bool (hasAtLeast (Succ (Succ (Succ Zero))) (nonstandard unit)) True\nhas3 = byRun (hasAtLeast (Succ (Succ (Succ Zero))) (nonstandard unit))"
+            , Accepts "arithByRun :: Id Bool (2 + 2 == 4) True\narithByRun = byRun (2 + 2 == 4)"
+            , Accepts "foldByRun :: Id Bool (primIntFold 5 0 (\\i acc -> i + acc) == 10) True\nfoldByRun = byRun (primIntFold 5 0 (\\i acc -> i + acc) == 10)"
+            , Accepts "insideFn :: Nat -> Id Bool (2 + 2 == 4) True\ninsideFn _ = byRun (2 + 2 == 4)"
+            , RejectsWith "badFalse :: Id Bool False True\nbadFalse = byRun False" "ByRunDidNotReturnTrue"
+            , RejectsWith "badOpen :: (x :: Bool) -> Id Bool x True\nbadOpen x = byRun x" "ByRunNotClosed"
+            , RejectsWith "partial badSelf :: Unit -> LazyNat\nbadSelf u = case byRun (hasAtLeast Zero (badSelf unit)) of { Refl -> LZ }" "ByRunUnstratified"
+            , RejectsWith "badLoop :: Id Bool (loopBool unit) True\nbadLoop = byRun (loopBool unit)" "ByRunStepLimitExceeded"
+            , RejectsWith "badIO :: Id Bool (let act = primIOPutStrLn \"hi\" in True) True\nbadIO = byRun (let act = primIOPutStrLn \"hi\" in True)" "ByRunImpure"
+            , RejectsWith "badIOHelper :: Id Bool (ioHelper unit) True\nbadIOHelper = byRun (ioHelper unit)" "ByRunImpure"
+            , RejectsWith "badReflByRun :: Id (Id Bool True True) (byRun True) (Refl Bool True)\nbadReflByRun = Refl" "TypeMismatch"
+            ]
         ]
     filterModule <- Module.loadModule "filter.amb"
     selective <- loadFixture "Selective.amb"
@@ -1485,4 +1498,13 @@ lazyNatSetup = Text.unlines
     , "hasAtLeast Zero _ = True"
     , "hasAtLeast (Succ _) LZ = False"
     , "hasAtLeast (Succ n) (LS f) = hasAtLeast n (f unit)"
+    ]
+
+byRunSetup :: Text
+byRunSetup = Text.unlines
+    [ lazyNatSetup
+    , "partial loopBool :: Unit -> Bool"
+    , "loopBool u = loopBool u"
+    , "ioHelper :: Unit -> Bool"
+    , "ioHelper _ = let act = primIOPutStrLn \"impure\" in True"
     ]

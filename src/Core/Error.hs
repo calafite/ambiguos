@@ -29,4 +29,6 @@ data CoreError
     | MultipleDefaultAlternatives
     | MissingReflAlternative
     | DuplicateReflAlternative
+    | ByRunNotClosed !Term
+    | UnrecordedByRunFact !Term
     deriving (Eq, Show)

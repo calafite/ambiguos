@@ -5,6 +5,7 @@ module Core.Term
     , substituteTop
     , applicationSpine
     , applyMany
+    , isClosedCore
     ) where
 
 import AST (Visibility)
@@ -32,6 +33,7 @@ shift amount cutoff term = case term of
     J -> term
     Void -> term
     Abort -> term
+    ByRun body -> ByRun (shift amount cutoff body)
 
 -- | Replace index @depth@ by @replacement@; the replacement is shifted each
 -- time the traversal passes under a binder.
@@ -56,6 +58,7 @@ substitute depth replacement term = case term of
     J -> term
     Void -> term
     Abort -> term
+    ByRun body -> ByRun (go body)
   where
     go = substitute depth replacement
     under = substitute (depth + 1) (shift 1 0 replacement)
@@ -74,3 +77,28 @@ applicationSpine = go []
 
 applyMany :: Term -> [(Visibility, Term)] -> Term
 applyMany = foldl (\function (visibility, argument) -> Application visibility function argument)
+
+isClosedCore :: Term -> Bool
+isClosedCore = go 0
+  where
+    go depth term = case term of
+        Bound i -> i >= 0 && i < depth
+        Global _ -> True
+        Sort _ -> True
+        Lambda _ domain body -> go depth domain && go (depth + 1) body
+        Application _ function argument -> go depth function && go depth argument
+        Pi _ domain codomain -> go depth domain && go (depth + 1) codomain
+        Let annotation value body -> go depth annotation && go depth value && go (depth + 1) body
+        Literal _ -> True
+        PrimitiveType _ -> True
+        PrimitiveOp _ -> True
+        Identity -> True
+        Reflexivity -> True
+        J -> True
+        Void -> True
+        Abort -> True
+        ByRun body -> go depth body
+        Case scrutinee motive alternatives ->
+            go depth scrutinee
+                && go depth motive
+                && all (\alternative -> go (depth + alternativeBinders alternative) (alternativeBody alternative)) alternatives

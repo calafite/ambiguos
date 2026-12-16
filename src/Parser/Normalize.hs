@@ -30,6 +30,7 @@ normalizePatterns expr = case expr of
     Let param mType def body ->
         Let param (normalizePatterns <$> mType) (normalizePatterns def) (normalizePatterns body)
     Annotation term ty -> Annotation (normalizePatterns term) (normalizePatterns ty)
+    ByRun inner -> ByRun (normalizePatterns inner)
     Located sp inner -> Located sp (normalizePatterns inner)
     other -> other
 

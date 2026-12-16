@@ -1,0 +1,512 @@
+{-# LANGUAGE OverloadedStrings #-}
+
+module Evaluation.Strict
+    ( StrictValue (..)
+    , StrictEvalError (..)
+    , defaultByRunStepLimit
+    , evalStrictClosed
+    , renderStrictValue
+    , renderStrictError
+    ) where
+
+import AST
+    ( CaseBranch (..)
+    , Clause (..)
+    , Expression (..)
+    , Guard (..)
+    , GuardedRhs (..)
+    , Identifier (..)
+    , Literal (..)
+    , Pattern (..)
+    , PrimOp (..)
+    , Statement (..)
+    , Visibility (..)
+    )
+import Control.Monad (foldM)
+import Control.Monad.Reader (ReaderT (..), ask, runReaderT)
+import Control.Monad.State.Strict (StateT (..), get, put, runStateT)
+import Control.Monad.Trans (lift)
+import Data.Char (chr)
+import Data.Map.Strict (Map)
+import qualified Data.Map.Strict as Map
+import Data.Set (Set)
+import qualified Data.Set as Set
+import Data.Text (Text)
+import qualified Data.Text as Text
+import Evaluation.Primitive (isIOPrimOp, maxReferenceArrayLength, primitiveArity)
+import PatternMatch (compileClauses)
+
+data StrictValue
+    = SValLit !Literal
+    | SValCon !Identifier ![StrictValue]
+    | SValClosure !Visibility !Identifier !Expression (Map Identifier StrictValue)
+    | SValPrimOp !PrimOp ![StrictValue]
+    | SValJ ![StrictValue]
+    | SValArray ![StrictValue]
+    | SValErased
+    deriving (Eq, Show)
+
+data StrictEvalError
+    = StrictStepLimitExceeded !Int
+    | StrictImpureIO !PrimOp
+    | StrictUnboundVariable !Identifier
+    | StrictNonExhaustiveCase !StrictValue
+    | StrictRuntimeError !Text
+    deriving (Eq, Show)
+
+data StrictConfig = StrictConfig
+    { strictStepLimit :: !Int
+    , strictGlobals :: !(Map Identifier Expression)
+    , strictConstructors :: !(Set Identifier)
+    }
+
+type StrictEnv = Map Identifier StrictValue
+
+type StrictM = ReaderT StrictConfig (StateT Int (Either StrictEvalError))
+
+defaultByRunStepLimit :: Int
+defaultByRunStepLimit = 1000000
+
+evalStrictClosed ::
+    Int ->
+    Map Identifier Expression ->
+    Set Identifier ->
+    Expression ->
+    Either StrictEvalError (StrictValue, Int)
+evalStrictClosed stepLimit defs ctorNames expr = do
+    let allCtors = Set.union ctorNames (Set.fromList [Identifier "[]", Identifier ":"])
+        cfg = StrictConfig stepLimit defs allCtors
+    (val, remaining) <- runStateT (runReaderT (evalStrict Map.empty expr) cfg) stepLimit
+    pure (val, stepLimit - remaining)
+
+tickStep :: StrictM ()
+tickStep = do
+    cfg <- ask
+    fuel <- lift get
+    if fuel <= 0
+        then lift (lift (Left (StrictStepLimitExceeded (strictStepLimit cfg))))
+        else lift (put (fuel - 1))
+
+throwStrict :: StrictEvalError -> StrictM a
+throwStrict = lift . lift . Left
+
+catchStrictUnbound :: StrictM StrictValue -> StrictM StrictValue -> StrictM StrictValue
+catchStrictUnbound primary fallback = ReaderT $ \cfg -> StateT $ \fuel ->
+    case runStateT (runReaderT primary cfg) fuel of
+        Left (StrictUnboundVariable _) -> runStateT (runReaderT fallback cfg) fuel
+        other -> other
+
+evalStrict :: StrictEnv -> Expression -> StrictM StrictValue
+evalStrict env expression = case unfoldStrictApp expression of
+    (J, args)
+        | length args >= 6 -> do
+            tickStep
+            let baseCase = snd (args !! 3)
+            baseVal <- evalStrict env baseCase
+            foldM (\fnVal (vis, arg) -> evalArgAndApply env vis fnVal arg) baseVal (drop 6 args)
+    _ -> case expression of
+        Located _ inner -> evalStrict env inner
+        Annotation term _ -> evalStrict env term
+        Universe _ -> pure SValErased
+        Pi {} -> pure SValErased
+        PrimType _ -> pure SValErased
+        Identity -> pure SValErased
+        Reflexivity -> pure SValErased
+        VoidType -> pure SValErased
+        ByRun _ -> pure SValErased
+        Abort -> pure SValErased
+        J -> pure (SValJ [])
+        Hole _ -> throwStrict (StrictRuntimeError "encountered unsolved hole during strict evaluation")
+        MetaVar _ -> throwStrict (StrictRuntimeError "encountered unsolved metavariable during strict evaluation")
+        Literal lit -> pure (SValLit lit)
+        PrimOp op
+            | isIOPrimOp op -> throwStrict (StrictImpureIO op)
+            | otherwise -> pure (SValPrimOp op [])
+        Lambda vis param _ body -> pure (SValClosure vis param body env)
+        Let param _ defExpr body -> do
+            defVal <- evalStrict env defExpr
+            evalStrict (Map.insert param defVal env) body
+        Variable ident -> evalStrictVariable env ident
+        Application vis fn arg -> do
+            fnVal <- evalStrict env fn
+            evalArgAndApply env vis fnVal arg
+        Projection term field -> do
+            targetVal <- evalStrict env term
+            fnVal <- evalStrictVariable env field
+            applyStrictValue fnVal targetVal
+        RecordLiteral name fields -> do
+            conVal <- evalStrictVariable env (Identifier ("mk" <> unIdentifier name))
+            argVals <- mapM (evalStrict env . snd) fields
+            foldM applyStrictValue conVal argVals
+        Tuple [] -> pure (SValCon (Identifier "Unit") [])
+        Tuple [single] -> evalStrict env single
+        Tuple (firstExpr : restExprs) -> do
+            firstVal <- evalStrict env firstExpr
+            restVal <- evalStrict env (Tuple restExprs)
+            pure (SValCon (Identifier "Pair") [firstVal, restVal])
+        Case target _ branches -> do
+            targetVal <- evalStrict env target
+            tickStep
+            evalStrictCase env targetVal branches
+
+evalStrictVariable :: StrictEnv -> Identifier -> StrictM StrictValue
+evalStrictVariable env ident = case Map.lookup ident env of
+    Just val -> pure val
+    Nothing -> do
+        cfg <- ask
+        if Set.member ident (strictConstructors cfg)
+            then pure (SValCon ident [])
+            else case Map.lookup ident (strictGlobals cfg) of
+                Just defExpr -> do
+                    tickStep
+                    evalStrict Map.empty defExpr
+                Nothing -> throwStrict (StrictUnboundVariable ident)
+
+evalArgAndApply :: StrictEnv -> Visibility -> StrictValue -> Expression -> StrictM StrictValue
+evalArgAndApply env vis fnVal arg = do
+    argVal <- case vis of
+        Implicit -> catchStrictUnbound (evalStrict env arg) (pure SValErased)
+        _ -> evalStrict env arg
+    applyStrictWithVisibility vis fnVal argVal
+
+applyStrictValue :: StrictValue -> StrictValue -> StrictM StrictValue
+applyStrictValue = applyStrictWithVisibility Explicit
+
+applyStrictWithVisibility :: Visibility -> StrictValue -> StrictValue -> StrictM StrictValue
+applyStrictWithVisibility vis fnVal argVal = case fnVal of
+    SValClosure _ param body closureEnv -> do
+        tickStep
+        evalStrict (Map.insert param argVal closureEnv) body
+    SValCon con args
+        | vis == Explicit -> pure (SValCon con (args ++ [argVal]))
+        | otherwise -> pure (SValCon con args)
+    SValPrimOp op args -> do
+        let updatedArgs = args ++ [argVal]
+        if length updatedArgs == primitiveArity op
+            then do
+                tickStep
+                applyStrictPrimOp op updatedArgs
+            else pure (SValPrimOp op updatedArgs)
+    SValJ args -> do
+        let updatedArgs = args ++ [argVal]
+        if length updatedArgs == 6
+            then do
+                tickStep
+                pure (updatedArgs !! 3)
+            else pure (SValJ updatedArgs)
+    SValErased -> pure SValErased
+    _ -> throwStrict (StrictRuntimeError ("cannot apply non-function value: " <> renderStrictValue fnVal))
+
+unfoldStrictApp :: Expression -> (Expression, [(Visibility, Expression)])
+unfoldStrictApp = go []
+  where
+    go acc expr = case stripAnnLoc expr of
+        Application vis fn arg -> go ((vis, arg) : acc) fn
+        other -> (other, acc)
+
+stripAnnLoc :: Expression -> Expression
+stripAnnLoc (Located _ inner) = stripAnnLoc inner
+stripAnnLoc (Annotation inner _) = stripAnnLoc inner
+stripAnnLoc expr = expr
+
+evalStrictCase :: StrictEnv -> StrictValue -> [CaseBranch] -> StrictM StrictValue
+evalStrictCase _ targetVal [] = throwStrict (StrictNonExhaustiveCase targetVal)
+evalStrictCase env targetVal (CaseBranch pat rhss wheres : rest) =
+    case tryMatchStrict pat targetVal of
+        Nothing -> evalStrictCase env targetVal rest
+        Just bindings -> do
+            let envWithBindings = foldr (uncurry Map.insert) env bindings
+            envWithWheres <- bindStrictWheres envWithBindings wheres
+            mResult <- evalStrictGuards envWithWheres rhss
+            case mResult of
+                Just result -> pure result
+                Nothing -> evalStrictCase env targetVal rest
+
+bindStrictWheres :: StrictEnv -> [Statement] -> StrictM StrictEnv
+bindStrictWheres env [] = pure env
+bindStrictWheres env stmts = go env stmts
+  where
+    go curEnv [] = pure curEnv
+    go curEnv remaining =
+        let (fnItems, restAfterFns) = spanFunctionWheres remaining
+         in if not (null fnItems)
+                then
+                    let knottedEnv =
+                            foldl
+                                (\acc (n, vis, p, b) -> Map.insert n (SValClosure vis p b knottedEnv) acc)
+                                curEnv
+                                fnItems
+                     in go knottedEnv restAfterFns
+                else case remaining of
+                    Definition _ name _ defExpr : rest -> do
+                        val <- evalStrict curEnv defExpr
+                        go (Map.insert name val curEnv) rest
+                    FunctionDefinition _ name mType clauses : rest -> do
+                        val <- evalStrict curEnv (compileClauses mType clauses)
+                        go (Map.insert name val curEnv) rest
+                    FunctionClause clause : rest -> do
+                        val <- evalStrict curEnv (compileClauses Nothing [clause])
+                        go (Map.insert (clauseName clause) val curEnv) rest
+                    _ : rest -> go curEnv rest
+
+    spanFunctionWheres [] = ([], [])
+    spanFunctionWheres (stmt : rest) = case asFunctionWhere stmt of
+        Just item ->
+            let (more, tailStmts) = spanFunctionWheres rest
+             in (item : more, tailStmts)
+        Nothing -> ([], stmt : rest)
+
+    asFunctionWhere (Definition _ name _ defExpr) = case stripAnnLoc defExpr of
+        Lambda vis param _ body -> Just (name, vis, param, body)
+        _ -> Nothing
+    asFunctionWhere (FunctionDefinition _ name mType clauses) = case stripAnnLoc (compileClauses mType clauses) of
+        Lambda vis param _ body -> Just (name, vis, param, body)
+        _ -> Nothing
+    asFunctionWhere (FunctionClause clause) = case stripAnnLoc (compileClauses Nothing [clause]) of
+        Lambda vis param _ body -> Just (clauseName clause, vis, param, body)
+        _ -> Nothing
+    asFunctionWhere _ = Nothing
+
+evalStrictGuards :: StrictEnv -> [GuardedRhs] -> StrictM (Maybe StrictValue)
+evalStrictGuards _ [] = pure Nothing
+evalStrictGuards env (GuardedRhs guards body : rest) = do
+    mGuardEnv <- evalGuards env guards
+    case mGuardEnv of
+        Just finalEnv -> Just <$> evalStrict finalEnv body
+        Nothing -> evalStrictGuards env rest
+  where
+    evalGuards curEnv [] = pure (Just curEnv)
+    evalGuards curEnv (BoolGuard cond : gs) = do
+        condVal <- evalStrict curEnv cond
+        case condVal of
+            SValCon (Identifier "True") [] -> evalGuards curEnv gs
+            SValCon (Identifier "False") [] -> pure Nothing
+            _ -> throwStrict (StrictRuntimeError ("expected Bool in guard, got: " <> renderStrictValue condVal))
+    evalGuards curEnv (PatGuard pat gExpr : gs) = do
+        gVal <- evalStrict curEnv gExpr
+        case tryMatchStrict pat gVal of
+            Just bindings -> evalGuards (foldr (uncurry Map.insert) curEnv bindings) gs
+            Nothing -> pure Nothing
+
+tryMatchStrict :: Pattern -> StrictValue -> Maybe [(Identifier, StrictValue)]
+tryMatchStrict pat value = case pat of
+    PatWild -> Just []
+    PatVar name -> Just [(name, value)]
+    PatAs name inner -> ((name, value) :) <$> tryMatchStrict inner value
+    PatLit (LitString expectedText) -> do
+        actualText <- strictValueToText value
+        if expectedText == actualText then Just [] else Nothing
+    PatLit lit -> case value of
+        SValLit actualLit | lit == actualLit -> Just []
+        _ -> Nothing
+    PatCon con pats -> case (con, pats, value) of
+        (Identifier "[]", [], SValLit (LitString s))
+            | Text.null s -> Just []
+            | otherwise -> Nothing
+        (Identifier ":", [headPat, tailPat], SValLit (LitString s)) ->
+            case Text.uncons s of
+                Just (c, rest) ->
+                    zipMatchStrict [headPat, tailPat] [SValLit (LitChar c), SValLit (LitString rest)]
+                Nothing -> Nothing
+        (Identifier "Refl", _, SValErased)
+            | null pats -> Just []
+            | length pats == 2 -> zipMatchStrict pats [SValErased, SValErased]
+            | otherwise -> Nothing
+        (_, _, SValCon actualCon args)
+            | actualCon == con && length args == length pats -> zipMatchStrict pats args
+            | otherwise -> Nothing
+        _ -> Nothing
+    PatTuple [] -> case value of
+        SValCon (Identifier "Unit") [] -> Just []
+        _ -> Nothing
+    PatTuple [single] -> tryMatchStrict single value
+    PatTuple (firstPat : restPats) ->
+        let tailPat = case restPats of
+                [nextPat] -> nextPat
+                _ -> PatTuple restPats
+         in case value of
+                SValCon (Identifier "Pair") [v1, v2] -> zipMatchStrict [firstPat, tailPat] [v1, v2]
+                _ -> Nothing
+    PatList [] -> tryMatchStrict (PatCon (Identifier "[]") []) value
+    PatList (firstPat : restPats) ->
+        tryMatchStrict (PatCon (Identifier ":") [firstPat, PatList restPats]) value
+
+zipMatchStrict :: [Pattern] -> [StrictValue] -> Maybe [(Identifier, StrictValue)]
+zipMatchStrict [] [] = Just []
+zipMatchStrict (p : ps) (v : vs) = do
+    b1 <- tryMatchStrict p v
+    b2 <- zipMatchStrict ps vs
+    pure (b1 ++ b2)
+zipMatchStrict _ _ = Nothing
+
+applyStrictPrimOp :: PrimOp -> [StrictValue] -> StrictM StrictValue
+applyStrictPrimOp operation args
+    | isIOPrimOp operation = throwStrict (StrictImpureIO operation)
+    | otherwise = case (operation, args) of
+        (NatToInt, [natVal]) -> case strictNatToInteger natVal of
+            Just n -> pure (SValLit (LitInt n))
+            Nothing -> throwStrict (StrictRuntimeError "primNatToInt: expected Nat")
+        (IntNeg, [SValLit (LitInt a)]) -> pure (SValLit (LitInt (-a)))
+        (IntDiv, [SValLit (LitInt _), SValLit (LitInt 0)]) ->
+            throwStrict (StrictRuntimeError "primIntDiv: division by zero")
+        (IntMod, [SValLit (LitInt _), SValLit (LitInt 0)]) ->
+            throwStrict (StrictRuntimeError "primIntMod: division by zero")
+        (IntPow, [SValLit (LitInt _), SValLit (LitInt b)]) | b < 0 ->
+            throwStrict (StrictRuntimeError "primIntPow: negative exponent")
+        (_, [SValLit (LitInt a), SValLit (LitInt b)])
+            | Just result <- intBinaryStrict operation a b -> pure result
+        (IntFold, [_ty, SValLit (LitInt n), z, step]) ->
+            let loop i acc
+                    | i >= n = pure acc
+                    | otherwise = do
+                        tickStep
+                        applied <- applyStrictValue step (SValLit (LitInt i))
+                        nextAcc <- applyStrictValue applied acc
+                        loop (i + 1) nextAcc
+             in if n <= 0 then pure z else loop 0 z
+        (BoolEq, [SValCon (Identifier "True") [], SValCon (Identifier "True") []]) -> pure (boolVal True)
+        (BoolEq, [SValCon (Identifier "False") [], SValCon (Identifier "False") []]) -> pure (boolVal True)
+        (BoolEq, [SValCon (Identifier "True") [], SValCon (Identifier "False") []]) -> pure (boolVal False)
+        (BoolEq, [SValCon (Identifier "False") [], SValCon (Identifier "True") []]) -> pure (boolVal False)
+        (_, [SValLit (LitFloat a), SValLit (LitFloat b)])
+            | Just result <- floatBinaryStrict operation a b -> pure result
+        (_, [SValLit (LitFloat a)])
+            | Just result <- floatUnaryStrict operation a -> pure result
+        (IntToFloat, [SValLit (LitInt a)]) -> pure (SValLit (LitFloat (fromInteger a)))
+        (FloatToInt, [SValLit (LitFloat a)])
+            | isNaN a || isInfinite a -> throwStrict (StrictRuntimeError "primFloatToInt: non-finite Float")
+            | otherwise -> pure (SValLit (LitInt (round a)))
+        (FloatTruncate, [SValLit (LitFloat a)])
+            | isNaN a || isInfinite a -> throwStrict (StrictRuntimeError "primFloatTruncate: non-finite Float")
+            | otherwise -> pure (SValLit (LitInt (truncate a)))
+        (CharEq, [SValLit (LitChar a), SValLit (LitChar b)]) -> pure (boolVal (a == b))
+        (CharToInt, [SValLit (LitChar c)]) -> pure (SValLit (LitInt (fromIntegral (fromEnum c))))
+        (IntToChar, [SValLit (LitInt n)])
+            | n >= 0 && n <= 0x10FFFF -> pure (SValLit (LitChar (chr (fromInteger n))))
+            | otherwise -> throwStrict (StrictRuntimeError "primIntToChar: code point out of range")
+        (IntToString, [SValLit (LitInt n)]) -> pure (SValLit (LitString (Text.pack (show n))))
+        (FloatToString, [SValLit (LitFloat n)]) -> pure (SValLit (LitString (Text.pack (show n))))
+        (CharToString, [SValLit (LitChar c)]) -> pure (SValLit (LitString (Text.singleton c)))
+        (StringAppend, [a, b])
+            | Just sa <- strictValueToText a
+            , Just sb <- strictValueToText b ->
+                pure (SValLit (LitString (sa <> sb)))
+        (StringEq, [a, b])
+            | Just sa <- strictValueToText a
+            , Just sb <- strictValueToText b ->
+                pure (boolVal (sa == sb))
+        (StringLength, [a])
+            | Just sa <- strictValueToText a ->
+                pure (SValLit (LitInt (fromIntegral (Text.length sa))))
+        (StringIndex, [a, SValLit (LitInt idx)])
+            | Just sa <- strictValueToText a ->
+                if idx >= 0 && idx < fromIntegral (Text.length sa)
+                    then pure (SValCon (Identifier "Just") [SValLit (LitChar (Text.index sa (fromInteger idx)))])
+                    else pure (SValCon (Identifier "Nothing") [])
+        (StringSlice, [a, SValLit (LitInt start)])
+            | Just sa <- strictValueToText a ->
+                pure (SValLit (LitString (Text.drop (fromInteger (max 0 start)) sa)))
+        (StringToList, [a])
+            | Just sa <- strictValueToText a ->
+                pure (textToStrictList sa)
+        (ListToString, [a])
+            | Just sa <- strictValueToText a ->
+                pure (SValLit (LitString sa))
+        (ArrayNew, [_ty, SValLit (LitInt n), initial])
+            | n >= 0 && n <= maxReferenceArrayLength ->
+                pure (SValArray (replicate (fromInteger n) initial))
+            | otherwise ->
+                throwStrict (StrictRuntimeError "primArrayNew: array length out of bounds")
+        (ArrayLength, [_ty, SValArray elems]) ->
+            pure (SValLit (LitInt (fromIntegral (length elems))))
+        (ArrayGet, [_ty, SValArray elems, SValLit (LitInt idx)])
+            | idx >= 0 && idx < fromIntegral (length elems) ->
+                pure (elems !! fromInteger idx)
+            | otherwise ->
+                throwStrict (StrictRuntimeError "primArrayGet: index out of bounds")
+        (ArraySet, [_ty, SValArray elems, SValLit (LitInt idx), replacement])
+            | idx >= 0 && idx < fromIntegral (length elems) ->
+                let (before, after) = splitAt (fromInteger idx) elems
+                 in case after of
+                        _ : rest -> pure (SValArray (before ++ replacement : rest))
+                        [] -> throwStrict (StrictRuntimeError "primArraySet: index out of bounds")
+            | otherwise ->
+                throwStrict (StrictRuntimeError "primArraySet: index out of bounds")
+        _ -> throwStrict (StrictRuntimeError ("invalid arguments to primitive " <> Text.pack (show operation)))
+  where
+    boolVal True = SValCon (Identifier "True") []
+    boolVal False = SValCon (Identifier "False") []
+    intBinaryStrict op a b = case op of
+        IntAdd -> Just (SValLit (LitInt (a + b)))
+        IntSub -> Just (SValLit (LitInt (a - b)))
+        IntMul -> Just (SValLit (LitInt (a * b)))
+        IntDiv -> Just (SValLit (LitInt (a `div` b)))
+        IntMod -> Just (SValLit (LitInt (a `mod` b)))
+        IntPow -> Just (SValLit (LitInt (a ^ b)))
+        IntEq -> Just (boolVal (a == b))
+        IntNeq -> Just (boolVal (a /= b))
+        IntLt -> Just (boolVal (a < b))
+        IntLe -> Just (boolVal (a <= b))
+        IntGt -> Just (boolVal (a > b))
+        IntGe -> Just (boolVal (a >= b))
+        _ -> Nothing
+    floatBinaryStrict op a b = case op of
+        FloatAdd -> Just (SValLit (LitFloat (a + b)))
+        FloatSub -> Just (SValLit (LitFloat (a - b)))
+        FloatMul -> Just (SValLit (LitFloat (a * b)))
+        FloatDiv -> Just (SValLit (LitFloat (a / b)))
+        FloatEq -> Just (boolVal (a == b))
+        FloatLt -> Just (boolVal (a < b))
+        FloatLe -> Just (boolVal (a <= b))
+        FloatGt -> Just (boolVal (a > b))
+        FloatGe -> Just (boolVal (a >= b))
+        _ -> Nothing
+    floatUnaryStrict op a = case op of
+        FloatNeg -> Just (SValLit (LitFloat (-a)))
+        FloatSqrt -> Just (SValLit (LitFloat (sqrt a)))
+        FloatSin -> Just (SValLit (LitFloat (sin a)))
+        FloatCos -> Just (SValLit (LitFloat (cos a)))
+        FloatExp -> Just (SValLit (LitFloat (exp a)))
+        FloatLog -> Just (SValLit (LitFloat (log a)))
+        _ -> Nothing
+    strictNatToInteger val = case val of
+        SValCon (Identifier "Zero") [] -> Just 0
+        SValCon (Identifier "Succ") [n] -> (+ 1) <$> strictNatToInteger n
+        _ -> Nothing
+    textToStrictList =
+        Text.foldr
+            (\c rest -> SValCon (Identifier ":") [SValLit (LitChar c), rest])
+            (SValCon (Identifier "[]") [])
+
+strictValueToText :: StrictValue -> Maybe Text
+strictValueToText val = case val of
+    SValLit (LitString s) -> Just s
+    SValCon (Identifier "[]") [] -> Just Text.empty
+    SValCon (Identifier ":") [SValLit (LitChar c), rest] ->
+        Text.cons c <$> strictValueToText rest
+    _ -> Nothing
+
+renderStrictValue :: StrictValue -> Text
+renderStrictValue val = case val of
+    SValLit (LitInt n) -> Text.pack (show n)
+    SValLit (LitFloat n) -> Text.pack (show n)
+    SValLit (LitChar c) -> Text.pack (show c)
+    SValLit (LitString s) -> Text.pack (show s)
+    SValCon (Identifier name) [] -> name
+    SValCon (Identifier name) args -> name <> " " <> Text.unwords (map renderAtom args)
+    SValClosure {} -> "<function>"
+    SValPrimOp op _ -> "prim" <> Text.pack (show op)
+    SValJ _ -> "J"
+    SValArray elems -> "[" <> Text.intercalate ", " (map renderStrictValue elems) <> "]"
+    SValErased -> "<erased>"
+  where
+    renderAtom v@(SValCon _ (_ : _)) = "(" <> renderStrictValue v <> ")"
+    renderAtom v = renderStrictValue v
+
+renderStrictError :: StrictEvalError -> Text
+renderStrictError err = case err of
+    StrictStepLimitExceeded limit -> "step limit exceeded (" <> Text.pack (show limit) <> " steps)"
+    StrictImpureIO op -> "impure IO primitive '" <> Text.pack (show op) <> "'"
+    StrictUnboundVariable (Identifier name) -> "unbound variable '" <> name <> "'"
+    StrictNonExhaustiveCase val -> "non-exhaustive case match on " <> renderStrictValue val
+    StrictRuntimeError msg -> msg

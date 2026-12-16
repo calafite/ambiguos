@@ -47,6 +47,7 @@ alphaEquivalent leftExpression rightExpression =
         (J, J) -> True
         (VoidType, VoidType) -> True
         (Abort, Abort) -> True
+        (ByRun e1, ByRun e2) -> alphaEquivalent e1 e2
         (Hole _, Hole _) -> True
         (MetaVar i, MetaVar j) -> i == j
         (Literal (LitFloat a), Literal (LitFloat b)) -> (isNaN a && isNaN b) || a == b

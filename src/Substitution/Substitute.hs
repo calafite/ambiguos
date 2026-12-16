@@ -24,6 +24,7 @@ substitute targetVariable replacementExpression sourceExpression =
         J -> J
         VoidType -> VoidType
         Abort -> Abort
+        ByRun e -> ByRun (substitute targetVariable replacementExpression e)
         Projection term field -> Projection (substitute targetVariable replacementExpression term) field
         RecordLiteral name fields -> RecordLiteral name [(f, substitute targetVariable replacementExpression e) | (f, e) <- fields]
         Tuple elements -> Tuple (map (substitute targetVariable replacementExpression) elements)

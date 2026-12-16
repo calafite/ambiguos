@@ -367,6 +367,7 @@ eraseAgainst context locals expression expected
                     v <- fresh
                     LLet v erasedValue <$> eraseAgainst context' (Map.insert name (RuntimeLocal v) locals) body expected
         Case target motive branches -> eraseCase context locals expression expected target motive branches
+        ByRun _ -> pure LUnitErased
         MetaVar metaId -> failWith (UnavailableRuntimeMeta (Identifier "<value>") metaId)
         application@(Application {}) ->
             let generic = eraseApplicationSpine context locals expression headExpression arguments

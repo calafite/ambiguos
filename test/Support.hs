@@ -73,6 +73,7 @@ stripExpressionLocations expression = case expression of
     Let name definitionType definition body -> Let name (fmap strip definitionType) (strip definition) (strip body)
     Case scrutinee motive branches -> Case (strip scrutinee) (fmap (fmap strip) motive) (map stripCaseBranch branches)
     Annotation term annotationType -> Annotation (strip term) (strip annotationType)
+    ByRun inner -> ByRun (strip inner)
     Projection term field -> Projection (strip term) field
     RecordLiteral name fields -> RecordLiteral name [(field, strip value) | (field, value) <- fields]
     Tuple elements -> Tuple (map strip elements)

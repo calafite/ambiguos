@@ -9,7 +9,9 @@ module TypeChecker.Elaboration
 
 import AST
     ( CaseBranch (..)
+    , Clause (..)
     , Expression (..)
+    , Guard (..)
     , GuardedRhs (..)
     , Identifier (..)
     , Literal (..)
@@ -18,11 +20,13 @@ import AST
     , PrimType (..)
     , RecordField (..)
     , RecordInfo (..)
+    , Statement (..)
     , UniverseLevel (..)
     , Visibility (..)
     , fieldFunctionName
     , recordUpdateBinder
     )
+import Control.Applicative ((<|>))
 import Control.Monad.State.Strict (gets, modify)
 import Data.Char (isAlpha)
 import Data.List (nub)
@@ -30,11 +34,21 @@ import qualified Data.Map.Strict as Map
 import qualified Data.Set as Set
 import qualified Data.Text as Text
 import Diagnostics (SourceSpan)
-import Substitution (freeVariables, substitute)
+import Evaluation.Primitive (isIOPrimOp)
+import Evaluation.Strict
+    ( StrictEvalError (..)
+    , StrictValue (..)
+    , defaultByRunStepLimit
+    , evalStrictClosed
+    , renderStrictError
+    , renderStrictValue
+    )
+import Substitution (freeVariables, freshIdentifier, substitute)
 import TypeChecker.Operators (numericBinary, numericNegation)
 import TypeChecker.Meta
     ( freshMeta
     , freshMetaId
+    , orderedMetaIds
     , recordMeta
     , solvePattern
     , stripLocated
@@ -59,6 +73,7 @@ import TypeChecker.Types
     , extendContextType
     , localSpan
     , lookupVisible
+    , recordRunFact
     , resolveAlias
     , throwError
     , typeConstructorContext
@@ -187,6 +202,7 @@ synthesizeElab context expression = case expression of
     J -> pure (J, jType)
     VoidType -> pure (VoidType, Universe (UFixed (-1)))
     Abort -> pure (Abort, abortType)
+    ByRun rawBool -> synthesizeByRun context rawBool
     Literal (LitInt n) -> pure (Literal (LitInt n), PrimType PTInt)
     Literal (LitFloat _) -> pure (expression, PrimType PTFloat)
     Literal (LitChar _) -> pure (expression, PrimType PTChar)
@@ -290,6 +306,145 @@ synthesizeAnnotation context term annotationType = do
     _ <- extractUniverseLevel context annTypeUniverse
     elabTerm <- checkElab context term elabAnnType
     pure (elabTerm, elabAnnType)
+
+synthesizeByRun :: Context -> Expression -> Elab (Expression, Expression)
+synthesizeByRun context rawBool = do
+    elabBool <- checkElab context rawBool (Variable (Identifier "Bool"))
+    solvePendingInstances
+    zonkedBool <- zonk elabBool
+    let active = contextActiveDefinitions context
+        localOffenders =
+            [ v
+            | v <- Set.toList (freeVariables zonkedBool)
+            , v `elem` contextLocals context
+            , Set.notMember v active
+            ]
+    if not (null (orderedMetaIds zonkedBool)) || containsHole zonkedBool || not (null localOffenders)
+        then throwError (ByRunNotClosed zonkedBool localOffenders)
+        else pure ()
+    let visitedGlobals = reachableGlobals context zonkedBool
+        activeOffenders = nub [name | name <- visitedGlobals, Set.member name active]
+    if not (null activeOffenders)
+        then throwError (ByRunUnstratified zonkedBool activeOffenders)
+        else pure ()
+    let reachableExprs =
+            zonkedBool
+                : [ defExpr
+                  | name <- visitedGlobals
+                  , Just defExpr <- [Map.lookup name (contextValues context)]
+                  ]
+    case foldr (\expr acc -> acc <|> findImpureInExpr expr) Nothing reachableExprs of
+        Just impureOp -> throwError (ByRunImpure zonkedBool impureOp)
+        Nothing -> pure ()
+    let ctorNames =
+            Set.fromList
+                [ con
+                | info <- Map.elems (contextData context)
+                , (con, _) <- dataConstructors info
+                ]
+    case evalStrictClosed defaultByRunStepLimit (contextValues context) ctorNames zonkedBool of
+        Right (SValCon (Identifier "True") [], stepsUsed) -> do
+            existingFacts <- gets elabRunFacts
+            let usedFactNames = Set.fromList [n | (n, _, _) <- contextRunFacts context ++ existingFacts]
+                baseIdx = length (contextRunFacts context) + length existingFacts
+                factName = freshIdentifier (Identifier ("_byRun_" <> Text.pack (show baseIdx))) usedFactNames
+                idBoolType =
+                    Application
+                        Explicit
+                        ( Application
+                            Explicit
+                            (Application Explicit Identity (Variable (Identifier "Bool")))
+                            zonkedBool
+                        )
+                        (Variable (Identifier "True"))
+            recordRunFact factName zonkedBool stepsUsed
+            pure (ByRun zonkedBool, idBoolType)
+        Right (val, _) -> throwError (ByRunDidNotReturnTrue zonkedBool (renderStrictValue val))
+        Left (StrictStepLimitExceeded limit) -> throwError (ByRunStepLimitExceeded zonkedBool limit)
+        Left (StrictImpureIO op) -> throwError (ByRunImpure zonkedBool op)
+        Left err -> throwError (ByRunEvaluationFailed zonkedBool (renderStrictError err))
+
+reachableGlobals :: Context -> Expression -> [Identifier]
+reachableGlobals context root = go Set.empty (Set.toList (freeVariables root)) []
+  where
+    go _ [] acc = reverse acc
+    go seen (ident : rest) acc
+        | Set.member ident seen = go seen rest acc
+        | otherwise =
+            let canon = resolveAlias context ident
+                seen' = Set.insert ident (Set.insert canon seen)
+                acc' = if canon == ident then ident : acc else canon : ident : acc
+                deps = case Map.lookup canon (contextValues context) of
+                    Just defExpr -> Set.toList (freeVariables defExpr)
+                    Nothing -> case Map.lookup ident (contextValues context) of
+                        Just defExpr -> Set.toList (freeVariables defExpr)
+                        Nothing -> []
+             in go seen' (deps ++ rest) acc'
+
+containsHole :: Expression -> Bool
+containsHole expr = case expr of
+    Hole _ -> True
+    Application _ f a -> containsHole f || containsHole a
+    Lambda _ _ mTy body -> maybe False containsHole mTy || containsHole body
+    Pi _ _ d c -> containsHole d || containsHole c
+    Let _ mTy d b -> maybe False containsHole mTy || containsHole d || containsHole b
+    Case target mMotive branches ->
+        containsHole target
+            || maybe False (containsHole . snd) mMotive
+            || any branchHole branches
+      where
+        branchHole (CaseBranch _ rhss wheres) = any rhsHole rhss || any stmtHole wheres
+        rhsHole (GuardedRhs guards body) = any guardHole guards || containsHole body
+        guardHole (BoolGuard g) = containsHole g
+        guardHole (PatGuard _ g) = containsHole g
+        stmtHole (Definition _ _ mTy e) = maybe False containsHole mTy || containsHole e
+        stmtHole (FunctionDefinition _ _ mTy cs) = maybe False containsHole mTy || any clauseHole cs
+        stmtHole (FunctionClause c) = clauseHole c
+        stmtHole (TypeSignature _ ty) = containsHole ty
+        stmtHole _ = False
+        clauseHole (Clause _ _ rhss ws) = any rhsHole rhss || any stmtHole ws
+    Annotation t ty -> containsHole t || containsHole ty
+    ByRun inner -> containsHole inner
+    Located _ inner -> containsHole inner
+    Projection term _ -> containsHole term
+    RecordLiteral _ fields -> any (containsHole . snd) fields
+    Tuple elems -> any containsHole elems
+    _ -> False
+
+findImpureInExpr :: Expression -> Maybe PrimOp
+findImpureInExpr expr = case expr of
+    PrimOp op | isIOPrimOp op -> Just op
+    PrimType PTIO -> Just IOPure
+    Application _ f a -> findImpureInExpr f <|> findImpureInExpr a
+    Lambda _ _ mTy body -> (mTy >>= findImpureInExpr) <|> findImpureInExpr body
+    Pi _ _ d c -> findImpureInExpr d <|> findImpureInExpr c
+    Let _ mTy d b -> (mTy >>= findImpureInExpr) <|> findImpureInExpr d <|> findImpureInExpr b
+    Case target mMotive branches ->
+        findImpureInExpr target
+            <|> (mMotive >>= findImpureInExpr . snd)
+            <|> foldr (<|>) Nothing (map branchImpure branches)
+      where
+        branchImpure (CaseBranch _ rhss wheres) =
+            foldr (<|>) Nothing (map rhsImpure rhss)
+                <|> foldr (<|>) Nothing (map stmtImpure wheres)
+        rhsImpure (GuardedRhs guards body) =
+            foldr (<|>) Nothing (map guardImpure guards) <|> findImpureInExpr body
+        guardImpure (BoolGuard g) = findImpureInExpr g
+        guardImpure (PatGuard _ g) = findImpureInExpr g
+        stmtImpure (Definition _ _ mTy e) = (mTy >>= findImpureInExpr) <|> findImpureInExpr e
+        stmtImpure (FunctionDefinition _ _ mTy cs) = (mTy >>= findImpureInExpr) <|> foldr (<|>) Nothing (map clauseImpure cs)
+        stmtImpure (FunctionClause c) = clauseImpure c
+        stmtImpure (TypeSignature _ ty) = findImpureInExpr ty
+        stmtImpure _ = Nothing
+        clauseImpure (Clause _ _ rhss ws) =
+            foldr (<|>) Nothing (map rhsImpure rhss) <|> foldr (<|>) Nothing (map stmtImpure ws)
+    Annotation t ty -> findImpureInExpr t <|> findImpureInExpr ty
+    ByRun inner -> findImpureInExpr inner
+    Located _ inner -> findImpureInExpr inner
+    Projection term _ -> findImpureInExpr term
+    RecordLiteral _ fields -> foldr (<|>) Nothing (map (findImpureInExpr . snd) fields)
+    Tuple elems -> foldr (<|>) Nothing (map findImpureInExpr elems)
+    _ -> Nothing
 synthesizeLet :: Context -> Identifier -> Maybe Expression -> Expression -> Expression -> Elab (Expression, Expression)
 synthesizeLet context param maybeDeclaredType defExpr body = do
     (elabDef, defType) <- case maybeDeclaredType of

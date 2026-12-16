@@ -16,6 +16,8 @@ module TypeChecker.Types
     , extendContextPartialDefinition
     , extendContextMutualDefinitions
     , recordPartialWitness
+    , recordRunFact
+    , mergeRunFacts
     , lookupContext
     , lookupVisible
     , resolveAlias
@@ -41,6 +43,7 @@ import AST
     , Guard (..)
     , GuardedRhs (..)
     , Identifier (..)
+    , PrimOp (..)
     , RecordInfo (..)
     , Statement (..)
     , UniverseLevel (..)
@@ -134,6 +137,12 @@ data TypeError
     | UniverseInconsistency Text
     | CannotDerive Identifier Identifier Text
     -- ^ A class that cannot be derived for a type, and why.
+    | ByRunNotClosed Expression [Identifier]
+    | ByRunUnstratified Expression [Identifier]
+    | ByRunImpure Expression PrimOp
+    | ByRunDidNotReturnTrue Expression Text
+    | ByRunStepLimitExceeded Expression Int
+    | ByRunEvaluationFailed Expression Text
     deriving (Eq, Show)
 
 -- | Universe level constraints.
@@ -176,6 +185,8 @@ data Context = Context
     -- (qualified imports, names left out by selective or hiding imports):
     -- imported types and qualified names may refer to them, source code
     -- may not name them unqualified.
+    , contextRunFacts :: [(Identifier, Expression, Int)]
+    , contextActiveDefinitions :: Set Identifier
     }
     deriving (Eq, Show)
 
@@ -210,6 +221,8 @@ emptyContext =
         , contextClassSuperclasses = Map.empty
         , contextAliases = Map.empty
         , contextHidden = Set.empty
+        , contextRunFacts = []
+        , contextActiveDefinitions = Set.empty
         }
 
 typeConstructorContext :: Context -> Context
@@ -374,6 +387,7 @@ data ElabState = ElabState
     , univSubst :: !(Map Int Int)
     , univSolved :: !Bool
     , pendingInstances :: ![(Expression, Context, Expression)]
+    , elabRunFacts :: ![(Identifier, Expression, Int)]
     }
 
 type Elab a = StateT ElabState (Either TypeDiagnostic) a
@@ -391,7 +405,16 @@ initialElabState =
         , univSubst = Map.empty
         , univSolved = False
         , pendingInstances = []
+        , elabRunFacts = []
         }
+
+recordRunFact :: Identifier -> Expression -> Int -> Elab ()
+recordRunFact name expr steps =
+    modify (\s -> s{elabRunFacts = elabRunFacts s ++ [(name, expr, steps)]})
+
+mergeRunFacts :: [(Identifier, Expression, Int)] -> Context -> Context
+mergeRunFacts facts ctx =
+    ctx{contextRunFacts = contextRunFacts ctx ++ facts}
 
 runElab :: Elab a -> Either TypeDiagnostic a
 runElab action = evalStateT action initialElabState
@@ -422,6 +445,12 @@ zonkTypeError substMap err = case err of
     ScopeEscapeFailed i var term -> ScopeEscapeFailed i var (zonkExpr substMap term)
     InvalidConstructorReturnType dName cName expr -> InvalidConstructorReturnType dName cName (zonkExpr substMap expr)
     MissingPartialWitness name expr -> MissingPartialWitness name (zonkExpr substMap expr)
+    ByRunNotClosed expr vars -> ByRunNotClosed (zonkExpr substMap expr) vars
+    ByRunUnstratified expr deps -> ByRunUnstratified (zonkExpr substMap expr) deps
+    ByRunImpure expr op -> ByRunImpure (zonkExpr substMap expr) op
+    ByRunDidNotReturnTrue expr actual -> ByRunDidNotReturnTrue (zonkExpr substMap expr) actual
+    ByRunStepLimitExceeded expr limit -> ByRunStepLimitExceeded (zonkExpr substMap expr) limit
+    ByRunEvaluationFailed expr msg -> ByRunEvaluationFailed (zonkExpr substMap expr) msg
     other -> other
 
 mapExprChildren :: (Expression -> Expression) -> Expression -> Expression
@@ -454,6 +483,7 @@ mapExprChildren f expr = case expr of
         mapGuard (BoolGuard cond) = BoolGuard (f cond)
         mapGuard (PatGuard pat rhsExpr) = PatGuard pat (f rhsExpr)
     Annotation t ty -> Annotation (f t) (f ty)
+    ByRun inner -> ByRun (f inner)
     Located sp e -> Located sp (f e)
     Projection term field -> Projection (f term) field
     RecordLiteral recName fields ->

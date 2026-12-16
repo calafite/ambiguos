@@ -15,8 +15,9 @@ module Core.Validate
 import AST (Identifier (..), Literal (..), PrimOp (..), Visibility (..))
 import Control.Monad (forM_, unless)
 import Core.Check (CoreError, check, convertible, inferSort, weakHeadNormalize)
+import Core.Error (CoreError (ByRunNotClosed))
 import Core.Syntax (CaseAlt (..), DataDecl (..), GlobalEnv (..), GlobalRef (..), Term (..), alternativeBody)
-import Core.Term (applicationSpine)
+import Core.Term (applicationSpine, isClosedCore)
 import Data.Graph (SCC (..), stronglyConnComp)
 import Data.List (sort)
 import Data.Map.Strict (Map)
@@ -52,6 +53,7 @@ data ValidationError
     | CyclicPartialWitness !Identifier
     | NonTerminatingCoreDefinition !Identifier
     | UnjustifiedGlobalAxiom !Identifier
+    | InvalidRunFact !Identifier !CoreError
     deriving (Eq, Show)
 
 validateGlobalEnv :: GlobalEnv -> Either ValidationError ()
@@ -63,6 +65,7 @@ validateGlobalEnv env = do
     mapM_ validateDefinition (Map.toAscList (globalDefinitions env))
     validateTermination env
     validatePartialWitnesses env
+    validateRunFacts env
   where
     validateType (name, ty) =
         either (Left . InvalidGlobalType name) (const (Right ())) (inferSort env [] ty)
@@ -176,6 +179,7 @@ occurrences env = go
             Application _ function argument -> Set.union <$> go function <*> go argument
             Let annotation value body -> Set.unions <$> mapM go [annotation, value, body]
             Case scrutinee motive alternatives -> Set.unions <$> mapM go (scrutinee : motive : map alternativeBody alternatives)
+            ByRun body -> go body
             _ -> Right Set.empty
 
 fieldsOf :: GlobalEnv -> Identifier -> Identifier -> DataDecl -> Term -> Either ValidationError [Term]
@@ -242,6 +246,7 @@ definitionRefs term = case term of
     Let annotation value body -> Set.unions [definitionRefs annotation, definitionRefs value, definitionRefs body]
     Case scrutinee motive alternatives ->
         Set.unions (definitionRefs scrutinee : definitionRefs motive : map (definitionRefs . alternativeBody) alternatives)
+    ByRun body -> definitionRefs body
     _ -> Set.empty
 
 validatePartialWitnesses :: GlobalEnv -> Either ValidationError ()
@@ -287,6 +292,13 @@ validatePartialWitnesses env = do
     case cyclicPartials of
         offender : _ -> Left (CyclicPartialWitness offender)
         [] -> Right ()
+
+validateRunFacts :: GlobalEnv -> Either ValidationError ()
+validateRunFacts env =
+    forM_ (Map.toAscList (globalRunFacts env)) $ \(factName, boolTerm) ->
+        either (Left . InvalidRunFact factName) Right $ do
+            unless (isClosedCore boolTerm) (Left (ByRunNotClosed boolTerm))
+            check env [] boolTerm (Global (DataRef (Identifier "Bool")))
 
 data SizeRelation
     = StrictlySmaller
@@ -450,6 +462,7 @@ collectEdges arities caller callerArity = go
             go depth sizeMap bounded scrutinee
                 ++ go depth sizeMap bounded motive
                 ++ concatMap (altEdges depth sizeMap bounded scrutinee) alternatives
+        ByRun body -> go depth sizeMap bounded body
         _ -> []
     altEdges depth sizeMap bounded scrutinee alternative = case alternative of
         ConstructorAlt (ConstructorRef owner (Identifier outcome)) count body ->

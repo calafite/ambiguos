@@ -63,6 +63,8 @@ evaluate env expression = case expression of
         VVoidType
     Abort ->
         VPrimAbort []
+    ByRun b ->
+        VNeutral (NByRun (evaluate env b))
     Hole h ->
         VNeutral (NHole h)
     MetaVar i ->

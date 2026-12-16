@@ -18,6 +18,7 @@ import qualified Data.Text as Text
 import qualified Data.Text.IO as TextIO
 import Evaluation (Neutral (..), Value (..))
 import Parser (FixityEnv, ParseError, defaultFixityEnv, parseImportsWith, parseProgramWith)
+import Substitution (alphaEquivalent, freshIdentifier)
 import System.Directory (doesFileExist)
 import System.FilePath ((<.>), (</>), takeDirectory, takeExtension)
 import TypeChecker (Context (..), Goal, TypeDiagnostic, checkStatements, emptyContext)
@@ -236,8 +237,18 @@ mergeContexts a b = Context
     , contextClassSuperclasses = Map.union (contextClassSuperclasses a) (contextClassSuperclasses b)
     , contextAliases = Map.union (contextAliases a) (contextAliases b)
     , contextHidden = Set.difference (Set.union (contextHidden a) (contextHidden b)) (Set.union (visible a) (visible b))
+    , contextRunFacts = mergeRunFactLists (contextRunFacts a) (contextRunFacts b)
+    , contextActiveDefinitions = Set.union (contextActiveDefinitions a) (contextActiveDefinitions b)
     }
   where
+    mergeRunFactLists baseFacts incomingFacts = foldl addFact baseFacts incomingFacts
+      where
+        addFact acc (name, expr, steps)
+            | any (\(n, e, s) -> n == name && s == steps && alphaEquivalent e expr) acc = acc
+            | otherwise =
+                let used = Set.fromList [n | (n, _, _) <- acc]
+                    uniqueName = if Set.member name used then freshIdentifier name used else name
+                 in acc ++ [(uniqueName, expr, steps)]
     visible ctx = Set.difference (contextNames ctx) (contextHidden ctx)
     mergeScoped :: (Context -> Map.Map Identifier v) -> Map.Map Identifier v
     mergeScoped field =

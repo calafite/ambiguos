@@ -110,6 +110,12 @@ errorMetaIds typeError = case typeError of
     ScopeEscapeFailed i _ term -> Set.insert i (exprMetaIds term)
     InvalidConstructorReturnType _ _ expr -> exprMetaIds expr
     MissingPartialWitness _ expr -> exprMetaIds expr
+    ByRunNotClosed expr _ -> exprMetaIds expr
+    ByRunUnstratified expr _ -> exprMetaIds expr
+    ByRunImpure expr _ -> exprMetaIds expr
+    ByRunDidNotReturnTrue expr _ -> exprMetaIds expr
+    ByRunStepLimitExceeded expr _ -> exprMetaIds expr
+    ByRunEvaluationFailed expr _ -> exprMetaIds expr
     UnsolvedMetavariable i -> Set.singleton i
     _ -> Set.empty
 
@@ -132,6 +138,7 @@ exprMetaIds expr = case expr of
         guardMetaIds (BoolGuard cond) = exprMetaIds cond
         guardMetaIds (PatGuard _ rhsExpr) = exprMetaIds rhsExpr
     Annotation t ty -> Set.union (exprMetaIds t) (exprMetaIds ty)
+    ByRun inner -> exprMetaIds inner
     Located _ inner -> exprMetaIds inner
     Projection term _ -> exprMetaIds term
     RecordLiteral _ fields -> Set.unions (map (exprMetaIds . snd) fields)
@@ -293,6 +300,36 @@ renderTypeError rawMetaNames typeError =
                 "Unsolved metavariable: " <> renderMeta resolvedNames i
             UniverseInconsistency msg ->
                 "Universe inconsistency: " <> msg
+            ByRunNotClosed expr vars ->
+                "byRun expression is not closed"
+                    <> (if null vars then " (contains unsolved holes or metavariables)" else " (free locals: " <> Text.intercalate ", " (map prettyIdentifier vars) <> ")")
+                    <> ":\n  "
+                    <> exprText expr
+            ByRunUnstratified expr deps ->
+                "byRun expression is unstratified: depends on active definition(s) "
+                    <> Text.intercalate ", " (map prettyIdentifier deps)
+                    <> ":\n  "
+                    <> exprText expr
+            ByRunImpure expr op ->
+                "byRun expression is impure (uses IO primitive '"
+                    <> Text.pack (show op)
+                    <> "'):\n  "
+                    <> exprText expr
+            ByRunDidNotReturnTrue expr actual ->
+                "byRun expression did not evaluate to True (got "
+                    <> actual
+                    <> "):\n  "
+                    <> exprText expr
+            ByRunStepLimitExceeded expr limit ->
+                "byRun expression exceeded the step limit of "
+                    <> Text.pack (show limit)
+                    <> " steps:\n  "
+                    <> exprText expr
+            ByRunEvaluationFailed expr msg ->
+                "byRun expression failed during strict evaluation ("
+                    <> msg
+                    <> "):\n  "
+                    <> exprText expr
 
 renderTypeDiagnostic :: Maybe FilePath -> Maybe Text -> TypeDiagnostic -> Text
 renderTypeDiagnostic mFile mSource diag =

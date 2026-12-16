@@ -133,6 +133,7 @@ lowerWith resolve = go
         AST.J -> Right Core.J
         AST.VoidType -> Right Core.Void
         AST.Abort -> Right Core.Abort
+        AST.ByRun body -> Core.ByRun <$> go locals body
         AST.Located _ inner -> go locals inner
         AST.Annotation term _ -> go locals term
         AST.Case {} -> Left (UnsupportedExpression expression)
@@ -144,7 +145,7 @@ lowerWith resolve = go
 
 lowerGlobalEnv :: Map Identifier Expression -> Map Identifier Expression -> Either LowerError GlobalEnv
 lowerGlobalEnv types definitions =
-    (\loweredTypes loweredDefinitions -> GlobalEnv loweredTypes loweredDefinitions Map.empty Map.empty)
+    (\loweredTypes loweredDefinitions -> GlobalEnv loweredTypes loweredDefinitions Map.empty Map.empty Map.empty)
         <$> traverse (lowerTerm []) types
         <*> traverse (lowerTerm []) definitions
 
@@ -282,7 +283,8 @@ lowerCheckedContext context = do
         defSccs = stronglyConnComp [(name, name, defDeps name) | name <- defNames]
     envWithDefs <- foldM_lowerDefs envWithTypes defSccs
     let partialNames = [name | name <- ordinaryNames, Map.member name (contextPartialWitnesses context)]
-    foldM_lowerPartials envWithDefs partialNames
+    envWithPartials <- foldM_lowerPartials envWithDefs partialNames
+    foldM_lowerRunFacts envWithPartials (contextRunFacts context)
   where
     foldM_lowerTypes env [] = Right env
     foldM_lowerTypes env (scc : rest) = do
@@ -314,6 +316,12 @@ lowerCheckedContext context = do
         coreWitness <- lowerCheckedTermWith True env ValueMode context [] [] expectedCore witness
         let env' = env{Core.globalPartialWitnesses = Map.insert name coreWitness (Core.globalPartialWitnesses env)}
         foldM_lowerPartials env' rest
+
+    foldM_lowerRunFacts env [] = Right env
+    foldM_lowerRunFacts env ((factName, boolExpr, _) : rest) = do
+        coreBool <- lowerCheckedTermWith True env ValueMode context [] [] (Just (Core.Global (Core.DataRef (Identifier "Bool")))) boolExpr
+        let env' = env{Core.globalRunFacts = Map.insert factName coreBool (Core.globalRunFacts env)}
+        foldM_lowerRunFacts env' rest
 
     sccNames (AcyclicSCC n) = [n]
     sccNames (CyclicSCC ns) = ns
@@ -468,6 +476,8 @@ lowerCheckedTermWith allowAmbiguous coreEnv mode0 context0 locals0 coreLocals0 e
                     AST.J -> Right Core.J
                     AST.VoidType -> Right Core.Void
                     AST.Abort -> Right Core.Abort
+                    AST.ByRun body ->
+                        Core.ByRun <$> go ValueMode context locals coreLocals (Just (Core.Global (Core.DataRef (Identifier "Bool")))) body
                     AST.Hole _ -> Left (UnsupportedExpression expression)
                     AST.MetaVar _ -> Left (UnsupportedExpression expression)
                     AST.Projection {} -> Left (UnsupportedExpression expression)
@@ -911,6 +921,7 @@ coreToSurface = go
         Core.J -> AST.J
         Core.Void -> AST.VoidType
         Core.Abort -> AST.Abort
+        Core.ByRun body -> AST.ByRun (go taken locals body)
         Core.Case scrut _ alts ->
             AST.Case (go taken locals scrut) Nothing (map (altToSurface taken locals) alts)
     altToSurface taken locals alt = case alt of

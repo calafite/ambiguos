@@ -58,6 +58,7 @@ data Neutral
     | NAbort !Value !Neutral
     | NStuck !Value
     | NPrimOp !PrimOp ![Value]
+    | NByRun Value
     deriving (Eq, Show)
 
 emptyEnvironment :: Environment

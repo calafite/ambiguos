@@ -513,6 +513,8 @@ testCoreLowering prelude = do
                 <> "hasAtLeast (Succ m) (LS rest) = hasAtLeast m (rest Unit)\n"
                 <> "partial nonstandard :: Unit -> LazyNat\n"
                 <> "nonstandard u = LS nonstandard\n"
+                <> "has3 :: Id Bool (hasAtLeast (Succ (Succ (Succ Zero))) (nonstandard Unit)) True\n"
+                <> "has3 = byRun (hasAtLeast (Succ (Succ (Succ Zero))) (nonstandard Unit))\n"
     batch2bContext <- defineOrDie emptyContext batch2bProgram
     case lowerCheckedContext batch2bContext of
         Left failure -> assert False ("batch2b context lowers: " ++ show failure)
@@ -530,6 +532,17 @@ testCoreLowering prelude = do
                 addCall leftArg rightArg = Core.Application Explicit (Core.Application Explicit (Core.Global (Core.DefinitionRef addName)) leftArg) rightArg
             assert (Map.member nonstandardName (Core.globalPartialWitnesses env)) "partial definition has a witness in globalPartialWitnesses"
             assert (Map.notMember nonstandardName (Core.globalDefinitions env)) "partial definition is omitted from globalDefinitions"
+            assert (not (Map.null (Core.globalRunFacts env))) "byRun fact is recorded in globalRunFacts"
+            let withoutRunFacts = env{Core.globalRunFacts = Map.empty}
+            assert
+                ( case validateClosedGlobalEnv withoutRunFacts of
+                    Left (InvalidGlobalDefinition (Identifier "has3") (UnrecordedByRunFact _)) -> True
+                    _ -> False
+                )
+                "dropping globalRunFacts is rejected with UnrecordedByRunFact"
+            assert
+                (infer env [] (Core.ByRun (Core.Bound 0)) == Left (ByRunNotClosed (Core.Bound 0)))
+                "open ByRun term is rejected in Core.Check.infer"
             assert
                 ( convertible env (Core.Application Explicit nonstandardRef unitTerm) (Core.Application Explicit lsTerm nonstandardRef)
                     == Right False

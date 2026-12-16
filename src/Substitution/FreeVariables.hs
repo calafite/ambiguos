@@ -23,6 +23,7 @@ freeVariables expression = case expression of
     J -> Set.empty
     VoidType -> Set.empty
     Abort -> Set.empty
+    ByRun e -> freeVariables e
     Hole _ -> Set.empty
     MetaVar _ -> Set.empty
     Located _ e -> freeVariables e

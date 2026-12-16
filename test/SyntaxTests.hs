@@ -976,6 +976,8 @@ testParser = do
     assert (unwrap reflLower == Reflexivity) "refl parses as reflexivity"
     reflUpper <- parseOrDie "Refl"
     assert (unwrap reflUpper == Reflexivity) "Refl parses as reflexivity"
+    byRunExpr <- parseOrDie "byRun True"
+    assert (unwrap byRunExpr == ByRun (Variable (Identifier "True"))) "byRun parses as ByRun"
     let layoutInput = "case True of\n  True -> 1\n  False -> 0"
     (rawLayout, rawLayoutEnd) <- either (const exitFailure) pure (tokenizeWithEnd layoutInput)
     let layoutValues = map tokenValue (insertLayout rawLayoutEnd rawLayout)
@@ -1205,6 +1207,10 @@ testParser = do
             , "(f x) { px = 1 }"
             , "f (p { px = 1 }) q { px = 2 }"
             , "(r.origin { px = 1 }).px"
+            , "byRun True"
+            , "byRun (hasAtLeast (Succ Zero) (nonstandard ()))"
+            , "byRun r.field"
+            , "f (byRun True)"
             ]
     isImportHiding (ImportStmt False [Identifier "X"] (Just (ImportHiding [Identifier "foo"])) Nothing) = True
     isImportHiding _ = False

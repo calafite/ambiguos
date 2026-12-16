@@ -20,7 +20,7 @@ import qualified Data.Set as Set
 import Core.Check.Case (CaseOps (..), inferCase, reduceCase)
 import Core.Error (CoreError (..))
 import Core.Syntax (CaseAlt (..), GlobalEnv (..), GlobalRef (..), Term (..), alternativeBody, globalTypeOf, withAlternativeBody)
-import Core.Term (shift, substituteTop)
+import Core.Term (isClosedCore, shift, substituteTop)
 
 
 initialFuel :: Int
@@ -67,6 +67,7 @@ normalize env unfolding term = do
         Application v f a -> Application v <$> go f <*> go a
         Case scrutinee motive alternatives ->
             Case <$> go scrutinee <*> go motive <*> mapM (\alternative -> withAlternativeBody alternative <$> go (alternativeBody alternative)) alternatives
+        ByRun body -> ByRun <$> go body
         _ -> pure head'
 
 sameCoreTerm :: Term -> Term -> Bool
@@ -87,6 +88,7 @@ sameCoreTerm left right = case (left, right) of
     (J, J) -> True
     (Void, Void) -> True
     (Abort, Abort) -> True
+    (ByRun a, ByRun b) -> sameCoreTerm a b
     (Case s1 m1 alts1, Case s2 m2 alts2) ->
         sameCoreTerm s1 s2
             && sameCoreTerm m1 m2
@@ -160,6 +162,13 @@ infer env locals term = case term of
     J -> Right jType
     Void -> Right typeSort
     Abort -> Right abortType
+    ByRun body -> do
+        when (not (isClosedCore body)) (Left (ByRunNotClosed body))
+        let boolType = Global (DataRef (Identifier "Bool"))
+        check env [] body boolType
+        if any (sameCoreTerm body) (Map.elems (globalRunFacts env))
+            then pure (identityApplied boolType body (Global (ConstructorRef (Identifier "Bool") (Identifier "True"))))
+            else Left (UnrecordedByRunFact body)
     Case scrutinee motive alternatives ->
         inferCase
             CaseOps{caseInfer = infer env, caseCheck = check env, caseWhnf = whnfPure env, caseConvertible = convertible env}

@@ -16,7 +16,9 @@ module TypeChecker.Declarations.Definition
 
 import AST
 import Control.Monad (unless, void, when)
+import Control.Monad.State.Strict (gets)
 import qualified Data.List as List
+import qualified Data.Set as Set
 import PatternMatch (compileClauses)
 import Pretty (prettyIdentifier)
 import TypeChecker.Elaboration (checkElab, checkIsType, synthesizeElab)
@@ -37,12 +39,14 @@ import TypeChecker.Types
     ( Context (..)
     , Goal
     , Elab
+    , ElabState (..)
     , TypeDiagnostic
     , TypeError (..)
     , extendContextDefinition
     , extendContextPartialDefinition
     , extendContextType
     , localTrace
+    , mergeRunFacts
     , plainDiagnostic
     , recordPartialWitness
     , runElab
@@ -129,7 +133,9 @@ checkDefinitionWith generalizeDecl isPartial context name maybeDeclaredType body
                                 -- contextTypes, not contextValues, so it stays
                                 -- neutral during typechecking and cannot diverge
                                 -- the elaboration.
-                                let recursiveContext = extendContextType name elabDeclType context
+                                let recursiveContext =
+                                        (extendContextType name elabDeclType context)
+                                            {contextActiveDefinitions = Set.insert name (contextActiveDefinitions context)}
                                 elabBody <- checkElab recursiveContext bodyTerm elabDeclType
                                 finishElaborationStrict
                                 zonkedBodyTerm <- zonk elabBody
@@ -142,7 +148,9 @@ checkDefinitionWith generalizeDecl isPartial context name maybeDeclaredType body
                                 -- above Type: its universe floats.
                                 inferredUniverse <- freshUnivVar
                                 inferredType <- freshMeta context (Universe (UVar inferredUniverse))
-                                let recursiveContext = extendContextType name inferredType context
+                                let recursiveContext =
+                                        (extendContextType name inferredType context)
+                                            {contextActiveDefinitions = Set.insert name (contextActiveDefinitions context)}
                                 (elabBody, rawType) <- synthesizeElab recursiveContext bodyTerm
                                 unify recursiveContext inferredType rawType
                                 finishElaboration
@@ -169,11 +177,14 @@ checkDefinitionWith generalizeDecl isPartial context name maybeDeclaredType body
                                 finalWitness <- zonk rawWitness
                                 pure (recordPartialWitness name finalWitness context)
                             else pure context
+                    rawFacts <- gets elabRunFacts
+                    zonkedFacts <- traverse (\(factName, factExpr, steps) -> (,,) factName <$> zonk factExpr <*> pure steps) rawFacts
                     goals <- collectUnsolvedGoals
-                    let updatedContext =
+                    let baseUpdatedContext =
                             if isPartial
                                 then extendContextPartialDefinition name resolvedType resolvedBody witnessedContext
                                 else extendContextDefinition name resolvedType resolvedBody witnessedContext
+                        updatedContext = mergeRunFacts zonkedFacts baseUpdatedContext
                     pure (updatedContext, resolvedType, goals)
             )
 

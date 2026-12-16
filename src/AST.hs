@@ -154,6 +154,7 @@ data Expression
     | J
     | VoidType
     | Abort
+    | ByRun Expression
     | Hole (Maybe Identifier)
     | MetaVar Int
     | Located !SourceSpan !Expression

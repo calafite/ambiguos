@@ -312,6 +312,7 @@ prettyWithConfig c p e
         J -> "J"
         VoidType -> "Void"
         Abort -> "abort"
+        ByRun expr -> parenthesizeIf (p > 10) ("byRun " <> prettyWithConfig c 11 expr)
         Literal x -> parenthesizeIf (p >= 7 && isNegativeLiteral x) (prettyLiteral x)
         PrimType x -> prettyPrimType x
         PrimOp x -> prettyPrimOp x

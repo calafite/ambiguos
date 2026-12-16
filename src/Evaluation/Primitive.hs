@@ -4,6 +4,8 @@ module Evaluation.Primitive
     ( primitiveArity
     , applyPrimOp
     , valueToText
+    , maxReferenceArrayLength
+    , isIOPrimOp
     ) where
 
 import AST (Identifier (..), Literal (..), PrimOp (..), PrimType (..), Visibility (..))
@@ -198,6 +200,17 @@ arrayElement value position = case unwrapGlued value of
         | VLit (LitInt target) <- unwrapGlued index ->
             if target == position then Just replacement else arrayElement array position
     _ -> Nothing
+
+isIOPrimOp :: PrimOp -> Bool
+isIOPrimOp operation = operation `elem`
+    [ IOPure
+    , IOBind
+    , IOPutStr
+    , IOPutStrLn
+    , IOGetLine
+    , IOReadFile
+    , IOWriteFile
+    ]
 
 valueToText :: Value -> Maybe Text
 valueToText val = case unwrapGlued val of

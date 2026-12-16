@@ -418,6 +418,7 @@ stripLocations expression = case expression of
     Let name definitionType definition body -> Let name (fmap stripLocations definitionType) (stripLocations definition) (stripLocations body)
     Case target motive branches -> Case (stripLocations target) (fmap (fmap stripLocations) motive) (map stripBranch branches)
     Annotation term annotationType -> Annotation (stripLocations term) (stripLocations annotationType)
+    ByRun inner -> ByRun (stripLocations inner)
     Projection term field -> Projection (stripLocations term) field
     RecordLiteral name fields -> RecordLiteral name [(field, stripLocations value) | (field, value) <- fields]
     Tuple elements -> Tuple (map stripLocations elements)

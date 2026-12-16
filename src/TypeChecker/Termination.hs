@@ -245,6 +245,7 @@ recursiveCalls name scope expression = case expression of
     J -> []
     VoidType -> []
     Abort -> []
+    ByRun inner -> recursiveCalls name scope inner
     Hole _ -> []
     MetaVar _ -> []
   where

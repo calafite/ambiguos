@@ -65,6 +65,7 @@ import TypeChecker.Types
     , extendContextPartialDefinition
     , extendContextType
     , localTrace
+    , mergeRunFacts
     , recordPartialWitness
     , throwError
     , typeConstructorContext
@@ -288,11 +289,14 @@ checkMutualCore ops isTopLevel excludedMetas context items = do
 
     -- Prepare each definition's expected type and compiled body
     prepared <- traverse prepareItem items
-    let sharedRecursiveContext =
-            foldr
+    let cliqueNames = Set.fromList [name | (_, name, _, _, _, _) <- prepared]
+        sharedRecursiveContext =
+            ( foldr
                 (\(_, name, _, _, prepType, _) ctx -> extendContextType name prepType ctx)
                 context
                 prepared
+            )
+                {contextActiveDefinitions = Set.union cliqueNames (contextActiveDefinitions context)}
 
     -- Elaborate all bodies in the shared recursive context
     elaborated <- traverse (elaborateItem sharedRecursiveContext) prepared
@@ -378,13 +382,20 @@ checkMutualCore ops isTopLevel excludedMetas context items = do
                         )
                         reZonked
 
+    zonkedFacts <-
+        if isTopLevel
+            then do
+                rawFacts <- gets elabRunFacts
+                traverse (\(factName, factExpr, steps) -> (,,) factName <$> zonk factExpr <*> pure steps) rawFacts
+            else pure []
+
     let baseUpdatedContext = case resolvedDefs of
             [(isPartial, name, finalType, finalBody)] ->
                 if isPartial
                     then extendContextPartialDefinition name finalType finalBody context
                     else extendContextDefinition name finalType finalBody context
             _ -> extendContextMutualDefinitions resolvedDefs context
-        updatedContext = foldr (\(name, witness) ctx -> recordPartialWitness name witness ctx) baseUpdatedContext witnesses
+        updatedContext = mergeRunFacts zonkedFacts (foldr (\(name, witness) ctx -> recordPartialWitness name witness ctx) baseUpdatedContext witnesses)
     pure (updatedContext, resolvedDefs)
   where
     checkNoDependentMutualPartial defs =
@@ -666,6 +677,7 @@ rewriteSiblingCalls wrappersMap typeReplacements callerCands callerDicts = go Se
                     goRhs (GuardedRhs gs b) = GuardedRhs (map goGuard gs) (go shadowed' b)
                  in CaseBranch pat (map goRhs rhss) wheres
         Annotation t ty -> Annotation (go shadowed t) (go shadowed ty)
+        ByRun inner -> ByRun (go shadowed inner)
         Located sp inner -> Located sp (go shadowed inner)
         Projection t fld -> Projection (go shadowed t) fld
         RecordLiteral r flds -> RecordLiteral r [(f, go shadowed v) | (f, v) <- flds]
@@ -699,6 +711,7 @@ allIdentifiers expr = case expr of
         guardIdents (BoolGuard e) = allIdentifiers e
         guardIdents (PatGuard _ e) = allIdentifiers e
     Annotation term ty -> Set.union (allIdentifiers term) (allIdentifiers ty)
+    ByRun inner -> allIdentifiers inner
     Located _ inner -> allIdentifiers inner
     Projection term _ -> allIdentifiers term
     RecordLiteral _ fields -> Set.unions (map (allIdentifiers . snd) fields)
@@ -723,6 +736,7 @@ replaceMetas replacements expression = case expression of
         replaceGuard (BoolGuard g) = BoolGuard (replaceMetas replacements g)
         replaceGuard (PatGuard pat g) = PatGuard pat (replaceMetas replacements g)
     Annotation term ty -> Annotation (replaceMetas replacements term) (replaceMetas replacements ty)
+    ByRun inner -> ByRun (replaceMetas replacements inner)
     Located spanInfo inner -> Located spanInfo (replaceMetas replacements inner)
     Projection term field -> Projection (replaceMetas replacements term) field
     RecordLiteral recName fields -> RecordLiteral recName [(name, replaceMetas replacements value) | (name, value) <- fields]
@@ -785,6 +799,7 @@ freeTypeVariables context expression =
             orderedFreeVars domain ++ filter (/= parameter) (orderedFreeVars codomain)
         Application _ function argument -> orderedFreeVars function ++ orderedFreeVars argument
         Annotation term ty -> orderedFreeVars term ++ orderedFreeVars ty
+        ByRun inner -> orderedFreeVars inner
         Tuple terms -> concatMap orderedFreeVars terms
         Located _ inner -> orderedFreeVars inner
         _ -> []

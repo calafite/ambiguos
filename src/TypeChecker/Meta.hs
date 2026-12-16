@@ -215,6 +215,7 @@ generalizeWith recursiveName context body0 expressionType0 = do
             clauseIdents (Clause name _ rhss ws) =
                 Set.insert name (Set.unions (map rhsIdents rhss ++ map stmtIdents ws))
         Annotation term ty -> Set.union (allIdentifiers term) (allIdentifiers ty)
+        ByRun inner -> allIdentifiers inner
         Located _ inner -> allIdentifiers inner
         Projection term _ -> allIdentifiers term
         RecordLiteral _ fields -> Set.unions (map (allIdentifiers . snd) fields)
@@ -258,6 +259,7 @@ generalizeWith recursiveName context body0 expressionType0 = do
             replaceClause (Clause n pats rhss ws) =
                 Clause n pats (map replaceRhs rhss) (map replaceStmt ws)
         Annotation term ty -> Annotation (replaceMetas replacements term) (replaceMetas replacements ty)
+        ByRun inner -> ByRun (replaceMetas replacements inner)
         Located spanInfo inner -> Located spanInfo (replaceMetas replacements inner)
         Projection term field -> Projection (replaceMetas replacements term) field
         RecordLiteral recName fields -> RecordLiteral recName [(name, replaceMetas replacements value) | (name, value) <- fields]
@@ -288,6 +290,7 @@ orderedMetaIds expression = case expression of
         stmtMetaIds _ = []
         clauseMetaIds (Clause _ _ rhss ws) = concatMap rhsMetaIds rhss ++ concatMap stmtMetaIds ws
     Annotation term ty -> orderedMetaIds term ++ orderedMetaIds ty
+    ByRun inner -> orderedMetaIds inner
     Located _ inner -> orderedMetaIds inner
     Projection term _ -> orderedMetaIds term
     RecordLiteral _ fields -> concatMap (orderedMetaIds . snd) fields
@@ -375,6 +378,7 @@ occursIn i expr = case expr of
         occursInStmt _ = False
         occursInClause (Clause _ _ rhss ws) = any occursInRhs rhss || any occursInStmt ws
     Annotation t ty -> occursIn i t || occursIn i ty
+    ByRun inner -> occursIn i inner
     Located _ e -> occursIn i e
     _ -> False
 
@@ -439,6 +443,7 @@ rewriteSelfReferences self replacement = go
         Case target motive branches ->
             Case (go target) (fmap (\(mv, mt) -> (mv, if mv == self then mt else go mt)) motive) (map goBranch branches)
         Annotation t ty -> Annotation (go t) (go ty)
+        ByRun inner -> ByRun (go inner)
         Located sp inner -> Located sp (go inner)
         Projection t fld -> Projection (go t) fld
         RecordLiteral r flds -> RecordLiteral r [(f, go v) | (f, v) <- flds]

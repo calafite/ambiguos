@@ -166,6 +166,8 @@ quoteNeutralRes depth neutralTerm = case neutralTerm of
     NStuck v -> quoteAt depth v
     NPrimOp operation args ->
         foldAppExplicit (PrimOp operation) (map (quoteAt depth) args)
+    NByRun inner ->
+        mapQR ByRun (quoteAt depth inner)
 
 quoteNeutralCase :: Int -> Neutral -> [CaseBranch] -> Environment -> QuoteResult
 quoteNeutralCase depth target branches env =
@@ -231,6 +233,7 @@ allBindersExpr expr = case expr of
             <> maybe Set.empty (\(mv, mt) -> Set.insert mv (allBindersExpr mt)) mMotive
             <> Set.unions (map allBindersBranch branches)
     Located _ inner -> allBindersExpr inner
+    ByRun inner -> allBindersExpr inner
     Projection term _ -> allBindersExpr term
     RecordLiteral _ fields -> Set.unions (map (allBindersExpr . snd) fields)
     Tuple elems -> Set.unions (map allBindersExpr elems)
@@ -310,6 +313,7 @@ replaceExprVars renames expr = case expr of
             (fmap (\(mv, mt) -> (mv, replaceExprVars renames mt)) mMotive)
             (map (replaceBranchVars renames) branches)
     Located sp inner -> Located sp (replaceExprVars renames inner)
+    ByRun inner -> ByRun (replaceExprVars renames inner)
     Projection term field -> Projection (replaceExprVars renames term) field
     RecordLiteral name fields -> RecordLiteral name [(f, replaceExprVars renames e) | (f, e) <- fields]
     Tuple elems -> Tuple (map (replaceExprVars renames) elems)
@@ -496,6 +500,8 @@ quoteWeakHeadNeutral outerEnv neutralTerm = case neutralTerm of
     NStuck v -> quoteWeakHeadSub outerEnv v
     NPrimOp operation args ->
         foldl (Application Explicit) (PrimOp operation) (map (quoteWeakHeadSub outerEnv) args)
+    NByRun inner ->
+        ByRun (quoteWeakHeadSub outerEnv inner)
 
 -- | Fully normalizes an expression (evaluates under binders).
 normalize :: Environment -> Expression -> Expression

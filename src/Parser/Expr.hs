@@ -103,6 +103,7 @@ parseAtom env = do
         Just (PosToken _ TokenKeywordJ) -> J <$ consumeToken
         Just (PosToken _ TokenKeywordVoid) -> VoidType <$ consumeToken
         Just (PosToken _ TokenKeywordAbort) -> Abort <$ consumeToken
+        Just (PosToken _ TokenKeywordByRun) -> consumeToken *> (ByRun <$> parseAtomicExpression env)
         Just (PosToken _ TokenKeywordInt) -> PrimType PTInt <$ consumeToken
         Just (PosToken _ TokenKeywordFloat) -> PrimType PTFloat <$ consumeToken
         Just (PosToken _ TokenKeywordChar) -> PrimType PTChar <$ consumeToken

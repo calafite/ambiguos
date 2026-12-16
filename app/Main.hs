@@ -10,6 +10,7 @@ import Control.Monad (void)
 import Core.Lower (lowerCheckedContext)
 import Core.Validate (validateClosedGlobalEnv)
 import qualified Data.List as List
+import qualified Data.Map.Strict as Map
 import Data.IORef (IORef, newIORef)
 import Data.Text (Text)
 import qualified Data.Text as Text
@@ -58,13 +59,15 @@ main = do
             runReplWithHaskeline emptyReplState
         ["--help"] -> TextIO.putStrLn usage
         "check" : checkArgs ->
-            let verifyCore = "--core" `elem` checkArgs
-                filePaths = filter (/= "--core") checkArgs
-             in if null filePaths
+            let (flags, filePaths) = List.partition (List.isPrefixOf "--") checkArgs
+                unknownFlags = filter (`notElem` ["--core", "--trust"]) flags
+                verifyCore = "--core" `elem` flags
+                showTrust = "--trust" `elem` flags
+             in if not (null unknownFlags) || null filePaths
                     then TextIO.putStrLn usage >> exitFailure
                     else do
                         terminal <- hIsTerminalDevice stdout
-                        results <- mapM (checkFile terminal verifyCore) filePaths
+                        results <- mapM (checkFile terminal verifyCore showTrust) filePaths
                         if and results then pure () else exitFailure
         "compile" : compileArgs -> runCompileCommand compileArgs
         ["format", filePath] -> formatFile filePath
@@ -89,7 +92,7 @@ usage =
     Text.unlines
         [ "Usage:"
         , "  ambiguos [file.amb]              start the REPL (optionally loading a file)"
-        , "  ambiguos check [--core] <file.amb>...  typecheck files (with optional core verification) without starting the REPL"
+        , "  ambiguos check [--core] [--trust] <file.amb>...  typecheck files (with optional core verification and trust footprint) without starting the REPL"
         , "  ambiguos compile <file.amb> [-o out] [--emit-exe|--emit-ll|--emit-lir|--emit-lcnf|--emit-closed-lcnf]"
         , "                                   by default (--emit-exe) builds a native executable for main :: IO a"
         , "                                   (needs clang); --emit-ll writes LLVM 21 IR for main;"
@@ -195,8 +198,8 @@ runCompileCommand compileArgs = case Compiler.parseCompileOptions compileArgs of
                         <> maybe "nothing" Text.pack (Compiler.summaryOutput summary)
                     )
 
-checkFile :: Bool -> Bool -> FilePath -> IO Bool
-checkFile terminal verifyCore filePath = do
+checkFile :: Bool -> Bool -> Bool -> FilePath -> IO Bool
+checkFile terminal verifyCore showTrust filePath = do
     moduleResult <- Module.loadModuleWithGoals emptyContext filePath
     case moduleResult of
         Left err -> do
@@ -208,12 +211,14 @@ checkFile terminal verifyCore filePath = do
             | null goals && not verifyCore -> do
                 let prefix = if terminal then green "✓" else "✓"
                 TextIO.putStrLn (prefix <> " " <> Text.pack filePath)
+                whenTrust showTrust ctx
                 pure True
             | null goals ->
                 case verifyCoreContext ctx of
                     Right () -> do
                         let prefix = if terminal then green "✓" else "✓"
                         TextIO.putStrLn (prefix <> " " <> Text.pack filePath <> " (core verified)")
+                        whenTrust showTrust ctx
                         pure True
                     Left msg -> do
                         let prefix = if terminal then red "✗ " else "✗ "
@@ -222,6 +227,38 @@ checkFile terminal verifyCore filePath = do
             | otherwise -> do
                 printUnsolvedGoals terminal filePath goals
                 pure False
+  where
+    whenTrust False _ = pure ()
+    whenTrust True ctx = printTrustFootprint ctx
+
+printTrustFootprint :: Context -> IO ()
+printTrustFootprint ctx = do
+    let partials = [name | name <- Map.keys (contextPartialWitnesses ctx), Map.notMember name (contextAliases ctx)]
+        facts = contextRunFacts ctx
+    TextIO.putStrLn "Trust footprint:"
+    if null partials
+        then TextIO.putStrLn "  partial constants: (none)"
+        else do
+            TextIO.putStrLn ("  partial constants (" <> Text.pack (show (length partials)) <> "):")
+            mapM_ (\name -> TextIO.putStrLn ("    - " <> prettyIdentifier name)) partials
+    if null facts
+        then TextIO.putStrLn "  byRun facts: (none)"
+        else do
+            TextIO.putStrLn ("  byRun facts (" <> Text.pack (show (length facts)) <> "):")
+            mapM_
+                ( \(factName, boolExpr, stepsUsed) ->
+                    TextIO.putStrLn
+                        ( "    - "
+                            <> prettyIdentifier factName
+                            <> " (steps = "
+                            <> Text.pack (show stepsUsed)
+                            <> ", k >= "
+                            <> Text.pack (show (stepsUsed + 1))
+                            <> "): "
+                            <> prettyExpression boolExpr
+                        )
+                )
+                facts
 
 verifyCoreContext :: Context -> Either String ()
 verifyCoreContext ctx = do

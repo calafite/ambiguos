@@ -55,6 +55,7 @@ data Token
     | TokenKeywordJ
     | TokenKeywordVoid
     | TokenKeywordAbort
+    | TokenKeywordByRun
     | TokenKeywordInfixL
     | TokenKeywordInfixR
     | TokenKeywordInfix
@@ -123,6 +124,7 @@ keywordTable =
     , (TokenKeywordJ, "J", ["J"])
     , (TokenKeywordVoid, "Void", ["Void"])
     , (TokenKeywordAbort, "abort", ["abort"])
+    , (TokenKeywordByRun, "byRun", ["byRun"])
     , (TokenKeywordInfixL, "infixl", ["infixl"])
     , (TokenKeywordInfixR, "infixr", ["infixr"])
     , (TokenKeywordInfix, "infix", ["infix"])

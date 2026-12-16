@@ -9,7 +9,7 @@ module TypeChecker.Declarations.Record
 
 import AST
 import Control.Monad (forM_, when)
-import Control.Monad.State.Strict (get, lift, put)
+import Control.Monad.State.Strict (get, gets, lift, put)
 import qualified Data.Map.Strict as Map
 import Data.Maybe (fromMaybe)
 import qualified Data.Set as Set
@@ -25,6 +25,7 @@ import TypeChecker.Termination (checkInstanceTerminationElab, checkPositive, che
 import TypeChecker.Types
     ( Context (..)
     , DataInfo (..)
+    , ElabState (..)
     , TypeDiagnostic
     , TypeError (..)
     , UnivConstraint (..)
@@ -33,6 +34,7 @@ import TypeChecker.Types
     , extendContextMutualDefinitions
     , extendContextType
     , localTrace
+    , mergeRunFacts
     , plainDiagnostic
     , runElab
     , throwError
@@ -274,6 +276,7 @@ checkInstanceDeclaration context className headType methods = do
                 context
                     { contextTypes = Map.insert instanceName elabInstanceType (contextTypes context)
                     , contextInstances = Map.insertWith (\new old -> old ++ new) className [instanceName] (contextInstances context)
+                    , contextActiveDefinitions = Set.insert instanceName (contextActiveDefinitions context)
                     }
         (binders, targetApp, instCtx) <- peelInstanceBinders selfContext elabInstanceType
         let (_, classArgs) = unfoldApp (weakHeadNormalType instCtx targetApp)
@@ -289,6 +292,8 @@ checkInstanceDeclaration context className headType methods = do
         zonkedDict <- zonk fullDict
         zonkedType <- zonk elabInstanceType
         zonkedFields <- traverse zonk resolvedFields
+        rawFacts <- gets elabRunFacts
+        zonkedFacts <- traverse (\(factName, factExpr, steps) -> (,,) factName <$> zonk factExpr <*> pure steps) rawFacts
         let selfReferential = Set.member instanceName (freeVariables zonkedDict)
             projections =
                 Map.fromList
@@ -300,10 +305,11 @@ checkInstanceDeclaration context className headType methods = do
         if selfReferential
             then checkInstanceTerminationElab instanceName projections (zip (map recordFieldName (recordFields info)) zonkedFields)
             else checkTerminationElab instanceName zonkedDict
-        let updated =
+        let baseUpdated =
                 if selfReferential
                     then extendContextMutualDefinitions [(False, instanceName, zonkedType, zonkedDict)] context
                     else extendContextDefinition instanceName zonkedType zonkedDict context
+            updated = mergeRunFacts zonkedFacts baseUpdated
         pure updated
             { contextInstances = Map.insertWith (\new old -> old ++ new) className [instanceName] (contextInstances updated)
             }

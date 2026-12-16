@@ -86,7 +86,7 @@ checkMutualDataDeclarationsElab context decls = do
                 context
                 prepared
     checked <- traverse (checkDataGroup groupNames contextWithTypes) prepared
-    pure (foldr applyChecked contextWithTypes checked)
+    pure ((foldr applyChecked contextWithTypes checked){contextLocals = contextLocals context})
   where
     prepareData (dataName, params, univ, constructors) =
         localTrace ("while checking data declaration '" <> prettyIdentifier dataName <> "'") $ do

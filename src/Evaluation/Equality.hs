@@ -96,6 +96,8 @@ equalNeutral depth (NAbort t1 v1) (NAbort t2 v2) =
 equalNeutral depth (NStuck x) (NStuck y) = equalVal depth x y
 equalNeutral depth (NPrimOp o1 as1) (NPrimOp o2 as2) =
     o1 == o2 && equalValList depth as1 as2
+equalNeutral depth (NByRun v1) (NByRun v2) =
+    equalVal depth v1 v2
 equalNeutral depth c1@(NCase t1 _ _) c2@(NCase t2 _ _) =
     equalNeutral depth t1 t2
         && let (e1, e2) = quoteNeutralPair depth c1 c2
