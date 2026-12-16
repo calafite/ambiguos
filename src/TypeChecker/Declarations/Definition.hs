@@ -15,7 +15,7 @@ module TypeChecker.Declarations.Definition
     ) where
 
 import AST
-import Control.Monad (unless)
+import Control.Monad (unless, void, when)
 import qualified Data.List as List
 import PatternMatch (compileClauses)
 import Pretty (prettyIdentifier)
@@ -25,6 +25,7 @@ import TypeChecker.Mutual
     ( DefinitionItem
     , ElabOps (..)
     , checkMutualDefinitionsElab
+    , checkPartialWitness
     , elaborateDeclaredTypeWith
     , finishElaborationStrictWith
     , finishElaborationWith
@@ -43,10 +44,11 @@ import TypeChecker.Types
     , extendContextType
     , localTrace
     , plainDiagnostic
+    , recordPartialWitness
     , runElab
     )
 import TypeChecker.Universe (extractUniverseLevel, freshUnivVar, solveUnivConstraints)
-import TypeChecker.Unify (unify)
+import TypeChecker.Unify (requireNoPendingInstances, solvePendingInstances, unify)
 
 elabOps :: ElabOps
 elabOps = ElabOps synthesizeElab checkElab checkIsType
@@ -148,6 +150,8 @@ checkDefinitionWith generalizeDecl isPartial context name maybeDeclaredType body
                                 zonkedBodyTerm <- zonk elabBody
                                 unless isPartial (checkTerminationElab name zonkedBodyTerm)
                                 zonkedFinalType <- zonk zonkedType
+                                when isPartial $
+                                    void (checkPartialWitness context name zonkedFinalType)
                                 pure (zonkedBodyTerm, zonkedFinalType)
                     (finalBody, generalizedType) <-
                         if maybeDeclaredType == Nothing
@@ -156,11 +160,20 @@ checkDefinitionWith generalizeDecl isPartial context name maybeDeclaredType body
                     solveUnivConstraints
                     resolvedBody <- zonk finalBody
                     resolvedType <- zonk generalizedType
+                    witnessedContext <-
+                        if isPartial
+                            then do
+                                rawWitness <- checkPartialWitness context name resolvedType
+                                solvePendingInstances
+                                requireNoPendingInstances
+                                finalWitness <- zonk rawWitness
+                                pure (recordPartialWitness name finalWitness context)
+                            else pure context
                     goals <- collectUnsolvedGoals
                     let updatedContext =
                             if isPartial
-                                then extendContextPartialDefinition name resolvedType resolvedBody context
-                                else extendContextDefinition name resolvedType resolvedBody context
+                                then extendContextPartialDefinition name resolvedType resolvedBody witnessedContext
+                                else extendContextDefinition name resolvedType resolvedBody witnessedContext
                     pure (updatedContext, resolvedType, goals)
             )
 

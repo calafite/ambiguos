@@ -15,6 +15,7 @@ module TypeChecker.Types
     , extendContextDefinition
     , extendContextPartialDefinition
     , extendContextMutualDefinitions
+    , recordPartialWitness
     , lookupContext
     , lookupVisible
     , resolveAlias
@@ -127,6 +128,8 @@ data TypeError
     | InvalidConstructorReturnType Identifier Identifier Expression
     | ReservedDataTypeName Identifier
     | NonTerminatingDefinition Identifier
+    | MissingPartialWitness Identifier Expression
+    | DependentMutualPartial Identifier Identifier
     | UnsolvedMetavariable Int
     | UniverseInconsistency Text
     | CannotDerive Identifier Identifier Text
@@ -152,6 +155,7 @@ plainDiagnostic err = TypeDiagnostic Nothing [] err Map.empty
 data Context = Context
     { contextTypes :: Map Identifier Expression
     , contextValues :: Map Identifier Expression
+    , contextPartialWitnesses :: Map Identifier Expression
     , contextEnv :: Environment
     , contextRuntimeEnv :: Environment
     , contextLocals :: [Identifier]
@@ -194,6 +198,7 @@ emptyContext =
     Context
         { contextTypes = primitiveTypes
         , contextValues = primitiveValues
+        , contextPartialWitnesses = Map.empty
         , contextEnv = Map.map (evaluate emptyEnvironment) primitiveValues
         , contextRuntimeEnv = Map.map (evaluate emptyEnvironment) primitiveValues
         , contextLocals = []
@@ -322,6 +327,10 @@ extendContextMutualDefinitions defs context =
             , contextHidden = foldr (\(_, name, _, _) acc -> Set.delete name acc) (contextHidden context) defs
             }
 
+recordPartialWitness :: Identifier -> Expression -> Context -> Context
+recordPartialWitness identifier witness context =
+    context{contextPartialWitnesses = Map.insert identifier witness (contextPartialWitnesses context)}
+
 -- Recursive definitions are represented by closures whose environment contains
 -- their own binding.  Restricting this knot to lambdas is important: a bare
 -- value redefinition such as `a = successor a` must read the old environment,
@@ -412,6 +421,7 @@ zonkTypeError substMap err = case err of
     OccursCheckFailed i term -> OccursCheckFailed i (zonkExpr substMap term)
     ScopeEscapeFailed i var term -> ScopeEscapeFailed i var (zonkExpr substMap term)
     InvalidConstructorReturnType dName cName expr -> InvalidConstructorReturnType dName cName (zonkExpr substMap expr)
+    MissingPartialWitness name expr -> MissingPartialWitness name (zonkExpr substMap expr)
     other -> other
 
 mapExprChildren :: (Expression -> Expression) -> Expression -> Expression

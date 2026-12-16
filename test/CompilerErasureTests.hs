@@ -907,15 +907,28 @@ testGeneralizedRecursion prelude = do
     loopContext <- defineOrDie prelude "partial loopAny x = loopAny x"
     case storedValue loopContext "loopAny" of
         Just value -> case leadingBinders value of
-            binders@[(Implicit, firstType), (Implicit, secondType)] ->
+            binders@[(Implicit, firstType), (Implicit, secondType), (Instance, dict)] ->
                 assert
                     ( selfSpines loopName value
-                        == [[(Implicit, Variable firstType), (Implicit, Variable secondType), (Explicit, Variable (Identifier "x"))]]
-                        && length binders == 2
+                        == [[(Implicit, Variable firstType), (Implicit, Variable secondType), (Instance, Variable dict), (Explicit, Variable (Identifier "x"))]]
+                        && length binders == 3
                     )
-                    "a recursive self call is applied to both generalized type variables in order"
-            other -> assert False ("loopAny generalizes over two type variables: " ++ show other)
+                    "a recursive self call is applied to both generalized type variables and its Inhabited dictionary in order"
+            other -> assert False ("loopAny generalizes over two type variables and an Inhabited dictionary: " ++ show other)
         Nothing -> assert False "loopAny is stored"
+
+    idLoopContext <- defineOrDie prelude "partial idLoop x = if True then x else idLoop x"
+    case storedValue idLoopContext "idLoop" of
+        Just value -> case leadingBinders value of
+            binders@[(Implicit, a)] ->
+                assert
+                    ( selfSpines (Identifier "idLoop") value
+                        == [[(Implicit, Variable a), (Explicit, Variable (Identifier "x"))]]
+                        && length binders == 1
+                    )
+                    "an endomorphic partial loop generalizes over a single type variable with no dictionary"
+            other -> assert False ("idLoop generalizes over one type variable with no dictionary: " ++ show other)
+        Nothing -> assert False "idLoop is stored"
 
     mapContext <- defineOrDie prelude "mapEach f [] = []\nmapEach f (x : xs) = f x : mapEach f xs"
     case storedValue mapContext "mapEach" of

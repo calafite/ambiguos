@@ -723,3 +723,48 @@ showInt = primIntToString
 
 printInt :: Int -> IO Unit
 printInt n = putStrLn (showInt n)
+
+class Inhabited a where
+    default :: a
+
+instance Inhabited Unit where
+    default = Unit
+
+instance Inhabited Bool where
+    default = False
+
+instance Inhabited Ordering where
+    default = LT
+
+instance Inhabited Nat where
+    default = Zero
+
+instance Inhabited Int where
+    default = 0
+
+instance Inhabited Float where
+    default = 0.0
+
+instance Inhabited Char where
+    default = ' '
+
+instance Inhabited (List a) where
+    default = []
+
+instance Inhabited (Maybe a) where
+    default = Nothing
+
+instance (Inhabited a, Inhabited b) => Inhabited (Pair a b) where
+    default = Pair default default
+
+instance Inhabited a => Inhabited (Either a b) where
+    default = Left default
+
+instance Inhabited a => Inhabited (IO a) where
+    default = primIOPure default
+
+instance Inhabited a => Inhabited (Array a) where
+    default = primArrayNew 0 default
+
+instance Inhabited b => Inhabited (a -> b) where
+    default = \_ -> default

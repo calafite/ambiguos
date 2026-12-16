@@ -161,6 +161,7 @@ importContribution isQualified modPrefix mSpec imported =
     imported
         { contextTypes = withQualified (contextTypes imported) (const (`Map.lookup` contextTypes imported))
         , contextValues = withQualified (contextValues imported) (const (`Map.lookup` contextValues imported))
+        , contextPartialWitnesses = withQualified (contextPartialWitnesses imported) (const (`Map.lookup` contextPartialWitnesses imported))
         , contextEnv = withQualified (contextEnv imported) (pointerValue (contextEnv imported))
         , contextRuntimeEnv = withQualified (contextRuntimeEnv imported) (pointerValue (contextRuntimeEnv imported))
         , contextFixities = scopedFixities
@@ -223,6 +224,7 @@ mergeContexts :: Context -> Context -> Context
 mergeContexts a b = Context
     { contextTypes = mergeScoped contextTypes
     , contextValues = mergeScoped contextValues
+    , contextPartialWitnesses = mergeScoped contextPartialWitnesses
     , contextEnv = mergeScoped contextEnv
     , contextRuntimeEnv = mergeScoped contextRuntimeEnv
     , contextLocals = contextLocals a ++ contextLocals b

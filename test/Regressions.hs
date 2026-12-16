@@ -857,6 +857,20 @@ testRegressions prelude = do
             , Total "quot 7 0"
             , Total "rem 7 0"
             ]
+        , runGroup prelude "partial inhabitation witnesses" lazyNatSetup
+            [ RejectsWith "partial bad :: Void\nbad = bad" "MissingPartialWitness"
+            , RejectsWith "partial badPoly :: a -> b\nbadPoly x = badPoly x" "MissingPartialWitness"
+            , RejectsWith "partial badDep :: (n :: Nat) -> Void\nbadDep n = badDep n" "MissingPartialWitness"
+            , Rejects "partial polyLoop x = polyLoop x\nuseVoid :: Void\nuseVoid = polyLoop Unit"
+            , RejectsWith "partialInWhere :: Int -> Int\npartialInWhere x = badWhere\n  where\n    partial badWhere :: Void\n    badWhere = badWhere" "MissingPartialWitness"
+            , Rejects "data PVec (a :: Type) :: Nat -> Type where\n  PVNil :: PVec a Zero\npartial depN :: Nat\ndepN = case depV of { PVNil -> Zero }\npartial depV :: PVec Nat depN\ndepV = depV"
+            , RejectsWith "partial depN :: Nat\ndepN = case depV of { Refl -> Zero }\npartial depV :: Id Nat depN depN\ndepV = Refl Nat depN" "DependentMutualPartial"
+            , Accepts "partial okId :: a -> a\nokId x = okId x"
+            , Accepts "partial okDep :: (n :: Nat) -> List Nat\nokDep n = okDep n"
+            , Evaluates "hasAtLeast Zero (nonstandard unit)" "True"
+            , Evaluates "hasAtLeast (Succ Zero) (nonstandard unit)" "True"
+            , Evaluates "hasAtLeast (Succ (Succ (Succ Zero))) (nonstandard unit)" "True"
+            ]
         ]
     filterModule <- Module.loadModule "filter.amb"
     selective <- loadFixture "Selective.amb"
@@ -1458,4 +1472,17 @@ modSetup = Text.unlines
     , "    (%) = \\x y -> Wrap (unWrap x % unWrap y)"
     , "polyMod :: Mod a => a -> a -> a"
     , "polyMod x y = x % y"
+    ]
+
+lazyNatSetup :: Text
+lazyNatSetup = Text.unlines
+    [ "data LazyNat = LZ | LS (Unit -> LazyNat)"
+    , "instance Inhabited LazyNat where"
+    , "    default = LZ"
+    , "partial nonstandard :: Unit -> LazyNat"
+    , "nonstandard u = LS nonstandard"
+    , "hasAtLeast :: Nat -> LazyNat -> Bool"
+    , "hasAtLeast Zero _ = True"
+    , "hasAtLeast (Succ _) LZ = False"
+    , "hasAtLeast (Succ n) (LS f) = hasAtLeast n (f unit)"
     ]

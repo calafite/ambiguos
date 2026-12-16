@@ -109,6 +109,7 @@ errorMetaIds typeError = case typeError of
     OccursCheckFailed i term -> Set.insert i (exprMetaIds term)
     ScopeEscapeFailed i _ term -> Set.insert i (exprMetaIds term)
     InvalidConstructorReturnType _ _ expr -> exprMetaIds expr
+    MissingPartialWitness _ expr -> exprMetaIds expr
     UnsolvedMetavariable i -> Set.singleton i
     _ -> Set.empty
 
@@ -260,6 +261,17 @@ renderTypeError rawMetaNames typeError =
                 "Non-terminating definition: recursive calls to '"
                     <> name
                     <> "' do not apply a structurally decreasing argument"
+            MissingPartialWitness (Identifier name) codomain ->
+                "Partial definition '"
+                    <> name
+                    <> "' requires a total witness of inhabitation for its return type:\n  "
+                    <> exprText codomain
+            DependentMutualPartial (Identifier memberName) (Identifier partialName) ->
+                "Type of '"
+                    <> memberName
+                    <> "' in a mutual group cannot depend on partial definition '"
+                    <> partialName
+                    <> "'"
             ArityMismatch (Identifier cName) expected actual ->
                 "Constructor '"
                     <> cName

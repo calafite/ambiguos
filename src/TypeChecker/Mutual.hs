@@ -13,6 +13,7 @@ module TypeChecker.Mutual
     , checkMetaUniversesWith
     , groupMutualStatements
     , StatementGroup (..)
+    , checkPartialWitness
     ) where
 
 import AST
@@ -27,7 +28,7 @@ import AST
     , UniverseLevel (..)
     , Visibility (..)
     )
-import Control.Monad (foldM, forM_, unless, when)
+import Control.Monad (foldM, forM_, unless, void, when)
 import Control.Monad.State.Strict (get, gets, modify, put)
 import Data.Char (isLower)
 import Data.Graph (SCC (..), stronglyConnComp)
@@ -37,10 +38,11 @@ import qualified Data.Maybe as Maybe
 import Data.Set (Set)
 import qualified Data.Set as Set
 import qualified Data.Text as Text
+import Evaluation (areDefinitionallyEqual)
 import Parser.Decl (groupStatements)
 import PatternMatch (compileClauses)
 import Pretty (prettyExpression, prettyIdentifier)
-import Substitution (alphaEquivalent, freeVariables, freshIdentifier, patternBindings, statementBindings)
+import Substitution (alphaEquivalent, freeVariables, freshIdentifier, patternBindings, statementBindings, substitute)
 import Substitution.FreeVariables (freeVariablesStmt)
 import TypeChecker.Meta
     ( freshMeta
@@ -63,10 +65,12 @@ import TypeChecker.Types
     , extendContextPartialDefinition
     , extendContextType
     , localTrace
+    , recordPartialWitness
     , throwError
+    , typeConstructorContext
     , weakHeadNormalType
     )
-import TypeChecker.Unify (requireNoPendingInstances, solvePendingInstances, unify)
+import TypeChecker.Unify (instanceReady, requireNoPendingInstances, resolveOrDeferInstance, solvePendingInstances, unify)
 import TypeChecker.Universe (addUnivConstraint, extractUniverseLevel, freshUnivVar, solveUnivConstraints, universeLevelToInt)
 
 data ElabOps = ElabOps
@@ -279,6 +283,9 @@ checkMutualCore ops isTopLevel excludedMetas context items = do
                 Nothing -> pure ()
         Left _ -> pure ()
 
+    checkNoDependentMutualPartial
+        [(isPartial, name, declTy) | (isPartial, name, Just declTy, _) <- items]
+
     -- Prepare each definition's expected type and compiled body
     prepared <- traverse prepareItem items
     let sharedRecursiveContext =
@@ -324,6 +331,14 @@ checkMutualCore ops isTopLevel excludedMetas context items = do
         )
         zonked
 
+    checkNoDependentMutualPartial
+        [(isP, name, zType') | (isP, name, _, zType', _) <- reZonked]
+
+    when isTopLevel $
+        forM_ reZonked $ \(isPartial, name, mDecl, zType', _) ->
+            when (isPartial && Maybe.isNothing mDecl) $
+                void (checkPartialWitness context name zType')
+
     finalDefs <- generalizeGroup isTopLevel excludedMetas context reZonked
     resolvedDefs <-
         if isTopLevel
@@ -331,14 +346,55 @@ checkMutualCore ops isTopLevel excludedMetas context items = do
                 solveUnivConstraints
                 traverse (\(isP, name, ty, body) -> (,,,) isP name <$> zonk ty <*> zonk body) finalDefs
             else pure finalDefs
-    let updatedContext = case resolvedDefs of
+
+    checkNoDependentMutualPartial
+        [(isP, name, finalType) | (isP, name, finalType, _) <- resolvedDefs]
+
+    witnesses <-
+        if isTopLevel
+            then
+                concat
+                    <$> traverse
+                        (\(isPartial, name, finalType, _) ->
+                            if isPartial
+                                then do
+                                    w <- checkPartialWitness context name finalType
+                                    solvePendingInstances
+                                    requireNoPendingInstances
+                                    zw <- zonk w
+                                    pure [(name, zw)]
+                                else pure []
+                        )
+                        resolvedDefs
+            else
+                concat
+                    <$> traverse
+                        (\(isPartial, name, _, zType', _) ->
+                            if isPartial
+                                then do
+                                    w <- checkPartialWitness context name zType'
+                                    pure [(name, w)]
+                                else pure []
+                        )
+                        reZonked
+
+    let baseUpdatedContext = case resolvedDefs of
             [(isPartial, name, finalType, finalBody)] ->
                 if isPartial
                     then extendContextPartialDefinition name finalType finalBody context
                     else extendContextDefinition name finalType finalBody context
             _ -> extendContextMutualDefinitions resolvedDefs context
+        updatedContext = foldr (\(name, witness) ctx -> recordPartialWitness name witness ctx) baseUpdatedContext witnesses
     pure (updatedContext, resolvedDefs)
   where
+    checkNoDependentMutualPartial defs =
+        let partialNames = [name | (True, name, _) <- defs]
+         in when (length defs > 1 && not (null partialNames)) $
+                forM_ defs $ \(_, memberName, memberType) ->
+                    let typeVars = freeVariables memberType
+                     in forM_ (filter (`Set.member` typeVars) partialNames) $ \partialName ->
+                            throwError (DependentMutualPartial memberName partialName)
+
     prepareItem (isPartial, name, mDecl, bodyOrClauses) =
         localTrace ("while preparing definition '" <> prettyIdentifier name <> "'") $ do
             elabDecl <- traverse (elaborateDeclaredTypeWith ops context) mDecl
@@ -361,6 +417,53 @@ checkMutualCore ops isTopLevel excludedMetas context items = do
                     unify recCtx prepType rawTy
                     pure b
             pure (isPartial, name, mDecl, prepType, elabBody)
+
+checkPartialWitness :: Context -> Identifier -> Expression -> Elab Expression
+checkPartialWitness baseContext name defType = do
+    (telescopeBinders, witnessCtx, codomain) <- peelBinders baseContext [] defType
+    witnessBody <- case List.find (\(_, dom) -> areDefinitionallyEqual (contextEnv (typeConstructorContext witnessCtx)) dom codomain) (reverse [(p', dom) | (_, p', dom) <- telescopeBinders]) of
+        Just (p', _) -> pure (Variable p')
+        Nothing -> do
+            let hasInhabited =
+                    Map.member (Identifier "Inhabited") (contextRecords witnessCtx)
+                        && Map.member (Identifier "default") (contextTypes witnessCtx)
+            if not hasInhabited
+                then throwError (MissingPartialWitness name codomain)
+                else do
+                    let inhabitedGoal = Application Explicit (Variable (Identifier "Inhabited")) codomain
+                    ready <- instanceReady witnessCtx inhabitedGoal
+                    if not ready
+                        then do
+                            dictMeta <- resolveOrDeferInstance witnessCtx inhabitedGoal
+                            pure (Application Instance (Application Implicit (Variable (Identifier "default")) codomain) dictMeta)
+                        else do
+                            mDict <- catchElab (Just <$> resolveOrDeferInstance witnessCtx inhabitedGoal) (const (pure Nothing))
+                            case mDict of
+                                Just dictExpr ->
+                                    pure (Application Instance (Application Implicit (Variable (Identifier "default")) codomain) dictExpr)
+                                Nothing ->
+                                    throwError (MissingPartialWitness name codomain)
+    pure (foldr (\(vis, p', dom) acc -> Lambda vis p' (Just dom) acc) witnessBody telescopeBinders)
+  where
+    peelBinders ctx binders expr = do
+        z <- zonk expr
+        case weakHeadNormalType ctx z of
+            Pi vis p dom codom -> do
+                let used =
+                        Set.unions
+                            [ Map.keysSet (contextTypes ctx)
+                            , Set.fromList [Identifier "Inhabited", Identifier "default"]
+                            , freeVariables codom
+                            ]
+                    baseName = if p == Identifier "_" then Identifier "x" else p
+                    p' =
+                        if p == Identifier "_" || Set.member baseName used
+                            then freshIdentifier baseName used
+                            else baseName
+                    codom' = if p' == p then codom else substitute p (Variable p') codom
+                    ctx' = extendContextType p' dom ctx
+                peelBinders ctx' ((vis, p', dom) : binders) codom'
+            codomain -> pure (reverse binders, ctx, codomain)
 
 generalizeGroup ::
     Bool ->
