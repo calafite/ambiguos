@@ -148,6 +148,7 @@ tryMatch (PatAs name pat) value =
         Matched bindings -> Matched ((name, value) : bindings)
         MatchFailed -> MatchFailed
         MatchStuck -> MatchStuck
+tryMatch (PatLit (LitString expectedText)) value = matchStringText expectedText value
 tryMatch (PatLit literal) value = case unwrapGlued value of
     VLit valueLiteral
         | literal == valueLiteral -> Matched []
@@ -197,6 +198,29 @@ tryMatch (PatTuple (pat : patterns)) value =
 tryMatch (PatList []) value = tryMatch (PatCon (Identifier "[]") []) value
 tryMatch (PatList (pat : patterns)) value =
     tryMatch (PatCon (Identifier ":") [pat, PatList patterns]) value
+
+matchStringText :: Text.Text -> Value -> MatchResult [(Identifier, Value)]
+matchStringText expected value = case unwrapGlued value of
+    VLit (LitString actual)
+        | expected == actual -> Matched []
+        | otherwise -> MatchFailed
+    VCon (Identifier "[]") args
+        | null [v | (Explicit, v) <- args] ->
+            if Text.null expected then Matched [] else MatchFailed
+        | otherwise -> MatchFailed
+    VCon (Identifier ":") args ->
+        case [v | (Explicit, v) <- args] of
+            [headVal, tailVal] -> case Text.uncons expected of
+                Nothing -> MatchFailed
+                Just (c, rest) -> case unwrapGlued headVal of
+                    VLit (LitChar actualChar)
+                        | c == actualChar -> matchStringText rest tailVal
+                        | otherwise -> MatchFailed
+                    VNeutral _ -> MatchStuck
+                    _ -> MatchFailed
+            _ -> MatchFailed
+    VNeutral _ -> MatchStuck
+    _ -> MatchFailed
 
 zipWithMatched :: (a -> b -> MatchResult [c]) -> [a] -> [b] -> MatchResult [c]
 zipWithMatched _ [] [] = Matched []

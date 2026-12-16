@@ -1,3 +1,5 @@
+{-# LANGUAGE OverloadedStrings #-}
+
 -- | Typing and reduction of @Case@ on constructors, literals and equality
 -- proofs. It sits beside the generic
 -- kernel and reaches it only through 'CaseOps', so it cannot depend on it.
@@ -7,13 +9,15 @@ module Core.Check.Case
     , reduceCase
     ) where
 
-import AST (Identifier, Literal (..), Visibility (..))
+import AST (Identifier (..), Literal (..), Visibility (..))
 import Control.Monad (foldM_, unless, when)
 import Core.Error (CoreError (..))
 import Core.Syntax (CaseAlt (..), DataDecl (..), GlobalEnv (..), GlobalRef (..), Term (..), alternativeBody, globalTypeOf)
 import Core.Term (applicationSpine, applyMany, shift, substituteTop)
 import Data.List (sortOn)
 import qualified Data.Map.Strict as Map
+import Data.Text (Text)
+import qualified Data.Text as Text
 
 data CaseOps = CaseOps
     { caseInfer :: [Term] -> Term -> Either CoreError Term
@@ -29,17 +33,46 @@ data CaseOps = CaseOps
 reduceCase :: GlobalEnv -> Term -> [CaseAlt] -> Maybe Term
 reduceCase env scrutinee alternatives = case (scrutinee, applicationSpine scrutinee) of
     (Literal literal, _) -> reduceLiteral literal alternatives
-    (_, (Global reference@(ConstructorRef owner _), arguments)) -> do
-        declaration <- Map.lookup owner (globalDataDeclarations env)
-        let fields = drop (coreDataParameterCount declaration) (map snd arguments)
-        body <- case [(count, body) | ConstructorAlt candidate count body <- alternatives, candidate == reference, count == length fields] of
-            [(_, body)] -> Just body
-            _ -> Nothing
-        Just (foldr (\(remaining, field) acc -> substituteTop (shift remaining 0 field) acc) body (zip [0 ..] fields))
+    (_, (Global reference@(ConstructorRef owner _), arguments))
+        | any isLiteralForm alternatives -> do
+            text <- termToStringLiteral env scrutinee
+            reduceLiteral (LitString text) alternatives
+        | otherwise -> do
+            declaration <- Map.lookup owner (globalDataDeclarations env)
+            let fields = drop (coreDataParameterCount declaration) (map snd arguments)
+            body <- case [(count, body) | ConstructorAlt candidate count body <- alternatives, candidate == reference, count == length fields] of
+                [(_, body)] -> Just body
+                _ -> Nothing
+            Just (foldr (\(remaining, field) acc -> substituteTop (shift remaining 0 field) acc) body (zip [0 ..] fields))
     (_, (Reflexivity, [(Explicit, _), (Explicit, _)])) -> case alternatives of
         [ReflAlt body] -> Just body
         _ -> Nothing
     _ -> Nothing
+
+isLiteralForm :: CaseAlt -> Bool
+isLiteralForm alternative = case alternative of
+    LiteralAlt _ _ -> True
+    DefaultAlt _ -> True
+    _ -> False
+
+termToStringLiteral :: GlobalEnv -> Term -> Maybe Text
+termToStringLiteral env term = case term of
+    Literal (LitString s) -> Just s
+    _ -> case applicationSpine term of
+        (Global (ConstructorRef (Identifier "List") (Identifier "[]")), arguments) -> do
+            paramCount <- listParamCount
+            if length arguments == paramCount
+                then Just Text.empty
+                else Nothing
+        (Global (ConstructorRef (Identifier "List") (Identifier ":")), arguments) -> do
+            paramCount <- listParamCount
+            case drop paramCount arguments of
+                [(Explicit, Literal (LitChar c)), (Explicit, rest)] ->
+                    Text.cons c <$> termToStringLiteral env rest
+                _ -> Nothing
+        _ -> Nothing
+  where
+    listParamCount = coreDataParameterCount <$> Map.lookup (Identifier "List") (globalDataDeclarations env)
 
 reduceLiteral :: Literal -> [CaseAlt] -> Maybe Term
 reduceLiteral literal alternatives = do
@@ -91,10 +124,6 @@ inferCase ops env locals scrutinee motive alternatives
     | any isReflForm alternatives = inferReflCase ops locals scrutinee motive alternatives
     | otherwise = inferConstructorCase ops env locals scrutinee motive alternatives
   where
-    isLiteralForm alternative = case alternative of
-        LiteralAlt _ _ -> True
-        DefaultAlt _ -> True
-        _ -> False
     isReflForm alternative = case alternative of
         ReflAlt _ -> True
         _ -> False
@@ -114,6 +143,7 @@ inferConstructorCase ops env locals scrutinee motive alternatives = do
         indexApplication = zip indexVisibilities
     when (length arguments /= length dataBinders || map fst arguments /= map fst dataBinders) (Left (ExpectedDataType scrutineeType))
     (_, indexTelescope) <- instantiateLeading ops locals parameters (coreDataType declaration)
+    _ <- instantiateLeading ops locals indices indexTelescope
     motiveType <- caseInfer ops locals motive
     checkMotive ops locals dataName parameterVisibilities indexVisibilities parameters indexTelescope motiveType
     checkAlternatives ops env locals dataName declaration parameters motive alternatives

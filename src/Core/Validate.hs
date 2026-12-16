@@ -13,11 +13,13 @@ module Core.Validate
     ) where
 
 import AST (Identifier (..), Literal (..), PrimOp (..), Visibility (..))
-import Control.Monad (forM_, unless)
+import Control.Monad (forM_, unless, when)
+import Control.Monad.State.Strict (StateT (..), evalStateT, get, put)
 import Core.Check (CoreError, check, convertible, inferSort, weakHeadNormalize)
-import Core.Error (CoreError (ByRunNotClosed))
+import Core.Check.Case (reduceCase)
+import Core.Error (CoreError (ByRunNotClosed, ConversionFuelExhausted))
 import Core.Syntax (CaseAlt (..), DataDecl (..), GlobalEnv (..), GlobalRef (..), Term (..), alternativeBody)
-import Core.Term (applicationSpine, isClosedCore)
+import Core.Term (applicationSpine, isClosedCore, substituteTop)
 import Data.Graph (SCC (..), stronglyConnComp)
 import Data.List (sort)
 import Data.Map.Strict (Map)
@@ -167,20 +169,43 @@ validateData env (name, declaration) = do
             checkBinders parametersCount (fieldDomain : locals) rest
 
 occurrences :: GlobalEnv -> Term -> Either CoreError (Set Identifier)
-occurrences env = go
+occurrences env = go Set.empty
   where
     dataNames = Map.keysSet (globalDataDeclarations env)
-    go term = do
-        normalized <- weakHeadNormalize env term
+    go unfolded term = do
+        (unfolded', normalized) <- evalStateT (whnfBounded unfolded term) 10000
         case normalized of
             Global (DataRef name) -> Right (if Set.member name dataNames then Set.singleton name else Set.empty)
-            Pi _ domain codomain -> Set.union <$> go domain <*> go codomain
-            Lambda _ domain body -> Set.union <$> go domain <*> go body
-            Application _ function argument -> Set.union <$> go function <*> go argument
-            Let annotation value body -> Set.unions <$> mapM go [annotation, value, body]
-            Case scrutinee motive alternatives -> Set.unions <$> mapM go (scrutinee : motive : map alternativeBody alternatives)
-            ByRun body -> go body
+            Pi _ domain codomain -> Set.union <$> go unfolded' domain <*> go unfolded' codomain
+            Lambda _ domain body -> Set.union <$> go unfolded' domain <*> go unfolded' body
+            Application _ function argument -> Set.union <$> go unfolded' function <*> go unfolded' argument
+            Let annotation value body -> Set.unions <$> mapM (go unfolded') [annotation, value, body]
+            Case scrutinee motive alternatives -> Set.unions <$> mapM (go unfolded') (scrutinee : motive : map alternativeBody alternatives)
+            ByRun body -> go unfolded' body
             _ -> Right Set.empty
+
+    whnfBounded :: Set Identifier -> Term -> StateT Int (Either CoreError) (Set Identifier, Term)
+    whnfBounded unfolded term = do
+        fuel <- get
+        when (fuel <= 0) (StateT (const (Left ConversionFuelExhausted)))
+        put (fuel - 1)
+        case term of
+            Application v f a -> do
+                (unfolded', f') <- whnfBounded unfolded f
+                case f' of
+                    Lambda _ _ body -> whnfBounded unfolded' (substituteTop a body)
+                    _ -> pure (unfolded', Application v f' a)
+            Let _ value body -> whnfBounded unfolded (substituteTop value body)
+            Global (DefinitionRef name)
+                | not (Set.member name unfolded)
+                , Just definition <- Map.lookup name (globalDefinitions env) ->
+                    whnfBounded (Set.insert name unfolded) definition
+            Case scrutinee motive alternatives -> do
+                (unfolded', scrutinee') <- whnfBounded unfolded scrutinee
+                case reduceCase env scrutinee' alternatives of
+                    Just reduced -> whnfBounded unfolded' reduced
+                    Nothing -> pure (unfolded', Case scrutinee' motive alternatives)
+            _ -> pure (unfolded, term)
 
 fieldsOf :: GlobalEnv -> Identifier -> Identifier -> DataDecl -> Term -> Either ValidationError [Term]
 fieldsOf env owner constructor declaration constructorType =

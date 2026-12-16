@@ -256,3 +256,43 @@ testCoreData = do
                 , globalPartialWitnesses = Map.singleton (ident "p") (constructor "Nat" "Zero")
                 }
     assert (validateGlobalEnv partialAndDefinedEnv == Left (PartialAlsoDefined (ident "p"))) "definition cannot be both total and partial"
+
+    let unitDecl = declaration typeSort 0 [("Unit", dataType "Unit")]
+        pairDecl =
+            declaration (Pi Explicit typeSort (Pi Explicit typeSort typeSort)) 2
+                [("Pair", Pi Explicit typeSort (Pi Explicit typeSort (Pi Explicit (Bound 1) (Pi Explicit (Bound 1) (apply (apply (dataType "Pair") (Bound 3)) (Bound 2))))))]
+        tupleNName = ident "TupleN"
+        tupleNType = Pi Explicit (dataType "Nat") typeSort
+        tupleNBody =
+            Lambda Explicit (dataType "Nat") $
+                Case
+                    (Bound 0)
+                    (Lambda Explicit (dataType "Nat") typeSort)
+                    [ ConstructorAlt (ConstructorRef (ident "Nat") (ident "Zero")) 0 (dataType "Unit")
+                    , ConstructorAlt
+                        (ConstructorRef (ident "Nat") (ident "Succ"))
+                        1
+                        (apply (apply (dataType "Pair") int) (apply (Global (DefinitionRef tupleNName)) (Bound 0)))
+                    ]
+        tupleVecDecl =
+            declaration (Pi Explicit (dataType "Nat") typeSort) 0
+                [("MkTV", Pi Explicit (dataType "Nat") (Pi Explicit (apply (Global (DefinitionRef tupleNName)) (Bound 0)) (apply (dataType "TupleVec") (Bound 1))))]
+        tupleNEnv =
+            (environment (("Unit", unitDecl) : ("Pair", pairDecl) : ("TupleVec", tupleVecDecl) : base))
+                { globalTypes = Map.singleton tupleNName tupleNType
+                , globalDefinitions = Map.singleton tupleNName tupleNBody
+                }
+    assert (validateGlobalEnv tupleNEnv == Right ()) "recursive type-level TupleN terminates in positivity check"
+
+    let badFnName = ident "badFn"
+        badFnType = Pi Explicit typeSort typeSort
+        badFnBody = Lambda Explicit typeSort (apply (Global (DefinitionRef badFnName)) (Bound 0))
+        badUseDecl = declaration typeSort 0 [("MkBadUse", Pi Explicit (Pi Explicit (apply (Global (DefinitionRef badFnName)) int) (dataType "BadUse")) (dataType "BadUse"))]
+        badUseEnv =
+            (environment [("BadUse", badUseDecl)])
+                { globalTypes = Map.singleton badFnName badFnType
+                , globalDefinitions = Map.singleton badFnName badFnBody
+                }
+    assert
+        (validateGlobalEnv badUseEnv == Left (NonTerminatingCoreDefinition badFnName))
+        "non-terminating type-level definition in field terminates positivity check and fails termination check"

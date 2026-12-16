@@ -673,6 +673,116 @@ testCoreLowering prelude = do
                 "convoy dependent case generalizes and applies the dependent binder"
         Left err -> assert False ("convoy dependent case lowers cleanly: " ++ show err)
 
+    unitIndexChecked <-
+        defineOrDie
+            prelude
+            ( "data TUnit :: Unit -> Type where\n"
+                <> "    MkTUnit :: TUnit Unit\n"
+                <> "useTUnit :: TUnit Unit -> Unit\n"
+                <> "useTUnit MkTUnit = Unit\n"
+            )
+    case lowerCheckedContext unitIndexChecked of
+        Right env -> assert (validateClosedGlobalEnv env == Right ()) "data T :: Unit -> Type where MkT :: T Unit lowers and validates"
+        Left err -> assert False ("TUnit lowers cleanly: " ++ show err)
+
+    typeFnOrderChecked <-
+        defineOrDie
+            prelude
+            ( "zFn :: Type\n"
+                <> "zFn = Bool -> Bool\n"
+                <> "aFlip :: zFn\n"
+                <> "aFlip b = not b\n"
+            )
+    case lowerCheckedContext typeFnOrderChecked of
+        Right env -> assert (validateClosedGlobalEnv env == Right ()) "type-level function zFn defined after aFlip alphabetically lowers before aFlip"
+        Left err -> assert False ("zFn/aFlip lowers cleanly: " ++ show err)
+
+    selfTargetChecked <-
+        defineOrDie
+            prelude
+            ( "selfTarget :: (b :: Bool) -> Id Bool b b\n"
+                <> "selfTarget b = case b of\n"
+                <> "    True -> Refl Bool b\n"
+                <> "    False -> Refl Bool b\n"
+            )
+    case lowerCheckedContext selfTargetChecked of
+        Right env -> assert (validateClosedGlobalEnv env == Right ()) "selfTarget constructor branches refine target variable"
+        Left err -> assert False ("selfTarget lowers cleanly: " ++ show err)
+
+    idxFunChecked <-
+        defineOrDie
+            prelude
+            ( "idxFun :: Type -> Type 0\n"
+                <> "idxFun a = Nat -> Type\n"
+                <> "data MyVec (a :: Type) :: idxFun a where\n"
+                <> "    MVNil :: MyVec a Zero\n"
+                <> "    MVCons :: {k :: Nat} -> a -> MyVec a k -> MyVec a (Succ k)\n"
+                <> "myVecTag :: (n :: Nat) -> MyVec Nat n -> Nat\n"
+                <> "myVecTag n xs = case xs of\n"
+                <> "    MVNil -> Zero\n"
+                <> "    MVCons _ _ -> n\n"
+            )
+    case lowerCheckedContext idxFunChecked of
+        Right env -> assert (validateClosedGlobalEnv env == Right ()) "MyVec with computed index telescope idxFun lowers and validates"
+        Left err -> assert False ("IdxFun/MyVec lowers cleanly: " ++ show err)
+
+    convoyReflChecked <-
+        defineOrDie
+            prelude
+            ( "convoyRefl :: (x :: Nat) -> (y :: Nat) -> (prf :: Id Nat x y) -> IsTrue (natEq x y) -> IsTrue (natEq x x)\n"
+                <> "convoyRefl x y prf q = case prf of\n"
+                <> "    Refl -> q\n"
+            )
+    case lowerCheckedContext convoyReflChecked of
+        Right env -> assert (validateClosedGlobalEnv env == Right ()) "convoyRefl lowers and validates in closed kernel"
+        Left err -> assert False ("convoyRefl lowers cleanly: " ++ show err)
+
+    let litMotiveExpr =
+            AST.Application
+                Explicit
+                (AST.Application Explicit (AST.Application Explicit AST.Identity (AST.PrimType PTInt)) (AST.Variable (Identifier "n")))
+                (AST.Variable (Identifier "n"))
+        litSelfCase =
+            AST.Case
+                (AST.Variable (Identifier "n"))
+                (Just (Identifier "m", litMotiveExpr))
+                [ AST.CaseBranch (AST.PatLit (LitInt 0)) [AST.GuardedRhs [] (AST.Application Explicit (AST.Application Explicit AST.Reflexivity (AST.PrimType PTInt)) (AST.Literal (LitInt 0)))] []
+                , AST.CaseBranch AST.PatWild [AST.GuardedRhs [] (AST.Application Explicit (AST.Application Explicit AST.Reflexivity (AST.PrimType PTInt)) (AST.Variable (Identifier "n")))] []
+                ]
+        litSelfCtx = extendContextType (Identifier "n") (AST.PrimType PTInt) prelude
+    case lowerCheckedTerm litSelfCtx [Identifier "n"] litSelfCase of
+        Right loweredLitCase@(Core.Case _ motive _) -> do
+            assert
+                ( motive
+                    == Core.Lambda
+                        Explicit
+                        (Core.PrimitiveType PTInt)
+                        ( Core.Application
+                            Explicit
+                            (Core.Application Explicit (Core.Application Explicit Core.Identity (Core.PrimitiveType PTInt)) (Core.Bound 0))
+                            (Core.Bound 0)
+                        )
+                )
+                "literal case explicit motive generalizes target variable"
+            assert
+                (either (const False) (const True) (infer Core.emptyGlobalEnv [Core.PrimitiveType PTInt] loweredLitCase))
+                "literal case with generalized explicit motive infers in kernel"
+        other -> assert False ("literal case explicit motive lowers cleanly: " ++ show other)
+
+    shadowLocalChecked <-
+        defineOrDie
+            prelude
+            ( "shadowLocalCase :: Nat -> Nat -> Nat\n"
+                <> "shadowLocalCase k n =\n"
+                <> "    let k :: Nat = Succ Zero\n"
+                <> "    in case n of\n"
+                <> "        Zero -> k\n"
+                <> "        Succ m -> addition k m\n"
+            )
+    case lowerCheckedContext shadowLocalChecked of
+        Right env -> assert (validateClosedGlobalEnv env == Right ()) "case branch with shadowed let-bound local lowers cleanly"
+        Left err -> assert False ("shadowLocalCase lowers cleanly: " ++ show err)
+
 hasOnlyReflAlt :: Core.Term -> Bool
 hasOnlyReflAlt term = case term of
     Core.Lambda _ _ body -> hasOnlyReflAlt body

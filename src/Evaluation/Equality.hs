@@ -10,6 +10,7 @@ import qualified Data.Text as Text
 import Evaluation.Eval (evaluate, instantiateClosure)
 import Evaluation.Quote (quoteNeutralPair)
 import Evaluation.Value (Closure, Environment, Neutral (..), Value (..))
+import GHC.Float (castDoubleToWord64)
 import Substitution (alphaEquivalent)
 
 -- | Definitional equality check with semantic eta-conversion.
@@ -30,7 +31,7 @@ equalVal depth v1 v2 = case (v1, v2) of
     (VUniverse i, VUniverse j) -> i == j
     (VVoidType, VVoidType) -> True
     (VPrimType t1, VPrimType t2) -> t1 == t2
-    (VLit (LitFloat a), VLit (LitFloat b)) -> (isNaN a && isNaN b) || a == b
+    (VLit (LitFloat a), VLit (LitFloat b)) -> sameFloat a b
     (VLit (LitString s), VCon (Identifier "[]") args)
         | null [v | (Explicit, v) <- args] -> Text.null s
     (VCon (Identifier "[]") args, VLit (LitString s))
@@ -65,6 +66,9 @@ equalVal depth v1 v2 = case (v1, v2) of
         equalValList depth args1 args2
     (VNeutral n1, VNeutral n2) -> equalNeutral depth n1 n2
     _ -> False
+
+sameFloat :: Double -> Double -> Bool
+sameFloat a b = (isNaN a && isNaN b) || castDoubleToWord64 a == castDoubleToWord64 b
 
 maybeEqual :: (a -> b -> Bool) -> Maybe a -> Maybe b -> Bool
 maybeEqual _ Nothing Nothing = True

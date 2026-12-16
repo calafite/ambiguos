@@ -41,6 +41,8 @@ data StrictValue
     | SValCon !Identifier ![StrictValue]
     | SValClosure !Visibility !Identifier !Expression (Map Identifier StrictValue)
     | SValPrimOp !PrimOp ![StrictValue]
+    | SValPrimReflexivity ![StrictValue]
+    | SValRefl !StrictValue !StrictValue
     | SValJ ![StrictValue]
     | SValArray ![StrictValue]
     | SValErased
@@ -111,7 +113,7 @@ evalStrict env expression = case unfoldStrictApp expression of
         Pi {} -> pure SValErased
         PrimType _ -> pure SValErased
         Identity -> pure SValErased
-        Reflexivity -> pure SValErased
+        Reflexivity -> pure (SValPrimReflexivity [])
         VoidType -> pure SValErased
         ByRun _ -> pure SValErased
         Abort -> pure SValErased
@@ -187,6 +189,11 @@ applyStrictWithVisibility vis fnVal argVal = case fnVal of
                 tickStep
                 applyStrictPrimOp op updatedArgs
             else pure (SValPrimOp op updatedArgs)
+    SValPrimReflexivity args -> do
+        let updatedArgs = args ++ [argVal]
+        case updatedArgs of
+            [typeA, x] -> pure (SValRefl typeA x)
+            _ -> pure (SValPrimReflexivity updatedArgs)
     SValJ args -> do
         let updatedArgs = args ++ [argVal]
         if length updatedArgs == 6
@@ -308,6 +315,10 @@ tryMatchStrict pat value = case pat of
                 Just (c, rest) ->
                     zipMatchStrict [headPat, tailPat] [SValLit (LitChar c), SValLit (LitString rest)]
                 Nothing -> Nothing
+        (Identifier "Refl", _, SValRefl typeA x)
+            | null pats -> Just []
+            | length pats == 2 -> zipMatchStrict pats [typeA, x]
+            | otherwise -> Nothing
         (Identifier "Refl", _, SValErased)
             | null pats -> Just []
             | length pats == 2 -> zipMatchStrict pats [SValErased, SValErased]
@@ -405,7 +416,7 @@ applyStrictPrimOp operation args
                     else pure (SValCon (Identifier "Nothing") [])
         (StringSlice, [a, SValLit (LitInt start)])
             | Just sa <- strictValueToText a ->
-                pure (SValLit (LitString (Text.drop (fromInteger (max 0 start)) sa)))
+                pure (SValLit (LitString (Text.drop (fromInteger (min (fromIntegral (Text.length sa)) (max 0 start))) sa)))
         (StringToList, [a])
             | Just sa <- strictValueToText a ->
                 pure (textToStrictList sa)
@@ -496,11 +507,15 @@ renderStrictValue val = case val of
     SValCon (Identifier name) args -> name <> " " <> Text.unwords (map renderAtom args)
     SValClosure {} -> "<function>"
     SValPrimOp op _ -> "prim" <> Text.pack (show op)
+    SValPrimReflexivity [] -> "Refl"
+    SValPrimReflexivity args -> "Refl " <> Text.unwords (map renderAtom args)
+    SValRefl a x -> "Refl " <> renderAtom a <> " " <> renderAtom x
     SValJ _ -> "J"
     SValArray elems -> "[" <> Text.intercalate ", " (map renderStrictValue elems) <> "]"
     SValErased -> "<erased>"
   where
     renderAtom v@(SValCon _ (_ : _)) = "(" <> renderStrictValue v <> ")"
+    renderAtom v@(SValRefl {}) = "(" <> renderStrictValue v <> ")"
     renderAtom v = renderStrictValue v
 
 renderStrictError :: StrictEvalError -> Text

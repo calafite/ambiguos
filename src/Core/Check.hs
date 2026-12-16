@@ -17,9 +17,10 @@ import Control.Monad.State.Strict (StateT (..), evalStateT, get, put)
 import qualified Data.Map.Strict as Map
 import Data.Set (Set)
 import qualified Data.Set as Set
+import GHC.Float (castDoubleToWord64)
 import Core.Check.Case (CaseOps (..), inferCase, reduceCase)
 import Core.Error (CoreError (..))
-import Core.Syntax (CaseAlt (..), GlobalEnv (..), GlobalRef (..), Term (..), globalTypeOf)
+import Core.Syntax (CaseAlt (..), DataDecl (coreDataType), GlobalEnv (..), GlobalRef (..), Term (..), alternativeBody, globalTypeOf)
 import Core.Term (applicationSpine, applyMany, isClosedCore, shift, substituteTop)
 
 
@@ -141,12 +142,15 @@ conv env unfoldedL unfoldedR left right = do
         (ConstructorAlt r1 c1 b1, ConstructorAlt r2 c2 b2)
             | r1 == r2 && c1 == c2 -> conv env uL uR b1 b2
         (LiteralAlt (LitFloat a) b1, LiteralAlt (LitFloat b) b2)
-            | (isNaN a && isNaN b) || a == b -> conv env uL uR b1 b2
+            | sameFloat a b -> conv env uL uR b1 b2
         (LiteralAlt l1 b1, LiteralAlt l2 b2)
             | l1 == l2 -> conv env uL uR b1 b2
         (DefaultAlt b1, DefaultAlt b2) -> conv env uL uR b1 b2
         (ReflAlt b1, ReflAlt b2) -> conv env uL uR b1 b2
         _ -> pure False
+
+sameFloat :: Double -> Double -> Bool
+sameFloat a b = (isNaN a && isNaN b) || castDoubleToWord64 a == castDoubleToWord64 b
 
 sameCoreTerm :: Term -> Term -> Bool
 sameCoreTerm left right = case (left, right) of
@@ -157,7 +161,7 @@ sameCoreTerm left right = case (left, right) of
     (Application v1 f1 a1, Application v2 f2 a2) -> v1 == v2 && sameCoreTerm f1 f2 && sameCoreTerm a1 a2
     (Pi v1 d1 b1, Pi v2 d2 b2) -> v1 == v2 && sameCoreTerm d1 d2 && sameCoreTerm b1 b2
     (Let t1 v1 b1, Let t2 v2 b2) -> sameCoreTerm t1 t2 && sameCoreTerm v1 v2 && sameCoreTerm b1 b2
-    (Literal (LitFloat a), Literal (LitFloat b)) -> (isNaN a && isNaN b) || a == b
+    (Literal (LitFloat a), Literal (LitFloat b)) -> sameFloat a b
     (Literal a, Literal b) -> a == b
     (PrimitiveType a, PrimitiveType b) -> a == b
     (PrimitiveOp a, PrimitiveOp b) -> a == b
@@ -177,7 +181,7 @@ sameCoreTerm left right = case (left, right) of
 sameCaseAlt :: CaseAlt -> CaseAlt -> Bool
 sameCaseAlt left right = case (left, right) of
     (ConstructorAlt r1 c1 b1, ConstructorAlt r2 c2 b2) -> r1 == r2 && c1 == c2 && sameCoreTerm b1 b2
-    (LiteralAlt (LitFloat a) b1, LiteralAlt (LitFloat b) b2) -> ((isNaN a && isNaN b) || a == b) && sameCoreTerm b1 b2
+    (LiteralAlt (LitFloat a) b1, LiteralAlt (LitFloat b) b2) -> sameFloat a b && sameCoreTerm b1 b2
     (LiteralAlt l1 b1, LiteralAlt l2 b2) -> l1 == l2 && sameCoreTerm b1 b2
     (DefaultAlt b1, DefaultAlt b2) -> sameCoreTerm b1 b2
     (ReflAlt b1, ReflAlt b2) -> sameCoreTerm b1 b2
@@ -223,15 +227,20 @@ infer env locals term = case term of
         check env locals value annotation
         bodyType <- infer env (annotation : locals) body
         pure (substituteTop value bodyType)
-    Literal literal -> Right $ case literal of
-        LitInt _ -> PrimitiveType PTInt
-        LitFloat _ -> PrimitiveType PTFloat
-        LitChar _ -> PrimitiveType PTChar
-        LitString _ -> charList
+    Literal literal -> case literal of
+        LitInt _ -> Right (PrimitiveType PTInt)
+        LitFloat _ -> Right (PrimitiveType PTFloat)
+        LitChar _ -> Right (PrimitiveType PTChar)
+        LitString _ -> do
+            checkBuiltinData env (Identifier "List") (Pi Explicit typeSort typeSort)
+            Right charList
     PrimitiveType PTIO -> Right (Pi Explicit typeSort typeSort)
     PrimitiveType PTArray -> Right (Pi Explicit typeSort typeSort)
     PrimitiveType _ -> Right typeSort
-    PrimitiveOp operation -> Right (primitiveOpType operation)
+    PrimitiveOp operation -> do
+        let opType = primitiveOpType operation
+        mapM_ (\name -> maybe (Right ()) (checkBuiltinData env name) (expectedBuiltinKind name)) (Set.toList (Set.fromList (termDataRefs opType)))
+        Right opType
     Identity -> Right identityType
     Reflexivity -> Right reflexivityType
     J -> Right jType
@@ -239,10 +248,18 @@ infer env locals term = case term of
     Abort -> Right abortType
     ByRun body -> do
         when (not (isClosedCore body)) (Left (ByRunNotClosed body))
-        let boolType = Global (DataRef (Identifier "Bool"))
+        let boolName = Identifier "Bool"
+            boolType = Global (DataRef boolName)
+            trueRef = ConstructorRef boolName (Identifier "True")
+        checkBuiltinData env boolName typeSort
+        case globalTypeOf env trueRef of
+            Nothing -> Left (UnboundGlobal trueRef)
+            Just trueTy -> do
+                ok <- convertible env trueTy boolType
+                when (not ok) (Left (TypeMismatch boolType trueTy))
         check env [] body boolType
         if any (sameCoreTerm body) (Map.elems (globalRunFacts env))
-            then pure (identityApplied boolType body (Global (ConstructorRef (Identifier "Bool") (Identifier "True"))))
+            then pure (identityApplied boolType body (Global trueRef))
             else Left (UnrecordedByRunFact body)
     Case scrutinee motive alternatives ->
         inferCase
@@ -272,6 +289,33 @@ check env locals term expected = do
         case (actualHead, expectedHead) of
             (Sort a, Sort b) -> Right (a <= b)
             _ -> convertible env actual expected
+
+checkBuiltinData :: GlobalEnv -> Identifier -> Term -> Either CoreError ()
+checkBuiltinData env name expectedKind = case Map.lookup name (globalDataDeclarations env) of
+    Nothing -> Left (UnboundGlobal (DataRef name))
+    Just decl -> do
+        ok <- convertible env (coreDataType decl) expectedKind
+        when (not ok) (Left (TypeMismatch expectedKind (coreDataType decl)))
+
+expectedBuiltinKind :: Identifier -> Maybe Term
+expectedBuiltinKind name = case name of
+    Identifier "Nat" -> Just typeSort
+    Identifier "Bool" -> Just typeSort
+    Identifier "Unit" -> Just typeSort
+    Identifier "List" -> Just (Pi Explicit typeSort typeSort)
+    Identifier "Maybe" -> Just (Pi Explicit typeSort typeSort)
+    _ -> Nothing
+
+termDataRefs :: Term -> [Identifier]
+termDataRefs term = case term of
+    Global (DataRef name) -> [name]
+    Lambda _ d b -> termDataRefs d ++ termDataRefs b
+    Application _ f a -> termDataRefs f ++ termDataRefs a
+    Pi _ d c -> termDataRefs d ++ termDataRefs c
+    Let t v b -> termDataRefs t ++ termDataRefs v ++ termDataRefs b
+    Case s m alts -> termDataRefs s ++ termDataRefs m ++ concatMap (termDataRefs . alternativeBody) alts
+    ByRun b -> termDataRefs b
+    _ -> []
 
 typeSort :: Term
 typeSort = Sort (-1)

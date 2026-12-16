@@ -109,7 +109,7 @@ applyPrimOp applyValue operation args = case (operation, map unwrapGlued args) o
                 else VCon (Identifier "Nothing") [(Implicit, VPrimType PTChar)]
     (StringSlice, [str, VLit (LitInt start)])
         | Just s <- valueToText str ->
-            VLit (LitString (Text.drop (fromInteger (max 0 start)) s))
+            VLit (LitString (Text.drop (fromInteger (min (fromIntegral (Text.length s)) (max 0 start))) s))
     (ArrayLength, [_ty, array])
         | Just count <- arrayLengthOf array -> VLit (LitInt count)
     (ArrayGet, [_ty, array, VLit (LitInt position)])

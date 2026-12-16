@@ -6,6 +6,7 @@ import AST (Identifier (..), Literal (..), PrimOp (..), PrimType (..), Visibilit
 import Core.Check (CoreError (..), check, convertible, infer)
 import Core.Syntax (CaseAlt (..), DataDecl (..), GlobalEnv (..), GlobalRef (..), Term (..), emptyGlobalEnv)
 import qualified Data.Map.Strict as Map
+import GHC.Float (castWord64ToDouble)
 import Support (assert)
 
 identityLambda :: Term
@@ -162,3 +163,82 @@ testCore = do
     assert
         (convertible addEnv (addCall (Bound 0) zeroTerm) zeroTerm == Right False)
         "stuck recursive addition fails conversion without exhausting fuel"
+
+    -- bitwise Float equality in Core.Check
+    let floatType = PrimitiveType PTFloat
+        negZero = Literal (LitFloat (-0.0))
+        posZero = Literal (LitFloat 0.0)
+        nanFloat = Literal (LitFloat (castWord64ToDouble 0x7FF8000000000000))
+        floatId l r = Application Explicit (Application Explicit (Application Explicit Identity floatType) l) r
+        reflNegZero = Application Explicit (Application Explicit Reflexivity floatType) negZero
+    assert (convertible env negZero posZero == Right False) "negative zero and positive zero are not convertible"
+    assert (convertible env nanFloat nanFloat == Right True) "NaN remains convertible with NaN"
+    assert
+        ( case check env [] reflNegZero (floatId negZero posZero) of
+            Left (TypeMismatch _ _) -> True
+            _ -> False
+        )
+        "Refl Float (-0.0) cannot prove Id Float (-0.0) 0.0"
+
+    -- built-in DataRef kind checks
+    assert (infer env [] (Literal (LitString "hi")) == Left (UnboundGlobal (DataRef (Identifier "List")))) "LitString requires List in env"
+    let badListEnv = env{globalDataDeclarations = Map.singleton (Identifier "List") (DataDecl (Sort (-1)) 0 Map.empty)}
+    assert
+        ( case infer badListEnv [] (Literal (LitString "hi")) of
+            Left (TypeMismatch _ _) -> True
+            _ -> False
+        )
+        "LitString rejects List with wrong kind"
+    assert (infer env [] (PrimitiveOp IntAdd) /= Left (UnboundGlobal (DataRef (Identifier "Bool")))) "IntAdd works in minimal env without Bool"
+    assert (infer env [] (PrimitiveOp NatToInt) == Left (UnboundGlobal (DataRef (Identifier "Nat")))) "NatToInt requires Nat in env"
+    assert (infer env [] (PrimitiveOp IntEq) == Left (UnboundGlobal (DataRef (Identifier "Bool")))) "IntEq requires Bool in env"
+    assert (infer env [] (PrimitiveOp StringIndex) == Left (UnboundGlobal (DataRef (Identifier "List")))) "StringIndex requires List and Maybe in env"
+    let listOnlyEnv = env{globalDataDeclarations = Map.singleton (Identifier "List") (DataDecl (Pi Explicit (Sort (-1)) (Sort (-1))) 1 Map.empty)}
+    assert (infer listOnlyEnv [] (PrimitiveOp StringIndex) == Left (UnboundGlobal (DataRef (Identifier "Maybe")))) "StringIndex rejects missing Maybe"
+    assert (infer env [] (ByRun (Literal (LitInt 1))) == Left (UnboundGlobal (DataRef (Identifier "Bool")))) "ByRun requires Bool in env"
+    let boolNoTrueEnv = env{globalDataDeclarations = Map.singleton (Identifier "Bool") (DataDecl (Sort (-1)) 0 Map.empty)}
+    assert
+        (infer boolNoTrueEnv [] (ByRun (Literal (LitInt 1))) == Left (UnboundGlobal (ConstructorRef (Identifier "Bool") (Identifier "True"))))
+        "ByRun requires Bool.True in env"
+
+    -- List constructor reduction in literal case and index checking in constructor case
+    let listDecl =
+            DataDecl
+                (Pi Explicit (Sort (-1)) (Sort (-1)))
+                1
+                ( Map.fromList
+                    [ (Identifier "[]", Pi Implicit (Sort (-1)) (Application Explicit (Global (DataRef (Identifier "List"))) (Bound 0)))
+                    , (Identifier ":", Pi Implicit (Sort (-1)) (Pi Explicit (Bound 0) (Pi Explicit (Application Explicit (Global (DataRef (Identifier "List"))) (Bound 1)) (Application Explicit (Global (DataRef (Identifier "List"))) (Bound 2)))))
+                    ]
+                )
+        nilChar = Application Implicit (Global (ConstructorRef (Identifier "List") (Identifier "[]"))) (PrimitiveType PTChar)
+        consChar c rest = Application Explicit (Application Explicit (Application Implicit (Global (ConstructorRef (Identifier "List") (Identifier ":"))) (PrimitiveType PTChar)) (Literal (LitChar c))) rest
+        strType = Application Explicit (Global (DataRef (Identifier "List"))) (PrimitiveType PTChar)
+        strCase s = Case s (Lambda Explicit strType int) [LiteralAlt (LitString "") (Literal (LitInt 1)), LiteralAlt (LitString "hi") (Literal (LitInt 2)), DefaultAlt (Literal (LitInt 3))]
+        listEnv = env{globalDataDeclarations = Map.singleton (Identifier "List") listDecl}
+    assert (convertible listEnv (strCase nilChar) (Literal (LitInt 1)) == Right True) "List [] reduces in string literal case"
+    assert (convertible listEnv (strCase (consChar 'h' (consChar 'i' nilChar))) (Literal (LitInt 2)) == Right True) "nested List (:) reduces in string literal case"
+
+    let vecRef = DataRef (Identifier "Vec")
+        boolRef = DataRef (Identifier "Bool")
+        vecEnv =
+            emptyGlobalEnv
+                { globalDataDeclarations =
+                    Map.fromList
+                        [ (Identifier "Nat", natDecl)
+                        , (Identifier "Bool", DataDecl (Sort (-1)) 0 (Map.singleton (Identifier "True") (Global boolRef)))
+                        , (Identifier "Vec", DataDecl (Pi Explicit (Sort (-1)) (Pi Explicit natType (Sort (-1)))) 1 (Map.singleton (Identifier "VNil") (Pi Explicit (Sort (-1)) (Application Explicit (Application Explicit (Global vecRef) (Bound 0)) zeroTerm))))
+                        ]
+                , globalTypes = Map.singleton (Identifier "badVec") (Application Explicit (Application Explicit (Global vecRef) int) (Global (ConstructorRef (Identifier "Bool") (Identifier "True"))))
+                }
+        badVecCase =
+            Case
+                (Global (DefinitionRef (Identifier "badVec")))
+                (Lambda Explicit natType (Lambda Explicit (Application Explicit (Application Explicit (Global vecRef) int) (Bound 0)) int))
+                [ConstructorAlt (ConstructorRef (Identifier "Vec") (Identifier "VNil")) 0 (Literal (LitInt 0))]
+    assert
+        ( case infer vecEnv [] badVecCase of
+            Left (TypeMismatch _ _) -> True
+            _ -> False
+        )
+        "constructor case rejects ill-typed family index in scrutinee type"

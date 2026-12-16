@@ -469,6 +469,8 @@ testRegressions prelude = do
             , Rejects "getNat :: Maybe Nat -> Nat\ngetNat (Just x) = x\ngetNat Nothing = Zero\nabsurdOccurs :: (v :: Maybe Nat) -> Id (Maybe Nat) v (Just (getNat v)) -> Void\nabsurdOccurs v p = case p of {}"
             , Rejects "absurdStr :: Id (List Char) \"\" [] -> Void\nabsurdStr p = case p of {}"
             , Rejects "absurdNan :: Id Float (primFloatDiv 0.0 0.0) (primFloatDiv 0.0 0.0) -> Void\nabsurdNan p = case p of {}"
+            , Rejects "badNegZero :: Id Float (-0.0) 0.0\nbadNegZero = Refl Float (-0.0)"
+            , Accepts "strictReflVal :: Id Bool (reflVal (Refl Int 42) == 42) True\nstrictReflVal = byRun (reflVal (Refl Int 42) == 42)"
             ]
         , runGroup prelude "proof automation" proofSetup
             [ Accepts ("chainZero :: (n :: Nat) -> Id Nat (addition Zero (addition n Zero)) n\nchainZero n =\n    addition Zero (addition n Zero)\n        ==<> addition n Zero\n        ==< plusZero n\n        >== qed n")
@@ -884,6 +886,11 @@ testRegressions prelude = do
             , RejectsWith "badIO :: Id Bool (let act = primIOPutStrLn \"hi\" in True) True\nbadIO = byRun (let act = primIOPutStrLn \"hi\" in True)" "ByRunImpure"
             , RejectsWith "badIOHelper :: Id Bool (ioHelper unit) True\nbadIOHelper = byRun (ioHelper unit)" "ByRunImpure"
             , RejectsWith "badReflByRun :: Id (Id Bool True True) (byRun True) (Refl Bool True)\nbadReflByRun = Refl" "TypeMismatch"
+            , Evaluates "case ([] :: String) of { \"\" -> 1; _ -> 0 }" "1"
+            , Evaluates "case ('a' : []) of { \"a\" -> 1; _ -> 0 }" "1"
+            , Evaluates "primStringSlice \"abc\" 100000000000000000000" "\"\""
+            , Accepts "sliceClamp :: Id Bool (primStringSlice \"abc\" 100000000000000000000 == \"\") True\nsliceClamp = byRun (primStringSlice \"abc\" 100000000000000000000 == \"\")"
+            , Accepts "emptyStringByRun :: Id Bool (case ([] :: String) of { \"\" -> True; _ -> False }) True\nemptyStringByRun = byRun (case ([] :: String) of { \"\" -> True; _ -> False })"
             ]
         ]
     filterModule <- Module.loadModule "filter.amb"
