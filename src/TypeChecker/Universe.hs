@@ -3,11 +3,15 @@
 module TypeChecker.Universe
     ( freshUnivVar
     , addUnivConstraint
+    , extractUniverse
     , extractUniverseLevel
+    , simplifyUMax
+    , levelValue
     , universeLevelToInt
     , checkConstructorUniverse
     , peelIndexTelescope
     , solveUnivConstraints
+    , solveConstraints
     , checkConstraints
     ) where
 
@@ -17,6 +21,7 @@ import AST
     , UniverseLevel (..)
     , Visibility (..)
     )
+import Control.Monad (foldM, void)
 import Control.Monad.State.Strict (gets, modify)
 import qualified Data.Map.Strict as Map
 import qualified Data.Set as Set
@@ -42,22 +47,37 @@ freshUnivVar = do
 addUnivConstraint :: UnivConstraint -> Elab ()
 addUnivConstraint c = modify (\s -> s{univConstraints = c : univConstraints s})
 
-extractUniverseLevel :: Context -> Expression -> Elab Int
-extractUniverseLevel context expr = do
+extractUniverse :: Context -> Expression -> Elab UniverseLevel
+extractUniverse context expr = do
     z <- zonk expr
     let w = weakHeadNormalType context z
     case w of
-        Universe lvl -> pure (levelToInt lvl)
+        Universe lvl -> pure lvl
         MetaVar i -> do
-            solvePattern context i [] (Universe (UFixed (-1)))
-            pure (-1)
-        Pi _ _ _ codom -> extractUniverseLevel context codom
-        -- For other type expressions (e.g. `Pair a b`), the universe level is
-        -- determined by checking the kind of the expression.  Data type
-        -- applications like `Pair a b` live at universe level -1 (i.e. Type).
-        _ -> pure (-1)
-  where
-    levelToInt = universeLevelToInt
+            u <- freshUnivVar
+            solvePattern context i [] (Universe (UVar u))
+            pure (UVar u)
+        Pi _ _ _ codom -> extractUniverse context codom
+        _ -> throwError (ExpectedUniverse w)
+
+extractUniverseLevel :: Context -> Expression -> Elab Int
+extractUniverseLevel context expr = universeLevelToInt <$> extractUniverse context expr
+
+simplifyUMax :: UniverseLevel -> UniverseLevel -> UniverseLevel
+simplifyUMax (UFixed a) (UFixed b) = UFixed (max a b)
+simplifyUMax (UFixed (-1)) l = l
+simplifyUMax l (UFixed (-1)) = l
+simplifyUMax l1 l2
+    | l1 == l2 = l1
+    | l1 == USucc l2 = l1
+    | USucc l1 == l2 = l2
+    | otherwise = UMax l1 l2
+
+levelValue :: UniverseLevel -> Maybe Int
+levelValue (UFixed n) = Just n
+levelValue (UVar _) = Nothing
+levelValue (UMax l1 l2) = max <$> levelValue l1 <*> levelValue l2
+levelValue (USucc l) = (+ 1) <$> levelValue l
 
 universeLevelToInt :: UniverseLevel -> Int
 universeLevelToInt level = case level of
@@ -70,24 +90,25 @@ universeLevelToInt level = case level of
 -- it constructs; otherwise a small type could contain a larger universe.
 checkConstructorUniverse :: Context -> Identifier -> Identifier -> UniverseLevel -> Expression -> Elab ()
 checkConstructorUniverse context typeName constructorName declaredLevel constructorUniverse = do
-    constructorLevel <- extractUniverseLevel context constructorUniverse
-    let declared = universeLevelToInt declaredLevel
-    if constructorLevel > declared
-        then
-            throwError
-                ( UniverseInconsistency
-                    ( "constructor '"
-                        <> unIdentifier constructorName
-                        <> "' has fields in "
-                        <> levelName constructorLevel
-                        <> ", which does not fit in '"
-                        <> unIdentifier typeName
-                        <> " :: "
-                        <> levelName declared
-                        <> "'"
+    conLvl <- extractUniverse context constructorUniverse
+    addUnivConstraint (ULeq conLvl declaredLevel)
+    case (levelValue conLvl, levelValue declaredLevel) of
+        (Just constructorLevel, Just declared)
+            | constructorLevel > declared ->
+                throwError
+                    ( UniverseInconsistency
+                        ( "constructor '"
+                            <> unIdentifier constructorName
+                            <> "' has fields in "
+                            <> levelName constructorLevel
+                            <> ", which does not fit in '"
+                            <> unIdentifier typeName
+                            <> " :: "
+                            <> levelName declared
+                            <> "'"
+                        )
                     )
-                )
-        else pure ()
+        _ -> pure ()
   where
     levelName (-1) = "Type"
     levelName n = "Type " <> Text.pack (show n)
@@ -110,28 +131,86 @@ peelIndexTelescope ctx expr = go expr []
 solveUnivConstraints :: Elab ()
 solveUnivConstraints = do
     constraints <- gets univConstraints
-    case checkConstraints constraints of
+    case solveConstraints constraints of
         Left msg -> throwError (UniverseInconsistency msg)
-        Right () -> pure ()
+        Right uSubst -> modify (\s -> s{univSubst = uSubst, univSolved = True})
 
 -- | Check a list of universe constraints. Returns Left with an error message
 -- if any constraint is violated.
 checkConstraints :: [UnivConstraint] -> Either Text ()
-checkConstraints constraints = do
-    mapM_ checkFixed constraints
-    let inequalities = concatMap constraintInequalities constraints
-        edges = concatMap toEdges inequalities
-        nodes = Set.toList (Set.fromList (zeroNode : concat [[from, to] | (from, to, _) <- edges]))
-        start = Map.fromList [(node, 0) | node <- nodes]
-        rounds = length nodes
-        distances = iterate (relax edges) start
-        hasNegativeCycle = distances !! rounds /= distances !! (rounds - 1)
-    if hasNegativeCycle
-        then Left "Universe level constraints contain a negative cycle"
-        else Right ()
+checkConstraints constraints = void (solveConstraints constraints)
+
+solveConstraints :: [UnivConstraint] -> Either Text (Map.Map Int Int)
+solveConstraints rawConstraints = do
+    let normalized = map normalizeConstraint rawConstraints
+        vars = collectVars normalized
+        constraints = [ULeq (UFixed (-1)) (UVar u) | u <- vars] ++ normalized
+    branches <- foldM addConstraint [[]] constraints
+    checkAnyBranch vars branches
   where
     zeroNode = minBound
-    checkFixed constraint = mapM_ checkPair (constraintInequalities constraint)
+    maxBranches = 256
+
+    normalizeConstraint (ULeq l r) = ULeq (normalizeLevel l) (normalizeLevel r)
+    normalizeConstraint (ULt l r) = ULt (normalizeLevel l) (normalizeLevel r)
+
+    normalizeLevel level = case level of
+        UFixed n -> UFixed n
+        UVar u -> UVar u
+        UMax l1 l2 -> UMax (normalizeLevel l1) (normalizeLevel l2)
+        USucc inner -> case normalizeLevel inner of
+            UMax a b -> UMax (normalizeLevel (USucc a)) (normalizeLevel (USucc b))
+            normInner -> USucc normInner
+
+    collectVars = Set.toList . Set.fromList . concatMap constraintVars
+    constraintVars (ULeq l r) = levelVars l ++ levelVars r
+    constraintVars (ULt l r) = levelVars l ++ levelVars r
+    levelVars level = case level of
+        UFixed _ -> []
+        UVar u -> [u]
+        UMax l1 l2 -> levelVars l1 ++ levelVars l2
+        USucc inner -> levelVars inner
+
+    addConstraint acc constraint = do
+        alts <- constraintInequalities constraint
+        combineAnd acc alts
+
+    combineOr xs ys
+        | length xs + length ys > maxBranches =
+            Left "Universe level constraints exceeded branching limit"
+        | otherwise = Right (xs ++ ys)
+
+    combineAnd xs ys
+        | length xs * length ys > maxBranches =
+            Left "Universe level constraints exceeded branching limit"
+        | otherwise = Right [x ++ y | x <- xs, y <- ys]
+
+    checkAnyBranch _ [] = Left "Universe level inconsistency"
+    checkAnyBranch vars (b : bs) = case checkBranch vars b of
+        Right assignment -> Right assignment
+        Left err -> case bs of
+            [] -> Left err
+            _ -> case checkAnyBranch vars bs of
+                Right assignment -> Right assignment
+                Left _ -> Left err
+
+    checkBranch vars inequalities = do
+        mapM_ checkPair inequalities
+        let edges = concatMap toEdges inequalities
+            nodes = Set.toList (Set.fromList (zeroNode : concat [[from, to] | (from, to, _) <- edges]))
+            start = Map.fromList [(node, 0) | node <- nodes]
+            rounds = length nodes
+            distances = iterate (relax edges) start
+            hasNegativeCycle = distances !! rounds /= distances !! (rounds - 1)
+        if hasNegativeCycle
+            then Left "Universe level constraints contain a negative cycle"
+            else
+                let negStart = Map.fromList [(node, if node == zeroNode then 0 else 1000000) | node <- nodes]
+                    negDist = iterate (relaxNeg edges) negStart !! rounds
+                    zeroBase = Map.findWithDefault 0 zeroNode negDist
+                    val u = -(Map.findWithDefault 1 u negDist - zeroBase)
+                 in Right (Map.fromList [(u, val u) | u <- vars])
+
     checkPair (left, right, offset) = case (levelValue left, levelValue right) of
         (Just leftValue, Just rightValue)
             | leftValue > rightValue + offset ->
@@ -141,10 +220,15 @@ checkConstraints constraints = do
     constraintInequalities (ULeq left right) = expand left right 0
     constraintInequalities (ULt left right) = expand left right (-1)
 
-    expand (UMax left right) target offset =
-        expand left target offset ++ expand right target offset
-    expand _ (UMax _ _) _ = []
-    expand left right offset = [(left, right, offset)]
+    expand left (UMax r1 r2) offset = do
+        b1 <- expand left r1 offset
+        b2 <- expand left r2 offset
+        combineOr b1 b2
+    expand (UMax l1 l2) right offset = do
+        b1 <- expand l1 right offset
+        b2 <- expand l2 right offset
+        combineAnd b1 b2
+    expand left right offset = Right [[(left, right, offset)]]
 
     linear level = case level of
         UFixed value -> Just (Nothing, value)
@@ -170,12 +254,13 @@ checkConstraints constraints = do
             distances
             edges
 
-    -- | Compute the integer value of a universe level, if fully determined.
-    levelValue :: UniverseLevel -> Maybe Int
-    levelValue (UFixed n) = Just n
-    levelValue (UVar _) = Nothing
-    levelValue (UMax l1 l2) = max <$> levelValue l1 <*> levelValue l2
-    levelValue (USucc l) = (+1) <$> levelValue l
+    relaxNeg edges distances =
+        foldl
+            (\current (from, to, weight) ->
+                let candidate = Map.findWithDefault 1000000 to current + weight
+                 in Map.insertWith min from candidate current)
+            distances
+            edges
 
     -- | Pretty-print a universe level for error messages.
     prettyUnivLevel :: UniverseLevel -> Text

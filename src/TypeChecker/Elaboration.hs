@@ -65,11 +65,13 @@ import TypeChecker.Types
     , weakHeadNormalType
     )
 
-import TypeChecker.Unify (instantiateLeadingImplicits, solvePendingInstances, unify)
+import TypeChecker.Unify (instantiateLeadingImplicits, solvePendingInstances, unify, unifySubtype)
 import TypeChecker.Universe
     ( addUnivConstraint
+    , extractUniverse
     , extractUniverseLevel
     , freshUnivVar
+    , simplifyUMax
     )
 
 listCharType :: Expression
@@ -157,7 +159,9 @@ checkIsType context expression =
             Tuple (x : xs) -> do
                 (left, leftUniverse) <- checkIsType context x
                 (right, rightUniverse) <- checkIsType context (Tuple xs)
-                pure (Application Explicit (Application Explicit (Variable (Identifier "Pair")) left) right, maxUniverse leftUniverse rightUniverse)
+                levelL <- extractUniverse context leftUniverse
+                levelR <- extractUniverse context rightUniverse
+                pure (Application Explicit (Application Explicit (Variable (Identifier "Pair")) left) right, Universe (simplifyUMax levelL levelR))
             _ -> do
                 -- Only the head of a type headed by a data name that is
                 -- also a constructor (@Pair a b@) needs the type reading of
@@ -170,11 +174,8 @@ checkIsType context expression =
                     if headsConstructorNamedType context expression
                         then synthesizeConstructorNamedType context expression
                         else synthesizeElab context expression
-                _ <- extractUniverseLevel typeCtx universe
+                _ <- extractUniverse typeCtx universe
                 pure (elab, universe)
-  where
-    maxUniverse (Universe (UFixed a)) (Universe (UFixed b)) = Universe (UFixed (max a b))
-    maxUniverse _ _ = Universe (UFixed (-1))
 
 synthesizeElab :: Context -> Expression -> Elab (Expression, Expression)
 synthesizeElab context expression = case expression of
@@ -460,12 +461,11 @@ duplicates names = nub [name | (index, name) <- zip [0 :: Int ..] names, name `e
 synthesizePi :: Context -> Visibility -> Identifier -> Expression -> Expression -> Elab (Expression, Expression)
 synthesizePi context vis parameter domain codomain = do
     (elabDomain, domainUniverse) <- checkIsType context domain
-    levelI <- extractUniverseLevel context domainUniverse
+    levelI <- extractUniverse context domainUniverse
     let extendedContext = extendContextType parameter elabDomain context
     (elabCodomain, codomainUniverse) <- checkIsType extendedContext codomain
-    levelJ <- extractUniverseLevel extendedContext codomainUniverse
-    let maxLevel = max levelI levelJ
-    pure (Pi vis parameter elabDomain elabCodomain, Universe (UFixed maxLevel))
+    levelJ <- extractUniverse extendedContext codomainUniverse
+    pure (Pi vis parameter elabDomain elabCodomain, Universe (simplifyUMax levelI levelJ))
 synthesizeApplication :: Context -> Expression -> Expression -> Elab (Expression, Expression)
 synthesizeApplication context function argument = do
     elaboratedFunction <- synthesizeElab context function
@@ -604,7 +604,7 @@ checkExpression context expression zonkedExpected whnfExpected = case (expressio
     (otherExpression, Universe _)
         | headsConstructorNamedType context otherExpression -> do
             (elaborated, synthesizedType) <- synthesizeConstructorNamedType context otherExpression
-            unify context synthesizedType zonkedExpected
+            unifySubtype context synthesizedType zonkedExpected
             pure elaborated
     (otherExpression, _) -> checkFallback context otherExpression zonkedExpected
 
@@ -744,4 +744,4 @@ checkFallback context expression zonkedExpected = do
             _ -> Nothing
     case coerced of
         Just term -> pure term
-        Nothing -> unify context synthesizedType zonkedExpected >> pure elaboratedExpression
+        Nothing -> unifySubtype context synthesizedType zonkedExpected >> pure elaboratedExpression

@@ -70,9 +70,11 @@ synthesize context rawExpr =
             zonkedType <- zonk rawType
             zonkedExpr <- zonk elabExpr
             (finalExpr, finalType) <- generalizeInference context zonkedExpr zonkedType
-            goals <- collectUnsolvedGoals
             solveUnivConstraints
-            pure (finalExpr, finalType, goals)
+            resolvedExpr <- zonk finalExpr
+            resolvedType <- zonk finalType
+            goals <- collectUnsolvedGoals
+            pure (resolvedExpr, resolvedType, goals)
         )
 
 check :: Context -> Expression -> Expression -> Either TypeDiagnostic (Expression, [Goal])
@@ -82,9 +84,9 @@ check context rawExpr expType =
             zonkedExpected <- zonk elabExpected
             elabExpr <- checkElab context rawExpr zonkedExpected
             finishElaborationStrict
+            solveUnivConstraints
             zonkedExpr <- zonk elabExpr
             goals <- collectUnsolvedGoals
-            solveUnivConstraints
             pure (zonkedExpr, goals)
         )
 
@@ -151,13 +153,15 @@ checkDefinitionWith generalizeDecl isPartial context name maybeDeclaredType body
                         if maybeDeclaredType == Nothing
                             then generalizeRecursiveInference context name zonkedBody finalType
                             else pure (zonkedBody, finalType)
-                    goals <- collectUnsolvedGoals
                     solveUnivConstraints
+                    resolvedBody <- zonk finalBody
+                    resolvedType <- zonk generalizedType
+                    goals <- collectUnsolvedGoals
                     let updatedContext =
                             if isPartial
-                                then extendContextPartialDefinition name generalizedType finalBody context
-                                else extendContextDefinition name generalizedType finalBody context
-                    pure (updatedContext, generalizedType, goals)
+                                then extendContextPartialDefinition name resolvedType resolvedBody context
+                                else extendContextDefinition name resolvedType resolvedBody context
+                    pure (updatedContext, resolvedType, goals)
             )
 
 checkFunctionDefinition :: Bool -> Context -> Identifier -> Maybe Expression -> [Clause] -> Either TypeDiagnostic (Context, Expression, [Goal])
@@ -168,7 +172,7 @@ checkFunctionDefinition isPartial context name maybeDeclaredType clauses =
             | Just clause <- List.find ((/= length (clausePats firstClause)) . length . clausePats) clauses ->
                 Left (plainDiagnostic (ArityMismatch name (length (clausePats firstClause)) (length (clausePats clause))))
             | otherwise -> do
-                elabDeclared <- traverse (runElab . elaborateDeclaredType context) maybeDeclaredType
+                elabDeclared <- traverse (runElab . (\ty -> elaborateDeclaredType context ty >>= \e -> solveUnivConstraints >> zonk e)) maybeDeclaredType
                 checkDefinitionWith False isPartial context name elabDeclared (compileClauses elabDeclared clauses)
 
 elaborateDeclaredType :: Context -> Expression -> Elab Expression
@@ -183,11 +187,12 @@ checkTypeAlias context name params body =
             (elabParams, paramContext) <- elaborateParameters context params
             (elabBody, bodyKind) <- checkIsType paramContext body
             finishElaborationStrict
+            solveUnivConstraints
             zonkedBody <- zonk elabBody
             zonkedKind <- zonk bodyKind
-            solveUnivConstraints
-            let aliasValue = foldr (\(vis, parameter, parameterType) inner -> Lambda vis parameter (Just parameterType) inner) zonkedBody elabParams
-                aliasKind = foldr (\(vis, parameter, parameterType) codomain -> Pi vis parameter parameterType codomain) zonkedKind elabParams
+            elabParams' <- traverse (\(vis, p, ty) -> (,,) vis p <$> zonk ty) elabParams
+            let aliasValue = foldr (\(vis, parameter, parameterType) inner -> Lambda vis parameter (Just parameterType) inner) zonkedBody elabParams'
+                aliasKind = foldr (\(vis, parameter, parameterType) codomain -> Pi vis parameter parameterType codomain) zonkedKind elabParams'
             pure (extendContextDefinition name aliasKind aliasValue context)
         )
   where

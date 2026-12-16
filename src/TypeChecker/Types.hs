@@ -23,6 +23,7 @@ module TypeChecker.Types
     , runElab
     , plainDiagnostic
     , zonkExpr
+    , zonkUnivInExpr
     , throwError
     , liftEither
     , localSpan
@@ -361,6 +362,8 @@ data ElabState = ElabState
     , elabTrace  :: ![Text]
     , nextUnivVar :: !Int
     , univConstraints :: ![UnivConstraint]
+    , univSubst :: !(Map Int Int)
+    , univSolved :: !Bool
     , pendingInstances :: ![(Expression, Context, Expression)]
     }
 
@@ -376,6 +379,8 @@ initialElabState =
         , elabTrace = []
         , nextUnivVar = 0
         , univConstraints = []
+        , univSubst = Map.empty
+        , univSolved = False
         , pendingInstances = []
         }
 
@@ -409,43 +414,62 @@ zonkTypeError substMap err = case err of
     InvalidConstructorReturnType dName cName expr -> InvalidConstructorReturnType dName cName (zonkExpr substMap expr)
     other -> other
 
+mapExprChildren :: (Expression -> Expression) -> Expression -> Expression
+mapExprChildren f expr = case expr of
+    Application vis fn a -> Application vis (f fn) (f a)
+    Lambda vis p ty body -> Lambda vis p (fmap f ty) (f body)
+    Pi vis p d c -> Pi vis p (f d) (f c)
+    Let p ty d b -> Let p (fmap f ty) (f d) (f b)
+    Case target mMotive branches ->
+        Case
+            (f target)
+            (fmap (\(mv, mt) -> (mv, f mt)) mMotive)
+            (map mapBranch branches)
+      where
+        mapBranch (CaseBranch pat rhss wheres) =
+            CaseBranch pat (map mapRhs rhss) (map mapStmt wheres)
+        mapStmt (Definition p n mty e) =
+            Definition p n (fmap f mty) (f e)
+        mapStmt (FunctionDefinition p n mty clauses) =
+            FunctionDefinition p n (fmap f mty) (map mapClause clauses)
+        mapStmt (FunctionClause clause) =
+            FunctionClause (mapClause clause)
+        mapStmt (TypeSignature n ty) =
+            TypeSignature n (f ty)
+        mapStmt otherStmt = otherStmt
+        mapClause (Clause n pats rhss ws) =
+            Clause n pats (map mapRhs rhss) (map mapStmt ws)
+        mapRhs (GuardedRhs guards body) =
+            GuardedRhs (map mapGuard guards) (f body)
+        mapGuard (BoolGuard cond) = BoolGuard (f cond)
+        mapGuard (PatGuard pat rhsExpr) = PatGuard pat (f rhsExpr)
+    Annotation t ty -> Annotation (f t) (f ty)
+    Located sp e -> Located sp (f e)
+    Projection term field -> Projection (f term) field
+    RecordLiteral recName fields ->
+        RecordLiteral recName [(field, f value) | (field, value) <- fields]
+    Tuple elements -> Tuple (map f elements)
+    other -> other
+
 zonkExpr :: Map Int Expression -> Expression -> Expression
 zonkExpr substMap expr = case expr of
     MetaVar i -> Maybe.maybe (MetaVar i) (zonkExpr substMap) (Map.lookup i substMap)
-    Application vis f a -> Application vis (zonkExpr substMap f) (zonkExpr substMap a)
-    Lambda vis p ty body -> Lambda vis p (fmap (zonkExpr substMap) ty) (zonkExpr substMap body)
-    Pi vis p d c -> Pi vis p (zonkExpr substMap d) (zonkExpr substMap c)
-    Let p ty d b -> Let p (fmap (zonkExpr substMap) ty) (zonkExpr substMap d) (zonkExpr substMap b)
-    Case target mMotive branches ->
-        Case
-            (zonkExpr substMap target)
-            (fmap (\(mv, mt) -> (mv, zonkExpr substMap mt)) mMotive)
-            (map zonkBranch branches)
-      where
-        zonkBranch (CaseBranch pat rhss wheres) =
-            CaseBranch pat (map zonkRhs rhss) (map zonkStmt wheres)
-        zonkStmt (Definition p n mty e) =
-            Definition p n (fmap (zonkExpr substMap) mty) (zonkExpr substMap e)
-        zonkStmt (FunctionDefinition p n mty clauses) =
-            FunctionDefinition p n (fmap (zonkExpr substMap) mty) (map zonkClause clauses)
-        zonkStmt (FunctionClause clause) =
-            FunctionClause (zonkClause clause)
-        zonkStmt (TypeSignature n ty) =
-            TypeSignature n (zonkExpr substMap ty)
-        zonkStmt otherStmt = otherStmt
-        zonkClause (Clause n pats rhss ws) =
-            Clause n pats (map zonkRhs rhss) (map zonkStmt ws)
-        zonkRhs (GuardedRhs guards body) =
-            GuardedRhs (map zonkGuard guards) (zonkExpr substMap body)
-        zonkGuard (BoolGuard cond) = BoolGuard (zonkExpr substMap cond)
-        zonkGuard (PatGuard pat rhsExpr) = PatGuard pat (zonkExpr substMap rhsExpr)
-    Annotation t ty -> Annotation (zonkExpr substMap t) (zonkExpr substMap ty)
-    Located sp e -> Located sp (zonkExpr substMap e)
-    Projection term field -> Projection (zonkExpr substMap term) field
-    RecordLiteral recName fields ->
-        RecordLiteral recName [(field, zonkExpr substMap value) | (field, value) <- fields]
-    Tuple elements -> Tuple (map (zonkExpr substMap) elements)
-    other -> other
+    other -> mapExprChildren (zonkExpr substMap) other
+
+zonkUnivInExpr :: Map Int Int -> Expression -> Expression
+zonkUnivInExpr uSubst expr = case expr of
+    Universe lvl -> Universe (substUnivLevel lvl)
+    other -> mapExprChildren (zonkUnivInExpr uSubst) other
+  where
+    substUnivLevel lvl = case lvl of
+        UFixed n -> UFixed n
+        UVar u -> UFixed (Map.findWithDefault (-1) u uSubst)
+        UMax l1 l2 -> case (substUnivLevel l1, substUnivLevel l2) of
+            (UFixed a, UFixed b) -> UFixed (max a b)
+            (s1, s2) -> UMax s1 s2
+        USucc inner -> case substUnivLevel inner of
+            UFixed n -> UFixed (n + 1)
+            s -> USucc s
 
 liftEither :: Either TypeError a -> Elab a
 liftEither (Left err) = throwError err

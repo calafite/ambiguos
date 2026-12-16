@@ -67,7 +67,7 @@ import TypeChecker.Types
     , weakHeadNormalType
     )
 import TypeChecker.Unify (requireNoPendingInstances, solvePendingInstances, unify)
-import TypeChecker.Universe (addUnivConstraint, extractUniverseLevel, freshUnivVar, universeLevelToInt)
+import TypeChecker.Universe (addUnivConstraint, extractUniverseLevel, freshUnivVar, solveUnivConstraints, universeLevelToInt)
 
 data ElabOps = ElabOps
     { opSynthesize :: Context -> Expression -> Elab (Expression, Expression)
@@ -325,13 +325,19 @@ checkMutualCore ops isTopLevel excludedMetas context items = do
         zonked
 
     finalDefs <- generalizeGroup isTopLevel excludedMetas context reZonked
-    let updatedContext = case finalDefs of
+    resolvedDefs <-
+        if isTopLevel
+            then do
+                solveUnivConstraints
+                traverse (\(isP, name, ty, body) -> (,,,) isP name <$> zonk ty <*> zonk body) finalDefs
+            else pure finalDefs
+    let updatedContext = case resolvedDefs of
             [(isPartial, name, finalType, finalBody)] ->
                 if isPartial
                     then extendContextPartialDefinition name finalType finalBody context
                     else extendContextDefinition name finalType finalBody context
-            _ -> extendContextMutualDefinitions finalDefs context
-    pure (updatedContext, finalDefs)
+            _ -> extendContextMutualDefinitions resolvedDefs context
+    pure (updatedContext, resolvedDefs)
   where
     prepareItem (isPartial, name, mDecl, bodyOrClauses) =
         localTrace ("while preparing definition '" <> prettyIdentifier name <> "'") $ do
@@ -642,8 +648,16 @@ elaborateDeclaredTypeWith ops context declaredType = do
     forM_ kindMetas $ \kMeta -> case kMeta of
         MetaVar mId -> do
             subst <- gets metaSubst
-            when (Map.notMember mId subst) $
-                solvePattern context mId [] (Universe (UFixed (-1)))
+            case Map.lookup mId subst of
+                Nothing ->
+                    solvePattern context mId [] (Universe (UFixed (-1)))
+                Just _ -> do
+                    zKind <- zonk (MetaVar mId)
+                    case zKind of
+                        Universe level@(UVar _) -> do
+                            addUnivConstraint (ULeq level (UFixed (-1)))
+                            modify (\s -> s{metaSubst = Map.insert mId (Universe (UFixed (-1))) (metaSubst s)})
+                        _ -> pure ()
         _ -> pure ()
     zonk elabType
 

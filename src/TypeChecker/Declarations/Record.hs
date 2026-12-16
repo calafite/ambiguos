@@ -27,6 +27,7 @@ import TypeChecker.Types
     , DataInfo (..)
     , TypeDiagnostic
     , TypeError (..)
+    , UnivConstraint (..)
     , catchElab
     , extendContextDefinition
     , extendContextMutualDefinitions
@@ -38,7 +39,7 @@ import TypeChecker.Types
     , weakHeadNormalType
     )
 import TypeChecker.Unify (resolveInstance, unify)
-import TypeChecker.Universe (checkConstructorUniverse, extractUniverseLevel, peelIndexTelescope, solveUnivConstraints, universeLevelToInt)
+import TypeChecker.Universe (addUnivConstraint, checkConstructorUniverse, extractUniverse, levelValue, peelIndexTelescope, solveUnivConstraints, universeLevelToInt)
 
 checkRecordDeclaration ::
     Context ->
@@ -74,15 +75,20 @@ checkRecordDeclaration context dictVisibility recName params univ fields mConNam
                     (rawConType, constructorUniverse) <- synthesizeElab paramContext conRawType
                     elabConType <- zonk rawConType
                     checkPositive paramContext recName elabConType
-                    constructorLevel <- extractUniverseLevel paramContext constructorUniverse
-                    if dictVisibility == Instance && constructorLevel > universeLevelToInt lvl
-                        then lift (checkRecordDeclaration context dictVisibility recName params (Universe (UFixed constructorLevel)) fields mConName)
-                        else do
+                    conLevel <- extractUniverse paramContext constructorUniverse
+                    case levelValue conLevel of
+                        Just cLevel
+                            | dictVisibility == Instance && cLevel > universeLevelToInt lvl ->
+                                lift (checkRecordDeclaration context dictVisibility recName params (Universe (UFixed cLevel)) fields mConName)
+                        _ -> do
                             checkConstructorUniverse paramContext recName conName lvl constructorUniverse
+                            solveUnivConstraints
+                            resolvedConType <- zonk elabConType
+                            resolvedUniv <- zonk elabUniv
                             let fullConType =
-                                    foldr (\(_, p, ty) codom -> Pi Implicit p ty codom) elabConType allArgs
+                                    foldr (\(_, p, ty) codom -> Pi Implicit p ty codom) resolvedConType allArgs
                                 conVars = map recordFieldName fields
-                                peeledFieldTypes = peelFieldTypes (length fields) elabConType
+                                peeledFieldTypes = peelFieldTypes (length fields) resolvedConType
                                 elabFieldTypes =
                                     if length peeledFieldTypes == length fields
                                         then peeledFieldTypes
@@ -134,7 +140,7 @@ checkRecordDeclaration context dictVisibility recName params univ fields mConNam
                                     RecordInfo
                                         { recordName = recName
                                         , recordParams = params
-                                        , recordUniverse = elabUniv
+                                        , recordUniverse = resolvedUniv
                                         , recordFields = fields
                                         , recordConName = conName
                                         }
@@ -142,11 +148,10 @@ checkRecordDeclaration context dictVisibility recName params univ fields mConNam
                                     (stripRecordParameters (map (\(_, p, _) -> p) allArgs) context ctxWithProjections)
                                         { contextRecords = Map.insert recName recInfo (contextRecords ctxWithCon)
                                         , contextData =
-                                            Map.insert recName (DataInfo params indices elabUniv [(conName, elabConType)]) (contextData ctxWithCon)
+                                            Map.insert recName (DataInfo params indices resolvedUniv [(conName, resolvedConType)]) (contextData ctxWithCon)
                                         , contextHidden =
                                             foldr Set.insert (contextHidden ctxWithProjections) internalNames
                                         }
-                            solveUnivConstraints
                             pure finalContext
             )
 
@@ -187,10 +192,11 @@ checkClassDeclaration context name superclasses rawParams rawFields = do
                     ctxWithClass = extendContextType name placeholderType paramCtx
                 elabSups <- traverse (fmap fst . checkIsType ctxWithClass) superclasses
                 elabFlds <- traverse (\(RecordField mName mType) -> RecordField mName <$> elaborateDeclaredType paramCtx mType) rawFields
-                finalParams <- traverse (defaultParamKind paramCtx) paramBinders
+                rawParamsFinal <- traverse (defaultParamKind paramCtx) paramBinders
+                solveUnivConstraints
+                finalParams <- traverse (\(vis, p, k) -> (,,) vis p <$> zonk k) rawParamsFinal
                 finalSups <- traverse zonk elabSups
                 finalFlds <- traverse (\(RecordField mName mTy) -> RecordField mName <$> zonk mTy) elabFlds
-                solveUnivConstraints
                 pure (finalParams, finalSups, finalFlds)
     let superFields =
             [ RecordField (superFieldName idx supType) supType
@@ -219,6 +225,9 @@ checkClassDeclaration context name superclasses rawParams rawFields = do
         case z of
             MetaVar mId -> do
                 solvePattern ctx mId [] (Universe (UFixed (-1)))
+                pure (Universe (UFixed (-1)))
+            Universe level@(UVar _) -> do
+                addUnivConstraint (ULeq level (UFixed (-1)))
                 pure (Universe (UFixed (-1)))
             Pi vis p dom cod ->
                 Pi vis p <$> defaultKindMetas ctx dom <*> defaultKindMetas (extendContextType p dom ctx) cod
@@ -276,6 +285,7 @@ checkInstanceDeclaration context className headType methods = do
             dictBody = foldl (Application Explicit) conApplied resolvedFields
             fullDict = foldr (\(vis, p, ty) acc -> Lambda vis p (Just ty) acc) dictBody binders
         finishElaborationStrict
+        solveUnivConstraints
         zonkedDict <- zonk fullDict
         zonkedType <- zonk elabInstanceType
         zonkedFields <- traverse zonk resolvedFields
@@ -290,7 +300,6 @@ checkInstanceDeclaration context className headType methods = do
         if selfReferential
             then checkInstanceTerminationElab instanceName projections (zip (map recordFieldName (recordFields info)) zonkedFields)
             else checkTerminationElab instanceName zonkedDict
-        solveUnivConstraints
         let updated =
                 if selfReferential
                     then extendContextMutualDefinitions [(False, instanceName, zonkedType, zonkedDict)] context

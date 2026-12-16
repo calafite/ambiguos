@@ -7,7 +7,7 @@ module TypeChecker.Declarations.Data
     ) where
 
 import AST
-import Control.Monad (when)
+import Control.Monad (foldM, when)
 import qualified Data.Map.Strict as Map
 import qualified Data.Set as Set
 import Evaluation (Value (..))
@@ -49,7 +49,29 @@ checkMutualDataDeclarations context decls =
     runElab $ do
         finalContext <- checkMutualDataDeclarationsElab context decls
         solveUnivConstraints
-        pure finalContext
+        zonkDeclared finalContext
+  where
+    zonkDeclared ctx = do
+        let dataNames = [dName | (dName, _, _, _) <- decls]
+            conNames = [cName | (_, _, _, cons) <- decls, (cName, _) <- cons]
+        ctx1 <- foldM zonkTypeEntry ctx (dataNames ++ conNames)
+        foldM zonkDataEntry ctx1 dataNames
+
+    zonkTypeEntry ctx name = case Map.lookup name (contextTypes ctx) of
+        Nothing -> pure ctx
+        Just ty -> do
+            zTy <- zonk ty
+            pure ctx{contextTypes = Map.insert name zTy (contextTypes ctx)}
+
+    zonkDataEntry ctx name = case Map.lookup name (contextData ctx) of
+        Nothing -> pure ctx
+        Just info -> do
+            zParams <- traverse (\(vis, p, ty) -> (,,) vis p <$> zonk ty) (dataParams info)
+            zIndices <- traverse (\(vis, p, ty) -> (,,) vis p <$> zonk ty) (dataIndices info)
+            zUniv <- zonk (dataUniverse info)
+            zCons <- traverse (\(cName, cTy) -> (,) cName <$> zonk cTy) (dataConstructors info)
+            let zInfo = DataInfo zParams zIndices zUniv zCons
+            pure ctx{contextData = Map.insert name zInfo (contextData ctx)}
 
 checkMutualDataDeclarationsElab :: Context -> [DataDeclSpec] -> Elab Context
 checkMutualDataDeclarationsElab context decls = do

@@ -2,6 +2,7 @@
 
 module TypeChecker.Unify
     ( unify
+    , unifySubtype
     , instantiateLeadingImplicits
     , resolveInstance
     , resolveOrDeferInstance
@@ -78,7 +79,7 @@ unify ctx e1 e2 = do
                 tryElab (solvePattern ctx j spineVars z1) (unfoldAndRetry z1 z2)
         (Universe l1, [], Universe l2, []) -> do
             addUnivConstraint (ULeq l1 l2)
-            pure ()
+            addUnivConstraint (ULeq l2 l1)
         _ -> case (z1, z2) of
             (Application v1 f1 a1, Application v2 f2 a2)
                 | v1 == v2 ->
@@ -135,8 +136,18 @@ unify ctx e1 e2 = do
                     tryElab (solvePattern ctx j spineVars w1) fallbackDefEq
             (Universe l1, [], Universe l2, []) -> do
                 addUnivConstraint (ULeq l1 l2)
-                pure ()
+                addUnivConstraint (ULeq l2 l1)
             _ -> fallbackDefEq
+
+unifySubtype :: Context -> Expression -> Expression -> Elab ()
+unifySubtype ctx e1 e2 = do
+    z1 <- zonk (stripLocated e1)
+    z2 <- zonk (stripLocated e2)
+    case (z1, z2) of
+        (Universe l1, Universe l2) -> addUnivConstraint (ULeq l1 l2)
+        _ -> case (weakHeadNormalType ctx z1, weakHeadNormalType ctx z2) of
+            (Universe l1, Universe l2) -> addUnivConstraint (ULeq l1 l2)
+            _ -> unify ctx z1 z2
 
 instantiateLeadingImplicits :: Context -> Expression -> Expression -> Elab (Expression, Expression)
 instantiateLeadingImplicits context expr exprType = do

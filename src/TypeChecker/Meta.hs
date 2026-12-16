@@ -49,6 +49,7 @@ import TypeChecker.Types
     , throwError
     , weakHeadNormalType
     , zonkExpr
+    , zonkUnivInExpr
     )
 
 freshMetaId :: Elab Int
@@ -342,7 +343,10 @@ collectUnsolvedGoals = do
 zonk :: Expression -> Elab Expression
 zonk expr = do
     substMap <- gets metaSubst
-    pure (zonkExpr substMap expr)
+    solved <- gets univSolved
+    uSubst <- gets univSubst
+    let z = zonkExpr substMap expr
+    pure $ if solved then zonkUnivInExpr uSubst z else z
 
 occursIn :: Int -> Expression -> Bool
 occursIn i expr = case expr of
