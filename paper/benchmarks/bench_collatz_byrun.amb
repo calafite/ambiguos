@@ -1,0 +1,22 @@
+data Bool = False | True
+
+class Inhabited a where
+    default :: a
+
+instance Inhabited Bool where
+    default = False
+
+collatzStep :: Int -> Int
+collatzStep n =
+    case primIntEq (primIntMod n 2) 0 of
+        True -> primIntDiv n 2
+        False -> primIntAdd (primIntMul 3 n) 1
+
+partial collatzHitsOne :: Int -> Bool
+collatzHitsOne n =
+    case primIntLe n 1 of
+        True -> primIntEq n 1
+        False -> collatzHitsOne (collatzStep n)
+
+collatz27 :: Id Bool (collatzHitsOne 27) True
+collatz27 = byRun (collatzHitsOne 27)

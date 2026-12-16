@@ -1,0 +1,19 @@
+data Bool = False | True
+
+trialDivDown :: Int -> Int -> Bool
+trialDivDown n k =
+    case k <= 1 of
+        True -> True
+        False ->
+            case n % k == 0 of
+                True -> False
+                False -> trialDivDown n (k - 1)
+
+isPrimeInt :: Int -> Bool
+isPrimeInt n =
+    case n <= 1 of
+        True -> False
+        False -> trialDivDown n (n - 1)
+
+primeProof :: Id Bool (isPrimeInt 25013) True
+primeProof = byRun (isPrimeInt 25013)

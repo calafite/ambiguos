@@ -1,0 +1,21 @@
+data Unit = Unit
+data Bool = False | True
+data Nat = Zero | Succ Nat
+data LazyNat = LZ | LS (Unit -> LazyNat)
+
+class Inhabited a where
+    default :: a
+
+instance Inhabited LazyNat where
+    default = LZ
+
+partial nonstandard :: Unit -> LazyNat
+nonstandard u = LS nonstandard
+
+hasAtLeast :: Nat -> LazyNat -> Bool
+hasAtLeast Zero _ = True
+hasAtLeast (Succ _) LZ = False
+hasAtLeast (Succ m) (LS rest) = hasAtLeast m (rest Unit)
+
+has3 :: Id Bool (hasAtLeast (Succ (Succ (Succ Zero))) (nonstandard Unit)) True
+has3 = byRun (hasAtLeast (Succ (Succ (Succ Zero))) (nonstandard Unit))

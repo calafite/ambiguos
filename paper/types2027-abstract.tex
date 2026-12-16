@@ -1,0 +1,111 @@
+\documentclass[a4paper,11pt]{article}
+\usepackage[utf8]{inputenc}
+\usepackage[T1]{fontenc}
+\usepackage[margin=2.2cm]{geometry}
+\usepackage{amsmath,amssymb,amsthm}
+\usepackage{booktabs}
+\usepackage{hyperref}
+
+\newtheorem{theorem}{Theorem}
+\newtheorem{lemma}{Lemma}
+
+\title{Running What the Kernel Cannot Unfold:\\
+Adequacy and $\omega$-Inconsistency for Opaque Partial Definitions\\
+in Dependent Type Theory}
+\author{Ambiguos Project}
+\date{TYPES 2027 Extended Abstract}
+
+\begin{document}
+\maketitle
+
+\section{The Dilemma of Opaque Partial Definitions}
+
+Dependent type theories increasingly separate logical justification from runtime execution for general-recursive definitions. In Lean~4, a \texttt{partial} definition is elaborated with a \texttt{Nonempty} codomain witness, kept opaque during kernel conversion, and compiled directly to its recursive body~\cite{lean4manual}. This preserves logical consistency ($\nvdash \mathsf{Void}$), yet leaves open a central semantic question: what guarantees that the compiled program agrees with any sound model of the type theory?
+
+In December~2025, a Lean Zulip thread on partial function semantics crystallized this tension~\cite{leanzulip2025}. Mario Carneiro observed that any finite proof makes finitely many partial calls, suggesting an interpretation that ``iterates it big times'' ($F^k(w)$ for a large $k$). Mirek Ol\v{s}\'{a}k countered with \texttt{LazyNat} (a strictly positive inductive type of thunked natural numbers) and a nonstandard inhabitant $\mathsf{nonstandard} : \mathsf{Unit} \to \mathsf{LazyNat}$, arguing that a ``fully faithful semantics doesn't exist'', while Hanson noted that no standard set-theoretic model validates arbitrary unfolding. Native-evaluation primitives sharpen this risk: Lean issue~\#16887 documented a soundness bug from \texttt{partial\_fixpoint} interacting with \texttt{native\_decide}~\cite{lean16887}.
+
+We resolve this tension in $\lambda_P$, the core calculus of Ambiguos, a dependently typed language with an independent Core kernel and a Perceus-style reference-counted LLVM backend. Rather than unfolding \texttt{partial} definitions in conversion or trusting unstratified reflection, $\lambda_P$ pairs total \texttt{Inhabited} witnesses with a non-dependent mutual restriction and a stratified, closed, pure, step-bounded reflection primitive \texttt{byRun}. We establish: (1)~runtime adequacy for first-order data via finite unrolling $F^k(w)$ under a step-count invariant (Theorem~\ref{thm:adequacy}), (2)~conservativity and consistency of stratified nested \texttt{byRun} over MLTT (Theorem~\ref{thm:conservativity}), and (3)~$\omega$-inconsistency via \texttt{LazyNat} alongside a non-standard ultraproduct model and a proof that open \texttt{byRun} is unsound (Theorem~\ref{thm:omega}).
+
+\section{The Calculus $\lambda_P$: Witnessing, Opacity, and Stratified \texttt{byRun}}
+
+$\lambda_P$ extends predicative MLTT (with inductive families, \texttt{Id}, \texttt{J}, \texttt{Void}, \texttt{Abort}, and primitive \texttt{Int}) with:
+\begin{enumerate}
+\item \textbf{Opaque \texttt{partial} definitions with non-dependent mutual groups.} A declaration $\mathsf{partial}\; p : A_p := F_p$ requires an acyclic total witness $w_p : A_p$ checked strictly prior to $p$. In conversion ($\equiv$), $p$ has no $\delta$-rule $p \equiv F_p$. If $p$ lies in a mutual clique $M$, no $q \in M$ may mention any $r \in M$ in its type $A_q$; otherwise finite unrolling breaks typing: $\mathsf{partial}\; A : \mathsf{Type} := \mathsf{Bool}$ (witness $\mathsf{Unit}$) and $\mathsf{partial}\; x : A := x$ (witness $\mathsf{Unit}$) yield $F^1(x) = \mathsf{Unit} \notin \mathsf{Bool} = F^1(A)$.
+\item \textbf{Stratified, closed, pure \texttt{byRun}.} Given closed $b : \mathsf{Bool}$ ($\mathrm{FV}(b) = \emptyset$) free of IO primitives and active mutual definitions, strict call-by-value evaluation \texttt{evalStrict} runs $|b|$ under a step budget $N$ (default $10^6$). If it returns $\mathsf{True}$ in $s \le N$ steps, the kernel records $(b, s)$ and types $\mathsf{byRun}\; b : \mathsf{Id}\; \mathsf{Bool}\; b\; \mathsf{True}$. Both \texttt{partial} and \texttt{byRun} are opaque under conversion; \texttt{byRun} erases to \texttt{()}.
+\end{enumerate}
+
+\section{Metatheory: Adequacy, Conservativity, and $\omega$-Inconsistency}
+
+For a signature $\Sigma_0 = (\mathcal{D}, \Sigma_T, \Sigma_P, \emptyset)$ without \texttt{byRun}, define the $k$-step unrolling per stratum: $F^0(p) = w_p$ and $F^{k+1}(p) = F_p[F^k/\Sigma_P]$.
+
+\begin{lemma}[Typing and Conversion Preservation]
+For every $k \ge 0$, if $\Sigma_0; \Gamma \vdash t : A$ then $\mathcal{D}, \Sigma_T; \Gamma[F^k] \vdash t[F^k] : A[F^k]$ in pure MLTT, and similarly for $\equiv$.
+\end{lemma}
+
+Call-stack depth does not bound $k$ for higher-order closures. In \texttt{LazyNat}, $\mathsf{nonstandard}\; u = \mathsf{LS}\; \mathsf{nonstandard}$ pops its frame at depth~$1$, yet $\mathsf{hasAtLeast}\; 3\; (\mathsf{nonstandard}\; \mathsf{Unit})$ forces four sequential unrollings. We instead track the step-count invariant $j \ge k - t \ge 1$, where $t$ is strict steps taken and $j$ is the minimum unrolling index inside every reachable runtime closure.
+
+\begin{lemma}[Step-Count Lockstep Simulation]
+If strict CBV evaluation of $|t|$ under $|\Sigma_T \cup \Sigma_P|$ returns $v$ in $s$ steps, then for all $k \ge s + 1$, strict evaluation of $|t[F^k]|$ under $|\Sigma_T|$ returns $v' \sim_1 v$ in $s$ steps ($v' = v$ on first-order data).
+\end{lemma}
+
+A call-by-name refinement justifies compiler dead-code elimination when only total, non-trapping primitives (\texttt{isTotalNonTrapping}) are droppable. Composing both lemmas with total erasure adequacy yields:
+
+\begin{theorem}[Runtime Adequacy for First-Order Data]\label{thm:adequacy}
+If $\Sigma_0; \emptyset \vdash t : A$ for a pure first-order inductive type $A$ and strict evaluation of $|t|$ terminates in $s$ steps with canonical value $v$, then $\mathcal{D}, \Sigma_T; \emptyset \vdash t[F^{s+1}] \equiv \mathrm{valToTerm}(v) : A$ in pure MLTT, and $\Sigma_0 \nvdash \mathsf{Id}\; A\; t\; v'$ for any $v' \neq v$.
+\end{theorem}
+
+\begin{theorem}[Conservativity and Consistency of Stratified Nested \texttt{byRun}]\label{thm:conservativity}
+For a stratified signature $\Sigma = (\mathcal{D}, \Sigma_T, \Sigma_P, \Sigma_R)$ with recorded facts $(b_1, N_1), \dots, (b_m, N_m)$, let $K = \max_i N_i + 1$. Mapping each $p \in \Sigma_P$ to $F^K(p)$ and $\mathsf{byRun}\; b_i$ to $\mathsf{Refl}\; \mathsf{Bool}\; \mathsf{True}$ embeds $\Sigma$ into pure predicative MLTT while preserving erasure ($|\mathsf{byRun}\; b_i| = |\mathsf{Refl}| = ()$). Thus $\Sigma$ is conservative over MLTT and consistent ($\nvdash \mathsf{Void}$).
+\end{theorem}
+
+\begin{theorem}[$\omega$-Inconsistency via \texttt{LazyNat}]\label{thm:omega}
+Let $\Sigma_\omega^+$ extend \texttt{LazyNat} with $\mathsf{has}_m : \mathsf{Id}\; \mathsf{Bool}\; (\mathsf{hasAtLeast}\; (\mathsf{Succ}^m\; \mathsf{Zero})\; (\mathsf{nonstandard}\; \mathsf{Unit}))\; \mathsf{True}$ for every $m \in \mathbb{N}$ (each provable by \texttt{byRun}). Then $\Sigma_\omega^+$ is consistent, conservative over MLTT, and satisfied by an ultraproduct $\prod_N M_N / \mathcal{U}$, yet admits \textbf{no $\omega$-model} in $\mathsf{Set}$: $\llbracket \mathsf{nonstandard} \rrbracket(\star)$ would lie in the inductive set $\llbracket \mathsf{LazyNat} \rrbracket$ with finite rank $r \in \mathbb{N}$, refuting $\mathsf{has}_{r+1}$. Moreover, open \texttt{byRun} under $n : \mathsf{Nat}$ is inconsistent with finite unrolling at $n = K$.
+\end{theorem}
+
+\section{Implementation, Benchmarks, and Related Work}
+
+Ambiguos enforces Theorems~\ref{thm:adequacy}--\ref{thm:omega} in elaboration, Core validation (\texttt{check --core --trust}), LCNF simplification (\texttt{isTotalNonTrapping}), inlining (\texttt{hasSelfLoopJoin}), LLVM codegen (omitting \texttt{mustprogress}/\texttt{willreturn}~\cite{compcertssa,llvmub}), and Perceus reuse (\texttt{AMB\_RTS\_FORCE\_SHARE}). Table~\ref{tab:results} reports reproducible runs on \texttt{Linux 6.18.67\_1 x86\_64} (\texttt{+RTS -M1g -RTS}).
+
+\begin{table}[t]
+\centering
+\small
+\begin{tabular}{@{}lll@{}}
+\toprule
+Artifact & Outcome & Measured footprint / timing \\
+\midrule
+7 soundness exploit probes & Rejected (exit 1) & Witness, positivity, ctor, occurs, univ, open/unstratified \texttt{byRun} \\
+\texttt{lazynat\_core.amb} & Core verified & 1 partial (\texttt{nonstandard}), 1 \texttt{byRun} (\texttt{steps = 28, k >= 29}) \\
+\texttt{bench\_collatz\_byrun.amb} & Core verified & 1 partial (\texttt{collatzHitsOne}), $n = 27$ (\texttt{steps = 1643, k >= 1644}) \\
+\texttt{bench\_prime\_kernel.amb} & Accepted (\texttt{Refl}) & $n = 25013$: median $1525.09$\,ms (mean $1526.66$\,ms) \\
+\texttt{bench\_prime\_byrun.amb} & Accepted (\texttt{byRun}) & $n = 25013$: median $72.37$\,ms (mean $71.63$\,ms), $21.07\times$ faster \\
+\texttt{lazynat\_native.amb} & Native + RC verified & Identical stdout (\texttt{ok}) with/without \texttt{AMB\_RTS\_FORCE\_SHARE} \\
+\bottomrule
+\end{tabular}
+\caption{Soundness probes, Core trust footprints, and timing benchmarks (\texttt{bench\_prime\_byrun} has \texttt{partial constants: (none)} and \texttt{steps = 225109, k >= 225110}).}
+\label{tab:results}
+\end{table}
+
+\paragraph{Related Work.}
+Lean~4~\cite{lean4manual,lean16887} and Isabelle \texttt{partial\_function}~\cite{krauss2010,haftmann2010} separate logical axioms from executable code, while ACL2 \texttt{encapsulate}/\texttt{defattach}~\cite{acl2} attaches executable implementations to constrained witnesses. Mixed total/partial calculi include Trellys~\cite{trellys}, System~DE/DCOI~\cite{dcoi}, Danielsson and Geng~\cite{danielsson2025}, Hippogriff~\cite{hippogriff2026}, and Thibault and Pit-Claudel~\cite{thibault2026}. MetaCoq~\cite{metacoq2020,forster2024} proves total erasure adequacy, while Monniaux and Boulm\'{e}~\cite{compcertssa}, \texttt{QED\_LEAF}~\cite{qedleaf2026}, and Mahmud~\cite{mahmud2026} study fuel axioms and verified computational leaves. Our work pins down the step-count unrolling invariant, stratification discipline, and $\omega$-inconsistency boundary for opaque \texttt{partial} definitions.
+
+\begin{thebibliography}{99}
+\bibitem{lean4manual} L. de Moura et al. \emph{The Lean 4 Language Reference Manual} (\texttt{partial}, \texttt{Nonempty}, \texttt{native\_decide}), 2024--2026.
+\bibitem{leanzulip2025} M. Carneiro, M. Ol\v{s}\'{a}k, and Hanson. Lean Zulip: \emph{Possible semantics for partial functions}, Dec.\ 2025.
+\bibitem{lean16887} Lean 4 Issue \#16887. \emph{\texttt{partial\_fixpoint} and \texttt{native\_decide} soundness}, GitHub \texttt{leanprover/lean4}.
+\bibitem{qedleaf2026} R. Bajpai and S. Rheinbach. \emph{QED\_LEAF: Trusted computational reflection}, arXiv:2612.17783, 2026.
+\bibitem{mahmud2026} T. Mahmud. \emph{Certified reflection and computational leaves}, arXiv:2612.19369, 2026.
+\bibitem{compcertssa} D. Monniaux and S. Boulm\'{e}. \emph{CompCert-SSA fuel axiom and partial semantics}, ESOP 2022.
+\bibitem{metacoq2020} M. Sozeau et al. \emph{MetaCoq: Verified erasure and type checking}, POPL 2020.
+\bibitem{forster2024} Y. Forster, M. Sozeau, and N. Tabareau. \emph{Verified extraction from Coq}, PLDI 2024.
+\bibitem{thibault2026} S. Thibault and C. Pit-Claudel. \emph{Verified compilation and reflection}, arXiv:2612.07505, Dec.\ 2026.
+\bibitem{danielsson2025} N. A. Danielsson and Y. Geng. \emph{Total and partial computation in dependent types}, TyDe 2025.
+\bibitem{hippogriff2026} P. Lynch and S. Staton. \emph{Hippogriff: Partiality and effects in dependent types}, arXiv:2608.19728, 2026.
+\bibitem{trellys} C. Casinghino et al. \emph{Combining proofs and programs (Trellys)}, POPL 2014.
+\bibitem{dcoi} Y. Liu and S. Weirich. \emph{System DE / DCOI}, ICFP 2023 / POPL 2025.
+\bibitem{krauss2010} A. Krauss. \emph{Partial and nested recursive functions in Isabelle/HOL}, 2010.
+\bibitem{haftmann2010} F. Haftmann and T. Nipkow. \emph{Code generation via rewrite systems}, FLOPS 2010.
+\bibitem{acl2} M. Kaufmann and J S. Moore. \emph{Encapsulate and Defattach in ACL2}.
+\bibitem{llvmub} LLVM Language Reference Manual (\texttt{mustprogress} and \texttt{willreturn} attributes).
+\end{thebibliography}
+
+\end{document}
