@@ -7,15 +7,28 @@ module TypeChecker.Declarations.Data
     ) where
 
 import AST
+import Control.Monad (when)
 import qualified Data.Map.Strict as Map
 import qualified Data.Set as Set
 import Evaluation (Value (..))
 import Pretty (prettyIdentifier)
 import Substitution (freeVariables)
 import TypeChecker.Elaboration (checkElab, checkIsType, synthesizeElab)
+import TypeChecker.Meta (unfoldApp, zonk)
 import TypeChecker.Mutual (ElabOps (..), elaborateDeclaredTypeWith, freeTypeVariables)
 import TypeChecker.Termination (checkPositiveGroup)
-import TypeChecker.Types (Context (..), DataInfo (..), Elab, TypeDiagnostic, extendContextType, localTrace, runElab)
+import TypeChecker.Types
+    ( Context (..)
+    , DataInfo (..)
+    , Elab
+    , TypeDiagnostic
+    , TypeError (..)
+    , extendContextType
+    , localTrace
+    , runElab
+    , throwError
+    , weakHeadNormalType
+    )
 import TypeChecker.Universe (checkConstructorUniverse, peelIndexTelescope, solveUnivConstraints)
 
 type DataDeclSpec =
@@ -55,6 +68,7 @@ checkMutualDataDeclarationsElab context decls = do
   where
     prepareData (dataName, params, univ, constructors) =
         localTrace ("while checking data declaration '" <> prettyIdentifier dataName <> "'") $ do
+            when (dataName == Identifier "Void") (throwError (ReservedDataTypeName dataName))
             (elabParams, paramOnlyCtx) <- elaborateDataParams context params
             (elabUniv, _) <- synthesizeElab paramOnlyCtx univ
             (indices, lvl) <- peelIndexTelescope paramOnlyCtx elabUniv
@@ -82,28 +96,44 @@ checkMutualDataDeclarationsElab context decls = do
                         (\(cName, cType) ->
                             localTrace
                                 ("while checking constructor '" <> prettyIdentifier cName <> "'")
-                                (checkCon groupNames dataName elabParams paramContext lvl (cName, cType))
+                                (checkCon groupNames dataName elabParams indices paramContext lvl (cName, cType))
                         )
                         constructors
             let dataInfo = DataInfo elabParams indices elabUniv localConstructors
             pure (dataName, dataInfo, fullConstructors)
 
-    checkCon groupNames dataName elabParams pCtx lvl (cName, cType) = do
+    checkCon groupNames dataName elabParams indices pCtx lvl (cName, cType) = do
         let ops = ElabOps synthesizeElab checkElab checkIsType
             freeVars = freeTypeVariables pCtx cType
-        (elabCType, constructorUniverse) <-
+        (rawCType, constructorUniverse) <-
             if null freeVars
                 then synthesizeElab pCtx cType
                 else do
                     elaborated <- elaborateDeclaredTypeWith ops pCtx cType
                     (_, univ) <- checkIsType pCtx elaborated
                     pure (elaborated, univ)
+        elabCType <- zonk rawCType
         checkConstructorUniverse pCtx dataName cName lvl constructorUniverse
         checkPositiveGroup pCtx groupNames dataName elabCType
+        validateConstructorReturn pCtx dataName cName elabParams indices elabCType
         let usedParams = usedParamsFor elabParams elabCType
             fullConType =
                 foldr (\(_, p, ty) codom -> Pi Implicit p ty codom) elabCType usedParams
         pure ((cName, elabCType), (cName, fullConType))
+
+    validateConstructorReturn pCtx dataName cName elabParams indices elabCType =
+        let (resCtx, resultExpr) = peelResult pCtx elabCType
+            (headExpr, resultArgs) = unfoldApp (weakHeadNormalType resCtx resultExpr)
+            expectedVisibilities = [vis | (vis, _, _) <- elabParams ++ indices]
+         in if headExpr == Variable dataName
+                && length resultArgs == length expectedVisibilities
+                && map fst resultArgs == expectedVisibilities
+                then pure ()
+                else throwError (InvalidConstructorReturnType dataName cName resultExpr)
+      where
+        peelResult ctx expr = case weakHeadNormalType ctx expr of
+            Pi _ p dom codom -> peelResult (extendContextType p dom ctx) codom
+            other -> (ctx, other)
 
     usedParamsFor ps target = snd (foldr step (freeVariables target, []) ps)
       where

@@ -71,8 +71,9 @@ checkRecordDeclaration context dictVisibility recName params univ fields mConNam
                                 (\field acc -> Pi Explicit (recordFieldName field) (recordFieldType field) acc)
                                 conApp
                                 fields
-                    _ <- checkPositive context recName conRawType
-                    (elabConType, constructorUniverse) <- synthesizeElab paramContext conRawType
+                    (rawConType, constructorUniverse) <- synthesizeElab paramContext conRawType
+                    elabConType <- zonk rawConType
+                    checkPositive paramContext recName elabConType
                     constructorLevel <- extractUniverseLevel paramContext constructorUniverse
                     if dictVisibility == Instance && constructorLevel > universeLevelToInt lvl
                         then lift (checkRecordDeclaration context dictVisibility recName params (Universe (UFixed constructorLevel)) fields mConName)
@@ -81,13 +82,32 @@ checkRecordDeclaration context dictVisibility recName params univ fields mConNam
                             let fullConType =
                                     foldr (\(_, p, ty) codom -> Pi Implicit p ty codom) elabConType allArgs
                                 conVars = map recordFieldName fields
-                                projectionFor field =
-                                    let recVar = Identifier "record"
-                                        branch = CaseBranch (PatCon conName (map PatVar conVars)) [GuardedRhs [] (Variable (recordFieldName field))] []
+                                peeledFieldTypes = peelFieldTypes (length fields) elabConType
+                                elabFieldTypes =
+                                    if length peeledFieldTypes == length fields
+                                        then peeledFieldTypes
+                                        else map recordFieldType fields
+                                recVar = Identifier "record"
+                                fieldSubstitutions =
+                                    [ ( recordFieldName field
+                                      , Application
+                                            dictVisibility
+                                            (foldl (Application Implicit) (Variable (fieldFunctionName recName (recordFieldName field))) conAppArgs)
+                                            (Variable recVar)
+                                      )
+                                    | field <- fields
+                                    ]
+                                projectionFor (idx, field, fieldType) =
+                                    let branch = CaseBranch (PatCon conName (map PatVar conVars)) [GuardedRhs [] (Variable (recordFieldName field))] []
                                         body = Lambda dictVisibility recVar Nothing (Case (Variable recVar) Nothing [branch])
                                         value = foldr (\(_, p, _) b -> Lambda Implicit p Nothing b) body allArgs
+                                        substFieldType =
+                                            foldl
+                                                (\acc (prevName, prevProj) -> substitute prevName prevProj acc)
+                                                fieldType
+                                                (take idx fieldSubstitutions)
                                         ty = foldr (\(_, p, t) b -> Pi Implicit p t b)
-                                                 (Pi dictVisibility recVar (foldl (Application Explicit) (Variable recName) conAppArgs) (recordFieldType field))
+                                                 (Pi dictVisibility recVar (foldl (Application Explicit) (Variable recName) conAppArgs) substFieldType)
                                                  allArgs
                                      in (recordFieldName field, ty, value)
                                 -- Each field function is also bound under its
@@ -96,7 +116,7 @@ checkRecordDeclaration context dictVisibility recName params univ fields mConNam
                                 projectionBindings =
                                     concat
                                         [ [binding, (fieldFunctionName recName fieldName, fieldType, fieldValue)]
-                                        | binding@(fieldName, fieldType, fieldValue) <- map projectionFor fields
+                                        | binding@(fieldName, fieldType, fieldValue) <- map projectionFor (zip3 [0 :: Int ..] fields elabFieldTypes)
                                         ]
                                 internalNames = [fieldFunctionName recName (recordFieldName field) | field <- fields]
                                 ctxWithCon =
@@ -129,6 +149,11 @@ checkRecordDeclaration context dictVisibility recName params univ fields mConNam
                             solveUnivConstraints
                             pure finalContext
             )
+
+peelFieldTypes :: Int -> Expression -> [Expression]
+peelFieldTypes 0 _ = []
+peelFieldTypes n (Pi _ _ dom cod) = dom : peelFieldTypes (n - 1) cod
+peelFieldTypes _ _ = []
 
 stripRecordParameters :: [Identifier] -> Context -> Context -> Context
 stripRecordParameters parameters outer inner =

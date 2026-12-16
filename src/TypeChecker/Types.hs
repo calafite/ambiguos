@@ -123,6 +123,8 @@ data TypeError
     | OccursCheckFailed Int Expression
     | ScopeEscapeFailed Int Identifier Expression
     | NonStrictlyPositive Identifier Identifier
+    | InvalidConstructorReturnType Identifier Identifier Expression
+    | ReservedDataTypeName Identifier
     | NonTerminatingDefinition Identifier
     | UnsolvedMetavariable Int
     | UniverseInconsistency Text
@@ -404,6 +406,7 @@ zonkTypeError substMap err = case err of
     AmbiguousInstance domain names -> AmbiguousInstance (zonkExpr substMap domain) names
     OccursCheckFailed i term -> OccursCheckFailed i (zonkExpr substMap term)
     ScopeEscapeFailed i var term -> ScopeEscapeFailed i var (zonkExpr substMap term)
+    InvalidConstructorReturnType dName cName expr -> InvalidConstructorReturnType dName cName (zonkExpr substMap expr)
     other -> other
 
 zonkExpr :: Map Int Expression -> Expression -> Expression

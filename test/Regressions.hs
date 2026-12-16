@@ -4,7 +4,7 @@ module Regressions (
     testRegressions
   ) where
 
-import AST (UniverseLevel (..), Identifier (..), Visibility (..))
+import AST (Expression (..), UniverseLevel (..), Identifier (..), Visibility (..))
 import Automata.DFA (compileNFAToDFA, exportDFAToJSON)
 import Automata.NFA (compileRegexToNFA)
 import Automata.Parser (parseRegex)
@@ -20,8 +20,9 @@ import qualified Module
 import Repl.Load (renderModuleErrorWithSource)
 import Parser (parseExpressionWith, parseProgramWith)
 import System.Exit (exitFailure)
-import TypeChecker (Context (..), checkStatements, emptyContext, synthesize)
-import TypeChecker.Types (UnivConstraint (..))
+import TypeChecker (Context (..), TypeDiagnostic (..), checkStatements, emptyContext, synthesize)
+import TypeChecker.Declarations.Data (checkDataDeclaration)
+import TypeChecker.Types (TypeError (..), UnivConstraint (..))
 import TypeChecker.Universe (checkConstraints)
 
 data Probe
@@ -286,6 +287,8 @@ testRegressions prelude = do
             , Accepts "shadowed :: Int -> Point -> Int\nshadowed px p = p.px + px"
             , Accepts "whereShadowed :: Point -> Int\nwhereShadowed p = p.px\n  where\n    px = 0"
             , Accepts "projSame :: (p :: Point) -> Id Int p.px (px p)\nprojSame p = Refl Int (px p)"
+            , Accepts "record DepPair :: Type where\n  constructor MkDepPair\n  fst :: Nat\n  snd :: Id Nat fst fst\ndepSnd :: (p :: DepPair) -> Id Nat p.fst p.fst\ndepSnd p = p.snd\ndepVal :: Id Nat Zero Zero\ndepVal = (DepPair { fst = Zero, snd = Refl Nat Zero }).snd"
+            , Evaluates "wit.same" "Refl Nat Zero"
             , Rejects "projDiffer :: (p :: Point) -> Id Int p.px p.py\nprojDiffer p = Refl Int p.px"
             ]
         , runGroup prelude "shared field names" sharedFieldSetup
@@ -421,6 +424,13 @@ testRegressions prelude = do
             , Accepts "partial pLoopA :: Int -> Int\npLoopA x = pLoopB x\npartial pLoopB :: Int -> Int\npLoopB x = pLoopA x"
             , Accepts "idSeq x = x\npairSeq = Pair (idSeq 1) (idSeq True)"
             , Accepts "partial loop x = loop x"
+            , RejectsWith "data Neg (a :: Type) :: Type where\n  MkNeg :: (a -> Void) -> Neg a\ndata Bad :: Type where\n  B :: Neg Bad -> Bad" "NonStrictlyPositive"
+            , RejectsWith "data Bad2 :: Type where\n  C :: ((Bad2 -> Unit) -> Unit) -> Bad2" "NonStrictlyPositive"
+            , RejectsWith "data Fake :: Type where\n  MkFake :: Void" "InvalidConstructorReturnType"
+            , Rejects "data Void :: Type where\n  FakeVoid :: Void"
+            , RejectsWith "data Wrap (a :: Type) :: Type where\n  MkWrap :: Wrap" "InvalidConstructorReturnType"
+            , RejectsWith "record BadRec :: Type where\n  constructor MkBadRec\n  run :: BadRec -> Void" "NonStrictlyPositive"
+            , Accepts "type ImpEndo {a :: Type} = a -> a\nuseImpEndo :: ImpEndo {Int}\nuseImpEndo x = x"
             ]
         , runGroup prelude "mutual recursion" mutualSetup
             [ Evaluates "isEvenNat (Succ (Succ Zero))" "True"
@@ -935,6 +945,11 @@ testRegressions prelude = do
                 ++ [ "cyclic non-strict universe constraints are accepted" | isLeft (checkConstraints [ULeq (UVar 0) (UVar 1), ULeq (UVar 1) (UVar 0)]) ]
                 ++ [ "satisfiable universe chains are accepted" | isLeft (checkConstraints [ULt (UFixed 0) (UVar 0), ULt (UVar 0) (UVar 1)]) ]
                 ++ [ "universe variables bounded above and below inconsistently are rejected" | isRight (checkConstraints [ULt (UFixed 3) (UVar 0), ULeq (UVar 0) (UFixed 2)]) ]
+                ++ [ "declaring data Void is rejected with ReservedDataTypeName"
+                   | case checkDataDeclaration emptyContext (Identifier "Void") [] (Universe (UFixed (-1))) [(Identifier "FakeVoid", VoidType)] of
+                         Left diag -> diagError diag /= ReservedDataTypeName (Identifier "Void")
+                         Right _ -> True
+                   ]
         failures = concat groups ++ filterFailures ++ fixityFailures ++ direct
     mapM_ (putStrLn . ("FAIL: " ++)) failures
     unless (null failures) $ putStrLn (show (length failures) ++ " regression failures") >> exitFailure

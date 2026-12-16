@@ -108,6 +108,7 @@ errorMetaIds typeError = case typeError of
     AmbiguousInstance domain _ -> exprMetaIds domain
     OccursCheckFailed i term -> Set.insert i (exprMetaIds term)
     ScopeEscapeFailed i _ term -> Set.insert i (exprMetaIds term)
+    InvalidConstructorReturnType _ _ expr -> exprMetaIds expr
     UnsolvedMetavariable i -> Set.singleton i
     _ -> Set.empty
 
@@ -242,6 +243,17 @@ renderTypeError rawMetaNames typeError =
                     <> "' in constructor '"
                     <> cName
                     <> "'"
+            InvalidConstructorReturnType (Identifier dName) (Identifier cName) returnType ->
+                "Constructor '"
+                    <> cName
+                    <> "' of data type '"
+                    <> dName
+                    <> "' must return an application of '"
+                    <> dName
+                    <> "', but returns:\n  "
+                    <> exprText returnType
+            ReservedDataTypeName (Identifier dName) ->
+                "Cannot declare built-in data type '" <> dName <> "'"
             CannotDerive (Identifier className) (Identifier typeName) reason ->
                 "Cannot derive " <> className <> " for " <> typeName <> " because " <> reason
             NonTerminatingDefinition (Identifier name) ->

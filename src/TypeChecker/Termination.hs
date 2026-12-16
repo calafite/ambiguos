@@ -20,10 +20,11 @@ import AST
     , Pattern (..)
     , PrimOp (..)
     , Statement (..)
+    , UniverseLevel (..)
     , Visibility (..)
     )
 import Control.Monad (forM_, unless)
-import Evaluation (evaluateWeakHeadNormalForm)
+import Data.Maybe (fromMaybe)
 import qualified Data.Map.Strict as Map
 import qualified Data.Set as Set
 import PatternMatch (compileClauses)
@@ -33,7 +34,9 @@ import TypeChecker.Types
     ( Context (..)
     , Elab
     , TypeError (..)
+    , extendContextType
     , throwError
+    , weakHeadNormalType
     )
 
 -- | Strict positivity check for a constructor type.
@@ -47,45 +50,93 @@ checkPositive context dataName =
     checkPositiveGroup context (Set.singleton dataName) dataName
 
 checkPositiveGroup :: Context -> Set.Set Identifier -> Identifier -> Expression -> Elab ()
-checkPositiveGroup context groupNames dataName expr = checkFields expr
+checkPositiveGroup context groupNames dataName = checkFields context groupNames
   where
-    env = contextEnv context
-    checkFields (Pi _ _ field rest) = checkPositiveField field >> checkFields rest
-    checkFields _ = pure ()
-
-    checkPositiveField = goPositive
-
-    goPositive expression = case evaluateWeakHeadNormalForm env expression of
-        Variable ident
-            | Set.member ident groupNames -> pure ()
-        Pi _ _ dom codom -> goNegative dom >> goPositive codom
-        Application _ f a ->
-            goPositive f >> goPositive a
-        Lambda _ _ _ body -> goPositive body
-        Let _ _ d b -> goPositive d >> goPositive b
-        Case t _mMotive branches ->
-            goPositive t >> mapM_ checkBranch branches
-          where
-            checkBranch (CaseBranch _ rhss _) =
-                mapM_ (goPositive . guardedRhsBody) rhss
-        Annotation t _ -> goPositive t
+    checkFields ctx names expr = case weakHeadNormalType ctx expr of
+        Pi _ p field rest -> do
+            checkStrictlyPositiveField ctx names field
+            checkFields (extendContextType p field ctx) (shadow p names) rest
         _ -> pure ()
 
-    goNegative expression = case evaluateWeakHeadNormalForm env expression of
+    checkStrictlyPositiveField ctx names field =
+        let whnfField = weakHeadNormalType ctx field
+         in case whnfField of
+                Pi _ p dom codom -> do
+                    checkNoOccurrence ctx names dom
+                    checkStrictlyPositiveField (extendContextType p dom ctx) (shadow p names) codom
+                _ -> case unfoldApp whnfField of
+                    (Variable ident, args)
+                        | Set.member ident names ->
+                            mapM_ (checkNoOccurrence ctx names . snd) args
+                    _ -> checkNoOccurrence ctx names whnfField
+
+    checkNoOccurrence ctx names expr = case weakHeadNormalType ctx expr of
         Variable ident
-            | Set.member ident groupNames ->
-                throwError (NonStrictlyPositive dataName ident)
-        Pi _ _ dom codom -> goPositive dom >> goNegative codom
-        Application _ f a -> goNegative f >> goNegative a
-        Lambda _ _ _ body -> goNegative body
-        Let _ _ d b -> goNegative d >> goNegative b
-        Case t _mMotive branches ->
-            goNegative t >> mapM_ checkNegBranch branches
-          where
-            checkNegBranch (CaseBranch _ rhss _) =
-                mapM_ (goNegative . guardedRhsBody) rhss
-        Annotation t _ -> goNegative t
+            | Set.member ident names -> throwError (NonStrictlyPositive dataName ident)
+        Application _ f a -> checkNoOccurrence ctx names f >> checkNoOccurrence ctx names a
+        Pi _ p dom codom -> do
+            checkNoOccurrence ctx names dom
+            checkNoOccurrence (extendContextType p dom ctx) (shadow p names) codom
+        Lambda _ p mTy body -> do
+            maybe (pure ()) (checkNoOccurrence ctx names) mTy
+            let bodyCtx = extendContextType p (fromMaybe (Universe (UFixed 0)) mTy) ctx
+            checkNoOccurrence bodyCtx (shadow p names) body
+        Let p mTy d body -> do
+            maybe (pure ()) (checkNoOccurrence ctx names) mTy
+            checkNoOccurrence ctx names d
+            let bodyCtx = extendContextType p (fromMaybe (Universe (UFixed 0)) mTy) ctx
+            checkNoOccurrence bodyCtx (shadow p names) body
+        Case target mMotive branches -> do
+            checkNoOccurrence ctx names target
+            maybe (pure ()) (\(p, mTy) -> checkNoOccurrence (extendContextType p (Universe (UFixed 0)) ctx) (shadow p names) mTy) mMotive
+            mapM_ (checkBranch ctx names) branches
+        Annotation term ty -> checkNoOccurrence ctx names term >> checkNoOccurrence ctx names ty
+        Projection record _ -> checkNoOccurrence ctx names record
+        RecordLiteral _ fields -> mapM_ (checkNoOccurrence ctx names . snd) fields
+        Tuple elements -> mapM_ (checkNoOccurrence ctx names) elements
+        Located _ inner -> checkNoOccurrence ctx names inner
         _ -> pure ()
+
+    checkBranch ctx names (CaseBranch pat rhss wheres) =
+        let bound = patternBindings pat ++ concatMap statementBindings wheres
+            branchNames = foldr Set.delete names bound
+            branchCtx = foldr (\b c -> extendContextType b (Universe (UFixed 0)) c) ctx bound
+         in do
+                mapM_ (checkWhereStatement branchCtx branchNames) wheres
+                mapM_ (checkGuardedRhs branchCtx branchNames) rhss
+
+    checkGuardedRhs ctx names (GuardedRhs guards body) = go ctx names guards
+      where
+        go c n [] = checkNoOccurrence c n body
+        go c n (BoolGuard cond : rest) = checkNoOccurrence c n cond >> go c n rest
+        go c n (PatGuard pat rhsExpr : rest) = do
+            checkNoOccurrence c n rhsExpr
+            let bound = patternBindings pat
+                nextNames = foldr Set.delete n bound
+                nextCtx = foldr (\b ctxAcc -> extendContextType b (Universe (UFixed 0)) ctxAcc) c bound
+            go nextCtx nextNames rest
+
+    checkWhereStatement ctx names stmt = case stmt of
+        Definition _ _ mTy e ->
+            maybe (pure ()) (checkNoOccurrence ctx names) mTy >> checkNoOccurrence ctx names e
+        FunctionDefinition _ _ mTy clauses -> do
+            maybe (pure ()) (checkNoOccurrence ctx names) mTy
+            mapM_ (checkClause ctx names) clauses
+        FunctionClause clause -> checkClause ctx names clause
+        TypeSignature _ ty -> checkNoOccurrence ctx names ty
+        _ -> pure ()
+
+    checkClause ctx names (Clause _ pats rhss wheres) =
+        let bound = concatMap patternBindings pats ++ concatMap statementBindings wheres
+            clauseNames = foldr Set.delete names bound
+            clauseCtx = foldr (\b c -> extendContextType b (Universe (UFixed 0)) c) ctx bound
+         in do
+                mapM_ (checkWhereStatement clauseCtx clauseNames) wheres
+                mapM_ (checkGuardedRhs clauseCtx clauseNames) rhss
+
+    shadow p names
+        | p == Identifier "_" = names
+        | otherwise = Set.delete p names
 
 -- | Structural termination check.
 --

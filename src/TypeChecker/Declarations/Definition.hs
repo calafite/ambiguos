@@ -187,7 +187,7 @@ checkTypeAlias context name params body =
             zonkedKind <- zonk bodyKind
             solveUnivConstraints
             let aliasValue = foldr (\(vis, parameter, parameterType) inner -> Lambda vis parameter (Just parameterType) inner) zonkedBody elabParams
-                aliasKind = foldr (\(_, parameter, parameterType) codomain -> Pi Explicit parameter parameterType codomain) zonkedKind elabParams
+                aliasKind = foldr (\(vis, parameter, parameterType) codomain -> Pi vis parameter parameterType codomain) zonkedKind elabParams
             pure (extendContextDefinition name aliasKind aliasValue context)
         )
   where
