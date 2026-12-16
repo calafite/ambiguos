@@ -5,8 +5,8 @@ module CompilerSimplifyTests (testCompilerSimplify) where
 import AST (Identifier (..), Literal (..), PrimOp (..))
 import Compiler.LCNF
 import Compiler.LCNF.Eval (CValue (..), evalLCNF)
-import Compiler.LCNF.Lint (lintClosedLCNF)
-import Compiler.LCNF.Simplify (SimplifyError (..), SimplifyStats (..), simplifyLCNF)
+import Compiler.LCNF.Lint (LCNFLintError (..), lintClosedLCNF)
+import Compiler.LCNF.Simplify (SimplifyError (..), SimplifyStats (..), isTotalNonTrapping, simplifyLCNF)
 import Compiler.LIR (LPrimOp (..))
 import qualified Data.Map.Strict as Map
 import qualified Data.Text as Text
@@ -128,6 +128,15 @@ testCompilerSimplify = do
                     )
                 )
     assert (run dead == Just (kept, stats 0 0 0 5)) "pure unused bindings go and calls, effects, reset and reuse stay"
+    let unusedDiv = CLet (param 1) (prim IntDiv [local 0, lit 0]) (CReturn (lit 0))
+        unusedArrayGet = CLet (param 1) (prim ArrayGet [local 0, lit (-1)]) (CReturn (lit 0))
+        unusedAdd = CLet (param 1) (prim IntAdd [lit 1, lit 2]) (CReturn (lit 0))
+        unusedIntFold = moduleOf [declaration "f" [param 0] (CLet (param 1) (prim IntFold []) (CReturn (lit 0)))]
+    assert (run unusedDiv == Just (unusedDiv, stats 0 0 0 0)) "unused IntDiv is not dropped"
+    assert (run unusedArrayGet == Just (unusedArrayGet, stats 0 0 0 0)) "unused ArrayGet is not dropped"
+    assert (run unusedAdd == Just (CReturn (lit 0), stats 1 0 0 1)) "unused IntAdd is folded and removed"
+    assert (not (isTotalNonTrapping IntFold) && not (isTotalNonTrapping IntDiv) && not (isTotalNonTrapping ArrayGet) && isTotalNonTrapping IntAdd) "trapping and structural primitives are not droppable"
+    assert (simplifyLCNF unusedIntFold == Left (SimplifyInvalid [LCNFInvalidPrimitive (ident "f") (LPrimPure IntFold)])) "IntFold is rejected by lint rather than dropped"
 
     -- limits
     let floats = CLet (param 1) (prim FloatAdd [ALit (LitFloat 1.5), ALit (LitFloat 2.5)]) (returning 1)

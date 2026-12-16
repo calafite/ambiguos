@@ -229,6 +229,7 @@ testCompilerLLVM = do
                 assert (buildCode == ExitSuccess) ("clang links the emitted IR: " ++ buildOut ++ buildErr)
                 (runCode, runOut, runErr) <- readCreateProcessWithExitCode (proc binaryPath []) ""
                 assert (runCode == ExitSuccess && "llvm baseline ok" `Text.isInfixOf` Text.pack runOut) ("the native program passes: " ++ runOut ++ runErr)
+                testPartialLoopOpt optPath clangPath
             )
                 `finally` mapM_ removeIfPresent [irPath, binaryPath]
         _ -> pure ()
@@ -238,6 +239,37 @@ testCompilerLLVM = do
     removeIfPresent path = do
         exists <- doesFileExist path
         when exists (removeFile path)
+    testPartialLoopOpt optPath clangPath = do
+        let loopModule =
+                moduleOf
+                    [ declaration "loop" [] (CTailCall (ident "loop") [])
+                    , declaration "main" []
+                        ( CLet (param 0) (LValDirect (ident "loop") [])
+                            (CCase (var 0) [AltCtor trueTag [] (CReturn (lit 0)), AltCtor falseTag [] (CReturn (lit 1))])
+                        )
+                    ]
+            loopIrPath = "/tmp/ambiguos-llvm-partial-loop.ll"
+        loopIr <- either (\failure -> fail ("partial loop fails to render: " ++ show failure)) pure (renderLLVM loopModule)
+        assert (not ("mustprogress" `Text.isInfixOf` loopIr) && not ("willreturn" `Text.isInfixOf` loopIr)) "rendered IR has no mustprogress or willreturn"
+        assert ("define fastcc i64 @amb_loop_fast()" `Text.isInfixOf` loopIr && "define fastcc i64 @amb_main_fast()" `Text.isInfixOf` loopIr) "rendered IR defines loop and main"
+        assert ("call fastcc i64 @amb_loop_fast()" `Text.isInfixOf` loopIr) "rendered main calls loop"
+        ( do
+            TextIO.writeFile loopIrPath loopIr
+            (optCode, optOut, optErr) <- readCreateProcessWithExitCode (proc optPath ["-passes=default<O2>", "-S", loopIrPath]) ""
+            assert (optCode == ExitSuccess) ("opt -O2 accepts the partial loop IR: " ++ optErr)
+            (clangCode, clangOut, clangErr) <- readCreateProcessWithExitCode (proc clangPath ["-O2", "-S", "-emit-llvm", "-x", "ir", loopIrPath, "-o", "-"]) ""
+            assert (clangCode == ExitSuccess) ("clang -O2 accepts the partial loop IR: " ++ clangErr)
+            let optMainBody = fst (Text.breakOn "\n}" (snd (Text.breakOn "@amb_main_fast(" (Text.pack optOut))))
+                clangMainBody = fst (Text.breakOn "\n}" (snd (Text.breakOn "@amb_main_fast(" (Text.pack clangOut))))
+                preservesLoop body =
+                    ("br label" `Text.isInfixOf` body || "call" `Text.isInfixOf` body)
+                        && not ("ret i64 1" `Text.isInfixOf` body)
+                        && not ("ret i64 3" `Text.isInfixOf` body)
+                        && not ("unreachable" `Text.isInfixOf` body)
+            assert (preservesLoop optMainBody) ("opt -O2 preserves diverging loop in main: " ++ optOut)
+            assert (preservesLoop clangMainBody) ("clang -O2 preserves diverging loop in main: " ++ clangOut)
+          )
+            `finally` removeIfPresent loopIrPath
 
 -- | The driver path on a tiny prelude-free program, checked natively.
 testLLVMDriver :: IO ()

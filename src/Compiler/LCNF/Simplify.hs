@@ -6,6 +6,7 @@
 module Compiler.LCNF.Simplify
     ( SimplifyError (..)
     , SimplifyStats (..)
+    , isTotalNonTrapping
     , simplifyLCNF
     ) where
 
@@ -99,8 +100,69 @@ droppable value = case value of
     LValClosure _ _ -> True
     LValCtor _ _ -> True
     LValProj _ _ -> True
-    LValPrim (LPrimPure _) _ -> True
+    LValPrim (LPrimPure operation) _ -> isTotalNonTrapping operation
     _ -> False
+
+isTotalNonTrapping :: PrimOp -> Bool
+isTotalNonTrapping operation = case operation of
+    IntDiv -> False
+    IntMod -> False
+    IntPow -> False
+    FloatToInt -> False
+    FloatTruncate -> False
+    IntToChar -> False
+    ArrayNew -> False
+    ArrayGet -> False
+    ArraySet -> False
+    IntFold -> False
+    IOPure -> False
+    IOBind -> False
+    IOPutStr -> False
+    IOPutStrLn -> False
+    IOGetLine -> False
+    IOReadFile -> False
+    IOWriteFile -> False
+    NatToInt -> True
+    IntNeg -> True
+    IntAdd -> True
+    IntSub -> True
+    IntMul -> True
+    IntEq -> True
+    IntNeq -> True
+    IntLt -> True
+    IntLe -> True
+    IntGt -> True
+    IntGe -> True
+    BoolEq -> True
+    FloatNeg -> True
+    FloatAdd -> True
+    FloatSub -> True
+    FloatMul -> True
+    FloatDiv -> True
+    FloatEq -> True
+    FloatLt -> True
+    FloatLe -> True
+    FloatGt -> True
+    FloatGe -> True
+    FloatSqrt -> True
+    FloatSin -> True
+    FloatCos -> True
+    FloatExp -> True
+    FloatLog -> True
+    IntToFloat -> True
+    CharEq -> True
+    CharToInt -> True
+    StringAppend -> True
+    StringEq -> True
+    StringLength -> True
+    StringIndex -> True
+    StringSlice -> True
+    StringToList -> True
+    ListToString -> True
+    IntToString -> True
+    FloatToString -> True
+    CharToString -> True
+    ArrayLength -> True
 
 simplifyCode :: CModule -> Env -> Code -> Simplify Code
 simplifyCode cmodule = go

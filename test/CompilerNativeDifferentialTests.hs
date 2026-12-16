@@ -19,10 +19,13 @@ import Compiler.LCNF.Reachable (retainReachable)
 import Compiler.LCNF.Simplify (simplifyLCNF)
 import Compiler.LCNF.Specialize (specializeDictionaries)
 import Compiler.LCNF.WorkerWrapper (WorkerWrapperStats (..), workerWrapperLCNF)
+import Compiler.LIR (LModule)
 import Compiler.LIR.Erase (eraseContext)
 import Compiler.LIR.Eval (LValue (..), evalModule)
 import Control.Exception (finally)
 import Control.Monad (foldM, when)
+import Core.Lower (lowerCheckedContext)
+import Core.Validate (validateClosedGlobalEnv)
 import qualified Data.Map.Strict as Map
 import qualified Data.Text as Text
 import qualified Data.Text.IO as TextIO
@@ -41,7 +44,12 @@ import TypeChecker (Context (..), emptyContext)
 -- LIR, optimized LCNF, counted LCNF, the heap simulator with and without forced
 -- sharing, and the native executable with and without forced sharing.
 testCompilerNativeDifferential :: IO ()
-testCompilerNativeDifferential =
+testCompilerNativeDifferential = do
+    runCorpus
+    testLazyNatByRun
+
+runCorpus :: IO ()
+runCorpus =
     (do
         TextIO.writeFile sourcePath source
         loaded <- Module.loadModuleWithGoals emptyContext sourcePath
@@ -60,45 +68,12 @@ testCompilerNativeDifferential =
         let lirValue = case evalModule lir mainName of
                 Right (LValLit (LitInt value)) -> Right value
                 other -> Left ("LIR returned " ++ show other)
-        lowered <- stage "lowering" (lowerLIR lir)
-        let run = foldM (\cmodule (name, step) -> step name cmodule)
-        specialized <-
-            run
-                lowered
-                [ ("closure conversion", \name -> stage name . closureConvert)
-                , ("simplification", pass' simplifyLCNF)
-                , ("call preparation", \name -> stage name . prepareCalls)
-                , ("dictionary specialization", pass' specializeDictionaries)
-                ]
-        (workers, workerStats) <- stage "worker specialization" (workerWrapperLCNF specialized)
+        (workers, workerStats) <- optimizeToWorkers lir
         assert (workerClones workerStats >= 1 && workerRewrittenSites workerStats >= 1) ("the corpus has a specialized scalar call: " ++ show workerStats)
         assert (any (\declaration -> "affine$ww" `Text.isPrefixOf` unIdentifier (funName declaration) && null (funParams declaration)) (Map.elems (cmoduleDeclarations workers))) "an affine worker without parameters exists right after specialization"
-        optimized <-
-            run
-                workers
-                [ ("inlining", pass' inlineLCNF)
-                , ("simplification", pass' simplifyLCNF)
-                , ("call preparation", \name -> stage name . prepareCalls)
-                , ("simplification", pass' simplifyLCNF)
-                , ("case-of-case", pass' caseOfCaseLCNF)
-                , ("simplification", pass' simplifyLCNF)
-                , ("dead arguments", pass' eliminateDeadArguments)
-                , ("simplification", pass' simplifyLCNF)
-                ]
-        reachable <- stage "reachability" (retainReachable [mainName] optimized)
-        counted <- stage "reference counting" (insertReferenceCounts reachable)
-        assert (lintRC counted == Right ()) "the counted corpus passes the RC lint"
-        let evaluated cmodule = case evalLCNF cmodule mainName [] of
-                Right (CValLit (LitInt value)) -> Right value
-                other -> Left ("LCNF returned " ++ show other)
-            simulated options = case simulateHeap options counted mainName [] of
-                Right result -> case heapValue result of
-                    CValLit (LitInt value) -> Right (value, heapStats result)
-                    other -> Left ("the heap simulator returned " ++ show other)
-                Left failure -> Left ("the heap simulator failed: " ++ show failure)
-            normalHeap = simulated defaultHeapOptions
-            forcedHeap = simulated defaultHeapOptions{heapForceShared = True}
-        assert (normalHeap == simulated defaultHeapOptions && forcedHeap == simulated defaultHeapOptions{heapForceShared = True}) "heap simulation is deterministic"
+        (reachable, counted) <- finishCounted mainName workers
+        let (normalHeap, forcedHeap) = simulateBoth counted mainName
+        assert (normalHeap == simulateOnce defaultHeapOptions counted mainName && forcedHeap == simulateOnce defaultHeapOptions{heapForceShared = True} counted mainName) "heap simulation is deterministic"
         case (normalHeap, forcedHeap) of
             (Right (_, normal), Right (_, forced)) -> do
                 assert (heapAllocations normal == heapFrees normal && heapAllocations forced == heapFrees forced) "both heap runs drain every object"
@@ -108,32 +83,12 @@ testCompilerNativeDifferential =
                 assert (all (\stats -> heapPeakLiveObjects stats > 0 && heapPeakLiveObjects stats <= 128) [normal, forced]) ("peak live objects stay small: " ++ show (heapPeakLiveObjects normal, heapPeakLiveObjects forced))
             other -> assert False ("both heap runs succeed: " ++ show other)
 
-        llvm <- either (fail . ("native differential LLVM failed: " ++) . show) pure (renderLLVM counted)
-        TextIO.writeFile llvmPath llvm
-        opt <- requireTool "opt"
-        clang <- requireTool "clang"
-        (verifyCode, verifyOut, verifyErr) <-
-            readCreateProcessWithExitCode (proc opt ["-passes=verify", "-disable-output", llvmPath]) ""
-        assert (verifyCode == ExitSuccess) ("native differential LLVM verifies: " ++ verifyOut ++ verifyErr)
-        (buildCode, buildOut, buildErr) <-
-            readCreateProcessWithExitCode
-                (proc clang ["-DAMB_DEBUG", "-Irts", "test/native_differential_harness.c", "rts/amb_rts.c", llvmPath, "-lm", "-o", binaryPath])
-                ""
-        assert (buildCode == ExitSuccess) ("native differential executable links: " ++ buildOut ++ buildErr)
-        environment <- getEnvironment
-        let without = [(key, value) | (key, value) <- environment, key /= "AMB_RTS_FORCE_SHARE"]
-            nativeRun extra = do
-                (code, out, err) <- readCreateProcessWithExitCode ((proc binaryPath []){env = Just (extra ++ without)}) ""
-                pure (code, maybe (Left ("native returned " ++ show out)) Right (readMaybe (Text.unpack (Text.strip (Text.pack out)))) :: Either String Integer, err)
-        (normalCode, nativeNormal, normalErr) <- nativeRun []
-        (forcedCode, nativeForced, forcedErr) <- nativeRun [("AMB_RTS_FORCE_SHARE", "1")]
-        assert (normalCode == ExitSuccess) ("the native executable exits cleanly with no live objects: " ++ normalErr)
-        assert (forcedCode == ExitSuccess) ("the native executable exits cleanly under forced sharing: " ++ forcedErr)
+        (nativeNormal, nativeForced) <- runNative llvmPath binaryPath counted
         let observations =
                 [ surface
                 , lirValue
-                , evaluated reachable
-                , evaluated counted
+                , evaluateLCNF mainName reachable
+                , evaluateLCNF mainName counted
                 , fst <$> normalHeap
                 , fst <$> forcedHeap
                 , nativeNormal
@@ -143,10 +98,6 @@ testCompilerNativeDifferential =
     )
         `finally` mapM_ removeIfPresent [sourcePath, llvmPath, binaryPath]
   where
-    stage :: Show e => String -> Either e a -> IO a
-    stage name = either (\failure -> fail ("native differential " ++ name ++ " failed: " ++ show failure)) pure
-    pass' :: Show e => (CModule -> Either e (CModule, stats)) -> String -> CModule -> IO CModule
-    pass' run name cmodule = stage name (fmap fst (run cmodule))
     sourcePath = "/tmp/ambiguos-native-differential.amb"
     llvmPath = "/tmp/ambiguos-native-differential.ll"
     binaryPath = "/tmp/ambiguos-native-differential"
@@ -220,7 +171,171 @@ testCompilerNativeDifferential =
             , "main :: Int"
             , "main = primIntAdd scalarPart (primIntAdd listPart (primIntAdd filterPart (primIntAdd treePart (primIntAdd arrayPart (primIntAdd closurePart (primIntAdd stringPart (primIntAdd bigPart floatPart)))))))"
             ]
-    removeIfPresent path = doesFileExist path >>= \exists -> when exists (removeFile path)
-    requireTool name = do
-        found <- findExecutable name
-        maybe (fail (name ++ " is required for native differential tests")) pure found
+
+testLazyNatByRun :: IO ()
+testLazyNatByRun =
+    (do
+        TextIO.writeFile sourcePath lazySource
+        loaded <- Module.loadModuleWithGoals emptyContext sourcePath
+        context <- case loaded of
+            Right (result, []) -> pure result
+            other -> fail ("LazyNat byRun frontend failed: " ++ show other)
+        coreEnv <- stage "LazyNat byRun core lowering" (lowerCheckedContext context)
+        stage "LazyNat byRun core validation" (validateClosedGlobalEnv coreEnv)
+
+        let mainName = Identifier "main"
+        lir <- either (fail . ("LazyNat byRun erasure failed: " ++) . show) pure (eraseContext context)
+        let lirValue = case evalModule lir mainName of
+                Right (LValLit (LitInt value)) -> Right value
+                other -> Left ("LIR returned " ++ show other)
+        (workers, _) <- optimizeToWorkers lir
+        (reachable, counted) <- finishCounted mainName workers
+        let (normalHeap, forcedHeap) = simulateBoth counted mainName
+        case (normalHeap, forcedHeap) of
+            (Right (_, normal), Right (_, forced)) ->
+                assert (heapAllocations normal == heapFrees normal && heapAllocations forced == heapFrees forced) "both LazyNat heap runs drain every object"
+            other -> assert False ("both LazyNat heap runs succeed: " ++ show other)
+
+        (nativeNormal, nativeForced) <- runNative llvmPath binaryPath counted
+        let observations =
+                [ lirValue
+                , evaluateLCNF mainName reachable
+                , evaluateLCNF mainName counted
+                , fst <$> normalHeap
+                , fst <$> forcedHeap
+                , nativeNormal
+                , nativeForced
+                ]
+        assert (observations == replicate 7 (Right 1)) ("all seven LazyNat byRun stages agree on 1: " ++ show observations)
+    )
+        `finally` mapM_ removeIfPresent [sourcePath, llvmPath, binaryPath]
+  where
+    sourcePath = "/tmp/ambiguos-lazynat-byrun.amb"
+    llvmPath = "/tmp/ambiguos-lazynat-byrun.ll"
+    binaryPath = "/tmp/ambiguos-lazynat-byrun"
+    lazySource =
+        Text.unlines
+            [ "data Unit :: Type where"
+            , "    Unit :: Unit"
+            , ""
+            , "data Bool :: Type where"
+            , "    False :: Bool"
+            , "    True :: Bool"
+            , ""
+            , "data Nat :: Type where"
+            , "    Zero :: Nat"
+            , "    Succ :: Nat -> Nat"
+            , ""
+            , "data LazyNat :: Type where"
+            , "    LZ :: LazyNat"
+            , "    LS :: (Unit -> LazyNat) -> LazyNat"
+            , ""
+            , "class Inhabited a where"
+            , "    default :: a"
+            , ""
+            , "instance Inhabited LazyNat where"
+            , "    default = LZ"
+            , ""
+            , "partial nonstandard :: Unit -> LazyNat"
+            , "nonstandard u = LS nonstandard"
+            , ""
+            , "hasAtLeast :: Nat -> LazyNat -> Bool"
+            , "hasAtLeast Zero _ = True"
+            , "hasAtLeast (Succ _) LZ = False"
+            , "hasAtLeast (Succ m) (LS rest) = hasAtLeast m (rest Unit)"
+            , ""
+            , "has3 :: Id Bool (hasAtLeast (Succ (Succ (Succ Zero))) (nonstandard Unit)) True"
+            , "has3 = byRun (hasAtLeast (Succ (Succ (Succ Zero))) (nonstandard Unit))"
+            , ""
+            , "main :: Int"
+            , "main = J Bool (hasAtLeast (Succ (Succ (Succ Zero))) (nonstandard Unit)) (\\_ _ -> Int) (case hasAtLeast (Succ (Succ (Succ Zero))) (nonstandard Unit) of { True -> 1; False -> 0 }) True has3"
+            ]
+
+stage :: Show e => String -> Either e a -> IO a
+stage name = either (\failure -> fail ("native differential " ++ name ++ " failed: " ++ show failure)) pure
+
+pass' :: Show e => (CModule -> Either e (CModule, stats)) -> String -> CModule -> IO CModule
+pass' run name cmodule = stage name (fmap fst (run cmodule))
+
+optimizeToWorkers :: LModule -> IO (CModule, WorkerWrapperStats)
+optimizeToWorkers lir = do
+    lowered <- stage "lowering" (lowerLIR lir)
+    specialized <-
+        foldM
+            (\cmodule (name, step) -> step name cmodule)
+            lowered
+            [ ("closure conversion", \name -> stage name . closureConvert)
+            , ("simplification", pass' simplifyLCNF)
+            , ("call preparation", \name -> stage name . prepareCalls)
+            , ("dictionary specialization", pass' specializeDictionaries)
+            ]
+    stage "worker specialization" (workerWrapperLCNF specialized)
+
+finishCounted :: Identifier -> CModule -> IO (CModule, CModule)
+finishCounted mainName workers = do
+    optimized <-
+        foldM
+            (\cmodule (name, step) -> step name cmodule)
+            workers
+            [ ("inlining", pass' inlineLCNF)
+            , ("simplification", pass' simplifyLCNF)
+            , ("call preparation", \name -> stage name . prepareCalls)
+            , ("simplification", pass' simplifyLCNF)
+            , ("case-of-case", pass' caseOfCaseLCNF)
+            , ("simplification", pass' simplifyLCNF)
+            , ("dead arguments", pass' eliminateDeadArguments)
+            , ("simplification", pass' simplifyLCNF)
+            ]
+    reachable <- stage "reachability" (retainReachable [mainName] optimized)
+    counted <- stage "reference counting" (insertReferenceCounts reachable)
+    assert (lintRC counted == Right ()) "the counted module passes the RC lint"
+    pure (reachable, counted)
+
+evaluateLCNF :: Identifier -> CModule -> Either String Integer
+evaluateLCNF mainName cmodule = case evalLCNF cmodule mainName [] of
+    Right (CValLit (LitInt value)) -> Right value
+    other -> Left ("LCNF returned " ++ show other)
+
+simulateOnce :: HeapOptions -> CModule -> Identifier -> Either String (Integer, HeapStats)
+simulateOnce options counted mainName = case simulateHeap options counted mainName [] of
+    Right result -> case heapValue result of
+        CValLit (LitInt value) -> Right (value, heapStats result)
+        other -> Left ("the heap simulator returned " ++ show other)
+    Left failure -> Left ("the heap simulator failed: " ++ show failure)
+
+simulateBoth :: CModule -> Identifier -> (Either String (Integer, HeapStats), Either String (Integer, HeapStats))
+simulateBoth counted mainName =
+    (simulateOnce defaultHeapOptions counted mainName, simulateOnce defaultHeapOptions{heapForceShared = True} counted mainName)
+
+runNative :: FilePath -> FilePath -> CModule -> IO (Either String Integer, Either String Integer)
+runNative llvmPath binaryPath counted = do
+    llvm <- either (fail . ("native differential LLVM failed: " ++) . show) pure (renderLLVM counted)
+    TextIO.writeFile llvmPath llvm
+    opt <- requireTool "opt"
+    clang <- requireTool "clang"
+    (verifyCode, verifyOut, verifyErr) <-
+        readCreateProcessWithExitCode (proc opt ["-passes=verify", "-disable-output", llvmPath]) ""
+    assert (verifyCode == ExitSuccess) ("native differential LLVM verifies: " ++ verifyOut ++ verifyErr)
+    (buildCode, buildOut, buildErr) <-
+        readCreateProcessWithExitCode
+            (proc clang ["-O2", "-DAMB_DEBUG", "-Irts", "test/native_differential_harness.c", "rts/amb_rts.c", llvmPath, "-lm", "-o", binaryPath])
+            ""
+    assert (buildCode == ExitSuccess) ("native differential executable links: " ++ buildOut ++ buildErr)
+    environment <- getEnvironment
+    let without = [(key, value) | (key, value) <- environment, key /= "AMB_RTS_FORCE_SHARE"]
+        nativeRun extra = do
+            (code, out, err) <- readCreateProcessWithExitCode ((proc binaryPath []){env = Just (extra ++ without)}) ""
+            pure (code, maybe (Left ("native returned " ++ show out)) Right (readMaybe (Text.unpack (Text.strip (Text.pack out)))) :: Either String Integer, err)
+    (normalCode, nativeNormal, normalErr) <- nativeRun []
+    (forcedCode, nativeForced, forcedErr) <- nativeRun [("AMB_RTS_FORCE_SHARE", "1")]
+    assert (normalCode == ExitSuccess) ("the native executable exits cleanly with no live objects: " ++ normalErr)
+    assert (forcedCode == ExitSuccess) ("the native executable exits cleanly under forced sharing: " ++ forcedErr)
+    pure (nativeNormal, nativeForced)
+
+removeIfPresent :: FilePath -> IO ()
+removeIfPresent path = doesFileExist path >>= \exists -> when exists (removeFile path)
+
+requireTool :: String -> IO FilePath
+requireTool name = do
+    found <- findExecutable name
+    maybe (fail (name ++ " is required for native differential tests")) pure found
