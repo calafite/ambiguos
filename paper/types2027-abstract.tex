@@ -86,24 +86,24 @@ Artifact & Outcome & Measured footprint / timing \\
 \end{table}
 
 \paragraph{Related Work.}
-Lean~4~\cite{lean4manual,lean16887} and Isabelle \texttt{partial\_function}~\cite{krauss2010,haftmann2010} separate logical axioms from executable code, while ACL2 \texttt{encapsulate}/\texttt{defattach}~\cite{acl2} attaches executable implementations to constrained witnesses. Mixed total/partial calculi include Trellys~\cite{trellys}, System~DE/DCOI~\cite{dcoi}, Danielsson and Geng~\cite{danielsson2025}, Hippogriff~\cite{hippogriff2026}, and Thibault and Pit-Claudel~\cite{thibault2026}. MetaCoq~\cite{metacoq2020,forster2024} proves total erasure adequacy, while Monniaux and Boulm\'{e}~\cite{compcertssa}, \texttt{QED\_LEAF}~\cite{qedleaf2026}, and Mahmud~\cite{mahmud2026} study fuel axioms and verified computational leaves. Our work pins down the step-count unrolling invariant, stratification discipline, and $\omega$-inconsistency boundary for opaque \texttt{partial} definitions.
+Lean~4~\cite{lean4manual,lean16887} and Isabelle \texttt{partial\_function}~\cite{krauss2010,haftmann2010} separate logical axioms from executable code, while ACL2 \texttt{encapsulate}/\texttt{defattach}~\cite{acl2} attaches executable implementations to constrained witnesses. Mixed total/partial calculi include Trellys~\cite{trellys}, System~DE/DCOI~\cite{dcoi}, Danielsson and Geng~\cite{danielsson2025}, Hippogriff~\cite{hippogriff2026}, and Thibault and Pit-Claudel~\cite{thibault2026}. MetaCoq~\cite{metacoq2020,forster2024} proves total erasure adequacy, while Monniaux and Boulm\'{e}~\cite{compcertssa}, Rheinbach and Bajpai (\texttt{QED\_LEAF})~\cite{qedleaf2026}, and Mahmud~\cite{mahmud2026} study fuel axioms and verified computational leaves. Our work pins down the step-count unrolling invariant, stratification discipline, and $\omega$-inconsistency boundary for opaque \texttt{partial} definitions.
 
 \begin{thebibliography}{99}
 \bibitem{lean4manual} L. de Moura et al. \emph{The Lean 4 Language Reference Manual} (\texttt{partial}, \texttt{Nonempty}, \texttt{native\_decide}), 2024--2026.
 \bibitem{leanzulip2025} M. Carneiro, M. Ol\v{s}\'{a}k, and Hanson. Lean Zulip: \emph{Possible semantics for partial functions}, Dec.\ 2025.
 \bibitem{lean16887} Lean 4 Issue \#16887. \emph{\texttt{partial\_fixpoint} and \texttt{native\_decide} soundness}, GitHub \texttt{leanprover/lean4}.
-\bibitem{qedleaf2026} R. Bajpai and S. Rheinbach. \emph{QED\_LEAF: Trusted computational reflection}, arXiv:2612.17783, 2026.
-\bibitem{mahmud2026} T. Mahmud. \emph{Certified reflection and computational leaves}, arXiv:2612.19369, 2026.
-\bibitem{compcertssa} D. Monniaux and S. Boulm\'{e}. \emph{CompCert-SSA fuel axiom and partial semantics}, ESOP 2022.
-\bibitem{metacoq2020} M. Sozeau et al. \emph{MetaCoq: Verified erasure and type checking}, POPL 2020.
-\bibitem{forster2024} Y. Forster, M. Sozeau, and N. Tabareau. \emph{Verified extraction from Coq}, PLDI 2024.
-\bibitem{thibault2026} S. Thibault and C. Pit-Claudel. \emph{Verified compilation and reflection}, arXiv:2612.07505, Dec.\ 2026.
-\bibitem{danielsson2025} N. A. Danielsson and Y. Geng. \emph{Total and partial computation in dependent types}, TyDe 2025.
-\bibitem{hippogriff2026} P. Lynch and S. Staton. \emph{Hippogriff: Partiality and effects in dependent types}, arXiv:2608.19728, 2026.
+\bibitem{qedleaf2026} F. Rheinbach and R. Bajpai. \emph{Re-checking the Lean formalization of the Riemann Hypothesis: QED\_LEAF, a release gate for Lean 4 with a proved decision policy}, arXiv:2612.17783, 2026.
+\bibitem{mahmud2026} Y. Mahmud. \emph{How much can you trust a Lean 4 hardware proof? Trust boundaries, ecosystem audit, and certificate-checking costs}, arXiv:2612.19369, 2026.
+\bibitem{compcertssa} D. Monniaux and S. Boulm\'{e}. \emph{The Trusted Computing Base of the CompCert Verified Compiler}, ESOP 2022.
+\bibitem{metacoq2020} M. Sozeau et al. \emph{Coq Coq Correct! Verification of Type Checking and Erasure for Coq, in Coq}, POPL 2020.
+\bibitem{forster2024} Y. Forster, M. Sozeau, and N. Tabareau. \emph{Verified Extraction from Coq to OCaml}, PLDI 2024.
+\bibitem{thibault2026} S. Thibault and C. Pit-Claudel. \emph{Verified Compilation Modulo Custom Type and Function Implementations}, arXiv:2612.07505, Dec.\ 2026.
+\bibitem{danielsson2025} N. A. Danielsson and Y. Geng. \emph{A Formalization of Opaque Definitions for a Dependent Type Theory}, TyDe 2025.
+\bibitem{hippogriff2026} P. Lynch and S. Staton. \emph{Hippogriff: a semantic approach to uniting core and modules}, arXiv:2608.19728, Aug.\ 2026.
 \bibitem{trellys} C. Casinghino et al. \emph{Combining proofs and programs (Trellys)}, POPL 2014.
 \bibitem{dcoi} Y. Liu and S. Weirich. \emph{System DE / DCOI}, ICFP 2023 / POPL 2025.
 \bibitem{krauss2010} A. Krauss. \emph{Partial and nested recursive functions in Isabelle/HOL}, 2010.
-\bibitem{haftmann2010} F. Haftmann and T. Nipkow. \emph{Code generation via rewrite systems}, FLOPS 2010.
+\bibitem{haftmann2010} F. Haftmann and T. Nipkow. \emph{Code Generation via Higher-Order Rewrite Systems}, FLOPS 2010.
 \bibitem{acl2} M. Kaufmann and J S. Moore. \emph{Encapsulate and Defattach in ACL2}.
 \bibitem{llvmub} LLVM Language Reference Manual (\texttt{mustprogress} and \texttt{willreturn} attributes).
 \end{thebibliography}
