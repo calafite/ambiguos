@@ -22,6 +22,7 @@ import Parser (parseExpressionWith, parseProgramWith)
 import System.Exit (exitFailure)
 import TypeChecker (Context (..), TypeDiagnostic (..), checkStatements, emptyContext, synthesize)
 import TypeChecker.Declarations.Data (checkDataDeclaration)
+import TypeChecker.Meta (orderedMetaIds)
 import TypeChecker.Types (TypeError (..), UnivConstraint (..))
 import TypeChecker.Universe (checkConstraints)
 
@@ -987,6 +988,9 @@ testRegressions prelude = do
                    | case checkDataDeclaration emptyContext (Identifier "Void") [] (Universe (UFixed (-1))) [(Identifier "FakeVoid", VoidType)] of
                          Left diag -> diagError diag /= ReservedDataTypeName (Identifier "Void")
                          Right _ -> True
+                   ]
+                ++ [ "prelude contains no unsolved metavariables"
+                   | not (all (null . orderedMetaIds) (Map.elems (contextTypes prelude)) && all (null . orderedMetaIds) (Map.elems (contextValues prelude)))
                    ]
         failures = concat groups ++ filterFailures ++ fixityFailures ++ direct
     mapM_ (putStrLn . ("FAIL: " ++)) failures

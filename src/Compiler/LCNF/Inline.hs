@@ -94,11 +94,42 @@ callTargets code = case code of
 -- | Declarations on a call cycle, self edges included.
 recursiveDeclarations :: CModule -> Set Identifier
 recursiveDeclarations cmodule =
-    Set.fromList
-        [ funName declaration
-        | CyclicSCC members <- stronglyConnComp [(declaration, funName declaration, callTargets (funBody declaration)) | declaration <- Map.elems (cmoduleDeclarations cmodule)]
-        , declaration <- members
-        ]
+    Set.union
+        ( Set.fromList
+            [ funName declaration
+            | CyclicSCC members <- stronglyConnComp [(declaration, funName declaration, callTargets (funBody declaration)) | declaration <- Map.elems (cmoduleDeclarations cmodule)]
+            , declaration <- members
+            ]
+        )
+        (Set.fromList [funName declaration | declaration <- Map.elems (cmoduleDeclarations cmodule), hasSelfLoopJoin (funBody declaration)])
+
+hasSelfLoopJoin :: Code -> Bool
+hasSelfLoopJoin code = case code of
+    CLet _ value rest -> hasSelfLoopVal value || hasSelfLoopJoin rest
+    CLetRec bindings rest -> any (hasSelfLoopVal . snd) bindings || hasSelfLoopJoin rest
+    CJoin joinId _ rhs body -> jumpsTo joinId rhs || hasSelfLoopJoin rhs || hasSelfLoopJoin body
+    CCase _ alternatives -> any (hasSelfLoopJoin . alternativeBody) alternatives
+    CInc _ rest -> hasSelfLoopJoin rest
+    CDec _ rest -> hasSelfLoopJoin rest
+    _ -> False
+  where
+    hasSelfLoopVal value = case value of
+        LValClosure _ body -> hasSelfLoopJoin body
+        _ -> False
+
+    jumpsTo joinId inner = case inner of
+        CLet _ value rest -> jumpsToVal joinId value || jumpsTo joinId rest
+        CLetRec bindings rest -> any (jumpsToVal joinId . snd) bindings || jumpsTo joinId rest
+        CJoin _ _ rhs body -> jumpsTo joinId rhs || jumpsTo joinId body
+        CJump target _ -> target == joinId
+        CCase _ alternatives -> any (jumpsTo joinId . alternativeBody) alternatives
+        CInc _ rest -> jumpsTo joinId rest
+        CDec _ rest -> jumpsTo joinId rest
+        _ -> False
+
+    jumpsToVal joinId value = case value of
+        LValClosure _ body -> jumpsTo joinId body
+        _ -> False
 
 data Gen = Gen
     { genVar :: !Int

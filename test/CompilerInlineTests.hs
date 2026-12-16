@@ -151,6 +151,11 @@ testCompilerInline = do
                 )
         retained = [selfRec, ma, mb, never, breaker, callsAll]
     assert (fmap snd (inlined retained) == Just mempty && fmap (body' "f" . fst) (inlined retained) == Just (Just (funBody callsAll))) "recursive, Never and LoopBreaker targets stay"
+    let selfLoopJoin = declaration "selfLoopJoin" [param 0] (CJoin (j 0) [param 1] (CJump (j 0) [local 1]) (CJump (j 0) [local 0]))
+        selfLoopCaller = declaration "f" [param 0] (CLet (param 1) (LValDirect (ident "selfLoopJoin") [local 0]) (returning 1))
+    assert
+        (fmap snd (inlined [selfLoopJoin, selfLoopCaller]) == Just mempty && fmap (body' "f" . fst) (inlined [selfLoopJoin, selfLoopCaller]) == Just (Just (funBody selfLoopCaller)))
+        "a declaration with a self-looping join is not inlined"
 
     -- size convention: 24 accepted, 25 rejected, Always may exceed it
     let sized hint size = declarationWith hint "sized" [param 0] (chainOfSize size)

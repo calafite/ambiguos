@@ -56,8 +56,10 @@ numericBinary synthesizeTerm context op left right = do
                 _ | listOperand leftType || listOperand rightType -> do
                     unify context leftType rightType
                     resultType <- zonk leftType
-                    (appendFunction, _) <- synthesizeTerm context (Variable (Identifier "append"))
-                    pure (Application Explicit (Application Explicit appendFunction elabLeft) elabRight, resultType)
+                    (appendFunction, appendType) <- synthesizeTerm context (Variable (Identifier "append"))
+                    unify context appendType (Pi Explicit (Identifier "_") resultType (Pi Explicit (Identifier "_") resultType resultType))
+                    appendFunction' <- zonk appendFunction
+                    pure (Application Explicit (Application Explicit appendFunction' elabLeft) elabRight, resultType)
                 _ -> arithmetic elabLeft elabRight leftType rightType
         Identifier "==" -> equality False elabLeft elabRight leftType rightType
         Identifier "/=" -> equality True elabLeft elabRight leftType rightType

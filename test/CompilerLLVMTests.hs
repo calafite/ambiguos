@@ -240,7 +240,13 @@ testCompilerLLVM = do
         exists <- doesFileExist path
         when exists (removeFile path)
     testPartialLoopOpt optPath clangPath = do
-        let loopModule =
+        let mainBodyOf output = fst (Text.breakOn "\n}" (snd (Text.breakOn "@amb_main_fast(" (Text.pack output))))
+            preservesLoop body =
+                ("br label" `Text.isInfixOf` body || "call" `Text.isInfixOf` body)
+                    && not ("ret i64 1" `Text.isInfixOf` body)
+                    && not ("ret i64 3" `Text.isInfixOf` body)
+                    && not ("unreachable" `Text.isInfixOf` body)
+            loopModule =
                 moduleOf
                     [ declaration "loop" [] (CTailCall (ident "loop") [])
                     , declaration "main" []
@@ -259,17 +265,41 @@ testCompilerLLVM = do
             assert (optCode == ExitSuccess) ("opt -O2 accepts the partial loop IR: " ++ optErr)
             (clangCode, clangOut, clangErr) <- readCreateProcessWithExitCode (proc clangPath ["-O2", "-S", "-emit-llvm", "-x", "ir", loopIrPath, "-o", "-"]) ""
             assert (clangCode == ExitSuccess) ("clang -O2 accepts the partial loop IR: " ++ clangErr)
-            let optMainBody = fst (Text.breakOn "\n}" (snd (Text.breakOn "@amb_main_fast(" (Text.pack optOut))))
-                clangMainBody = fst (Text.breakOn "\n}" (snd (Text.breakOn "@amb_main_fast(" (Text.pack clangOut))))
-                preservesLoop body =
-                    ("br label" `Text.isInfixOf` body || "call" `Text.isInfixOf` body)
-                        && not ("ret i64 1" `Text.isInfixOf` body)
-                        && not ("ret i64 3" `Text.isInfixOf` body)
-                        && not ("unreachable" `Text.isInfixOf` body)
-            assert (preservesLoop optMainBody) ("opt -O2 preserves diverging loop in main: " ++ optOut)
-            assert (preservesLoop clangMainBody) ("clang -O2 preserves diverging loop in main: " ++ clangOut)
+            assert (preservesLoop (mainBodyOf optOut)) ("opt -O2 preserves diverging loop in main: " ++ optOut)
+            assert (preservesLoop (mainBodyOf clangOut)) ("clang -O2 preserves diverging loop in main: " ++ clangOut)
           )
             `finally` removeIfPresent loopIrPath
+        let driverLoopSrcPath = "/tmp/ambiguos-llvm-partial-loop-driver.amb"
+            driverLoopIrPath = "/tmp/ambiguos-llvm-partial-loop-driver.ll"
+            driverLoopProgram =
+                Text.unlines
+                    [ "data Bool :: Type where"
+                    , "    False :: Bool"
+                    , "    True :: Bool"
+                    , ""
+                    , "class Inhabited a where"
+                    , "    default :: a"
+                    , ""
+                    , "instance Inhabited Bool where"
+                    , "    default = False"
+                    , ""
+                    , "partial loop :: Bool"
+                    , "loop = loop"
+                    , ""
+                    , "main :: Int"
+                    , "main = let x = loop in if x then 0 else 1"
+                    ]
+        ( do
+            TextIO.writeFile driverLoopSrcPath driverLoopProgram
+            compiled <- compileFile (CompileOptions driverLoopSrcPath (Just driverLoopIrPath) EmitLLVM)
+            assert (either (const False) (const True) compiled) ("driver partial loop compiles without error: " ++ show compiled)
+            driverLoopIr <- TextIO.readFile driverLoopIrPath
+            assert (not ("mustprogress" `Text.isInfixOf` driverLoopIr) && not ("willreturn" `Text.isInfixOf` driverLoopIr)) "driver partial loop IR has no mustprogress or willreturn"
+            (optCode, optOut, optErr) <- readCreateProcessWithExitCode (proc optPath ["-passes=default<O2>", "-S", driverLoopIrPath]) ""
+            assert (optCode == ExitSuccess) ("opt -O2 accepts the driver partial loop IR: " ++ optErr)
+            assert (preservesLoop (mainBodyOf optOut)) ("opt -O2 preserves diverging loop in driver main: " ++ optOut)
+          )
+            `finally` mapM_ removeIfPresent [driverLoopSrcPath, driverLoopIrPath]
 
 -- | The driver path on a tiny prelude-free program, checked natively.
 testLLVMDriver :: IO ()
