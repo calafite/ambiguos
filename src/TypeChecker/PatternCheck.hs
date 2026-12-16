@@ -26,7 +26,7 @@ import Control.Monad.State.Strict (get, put)
 import qualified Data.Map.Strict as Map
 import qualified Data.Set as Set
 import qualified Data.Text as Text
-import Evaluation (areDefinitionallyEqual)
+import Evaluation (Value (..), areDefinitionallyEqual, evaluate, unwrapGlued)
 import Pretty (prettyPrimType)
 import Substitution (alphaEquivalent, freeVariables, freshIdentifier, substitute)
 import TypeChecker.Meta (freshNamedMeta, stripLocated, unfoldApp, zonk)
@@ -159,13 +159,15 @@ hasUnconditionalRhs :: Context -> [GuardedRhs] -> Bool
 hasUnconditionalRhs context = any isUnconditional
   where
     isUnconditional (GuardedRhs guards _) = all isAlwaysTrueGuardExpr guards
-    isAlwaysTrueGuardExpr (BoolGuard expr) = isAlwaysTrueGuard expr
+    isAlwaysTrueGuardExpr (BoolGuard expr) = isAlwaysTrueGuard context expr
     isAlwaysTrueGuardExpr (PatGuard pat _) = isIrrefutableInContext context pat
 
-isAlwaysTrueGuard :: Expression -> Bool
-isAlwaysTrueGuard (Located _ inner) = isAlwaysTrueGuard inner
-isAlwaysTrueGuard (Variable (Identifier name)) = name == "otherwise" || name == "True"
-isAlwaysTrueGuard _ = False
+isAlwaysTrueGuard :: Context -> Expression -> Bool
+isAlwaysTrueGuard context expr =
+    Identifier "True" `notElem` contextLocals context
+        && case unwrapGlued (evaluate (contextEnv context) expr) of
+            VCon (Identifier "True") [] -> True
+            _ -> False
 
 checkPrimitiveCaseBranches ::
     (Context -> Expression -> Elab (Expression, Expression)) ->
@@ -361,6 +363,37 @@ applyRefinementsToContext refinements initialCtx =
                     (contextTypes ctxWithDef)
          in ctxWithDef{contextTypes = updatedTypes}
 
+occursRigidlyUnderConstructor :: Context -> Identifier -> Expression -> Bool
+occursRigidlyUnderConstructor context v expr =
+    let (hd, args) = unfoldApp (weakHeadNormalType context expr)
+        isRigidCon = case hd of
+            Variable c -> isDataConstructor context c
+            Reflexivity -> True
+            _ -> False
+     in isRigidCon
+            && any
+                ( \(vis, arg) ->
+                    vis == Explicit
+                        && ( stripLocated (weakHeadNormalType context arg) == Variable v
+                                || occursRigidlyUnderConstructor context v arg
+                           )
+                )
+                args
+
+isListConstructor :: Context -> Identifier -> Bool
+isListConstructor ctx c =
+    let resolved = resolveAlias ctx c
+     in resolved == Identifier "[]" || resolved == Identifier ":"
+
+expandStringLit :: Text.Text -> Expression
+expandStringLit s = case Text.uncons s of
+    Nothing -> Variable (Identifier "[]")
+    Just (ch, strRest) ->
+        Application
+            Explicit
+            (Application Explicit (Variable (Identifier ":")) (Literal (LitChar ch)))
+            (Literal (LitString strRest))
+
 unifyDependentIndices ::
     Context ->
     Set.Set Identifier ->
@@ -405,10 +438,9 @@ unifyDependentIndices context impVars = go []
 
     bindVar v term subst rest
         | Set.member v (freeVariables term) =
-            let (hd, _) = unfoldApp term
-             in case hd of
-                    Variable c | isDataConstructor context c -> pure AbsurdClash
-                    _ -> pure (StuckUnify (Variable v) term)
+            if occursRigidlyUnderConstructor context v term
+                then pure AbsurdClash
+                else pure (StuckUnify (Variable v) term)
         | otherwise =
             let subst' = [(k, substitute v term val) | (k, val) <- subst] ++ [(v, term)]
              in go subst' rest
@@ -419,6 +451,15 @@ unifyDependentIndices context impVars = go []
          in case (h1, h2) of
                 (MetaVar _, _) -> tryMeta t u subst rest
                 (_, MetaVar _) -> tryMeta t u subst rest
+                (Literal (LitString s), Variable c)
+                    | null args1 && isListConstructor context c ->
+                        go subst ((expandStringLit s, u) : rest)
+                (Variable c, Literal (LitString s))
+                    | null args2 && isListConstructor context c ->
+                        go subst ((t, expandStringLit s) : rest)
+                (Literal (LitFloat a), Literal (LitFloat b))
+                    | (isNaN a && isNaN b) || a == b -> go subst rest
+                    | otherwise -> pure AbsurdClash
                 (Literal l1, Literal l2)
                     | l1 == l2 -> go subst rest
                     | otherwise -> pure AbsurdClash
@@ -428,7 +469,7 @@ unifyDependentIndices context impVars = go []
                 (VoidType, VoidType) -> go subst rest
                 (Universe l1, Universe l2)
                     | l1 == l2 -> go subst rest
-                    | otherwise -> pure AbsurdClash
+                    | otherwise -> pure (StuckUnify t u)
                 (Identity, Identity)
                     | length args1 == length args2 ->
                         go subst (zip (map snd args1) (map snd args2) ++ rest)
@@ -441,23 +482,23 @@ unifyDependentIndices context impVars = go []
                     | isDataConstructor context c1 && isDataConstructor context c2 ->
                         let exp1 = [a | (Explicit, a) <- args1]
                             exp2 = [a | (Explicit, a) <- args2]
-                         in if c1 == c2 && length exp1 == length exp2
+                         in if resolveAlias context c1 == resolveAlias context c2 && length exp1 == length exp2
                                 then go subst (zip exp1 exp2 ++ rest)
                                 else pure AbsurdClash
                     | isDataTypeName context c1 && isDataTypeName context c2 ->
                         if c1 == c2 && length args1 == length args2
                             then go subst (zip (map snd args1) (map snd args2) ++ rest)
-                            else pure AbsurdClash
+                            else pure (StuckUnify t u)
                 (Pi vis1 p1 dom1 cod1, Pi vis2 p2 dom2 cod2)
                     | null args1 && null args2 ->
                         if vis1 == vis2
                             then go subst ((dom1, dom2) : (cod1, substitute p2 (Variable p1) cod2) : rest)
-                            else pure AbsurdClash
+                            else pure (StuckUnify t u)
                 _
-                    | isCanonicalHead context h1 && isCanonicalHead context h2 ->
-                        pure AbsurdClash
                     | areDefinitionallyEqual (contextEnv (typeConstructorContext context)) t u ->
                         go subst rest
+                    | isCanonicalHead context h1 && isCanonicalHead context h2 ->
+                        pure AbsurdClash
                     | otherwise ->
                         pure (StuckUnify t u)
 

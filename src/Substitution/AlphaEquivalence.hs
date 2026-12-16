@@ -18,7 +18,7 @@ alphaPattern p1 p2 =
     shape (PatVar _) (PatVar _) = True
     shape PatWild PatWild = True
     shape (PatAs _ x) (PatAs _ y) = shape x y
-    shape (PatLit x) (PatLit y) = x == y
+    shape (PatLit x) (PatLit y) = sameLiteral x y
     shape (PatCon c xs) (PatCon d ys) = c == d && length xs == length ys && and (zipWith shapeOnly xs ys)
     shape (PatTuple xs) (PatTuple ys) = length xs == length ys && and (zipWith shapeOnly xs ys)
     shape (PatList xs) (PatList ys) = length xs == length ys && and (zipWith shapeOnly xs ys)
@@ -26,12 +26,16 @@ alphaPattern p1 p2 =
     shapeOnly (PatVar _) (PatVar _) = True
     shapeOnly PatWild PatWild = True
     shapeOnly (PatAs _ x) (PatAs _ y) = shapeOnly x y
-    shapeOnly (PatLit x) (PatLit y) = x == y
+    shapeOnly (PatLit x) (PatLit y) = sameLiteral x y
     shapeOnly (PatCon c xs) (PatCon d ys) = c == d && length xs == length ys && and (zipWith shapeOnly xs ys)
     shapeOnly (PatTuple xs) (PatTuple ys) = length xs == length ys && and (zipWith shapeOnly xs ys)
     shapeOnly (PatList xs) (PatList ys) = length xs == length ys && and (zipWith shapeOnly xs ys)
     shapeOnly _ _ = False
 
+
+sameLiteral :: Literal -> Literal -> Bool
+sameLiteral (LitFloat a) (LitFloat b) = (isNaN a && isNaN b) || a == b
+sameLiteral l1 l2 = l1 == l2
 
 alphaEquivalent :: Expression -> Expression -> Bool
 alphaEquivalent leftExpression rightExpression =

@@ -416,6 +416,7 @@ testRegressions prelude = do
             , Rejects "guardedPrimCase :: Int -> Int\nguardedPrimCase n = case n of { x | n > 0 -> x }"
             , Accepts "guardedWithFallbackCase :: Bool -> Int\nguardedWithFallbackCase b = case b of { True | False -> 0 ; _ | otherwise -> 1 }"
             , Accepts "nestedWithFallbackCase :: List Int -> Int\nnestedWithFallbackCase xs = case xs of { [x] -> x ; _ -> 0 }"
+            , Rejects "otherwise = False\nbadGuard :: Bool -> Int\nbadGuard b = case b of { True | otherwise -> 1 ; False -> 2 }"
             , Rejects "data BadA = MkA (BadB -> Void)\ndata BadB = MkB BadA"
             , Rejects "data Small :: Type where\n  MkSmall :: Big -> Small\ndata Big :: Type 1 where\n  MkBig :: Type -> Big"
             , Rejects "fLoop x = gLoop x\ngLoop x = fLoop x"
@@ -460,6 +461,9 @@ testRegressions prelude = do
             , Rejects "vheadAbsurd :: Vec (Succ n) a -> a\nvheadAbsurd VNil = VNil"
             , Rejects "badId :: Id Nat Zero (Succ Zero) -> Int\nbadId Refl = 0"
             , Rejects "missingRefl :: Id a x y -> Int\nmissingRefl prf = case prf of {}"
+            , Rejects "getNat :: Maybe Nat -> Nat\ngetNat (Just x) = x\ngetNat Nothing = Zero\nabsurdOccurs :: (v :: Maybe Nat) -> Id (Maybe Nat) v (Just (getNat v)) -> Void\nabsurdOccurs v p = case p of {}"
+            , Rejects "absurdStr :: Id (List Char) \"\" [] -> Void\nabsurdStr p = case p of {}"
+            , Rejects "absurdNan :: Id Float (primFloatDiv 0.0 0.0) (primFloatDiv 0.0 0.0) -> Void\nabsurdNan p = case p of {}"
             ]
         , runGroup prelude "proof automation" proofSetup
             [ Accepts ("chainZero :: (n :: Nat) -> Id Nat (addition Zero (addition n Zero)) n\nchainZero n =\n    addition Zero (addition n Zero)\n        ==<> addition n Zero\n        ==< plusZero n\n        >== qed n")

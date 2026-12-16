@@ -20,7 +20,7 @@ import Control.Monad (foldM)
 import qualified Data.Map.Strict as Map
 import qualified Data.Set as Set
 import Evaluation (areDefinitionallyEqual)
-import Substitution (freeVariables, freshIdentifier, substitute)
+import Substitution (alphaEquivalent, freeVariables, freshIdentifier, substitute)
 import TypeChecker.Meta
     ( checkPatternSpine
     , freshMeta
@@ -118,7 +118,7 @@ unify ctx e1 e2 = do
             (wh1, wsp1) = unfoldApp w1
             (wh2, wsp2) = unfoldApp w2
             fallbackDefEq =
-                if w1 /= t1 || w2 /= t2
+                if not (alphaEquivalent w1 t1) || not (alphaEquivalent w2 t2)
                     then unify ctx w1 w2
                     else
                         if areDefinitionallyEqual env w1 w2
