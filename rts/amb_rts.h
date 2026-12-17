@@ -195,6 +195,14 @@ AmbVal amb_con_get(AmbVal value, uint8_t index);
 void amb_con_set(AmbVal value, uint8_t index, AmbVal field);
 AmbVal amb_bool(bool value); /* False is tag 0, True is tag 1 */
 
+/* Scalar and natural-number primitives. Operands are borrowed and results
+ * owned. */
+AmbVal amb_nat_to_int(AmbVal nat);
+AmbVal amb_bool_eq(AmbVal left, AmbVal right);
+AmbVal amb_char_eq(AmbVal left, AmbVal right);
+AmbVal amb_char_to_int(AmbVal ch);
+AmbVal amb_int_to_char(AmbVal value);
+
 /* Integer primitives over arbitrary-precision integers. Operands are borrowed
  * and results owned: a fixnum whenever the value fits, otherwise a boxed big
  * integer. Division and modulo are floored and total: a zero divisor yields 0.

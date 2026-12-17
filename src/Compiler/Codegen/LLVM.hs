@@ -229,9 +229,9 @@ declarations =
     , "declare i64 @amb_pap_arg(ptr, i16 zeroext)"
     , "declare i64 @amb_pap_extend(ptr, i64)"
     ]
-        ++ [ "declare i64 @" <> helper <> "(i64, i64)" | helper <- ["amb_int_add", "amb_int_sub", "amb_int_mul", "amb_int_div", "amb_int_mod", "amb_int_pow", "amb_int_eq", "amb_int_ne", "amb_int_lt", "amb_int_le", "amb_int_gt", "amb_int_ge"]]
+        ++ [ "declare i64 @" <> helper <> "(i64, i64)" | helper <- ["amb_int_add", "amb_int_sub", "amb_int_mul", "amb_int_div", "amb_int_mod", "amb_int_pow", "amb_int_eq", "amb_int_ne", "amb_int_lt", "amb_int_le", "amb_int_gt", "amb_int_ge", "amb_bool_eq", "amb_char_eq"]]
         ++ [ "declare i64 @" <> helper <> "(i64, i64)" | helper <- ["amb_float_add", "amb_float_sub", "amb_float_mul", "amb_float_div", "amb_float_eq", "amb_float_lt", "amb_float_le", "amb_float_gt", "amb_float_ge"]]
-        ++ [ "declare i64 @" <> helper <> "(i64)" | helper <- ["amb_int_neg", "amb_float_neg", "amb_float_sqrt", "amb_float_sin", "amb_float_cos", "amb_float_exp", "amb_float_log", "amb_int_to_float", "amb_float_to_int", "amb_float_truncate"]]
+        ++ [ "declare i64 @" <> helper <> "(i64)" | helper <- ["amb_nat_to_int", "amb_int_neg", "amb_char_to_int", "amb_int_to_char", "amb_float_neg", "amb_float_sqrt", "amb_float_sin", "amb_float_cos", "amb_float_exp", "amb_float_log", "amb_int_to_float", "amb_float_to_int", "amb_float_truncate"]]
         ++ [""]
 
 varName :: VarId -> Text
@@ -583,6 +583,7 @@ effectHelper operation = case operation of
 
 primitiveHelper :: PrimOp -> Maybe Text
 primitiveHelper operation = case operation of
+    NatToInt -> Just "amb_nat_to_int"
     IntAdd -> Just "amb_int_add"
     IntSub -> Just "amb_int_sub"
     IntMul -> Just "amb_int_mul"
@@ -596,6 +597,10 @@ primitiveHelper operation = case operation of
     IntLe -> Just "amb_int_le"
     IntGt -> Just "amb_int_gt"
     IntGe -> Just "amb_int_ge"
+    BoolEq -> Just "amb_bool_eq"
+    CharEq -> Just "amb_char_eq"
+    CharToInt -> Just "amb_char_to_int"
+    IntToChar -> Just "amb_int_to_char"
     FloatAdd -> Just "amb_float_add"
     FloatSub -> Just "amb_float_sub"
     FloatMul -> Just "amb_float_mul"

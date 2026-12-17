@@ -231,6 +231,7 @@ testCompilerLLVM = do
                 assert (runCode == ExitSuccess && "llvm baseline ok" `Text.isInfixOf` Text.pack runOut) ("the native program passes: " ++ runOut ++ runErr)
                 testPartialLoopOpt optPath clangPath
                 testZeroJumpJoin optPath
+                testBatch5Primitives optPath
             )
                 `finally` mapM_ removeIfPresent [irPath, binaryPath]
         _ -> pure ()
@@ -240,6 +241,77 @@ testCompilerLLVM = do
     removeIfPresent path = do
         exists <- doesFileExist path
         when exists (removeFile path)
+    testBatch5Primitives optPath = do
+        let batch5Src = "/tmp/ambiguos-batch5-primitives.amb"
+            batch5Ll = "/tmp/ambiguos-batch5-primitives.ll"
+            batch5Bin = "/tmp/ambiguos-batch5-primitives"
+            batch5Program =
+                Text.unlines
+                    [ "import prelude"
+                    , ""
+                    , "buildNat :: Int -> Nat"
+                    , "partial buildNat n"
+                    , "    | primIntLe n 0 = Zero"
+                    , "    | otherwise = Succ (buildNat (primIntSub n 1))"
+                    , ""
+                    , "main :: IO Unit"
+                    , "main = do"
+                    , "    line <- getLine"
+                    , "    let n = primStringLength line"
+                    , "    let nat = buildNat n"
+                    , "    let b1 = primIntEq n 3"
+                    , "    let b2 = primIntEq n 4"
+                    , "    let c1 = primIntToChar (primIntAdd 62 n)"
+                    , "    let c2 = primIntToChar (primIntAdd 63 n)"
+                    , "    putStrLn (show (primNatToInt nat))"
+                    , "    putStrLn (show (primBoolEq b1 True))"
+                    , "    putStrLn (show (primBoolEq b1 b2))"
+                    , "    putStrLn (show (b1 == True))"
+                    , "    putStrLn (show (b1 /= b2))"
+                    , "    putStrLn (show (primCharEq c1 'A'))"
+                    , "    putStrLn (show (primCharEq c1 c2))"
+                    , "    putStrLn (show (c1 == 'A'))"
+                    , "    putStrLn (show (c1 /= c2))"
+                    , "    putStrLn (show (primCharToInt c1))"
+                    , "    putStrLn (show c1)"
+                    , "    putStrLn (show nat)"
+                    , "    putStrLn (show [b1, b2])"
+                    , "    putStrLn (show [c1, c2])"
+                    ]
+            expectedOutput =
+                unlines
+                    [ "3"
+                    , "True"
+                    , "False"
+                    , "True"
+                    , "True"
+                    , "True"
+                    , "False"
+                    , "True"
+                    , "True"
+                    , "65"
+                    , "'A'"
+                    , "Succ (Succ (Succ Zero))"
+                    , "[True, False]"
+                    , "['A', 'B']"
+                    ]
+        ( do
+            TextIO.writeFile batch5Src batch5Program
+            llvmResult <- compileFile (CompileOptions batch5Src (Just batch5Ll) EmitLLVM)
+            assert (either (const False) (\summary -> summaryTarget summary == EmitLLVM) llvmResult) ("batch5 primitive program emits LLVM: " ++ show llvmResult)
+            irText <- TextIO.readFile batch5Ll
+            mapM_
+                (\helper -> assert (helper `Text.isInfixOf` irText) ("batch5 LLVM IR calls " ++ Text.unpack helper))
+                ["@amb_nat_to_int", "@amb_bool_eq", "@amb_char_eq", "@amb_char_to_int", "@amb_int_to_char"]
+            (vCode, vOut, vErr) <- readCreateProcessWithExitCode (proc optPath ["-passes=verify", "-disable-output", batch5Ll]) ""
+            assert (vCode == ExitSuccess) ("opt accepts batch5 LLVM IR: " ++ vOut ++ vErr)
+            nativeResult <- compileFile (CompileOptions batch5Src (Just batch5Bin) EmitNative)
+            assert (either (const False) (\summary -> summaryTarget summary == EmitNative) nativeResult) ("batch5 primitive program builds natively: " ++ show nativeResult)
+            (rCode, rOut, rErr) <- readCreateProcessWithExitCode (proc batch5Bin []) "abc\n"
+            assert (rCode == ExitSuccess) ("batch5 primitive program exits cleanly with no leaks: " ++ rErr)
+            assert (rOut == expectedOutput) ("batch5 primitive program prints expected output, got: " ++ show rOut)
+          )
+            `finally` mapM_ removeIfPresent [batch5Src, batch5Ll, batch5Bin]
     testZeroJumpJoin optPath = do
         let deadJoinMod =
                 moduleOf

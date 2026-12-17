@@ -110,60 +110,124 @@ void amb_dec(AmbVal value) {
     }
 }
 
-void amb_free_slow(AmbObj *object) {
-    size_t size = 0;
-    switch (object->kind) {
-    case AMB_KIND_CON:
-    case AMB_KIND_REUSE: {
-        AmbCon *con = (AmbCon *)object;
-        for (uint8_t index = 0; index < con->hdr.num_ptrs; index++) {
-            amb_dec(con->fields[index]);
-        }
-        size = offsetof(AmbCon, fields) + (size_t)con->hdr.num_ptrs * sizeof(AmbVal);
-        break;
+typedef struct {
+    AmbObj *inline_buf[64];
+    AmbObj **items;
+    size_t len;
+    size_t cap;
+    bool heap_allocated;
+} AmbFreeStack;
+
+static void amb_free_stack_push(AmbFreeStack *stack, AmbVal value) {
+    if (!amb_is_heap(value)) {
+        return;
     }
-    case AMB_KIND_PAP: {
-        AmbPap *pap = (AmbPap *)object;
-        for (uint16_t index = 0; index < pap->n_args; index++) {
-            amb_dec(pap->args[index]);
-        }
-        size = offsetof(AmbPap, args) + (size_t)pap->n_args * sizeof(AmbVal);
-        break;
+    AmbObj *child = amb_object(value);
+    if (child->rc == AMB_IMMORTAL_RC) {
+        return;
     }
-    case AMB_KIND_FLOAT:
-        size = sizeof(AmbFloat);
-        break;
-    case AMB_KIND_BIGINT:
-        size = offsetof(AmbBigInt, limbs) + (size_t)((AmbBigInt *)object)->len * sizeof(uint32_t);
-        break;
-    case AMB_KIND_ARRAY: {
-        AmbArray *array = (AmbArray *)object;
-        for (uint64_t index = 0; index < array->len; index++) {
-            amb_dec(array->elems[index]);
-        }
-        size = offsetof(AmbArray, elems) + (size_t)array->cap * sizeof(AmbVal);
-        break;
-    }
-    case AMB_KIND_STRING: {
-        AmbString *string = (AmbString *)object;
-        if (string->owner != NULL) {
-            size = sizeof(AmbString);
-            amb_dec((AmbVal)string->owner);
-        } else {
-            size = sizeof(AmbString) + (size_t)string->byte_len + 1;
-        }
-        break;
-    }
-    default:
-        amb_fatal("freeing an object kind that has no layout yet");
-    }
+    if (child->rc == 0) {
 #ifdef AMB_DEBUG
-    memset(object, 0xdd, size);
-#else
-    (void)size;
+        amb_fatal("decrement of a freed object");
 #endif
-    free(object);
-    total_frees++;
+        return;
+    }
+    child->rc--;
+    if (child->rc != 0) {
+        return;
+    }
+    if (stack->len == stack->cap) {
+        if (stack->cap > SIZE_MAX / 2 / sizeof(AmbObj *)) {
+            amb_fatal("free worklist size overflow");
+        }
+        size_t new_cap = stack->cap * 2;
+        AmbObj **grown;
+        if (stack->heap_allocated) {
+            grown = realloc(stack->items, new_cap * sizeof(AmbObj *));
+        } else {
+            grown = malloc(new_cap * sizeof(AmbObj *));
+            if (grown != NULL) {
+                memcpy(grown, stack->items, stack->len * sizeof(AmbObj *));
+            }
+        }
+        if (grown == NULL) {
+            amb_fatal("out of memory");
+        }
+        stack->items = grown;
+        stack->cap = new_cap;
+        stack->heap_allocated = true;
+    }
+    stack->items[stack->len++] = child;
+}
+
+void amb_free_slow(AmbObj *root) {
+    AmbFreeStack stack;
+    stack.items = stack.inline_buf;
+    stack.cap = sizeof stack.inline_buf / sizeof stack.inline_buf[0];
+    stack.len = 1;
+    stack.heap_allocated = false;
+    stack.inline_buf[0] = root;
+
+    while (stack.len > 0) {
+        AmbObj *object = stack.items[--stack.len];
+        size_t size = 0;
+        switch (object->kind) {
+        case AMB_KIND_CON:
+        case AMB_KIND_REUSE: {
+            AmbCon *con = (AmbCon *)object;
+            for (uint8_t index = 0; index < con->hdr.num_ptrs; index++) {
+                amb_free_stack_push(&stack, con->fields[index]);
+            }
+            size = offsetof(AmbCon, fields) + (size_t)con->hdr.num_ptrs * sizeof(AmbVal);
+            break;
+        }
+        case AMB_KIND_PAP: {
+            AmbPap *pap = (AmbPap *)object;
+            for (uint16_t index = 0; index < pap->n_args; index++) {
+                amb_free_stack_push(&stack, pap->args[index]);
+            }
+            size = offsetof(AmbPap, args) + (size_t)pap->n_args * sizeof(AmbVal);
+            break;
+        }
+        case AMB_KIND_FLOAT:
+            size = sizeof(AmbFloat);
+            break;
+        case AMB_KIND_BIGINT:
+            size = offsetof(AmbBigInt, limbs) + (size_t)((AmbBigInt *)object)->len * sizeof(uint32_t);
+            break;
+        case AMB_KIND_ARRAY: {
+            AmbArray *array = (AmbArray *)object;
+            for (uint64_t index = 0; index < array->len; index++) {
+                amb_free_stack_push(&stack, array->elems[index]);
+            }
+            size = offsetof(AmbArray, elems) + (size_t)array->cap * sizeof(AmbVal);
+            break;
+        }
+        case AMB_KIND_STRING: {
+            AmbString *string = (AmbString *)object;
+            if (string->owner != NULL) {
+                size = sizeof(AmbString);
+                amb_free_stack_push(&stack, (AmbVal)string->owner);
+            } else {
+                size = sizeof(AmbString) + (size_t)string->byte_len + 1;
+            }
+            break;
+        }
+        default:
+            amb_fatal("freeing an object kind that has no layout yet");
+        }
+#ifdef AMB_DEBUG
+        memset(object, 0xdd, size);
+#else
+        (void)size;
+#endif
+        free(object);
+        total_frees++;
+    }
+
+    if (stack.heap_allocated) {
+        free(stack.items);
+    }
 }
 
 AmbVal amb_apply1(AmbVal function, AmbVal argument) {
@@ -1487,6 +1551,73 @@ AmbVal amb_char_to_string(AmbVal value) {
     char encoded[4];
     uint64_t count = amb_encode_utf8(amb_char_codepoint(value), encoded);
     return amb_string_new(encoded, count);
+}
+
+static bool amb_expect_bool(AmbVal value) {
+    if (amb_is_immediate(value) && (value & 0xffu) == 0x02u) {
+        uint16_t tag = amb_nullary_tag(value);
+        if (tag == 0) {
+            return false;
+        }
+        if (tag == 1) {
+            return true;
+        }
+    }
+    amb_fatal("expected a Bool");
+    return false;
+}
+
+static uint32_t amb_expect_char(AmbVal value) {
+    if (!amb_is_immediate(value) || (value & 0xffu) != 0x06u) {
+        amb_fatal("expected a Char");
+    }
+    return amb_char_codepoint(value);
+}
+
+AmbVal amb_nat_to_int(AmbVal nat) {
+    uint64_t count = 0;
+    AmbVal current = nat;
+    for (;;) {
+        if (amb_is_immediate(current) && (current & 0xffu) == 0x02u && amb_nullary_tag(current) == 0) {
+            break;
+        }
+        if (amb_is_heap(current) && amb_object(current)->kind == AMB_KIND_CON && amb_object(current)->tag == 1 && amb_object(current)->num_ptrs == 1) {
+            if (count == UINT64_MAX) {
+                amb_fatal("integer size overflow");
+            }
+            count++;
+            current = ((const AmbCon *)current)->fields[0];
+            continue;
+        }
+        amb_fatal("expected a Nat");
+    }
+    if (count <= (uint64_t)AMB_FIXNUM_MAX) {
+        return amb_fixnum((int64_t)count);
+    }
+    uint32_t *limbs = amb_xalloc(2, sizeof(uint32_t));
+    limbs[0] = (uint32_t)count;
+    limbs[1] = (uint32_t)(count >> 32);
+    return amb_num_finish(amb_num_make(1, limbs, 2));
+}
+
+AmbVal amb_bool_eq(AmbVal left, AmbVal right) {
+    return amb_bool(amb_expect_bool(left) == amb_expect_bool(right));
+}
+
+AmbVal amb_char_eq(AmbVal left, AmbVal right) {
+    return amb_bool(amb_expect_char(left) == amb_expect_char(right));
+}
+
+AmbVal amb_char_to_int(AmbVal ch) {
+    return amb_fixnum((int64_t)amb_expect_char(ch));
+}
+
+AmbVal amb_int_to_char(AmbVal value) {
+    int64_t code_point = amb_index_operand(value);
+    if (code_point < 0 || code_point > 0x10ffff) {
+        amb_fatal("character code point out of range");
+    }
+    return amb_char((uint32_t)code_point);
 }
 
 /* ---- effects ---- */

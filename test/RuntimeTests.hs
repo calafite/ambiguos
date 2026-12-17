@@ -48,6 +48,14 @@ testRuntimeABI = do
                     , ("array-set-high", "array index out of bounds")
                     , ("array-negative-length", "array length out of range")
                     , ("array-wrong-kind", "expected an array")
+                    , ("nat-wrong-kind", "expected a Nat")
+                    , ("bool-wrong-kind", "expected a Bool")
+                    , ("char-eq-wrong-kind", "expected a Char")
+                    , ("char-to-int-wrong-kind", "expected a Char")
+                    , ("int-to-char-negative", "character code point out of range")
+                    , ("int-to-char-high", "character code point out of range")
+                    , ("int-to-char-bigint", "character code point out of range")
+                    , ("int-to-char-wrong-kind", "expected an integer")
                     ]
                 (sanitizeCode, sanitizeOut, sanitizeErr) <-
                     readCreateProcessWithExitCode

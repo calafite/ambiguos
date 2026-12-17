@@ -873,7 +873,68 @@ static void test_arrays(void) {
     assert(amb_live_objects() == live);
 }
 
-static int array_death(const char *mode) {
+static void test_scalar_and_nat_primitives(void) {
+    uint64_t live = amb_live_objects();
+
+    assert(amb_nat_to_int(amb_nullary(0)) == amb_fixnum(0));
+    AmbVal nat = amb_nullary(0);
+    for (int i = 0; i < 5; i++) {
+        AmbVal next = amb_alloc_con(1, 1);
+        amb_con_set(next, 0, nat);
+        nat = next;
+    }
+    assert(amb_nat_to_int(nat) == amb_fixnum(5));
+    amb_dec(nat);
+    assert(amb_live_objects() == live);
+
+    assert(amb_bool_eq(amb_bool(false), amb_bool(false)) == amb_bool(true));
+    assert(amb_bool_eq(amb_bool(true), amb_bool(true)) == amb_bool(true));
+    assert(amb_bool_eq(amb_bool(true), amb_bool(false)) == amb_bool(false));
+    assert(amb_bool_eq(amb_bool(false), amb_bool(true)) == amb_bool(false));
+
+    assert(amb_char_eq(amb_char('a'), amb_char('a')) == amb_bool(true));
+    assert(amb_char_eq(amb_char('a'), amb_char('b')) == amb_bool(false));
+    assert(amb_char_eq(amb_char(0x1f600), amb_char(0x1f600)) == amb_bool(true));
+
+    assert(amb_char_to_int(amb_char('A')) == amb_fixnum(65));
+    assert(amb_char_to_int(amb_char(0x10ffff)) == amb_fixnum(0x10ffff));
+    assert(amb_int_to_char(amb_fixnum(0)) == amb_char(0));
+    assert(amb_int_to_char(amb_fixnum('Z')) == amb_char('Z'));
+    assert(amb_int_to_char(amb_fixnum(0x10ffff)) == amb_char(0x10ffff));
+    assert(amb_live_objects() == live);
+}
+
+static void test_deep_stack_safe_free(void) {
+    uint64_t live = amb_live_objects();
+
+    AmbVal chain = amb_nullary(0);
+    for (int i = 0; i < 300000; i++) {
+        AmbVal node = amb_alloc_con(1, 1);
+        amb_con_set(node, 0, chain);
+        chain = node;
+    }
+    assert(amb_live_objects() == live + 300000);
+    amb_dec(chain);
+    assert(amb_live_objects() == live);
+
+    /* Force the free worklist past its 64-entry inline buffer via a wide array
+     * of deep constructor chains. */
+    AmbVal wide = amb_array_new(amb_fixnum(200), amb_nullary(0));
+    for (int64_t slot = 0; slot < 200; slot++) {
+        AmbVal sub = amb_nullary(0);
+        for (int depth = 0; depth < 64; depth++) {
+            AmbVal node = amb_alloc_con(1, 1);
+            amb_con_set(node, 0, sub);
+            sub = node;
+        }
+        wide = amb_array_set(wide, amb_fixnum(slot), sub);
+    }
+    assert(amb_live_objects() == live + 1 + 200 * 64);
+    amb_dec(wide);
+    assert(amb_live_objects() == live);
+}
+
+static int abort_mode(const char *mode) {
     AmbVal one = amb_array_new(amb_fixnum(1), amb_fixnum(0));
     if (strcmp(mode, "array-get-negative") == 0) {
         amb_array_get(one, amb_fixnum(-1));
@@ -885,13 +946,29 @@ static int array_death(const char *mode) {
         amb_array_new(amb_fixnum(-1), amb_fixnum(0));
     } else if (strcmp(mode, "array-wrong-kind") == 0) {
         amb_array_length(amb_alloc_con(1, 1));
+    } else if (strcmp(mode, "nat-wrong-kind") == 0) {
+        amb_nat_to_int(amb_fixnum(1));
+    } else if (strcmp(mode, "bool-wrong-kind") == 0) {
+        amb_bool_eq(amb_nullary(2), amb_bool(true));
+    } else if (strcmp(mode, "char-eq-wrong-kind") == 0) {
+        amb_char_eq(amb_fixnum(65), amb_char('A'));
+    } else if (strcmp(mode, "char-to-int-wrong-kind") == 0) {
+        amb_char_to_int(amb_nullary(0));
+    } else if (strcmp(mode, "int-to-char-negative") == 0) {
+        amb_int_to_char(amb_fixnum(-1));
+    } else if (strcmp(mode, "int-to-char-high") == 0) {
+        amb_int_to_char(amb_fixnum(0x110000));
+    } else if (strcmp(mode, "int-to-char-bigint") == 0) {
+        amb_int_to_char(amb_int_from_decimal("4611686018427387904", 19));
+    } else if (strcmp(mode, "int-to-char-wrong-kind") == 0) {
+        amb_int_to_char(amb_char('a'));
     }
     return 3;
 }
 
 int main(int argc, char **argv) {
     if (argc > 1) {
-        return array_death(argv[1]);
+        return abort_mode(argv[1]);
     }
     test_layout();
     test_fixnums();
@@ -916,6 +993,8 @@ int main(int argc, char **argv) {
     test_pap_extension(1);
     test_pap_extension(0);
     test_arrays();
+    test_scalar_and_nat_primitives();
+    test_deep_stack_safe_free();
     assert(amb_live_objects() == 0);
     assert(amb_run_main(unit_action_entry) == 0);
     assert(amb_total_allocs() == amb_total_frees());
