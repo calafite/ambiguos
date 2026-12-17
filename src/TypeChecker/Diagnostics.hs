@@ -262,6 +262,8 @@ renderTypeError rawMetaNames typeError =
                     <> exprText returnType
             ReservedDataTypeName (Identifier dName) ->
                 "Cannot declare built-in data type '" <> dName <> "'"
+            CannotRedefineName (Identifier name) ->
+                "Cannot redefine existing data type or constructor '" <> name <> "'"
             CannotDerive (Identifier className) (Identifier typeName) reason ->
                 "Cannot derive " <> className <> " for " <> typeName <> " because " <> reason
             NonTerminatingDefinition (Identifier name) ->

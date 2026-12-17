@@ -5,6 +5,8 @@ module InferenceTests (
   ) where
 
 import AST (Expression (..), Identifier (..), Literal (..), PrimType (..), Visibility (..))
+import qualified Data.Map.Strict as Map
+import qualified Data.Set as Set
 import qualified Data.Text as Text
 import Evaluation (Neutral (..), Value (..), evaluate, executeIO)
 import Parser (parseProgram)
@@ -197,3 +199,60 @@ testHoleContextAndCaseSplit preludeContext = do
     assert (null ioGoals) "ioAction leaves no goals"
     ioResult <- executeIO (evaluate (contextRuntimeEnv ioCtx) elabIO)
     assert (ioResult == VLit (LitInt 42)) "executeIO runs suspended IO do-block to Int 42"
+
+    testBatch2Soundness preludeContext
+
+testBatch2Soundness :: Context -> IO ()
+testBatch2Soundness preludeContext = do
+    nestedEscapeStmts <- orFail "nestedEscape parse" $
+        parseProgram $
+            Text.unlines
+                [ "mkList :: {t :: Type} -> List t"
+                , "mkList = []"
+                , "withInner :: {m :: Type} -> ((a :: Type) -> a -> Pair m m) -> Unit"
+                , "withInner _ = unit"
+                , "escapeNested :: Unit"
+                , "escapeNested = withInner (\\a x -> Pair mkList [x])"
+                ]
+    case checkStatements preludeContext nestedEscapeStmts of
+        Left _ -> pure ()
+        Right _ -> assert False "nested meta scope escape should fail"
+
+    twoBranchEscapeStmts <- orFail "twoBranchEscape parse" $
+        parseProgram $
+            Text.unlines
+                [ "mkList :: {t :: Type} -> List t"
+                , "mkList = []"
+                , "withTwo :: {m :: Type} -> ((a :: Type) -> a -> m) -> ((b :: Type) -> b -> m) -> Unit"
+                , "withTwo _ _ = unit"
+                , "escapeTwo :: Unit"
+                , "escapeTwo = withTwo (\\a x -> mkList) (\\b y -> [y])"
+                ]
+    case checkStatements preludeContext twoBranchEscapeStmts of
+        Left _ -> pure ()
+        Right _ -> assert False "two-branch nested meta scope escape should fail"
+
+    let aliasedCtorCtx =
+            preludeContext
+                { contextAliases = Map.insert (Identifier "P.Pair") (Identifier "Pair") (contextAliases preludeContext)
+                , contextTypes = Map.insert (Identifier "P.Pair") (Map.findWithDefault VoidType (Identifier "Pair") (contextTypes preludeContext)) (contextTypes preludeContext)
+                , contextValues = Map.insert (Identifier "P.Pair") (Map.findWithDefault VoidType (Identifier "Pair") (contextValues preludeContext)) (contextValues preludeContext)
+                , contextEnv = Map.insert (Identifier "P.Pair") (Map.findWithDefault (VCon (Identifier "Unit") []) (Identifier "Pair") (contextEnv preludeContext)) (contextEnv preludeContext)
+                , contextRuntimeEnv = Map.insert (Identifier "P.Pair") (Map.findWithDefault (VCon (Identifier "Unit") []) (Identifier "Pair") (contextRuntimeEnv preludeContext)) (contextRuntimeEnv preludeContext)
+                , contextHidden = Set.insert (Identifier "Pair") (contextHidden preludeContext)
+                }
+    aliasedTyExpr <- parseOrDie "(P.Pair Nat Bool :: Type)"
+    case synthesize aliasedCtorCtx aliasedTyExpr of
+        Right _ -> pure ()
+        Left diag -> assert False ("qualified constructor-named type resolves through alias: " ++ Text.unpack (renderTypeDiagnostic Nothing Nothing diag))
+
+    letInstStmts <- orFail "letInst parse" $
+        parseProgram $
+            Text.unlines
+                [ "g :: {{Eq Int}} -> Int -> Int -> Bool"
+                , "g = let dummy = 1 in (==)"
+                ]
+    (letInstCtx, _, letInstGoals) <- orFail "letInst check" (checkStatements preludeContext letInstStmts)
+    assert (null letInstGoals) "let-wrapped Instance leaves no unsolved goals"
+    letInstVal <- evalOrDie letInstCtx "g 5 5"
+    assert (letInstVal == VCon (Identifier "True") []) "let-wrapped Instance evaluates cleanly"

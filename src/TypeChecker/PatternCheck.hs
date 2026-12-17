@@ -62,7 +62,7 @@ checkCaseBranches synthesizeElab' checkElab' checkWheres' context elabTarget whn
     inferredTargetType <- inferMetaTargetType context zonkedTargetType branches
     let targetType = weakHeadNormalType context inferredTargetType
     case targetType of
-        PrimType pt -> checkPrimitiveCaseBranches synthesizeElab' checkElab' checkWheres' context pt expType branches
+        PrimType pt -> checkPrimitiveCaseBranches synthesizeElab' checkElab' checkWheres' context elabTarget pt expType mMotive branches
         _
             | (Identity, [(_, typeA), (_, lhs), (_, rhs)]) <- unfoldApp targetType ->
                 checkIdentityCaseBranches synthesizeElab' checkElab' checkWheres' context elabTarget targetType typeA lhs rhs expType mMotive branches
@@ -174,28 +174,32 @@ checkPrimitiveCaseBranches ::
     (Context -> Expression -> Expression -> Elab Expression) ->
     (Context -> [Statement] -> Elab (Context, [Statement])) ->
     Context ->
+    Expression ->
     PrimType ->
     Expression ->
+    Maybe (Identifier, Expression) ->
     [CaseBranch] ->
     Elab [CaseBranch]
-checkPrimitiveCaseBranches synthesizeElab' checkElab' checkWheres' context pt expType branches = case pt of
+checkPrimitiveCaseBranches synthesizeElab' checkElab' checkWheres' context elabTarget pt expType mMotive branches = case pt of
     PTIO -> throwError (CannotMatchOnNonDataType (PrimType PTIO))
     _ -> do
         let defaultSeen = hasDefaultPattern context branches
         if not defaultSeen
             then throwError (NonExhaustivePatternMatch (Identifier (prettyPrimType pt)) [Identifier "_"])
-            else traverse (checkPrimitiveBranch synthesizeElab' checkElab' checkWheres' context pt expType) branches
+            else traverse (checkPrimitiveBranch synthesizeElab' checkElab' checkWheres' context elabTarget pt expType mMotive) branches
 
 checkPrimitiveBranch ::
     (Context -> Expression -> Elab (Expression, Expression)) ->
     (Context -> Expression -> Expression -> Elab Expression) ->
     (Context -> [Statement] -> Elab (Context, [Statement])) ->
     Context ->
+    Expression ->
     PrimType ->
     Expression ->
+    Maybe (Identifier, Expression) ->
     CaseBranch ->
     Elab CaseBranch
-checkPrimitiveBranch synthesizeElab' checkElab' checkWheres' context primitiveType expected (CaseBranch pattern rhss wheres) = do
+checkPrimitiveBranch synthesizeElab' checkElab' checkWheres' context elabTarget primitiveType expected mMotive (CaseBranch pattern rhss wheres) = do
     let (effectivePattern, branchContext) = case pattern of
             PatVar name -> (PatVar name, extendContextType name (PrimType primitiveType) context)
             PatAs name _ -> (PatVar name, extendContextType name (PrimType primitiveType) context)
@@ -209,7 +213,12 @@ checkPrimitiveBranch synthesizeElab' checkElab' checkWheres' context primitiveTy
             throwError (TypeMismatch (PrimType primitiveType) (literalExpressionType literal))
         PatCon _ _ -> throwError (CannotMatchOnNonDataType (PrimType primitiveType))
         _ -> pure ()
-    checkAndRebuildBranch synthesizeElab' checkElab' checkWheres' branchContext expected effectivePattern rhss wheres
+    let branchExpected = case mMotive of
+            Just (mv, elabMtype) -> case effectivePattern of
+                PatLit literal -> substitute mv (Literal literal) elabMtype
+                _ -> substitute mv elabTarget elabMtype
+            Nothing -> expected
+    checkAndRebuildBranch synthesizeElab' checkElab' checkWheres' branchContext branchExpected effectivePattern rhss wheres
 
 checkAndRebuildBranch ::
     (Context -> Expression -> Elab (Expression, Expression)) ->
@@ -551,9 +560,9 @@ checkIdentityCaseBranches synthesizeElab' checkElab' checkWheres' context elabTa
 
     checkIdBranchPat origPat pat rhss wheres = case pat of
         PatWild ->
-            rebuildWith origPat context expType rhss wheres
+            rebuildWith origPat context (motiveOrExp elabTarget) rhss wheres
         PatVar v ->
-            rebuildWith origPat (extendContextType v whnfTargetType context) expType rhss wheres
+            rebuildWith origPat (extendContextType v whnfTargetType context) (motiveOrExp elabTarget) rhss wheres
         PatAs name inner -> do
             let ctx' = extendContextType name whnfTargetType context
             checked <- checkIdentityCaseBranches synthesizeElab' checkElab' checkWheres' ctx' elabTarget whnfTargetType typeA lhs rhs expType mMotive [CaseBranch inner rhss wheres]
@@ -600,7 +609,11 @@ checkIdentityCaseBranches synthesizeElab' checkElab' checkWheres' context elabTa
         PatCon other _ ->
             throwError (UnknownConstructor (Identifier "Id") other)
         _ ->
-            rebuildWith origPat context expType rhss wheres
+            rebuildWith origPat context (motiveOrExp elabTarget) rhss wheres
+
+    motiveOrExp scrutExpr = case mMotive of
+        Just (mv, mtype) -> substitute mv scrutExpr mtype
+        Nothing -> expType
 
     rebuildWith origPat ctx expected rhss wheres = do
         b <- checkAndRebuildBranch synthesizeElab' checkElab' checkWheres' ctx expected origPat rhss wheres
@@ -678,7 +691,10 @@ checkBranch synthesizeElab' checkElab' checkWheres' context elabTarget dataInfo 
                 let extContext = case pat of
                         PatVar v -> extendContextType v whnfTargetType context
                         _ -> context
-                checkAndRebuildBranch synthesizeElab' checkElab' checkWheres' extContext expType pat rhss wheres
+                    branchExpected = case mMotive of
+                        Just (mv, mtype) -> substitute mv elabTarget mtype
+                        Nothing -> expType
+                checkAndRebuildBranch synthesizeElab' checkElab' checkWheres' extContext branchExpected pat rhss wheres
         else do
             checked <- checkConstructorBranch synthesizeElab' checkElab' checkWheres' context elabTarget dataInfo paramArgs indexArgs dataTypeName whnfTargetType mMotive expType con argPatterns vars rhss wheres
             pure checked { branchPattern = pat }

@@ -682,22 +682,50 @@ applyNonExplicitArgument context visibility (fnExpr, functionType) argument = do
 synthesizeLambda :: Context -> Visibility -> Identifier -> Maybe Expression -> Expression -> Elab (Expression, Expression)
 synthesizeLambda context vis parameter (Just parameterType) body = do
     (elabParamType, _) <- checkIsType context parameterType
-    let extendedContext = extendContextType parameter elabParamType context
-    (bodyExpr, bodyType) <- synthesizeElab extendedContext body
+    let avoid =
+            Set.unions
+                [ Map.keysSet (contextTypes context)
+                , Set.fromList (contextLocals context)
+                , Set.delete parameter (freeVariables body)
+                ]
+        targetParameter =
+            if parameter == Identifier "_" || Set.member parameter avoid
+                then freshIdentifier (if parameter == Identifier "_" then Identifier "_x" else parameter) avoid
+                else parameter
+        body' =
+            if targetParameter == parameter
+                then body
+                else substitute parameter (Variable targetParameter) body
+        extendedContext = extendContextType targetParameter elabParamType context
+    (bodyExpr, bodyType) <- synthesizeElab extendedContext body'
     (bodyTypeExpr, _) <- checkIsType extendedContext bodyType
-    pure (Lambda vis parameter (Just elabParamType) bodyExpr, Pi vis parameter elabParamType bodyTypeExpr)
+    pure (Lambda vis targetParameter (Just elabParamType) bodyExpr, Pi vis targetParameter elabParamType bodyTypeExpr)
 synthesizeLambda context vis parameter Nothing body = do
     -- The binder's type floats in a fresh universe: it may itself be a
     -- universe, as in @\a (x :: a) -> x@ applied to a type.
     parameterUniverse <- freshUnivVar
     parameterType <- freshMeta context (Universe (UVar parameterUniverse))
-    let extendedContext = extendContextType parameter parameterType context
-    (bodyExpr, bodyType) <- synthesizeElab extendedContext body
+    let avoid =
+            Set.unions
+                [ Map.keysSet (contextTypes context)
+                , Set.fromList (contextLocals context)
+                , Set.delete parameter (freeVariables body)
+                ]
+        targetParameter =
+            if parameter == Identifier "_" || Set.member parameter avoid
+                then freshIdentifier (if parameter == Identifier "_" then Identifier "_x" else parameter) avoid
+                else parameter
+        body' =
+            if targetParameter == parameter
+                then body
+                else substitute parameter (Variable targetParameter) body
+        extendedContext = extendContextType targetParameter parameterType context
+    (bodyExpr, bodyType) <- synthesizeElab extendedContext body'
     zonkedParameterType <- zonk parameterType
     zonkedBodyType <- zonk bodyType
     pure
-        ( Lambda vis parameter (Just zonkedParameterType) bodyExpr
-        , Pi vis parameter zonkedParameterType zonkedBodyType
+        ( Lambda vis targetParameter (Just zonkedParameterType) bodyExpr
+        , Pi vis targetParameter zonkedParameterType zonkedBodyType
         )
 
 checkElab :: Context -> Expression -> Expression -> Elab Expression
@@ -728,8 +756,6 @@ checkExpression context expression zonkedExpected whnfExpected = case (expressio
     (Literal (LitChar character), PrimType PTChar) -> pure (Literal (LitChar character))
     (Literal (LitString stringValue), ty) | ty == listCharType -> pure (Literal (LitString stringValue))
     (Hole name, _) -> checkHole context name zonkedExpected
-    (Case target motive branches, _) -> checkCase context target motive branches whnfExpected
-    (Let parameter maybeType definition body, _) -> checkLet context parameter maybeType definition body whnfExpected
     (Lambda Explicit parameter maybeType body, Pi Explicit binder domain codomain) ->
         checkLambda context Explicit parameter maybeType body binder domain codomain
     (Lambda Implicit parameter maybeType body, Pi Implicit binder domain codomain) ->
@@ -740,10 +766,14 @@ checkExpression context expression zonkedExpected whnfExpected = case (expressio
         checkLambdaAgainstMeta context Explicit parameter maybeType body metaId
     (Lambda Implicit parameter maybeType body, MetaVar metaId) ->
         checkLambdaAgainstMeta context Implicit parameter maybeType body metaId
+    (Lambda Instance parameter maybeType body, MetaVar metaId) ->
+        checkLambdaAgainstMeta context Instance parameter maybeType body metaId
     (otherExpression, Pi Implicit binder domain codomain) ->
         checkInsertedLambda context Implicit binder domain codomain otherExpression
     (otherExpression, Pi Instance binder domain codomain) ->
         checkInsertedLambda context Instance binder domain codomain otherExpression
+    (Case target motive branches, _) -> checkCase context target motive branches whnfExpected
+    (Let parameter maybeType definition body, _) -> checkLet context parameter maybeType definition body whnfExpected
     (Lambda _ _ _ _, notPiType) -> throwError (ExpectedFunctionType notPiType)
     (Reflexivity, _)
         | (Identity, [(_, typeA), (_, lhs), (_, rhs)]) <- unfoldApp whnfExpected -> do
@@ -802,8 +832,9 @@ synthesizeConstructorNamedType context expression = case expression of
 headsConstructorNamedType :: Context -> Expression -> Bool
 headsConstructorNamedType context expression = case unfoldApp (stripLocatedExpression expression) of
     (Variable name, _) ->
-        Map.member name (contextData context)
-            && any (elem name . map fst . dataConstructors) (Map.elems (contextData context))
+        let resolvedName = resolveAlias context name
+         in Map.member resolvedName (contextData context)
+                && any (elem resolvedName . map fst . dataConstructors) (Map.elems (contextData context))
     _ -> False
   where
     stripLocatedExpression (Located _ inner) = stripLocatedExpression inner
@@ -828,8 +859,26 @@ checkCase context target motive branches expected = do
     zonkedTargetType <- zonk rawTargetType
     let whnfTargetType = weakHeadNormalType context zonkedTargetType
         ops = ElabOps synthesizeElab checkElab checkIsType
-    elaboratedBranches <- checkCaseBranches synthesizeElab checkElab (checkWhereBlockElab ops) context elaboratedTarget whnfTargetType expected motive branches
-    pure (Case elaboratedTarget motive elaboratedBranches)
+    (elabMotive, expectedAfterMotive) <- case motive of
+        Nothing -> pure (Nothing, expected)
+        Just (mv, mtype) -> do
+            let avoid = Set.union (Map.keysSet (contextTypes context)) (Set.fromList (contextLocals context))
+                mv' =
+                    if mv /= Identifier "_" && Set.member mv avoid
+                        then freshIdentifier mv avoid
+                        else mv
+                mtype' =
+                    if mv' == mv
+                        then mtype
+                        else substitute mv (Variable mv') mtype
+                motiveCtx = extendContextType mv' whnfTargetType context
+            (elabMtype0, _) <- checkIsType motiveCtx mtype'
+            elabMtype <- zonk elabMtype0
+            unifySubtype context (substitute mv' elaboratedTarget elabMtype) expected
+            zonkedExpected <- zonk expected
+            pure (Just (mv', elabMtype), weakHeadNormalType context zonkedExpected)
+    elaboratedBranches <- checkCaseBranches synthesizeElab checkElab (checkWhereBlockElab ops) context elaboratedTarget whnfTargetType expectedAfterMotive elabMotive branches
+    pure (Case elaboratedTarget elabMotive elaboratedBranches)
 
 checkLet :: Context -> Identifier -> Maybe Expression -> Expression -> Expression -> Expression -> Elab Expression
 checkLet context parameter maybeDeclaredType definition body expected = do
@@ -860,13 +909,24 @@ checkLambda context visibility parameter maybeDeclaredType body binder domain co
             _ <- extractUniverseLevel context typeUniverse
             unify context elaboratedType domain
         Nothing -> pure ()
-    let targetParameter = parameter
+    let avoid =
+            Set.unions
+                [ Map.keysSet (contextTypes context)
+                , Set.fromList (contextLocals context)
+                , Set.delete binder (freeVariables codomain)
+                , Set.delete parameter (freeVariables body)
+                ]
+        targetParameter =
+            if parameter == Identifier "_" || Set.member parameter avoid
+                then freshIdentifier (if parameter == Identifier "_" then Identifier "_x" else parameter) avoid
+                else parameter
+        body' =
+            if targetParameter == parameter
+                then body
+                else substitute parameter (Variable targetParameter) body
         substitutedCodomain = substitute binder (Variable targetParameter) codomain
         extendedContext = extendContextType targetParameter domain context
-        bodyContext = if visibility == Instance
-            then extendedContext{contextLocals = targetParameter : contextLocals context}
-            else extendedContext
-    elaboratedBody <- checkElab bodyContext body substitutedCodomain
+    elaboratedBody <- checkElab extendedContext body' substitutedCodomain
     pure (Lambda visibility targetParameter (Just domain) elaboratedBody)
 
 checkLambdaAgainstMeta :: Context -> Visibility -> Identifier -> Maybe Expression -> Expression -> Int -> Elab Expression
@@ -876,18 +936,43 @@ checkLambdaAgainstMeta context visibility parameter maybeDeclaredType body metaI
             (elaboratedType, _) <- checkIsType context declaredType
             zonk elaboratedType
         Nothing -> freshMeta context (Universe (UFixed (-1)))
-    codomain <- freshMeta (extendContextType parameter domain context) (Universe (UFixed (-1)))
-    solvePattern context metaId [] (Pi visibility parameter domain codomain)
-    checkElab context (Lambda visibility parameter maybeDeclaredType body) (Pi visibility parameter domain codomain)
+    let avoid =
+            Set.unions
+                [ Map.keysSet (contextTypes context)
+                , Set.fromList (contextLocals context)
+                , Set.delete parameter (freeVariables body)
+                ]
+        targetParameter =
+            if parameter == Identifier "_" || Set.member parameter avoid
+                then freshIdentifier (if parameter == Identifier "_" then Identifier "_x" else parameter) avoid
+                else parameter
+        body' =
+            if targetParameter == parameter
+                then body
+                else substitute parameter (Variable targetParameter) body
+    codomain <- freshMeta (extendContextType targetParameter domain context) (Universe (UFixed (-1)))
+    solvePattern context metaId [] (Pi visibility targetParameter domain codomain)
+    checkElab context (Lambda visibility targetParameter maybeDeclaredType body') (Pi visibility targetParameter domain codomain)
 
 checkInsertedLambda :: Context -> Visibility -> Identifier -> Expression -> Expression -> Expression -> Elab Expression
 checkInsertedLambda context visibility binder domain codomain expression = do
-    let extendedContext = extendContextType binder domain context
-        bodyContext = if visibility == Instance
-            then extendedContext{contextLocals = binder : contextLocals context}
-            else extendedContext
-    elaboratedBody <- checkElab bodyContext expression codomain
-    pure (Lambda visibility binder (Just domain) elaboratedBody)
+    let avoid =
+            Set.unions
+                [ Map.keysSet (contextTypes context)
+                , Set.fromList (contextLocals context)
+                , Set.delete binder (freeVariables codomain)
+                ]
+        freshBinder =
+            if binder == Identifier "_" || Set.member binder avoid
+                then freshIdentifier (if binder == Identifier "_" then Identifier "_x" else binder) avoid
+                else binder
+        substitutedCodomain =
+            if freshBinder == binder
+                then codomain
+                else substitute binder (Variable freshBinder) codomain
+        extendedContext = extendContextType freshBinder domain context
+    elaboratedBody <- checkElab extendedContext expression substitutedCodomain
+    pure (Lambda visibility freshBinder (Just domain) elaboratedBody)
 
 checkFallback :: Context -> Expression -> Expression -> Elab Expression
 checkFallback context expression zonkedExpected = do

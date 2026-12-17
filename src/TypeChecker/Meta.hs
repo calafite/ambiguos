@@ -11,6 +11,7 @@ module TypeChecker.Meta
     , stripLocated
     , checkPatternSpine
     , isLinear
+    , pruneMetas
     , solvePattern
     , generalizeInference
     , generalizeRecursiveInference
@@ -40,6 +41,7 @@ import qualified Data.Text as Text
 import Substitution (alphaEquivalent, freeVariables, freshIdentifier, patternBindings, statementBindings)
 import TypeChecker.Types
     ( Context (..)
+    , DataInfo (..)
     , Elab
     , ElabState (..)
     , Goal (..)
@@ -380,6 +382,9 @@ occursIn i expr = case expr of
     Annotation t ty -> occursIn i t || occursIn i ty
     ByRun inner -> occursIn i inner
     Located _ e -> occursIn i e
+    Projection term _ -> occursIn i term
+    RecordLiteral _ fields -> any (occursIn i . snd) fields
+    Tuple elements -> any (occursIn i) elements
     _ -> False
 
 unfoldApp :: Expression -> (Expression, [(Visibility, Expression)])
@@ -392,16 +397,127 @@ stripLocated :: Expression -> Expression
 stripLocated (Located _ e) = stripLocated e
 stripLocated e = e
 
-checkPatternSpine :: [(Visibility, Expression)] -> Maybe [(Visibility, Identifier)]
-checkPatternSpine = traverse extractVar
+checkPatternSpine :: Map.Map Int MetaInfo -> Context -> Int -> [(Visibility, Expression)] -> Maybe [(Visibility, Identifier)]
+checkPatternSpine reg ctx mId = traverse extractVar
   where
-    extractVar (vis, Variable ident) = Just (vis, ident)
-    extractVar _ = Nothing
+    allowedVars = case Map.lookup mId reg of
+        Just info -> Map.keysSet (contextTypes (metaInfoContext info))
+        Nothing -> Map.keysSet (contextTypes ctx)
+    constructorNames =
+        Set.fromList
+            [ cName
+            | info <- Map.elems (contextData ctx)
+            , (cName, _) <- dataConstructors info
+            ]
+    isBoundLocal ident =
+        Set.notMember ident allowedVars
+            && Map.member ident (contextTypes ctx)
+            && Map.notMember ident (contextData ctx)
+            && Map.notMember ident (contextValues ctx)
+            && Set.notMember ident constructorNames
+    extractVar (vis, expr) = case stripLocated expr of
+        Variable ident | isBoundLocal ident -> Just (vis, ident)
+        _ -> Nothing
 
 isLinear :: [(Visibility, Identifier)] -> Bool
 isLinear vars =
     let idents = map snd vars
      in Set.size (Set.fromList idents) == length idents
+
+pruneMetas :: Int -> Set.Set Identifier -> Expression -> Elab Expression
+pruneMetas rootMetaId validVars expr = case expr of
+    MetaVar k -> do
+        substMap <- gets metaSubst
+        case Map.lookup k substMap of
+            Just solved -> pruneMetas rootMetaId validVars solved
+            Nothing -> do
+                reg <- gets metaRegistry
+                case Map.lookup k reg of
+                    Just info ->
+                        let kCtx = metaInfoContext info
+                            varsK = Map.keysSet (contextTypes kCtx)
+                            extraVars = Set.difference varsK validVars
+                         in if Set.null extraVars
+                                then pure (MetaVar k)
+                                else do
+                                    zExp <- zonk (metaInfoExpected info)
+                                    prunedExp <- pruneMetas rootMetaId validVars zExp
+                                    zPrunedExp <- zonk prunedExp
+                                    case Set.lookupMin (Set.difference (freeVariables zPrunedExp) validVars) of
+                                        Just escaped -> throwError (ScopeEscapeFailed rootMetaId escaped expr)
+                                        Nothing -> do
+                                            let prunedCtx =
+                                                    kCtx
+                                                        { contextTypes = Map.filterWithKey (\v _ -> Set.member v validVars) (contextTypes kCtx)
+                                                        , contextLocals = filter (`Set.member` validVars) (contextLocals kCtx)
+                                                        }
+                                            k'Id <- freshMetaId
+                                            recordMeta (metaIsUserHole info) k'Id (metaInfoName info) prunedCtx zPrunedExp
+                                            let k'Expr = MetaVar k'Id
+                                            modify (\s -> s{metaSubst = Map.insert k k'Expr (metaSubst s)})
+                                            pure k'Expr
+                    Nothing -> pure (MetaVar k)
+    Application vis f a -> Application vis <$> pruneMetas rootMetaId validVars f <*> pruneMetas rootMetaId validVars a
+    Lambda vis p mTy body ->
+        Lambda vis p
+            <$> traverse (pruneMetas rootMetaId validVars) mTy
+            <*> pruneMetas rootMetaId (Set.insert p validVars) body
+    Pi vis p dom cod ->
+        Pi vis p
+            <$> pruneMetas rootMetaId validVars dom
+            <*> pruneMetas rootMetaId (Set.insert p validVars) cod
+    Let p mTy def body ->
+        Let p
+            <$> traverse (pruneMetas rootMetaId validVars) mTy
+            <*> pruneMetas rootMetaId validVars def
+            <*> pruneMetas rootMetaId (Set.insert p validVars) body
+    Case target mMotive branches ->
+        Case
+            <$> pruneMetas rootMetaId validVars target
+            <*> traverse (\(mv, mt) -> (,) mv <$> pruneMetas rootMetaId (Set.insert mv validVars) mt) mMotive
+            <*> traverse pruneBranch branches
+      where
+        pruneBranch (CaseBranch pat rhss wheres) = do
+            let branchVars =
+                    Set.union
+                        validVars
+                        (Set.fromList (patternBindings pat ++ concatMap statementBindings wheres))
+            rhss' <- traverse (pruneRhs branchVars) rhss
+            wheres' <- traverse (pruneStmt branchVars) wheres
+            pure (CaseBranch pat rhss' wheres')
+        pruneRhs vars (GuardedRhs guards body) = do
+            (guards', bodyVars) <- foldM pruneGuard ([], vars) guards
+            body' <- pruneMetas rootMetaId bodyVars body
+            pure (GuardedRhs guards' body')
+        pruneGuard (acc, vars) (BoolGuard g) = do
+            g' <- pruneMetas rootMetaId vars g
+            pure (acc ++ [BoolGuard g'], vars)
+        pruneGuard (acc, vars) (PatGuard pat g) = do
+            g' <- pruneMetas rootMetaId vars g
+            let vars' = Set.union vars (Set.fromList (patternBindings pat))
+            pure (acc ++ [PatGuard pat g'], vars')
+        pruneStmt vars (Definition p n mTy e) =
+            Definition p n <$> traverse (pruneMetas rootMetaId vars) mTy <*> pruneMetas rootMetaId vars e
+        pruneStmt vars (FunctionDefinition p n mTy cs) =
+            FunctionDefinition p n <$> traverse (pruneMetas rootMetaId vars) mTy <*> traverse (pruneClause vars) cs
+        pruneStmt vars (FunctionClause c) =
+            FunctionClause <$> pruneClause vars c
+        pruneStmt vars (TypeSignature n ty) =
+            TypeSignature n <$> pruneMetas rootMetaId vars ty
+        pruneStmt _ otherStmt = pure otherStmt
+        pruneClause vars (Clause n pats rhss ws) = do
+            let clauseVars = Set.union vars (Set.fromList (concatMap patternBindings pats ++ concatMap statementBindings ws))
+            rhss' <- traverse (pruneRhs clauseVars) rhss
+            ws' <- traverse (pruneStmt clauseVars) ws
+            pure (Clause n pats rhss' ws')
+    Annotation t ty -> Annotation <$> pruneMetas rootMetaId validVars t <*> pruneMetas rootMetaId validVars ty
+    ByRun inner -> ByRun <$> pruneMetas rootMetaId validVars inner
+    Located sp inner -> Located sp <$> pruneMetas rootMetaId validVars inner
+    Projection term fld -> Projection <$> pruneMetas rootMetaId validVars term <*> pure fld
+    RecordLiteral r flds ->
+        RecordLiteral r <$> traverse (\(f, v) -> (,) f <$> pruneMetas rootMetaId validVars v) flds
+    Tuple elems -> Tuple <$> traverse (pruneMetas rootMetaId validVars) elems
+    other -> pure other
 
 solvePattern :: Context -> Int -> [(Visibility, Identifier)] -> Expression -> Elab ()
 solvePattern ctx mId spine rhs = do
@@ -421,8 +537,13 @@ solvePattern ctx mId spine rhs = do
                 Just escaped ->
                     throwError (ScopeEscapeFailed mId escaped zonkedRhs)
                 Nothing -> do
-                    let solution = foldr (\(vis, param) body -> Lambda vis param Nothing body) zonkedRhs spine
-                    modify (\s -> s{metaSubst = Map.insert mId solution (metaSubst s)})
+                    prunedRhs <- pruneMetas mId validVars zonkedRhs
+                    reZonkedRhs <- zonk prunedRhs
+                    if occursIn mId reZonkedRhs
+                        then throwError (OccursCheckFailed mId reZonkedRhs)
+                        else do
+                            let solution = foldr (\(vis, param) body -> Lambda vis param Nothing body) reZonkedRhs spine
+                            modify (\s -> s{metaSubst = Map.insert mId solution (metaSubst s)})
 
 -- | Replaces every free occurrence of a name, respecting shadowing binders.
 rewriteSelfReferences :: Identifier -> Expression -> Expression -> Expression

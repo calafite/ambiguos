@@ -27,6 +27,7 @@ import TypeChecker.Meta
     , freshMeta
     , freshNamedMeta
     , isLinear
+    , pruneMetas
     , solvePattern
     , stripLocated
     , unfoldApp
@@ -52,29 +53,48 @@ unify :: Context -> Expression -> Expression -> Elab ()
 unify ctx e1 e2 = do
     z1 <- zonk (stripLocated e1)
     z2 <- zonk (stripLocated e2)
+    reg <- gets metaRegistry
     let (h1, sp1) = unfoldApp z1
         (h2, sp2) = unfoldApp z2
     case (h1, sp1, h2, sp2) of
         (MetaVar i, [], MetaVar j, [])
             | i == j -> pure ()
-            | otherwise -> do
-                reg <- gets metaRegistry
+            | otherwise ->
                 case (Map.lookup i reg, Map.lookup j reg) of
                     (Just infoI, Just infoJ) ->
                         let varsI = Map.keysSet (contextTypes (metaInfoContext infoI))
                             varsJ = Map.keysSet (contextTypes (metaInfoContext infoJ))
                          in if Set.isSubsetOf varsI varsJ
                                 then solvePattern ctx j [] (MetaVar i)
-                                else solvePattern ctx i [] (MetaVar j)
+                                else
+                                    if Set.isSubsetOf varsJ varsI
+                                        then solvePattern ctx i [] (MetaVar j)
+                                        else do
+                                            let commonVars = Set.intersection varsI varsJ
+                                                ctxI = metaInfoContext infoI
+                                                prunedCtx =
+                                                    ctxI
+                                                        { contextTypes = Map.filterWithKey (\v _ -> Set.member v commonVars) (contextTypes ctxI)
+                                                        , contextLocals = filter (`Set.member` commonVars) (contextLocals ctxI)
+                                                        }
+                                            zExpI <- zonk (metaInfoExpected infoI)
+                                            prunedExp <- pruneMetas i commonVars zExpI
+                                            zPrunedExp <- zonk prunedExp
+                                            case Set.lookupMin (Set.difference (freeVariables zPrunedExp) commonVars) of
+                                                Just escaped -> throwError (ScopeEscapeFailed i escaped (MetaVar j))
+                                                Nothing -> do
+                                                    kExpr <- freshMeta prunedCtx zPrunedExp
+                                                    solvePattern ctx i [] kExpr
+                                                    solvePattern ctx j [] kExpr
                     _ -> solvePattern ctx i [] (MetaVar j)
         (MetaVar i, _, MetaVar j, _)
             | i == j && sp1 == sp2 -> pure ()
         (MetaVar i, _, _, _)
-            | Just spineVars <- checkPatternSpine sp1
+            | Just spineVars <- checkPatternSpine reg ctx i sp1
             , isLinear spineVars ->
                 tryElab (solvePattern ctx i spineVars z2) (unfoldAndRetry z1 z2)
         (_, _, MetaVar j, _)
-            | Just spineVars <- checkPatternSpine sp2
+            | Just spineVars <- checkPatternSpine reg ctx j sp2
             , isLinear spineVars ->
                 tryElab (solvePattern ctx j spineVars z1) (unfoldAndRetry z1 z2)
         (Universe l1, [], Universe l2, []) -> do
@@ -126,13 +146,14 @@ unify ctx e1 e2 = do
                         if areDefinitionallyEqual env w1 w2
                             then pure ()
                             else throwError (TypeMismatch t2 t1)
+        reg <- gets metaRegistry
         case (wh1, wsp1, wh2, wsp2) of
             (MetaVar i, _, _, _)
-                | Just spineVars <- checkPatternSpine wsp1
+                | Just spineVars <- checkPatternSpine reg ctx i wsp1
                 , isLinear spineVars ->
                     tryElab (solvePattern ctx i spineVars w2) fallbackDefEq
             (_, _, MetaVar j, _)
-                | Just spineVars <- checkPatternSpine wsp2
+                | Just spineVars <- checkPatternSpine reg ctx j wsp2
                 , isLinear spineVars ->
                     tryElab (solvePattern ctx j spineVars w1) fallbackDefEq
             (Universe l1, [], Universe l2, []) -> do
@@ -326,10 +347,10 @@ findLocalOrSuperclass context depth dom = do
                                 then pure (Just superExpr)
                                 else probeProjs dictExpr dictType projs (nextQueue ++ [(superExpr, superType)]) rest
 
-    deriveSuper projName projType dictExpr dictType = do
-        saved <- get
-        res <- catchElab
+    deriveSuper projName projType dictExpr dictType =
+        catchElab
             (do
+                saved <- get
                 (appliedProj, piType) <- instantiateImplicit (Variable projName) projType
                 case weakHeadNormalType context piType of
                     Pi Instance _ clsDom superCod -> do
@@ -337,11 +358,9 @@ findLocalOrSuperclass context depth dom = do
                         zExpr <- zonk (Application Instance appliedProj dictExpr)
                         zType <- zonk superCod
                         pure (Just (zExpr, zType))
-                    _ -> pure Nothing
+                    _ -> put saved >> pure Nothing
             )
             (const (pure Nothing))
-        put saved
-        pure res
 
     instantiateImplicit expr ty = do
         normalized <- zonk ty

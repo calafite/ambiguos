@@ -144,18 +144,21 @@ checkMutualDataDeclarationsElab context decls = do
         pure ((cName, elabCType), (cName, fullConType))
 
     validateConstructorReturn pCtx dataName cName elabParams indices elabCType =
-        let (resCtx, resultExpr) = peelResult pCtx elabCType
+        let (resCtx, shadowedConBinder, resultExpr) = peelResult pCtx False elabCType
             (headExpr, resultArgs) = unfoldApp (weakHeadNormalType resCtx resultExpr)
             expectedVisibilities = [vis | (vis, _, _) <- elabParams ++ indices]
-         in if headExpr == Variable dataName
+            shadowedParam = any (\(_, p, _) -> p == dataName) (elabParams ++ indices)
+         in if not shadowedConBinder
+                && not shadowedParam
+                && headExpr == Variable dataName
                 && length resultArgs == length expectedVisibilities
                 && map fst resultArgs == expectedVisibilities
                 then pure ()
                 else throwError (InvalidConstructorReturnType dataName cName resultExpr)
       where
-        peelResult ctx expr = case weakHeadNormalType ctx expr of
-            Pi _ p dom codom -> peelResult (extendContextType p dom ctx) codom
-            other -> (ctx, other)
+        peelResult ctx shadowed expr = case weakHeadNormalType ctx expr of
+            Pi _ p dom codom -> peelResult (extendContextType p dom ctx) (shadowed || p == dataName) codom
+            other -> (ctx, shadowed, other)
 
     usedParamsFor ps target = snd (foldr step (freeVariables target, []) ps)
       where

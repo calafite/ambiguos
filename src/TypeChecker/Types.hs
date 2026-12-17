@@ -130,6 +130,7 @@ data TypeError
     | NonStrictlyPositive Identifier Identifier
     | InvalidConstructorReturnType Identifier Identifier Expression
     | ReservedDataTypeName Identifier
+    | CannotRedefineName Identifier
     | NonTerminatingDefinition Identifier
     | MissingPartialWitness Identifier Expression
     | DependentMutualPartial Identifier Identifier
@@ -227,16 +228,20 @@ emptyContext =
 
 typeConstructorContext :: Context -> Context
 typeConstructorContext context =
-    let typeConTypes =
-            Map.fromList
-                [ ( name
-                  , foldr
-                      (\(vis, p, ty) codom -> Pi vis p ty codom)
-                      (dataUniverse info)
-                      (dataParams info)
-                  )
+    let dataConType info =
+            foldr
+                (\(vis, p, ty) codom -> Pi vis p ty codom)
+                (dataUniverse info)
+                (dataParams info)
+        typeConTypes =
+            Map.fromList $
+                [ (name, dataConType info)
                 | (name, info) <- Map.toList (contextData context)
                 ]
+                    ++ [ (alias, dataConType info)
+                       | (alias, target) <- Map.toList (contextAliases context)
+                       , Just info <- [Map.lookup target (contextData context)]
+                       ]
         typeConNames = Map.keys typeConTypes
      in context
             { contextTypes = Map.union typeConTypes (contextTypes context)

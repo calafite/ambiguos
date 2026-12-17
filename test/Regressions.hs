@@ -4,12 +4,14 @@ module Regressions (
     testRegressions
   ) where
 
-import AST (Expression (..), UniverseLevel (..), Identifier (..), Visibility (..))
+import AST (Expression (..), Literal (..), UniverseLevel (..), Identifier (..), Visibility (..))
 import Automata.DFA (compileNFAToDFA, exportDFAToJSON)
 import Automata.NFA (compileRegexToNFA)
 import Automata.Parser (parseRegex)
 import qualified Control.Exception as Exception
 import Control.Monad (unless)
+import qualified Core.Lower as CoreLower
+import qualified Core.Validate as CoreValidate
 import Data.Either (isLeft, isRight)
 import Data.List (isInfixOf)
 import qualified Data.Map.Strict as Map
@@ -426,7 +428,7 @@ testRegressions prelude = do
             , Accepts "partial pLoopA :: Int -> Int\npLoopA x = pLoopB x\npartial pLoopB :: Int -> Int\npLoopB x = pLoopA x"
             , Accepts "idSeq x = x\npairSeq = Pair (idSeq 1) (idSeq True)"
             , Accepts "partial loop x = loop x"
-            , RejectsWith "data Neg (a :: Type) :: Type where\n  MkNeg :: (a -> Void) -> Neg a\ndata Bad :: Type where\n  B :: Neg Bad -> Bad" "NonStrictlyPositive"
+            , RejectsWith "data Negated (a :: Type) :: Type where\n  MkNeg :: (a -> Void) -> Negated a\ndata Bad :: Type where\n  B :: Negated Bad -> Bad" "NonStrictlyPositive"
             , RejectsWith "data Bad2 :: Type where\n  C :: ((Bad2 -> Unit) -> Unit) -> Bad2" "NonStrictlyPositive"
             , RejectsWith "data Fake :: Type where\n  MkFake :: Void" "InvalidConstructorReturnType"
             , Rejects "data Void :: Type where\n  FakeVoid :: Void"
@@ -437,6 +439,32 @@ testRegressions prelude = do
             , Rejects "data Contra (a :: Type 1) :: Type 1 where\n  MkContra :: (a -> Void) -> Contra a\ncoerceContra :: Contra Type -> Contra (Type 0)\ncoerceContra x = x"
             , Accepts "up :: Type 0\nup = Nat"
             , Accepts "id0 :: (a :: Type 0) -> a -> a\nid0 _ x = x\nokCum :: Nat\nokCum = id0 Nat Zero"
+            , Evaluates "(\\a a x -> x) Int Bool 1" "1"
+            , Evaluates "let captureCheck :: (a :: Type) -> (b :: Type) -> a -> b -> a = \\a a x y -> x in captureCheck Int Bool 1 True" "1"
+            , Evaluates "(\\a (x :: a) a (y :: a) -> x) Int 1 Bool True" "1"
+            , RejectsExpression "(\\a (x :: a) a (y :: a) -> x) Int 1 Bool True :: Bool"
+            , Rejects "captureInserted :: (a :: Type) -> a -> ({a :: Type} -> Int -> a)\ncaptureInserted a x = \\y -> x"
+            , Accepts "wildLam :: Nat -> Nat\nwildLam = \\_ -> Zero"
+            , Rejects "exploitZero :: {P :: Nat -> Type} -> Id Type (P Zero) (Id Nat Zero Zero) -> (P (Succ Zero) -> Id Nat (Succ Zero) (Succ Zero)) -> Unit\nexploitZero _ _ = unit\nbadZeroUse :: Unit\nbadZeroUse = exploitZero Refl (\\x -> x)"
+            , Rejects "outerF :: {F :: (A :: Type) -> A} -> ({P :: ((A :: Type) -> A) -> Type} -> Id Type (P F) Nat -> Unit) -> Unit\nouterF k = k Refl"
+            , RejectsExpression "(case True as _ return Nat of { True -> Zero; False -> Zero }) :: Void"
+            , RejectsExpression "(case True as _ return 123 of { True -> Zero; False -> Zero }) :: Nat"
+            , RejectsExpression "(case (1 :: Int) as _ return Nat of { 0 -> True; _ -> Zero }) :: Nat"
+            , Evaluates "(case (0 :: Int) as _ return Nat of { 0 -> Zero; _ -> Succ Zero })" "Zero"
+            , RejectsWith "data Weird :: Type 1 where\n  MkWeird :: (Weird :: Type) -> Weird" "InvalidConstructorReturnType"
+            , RejectsWith "data WeirdP (WeirdP :: Type -> Type) :: Type 1 where\n  MkWeirdP :: WeirdP Type" "InvalidConstructorReturnType"
+            , RejectsWith "record BadRecField :: Type where\n  BadRecField :: Type" "InvalidConstructorReturnType"
+            , RejectsWith "record BadRecParam (BadRecParam :: Type) :: Type where\n  val :: Int" "InvalidConstructorReturnType"
+            , RejectsWith "record Impred (a :: Type 5) :: Type where\n  val :: a" "UniverseInconsistency"
+            , Accepts "record ParamIdx (a :: Type) :: a -> Type where\n  constructor MkParamIdx\n  val :: Int"
+            , RejectsWith "True = False" "CannotRedefineName"
+            , RejectsWith "Bool = Int" "CannotRedefineName"
+            , RejectsWith "data Bool = MyTrue | MyFalse" "CannotRedefineName"
+            , RejectsWith "data MyBool = True | MyFalse" "CannotRedefineName"
+            , Rejects "mkList :: {t :: Type} -> List t\nmkList = []\nwithInner :: {m :: Type} -> ((a :: Type) -> a -> Pair m m) -> Unit\nwithInner _ = unit\nescapeNested :: Unit\nescapeNested = withInner (\\a x -> Pair mkList [x])"
+            , Accepts "letInst :: {{Eq Int}} -> Int -> Int -> Bool\nletInst = let dummy = 1 in (==)"
+            , Evaluates "let letInst :: {{Eq Int}} -> Int -> Int -> Bool = let dummy = 1 in (==) in letInst 3 3" "True"
+            , Evaluates "let letInst :: {{Eq Int}} -> Int -> Int -> Bool = let dummy = 1 in (==) in letInst 3 4" "False"
             ]
         , runGroup prelude "mutual recursion" mutualSetup
             [ Evaluates "isEvenNat (Succ (Succ Zero))" "True"
@@ -960,6 +988,19 @@ testRegressions prelude = do
             ]
         , fixtureGroup "prelude chain without restated fixity" preludeChain [Accepts "chainOne :: Id Nat (addition Zero (Succ Zero)) (Succ Zero)\nchainOne = addition Zero (Succ Zero) ==<> Succ Zero ==< Refl >== qed (Succ Zero)"]
         ]
+    let shadowQualifiedCtx = case qualified of
+            Left _ -> Nothing
+            Right ctx -> either (const Nothing) Just (tryDefine ctx "libOne :: Int\nlibOne = 99\nsumLib :: Int\nsumLib = L.libOne + libOne")
+        validatesInCore ctx = case CoreLower.lowerCheckedContext ctx of
+            Left _ -> False
+            Right env -> isRight (CoreValidate.validateGlobalEnv env)
+        letInstCoreOk = case tryDefine prelude "g :: {{Eq Int}} -> Int -> Int -> Bool\ng = let dummy = 1 in (==)" of
+            Left _ -> False
+            Right ctx -> validatesInCore ctx
+        shadowCoreOk = maybe False validatesInCore shadowQualifiedCtx
+        rightOpsQualifiedCoreOk = case rightOpsQualified of
+            Left _ -> False
+            Right ctx -> validatesInCore ctx
     let star = parseRegex "a**"
         quoteJson = fmap (exportDFAToJSON . compileNFAToDFA . compileRegexToNFA) (parseRegex "\"")
         slashJson = fmap (exportDFAToJSON . compileNFAToDFA . compileRegexToNFA) (parseRegex "\\\\")
@@ -998,6 +1039,19 @@ testRegressions prelude = do
                    ]
                 ++ [ "prelude contains no unsolved metavariables"
                    | not (all (null . orderedMetaIds) (Map.elems (contextTypes prelude)) && all (null . orderedMetaIds) (Map.elems (contextValues prelude)))
+                   ]
+                ++ [ "let-wrapped Instance elaborates and validates in Core" | not letInstCoreOk ]
+                ++ [ "qualified import shadowed by local definition validates in Core" | not shadowCoreOk ]
+                ++ [ "RightOpsQualified validates in Core" | not rightOpsQualifiedCoreOk ]
+                ++ [ "shadowed qualified import preserves qualified and local values"
+                   | not
+                       ( case shadowQualifiedCtx of
+                           Nothing -> False
+                           Just ctx ->
+                               tryEval ctx "L.libOne" == Right (VLit (LitInt 1))
+                                   && tryEval ctx "libOne" == Right (VLit (LitInt 99))
+                                   && tryEval ctx "sumLib" == Right (VLit (LitInt 100))
+                       )
                    ]
         failures = concat groups ++ filterFailures ++ fixityFailures ++ direct
     mapM_ (putStrLn . ("FAIL: " ++)) failures
