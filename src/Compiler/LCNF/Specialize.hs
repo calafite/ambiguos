@@ -15,8 +15,11 @@ import AST (Identifier (..))
 import Compiler.LCNF
 import Compiler.LCNF.ClosureConvert (freeVariablesCode)
 import Compiler.LCNF.Lint (LCNFLintError, lintClosedLCNF)
+import Compiler.LCNF.Simplify (isTotalNonTrapping)
+import Compiler.LIR (LPrimOp (..))
 import Control.Monad (forM)
 import Control.Monad.State.Strict (State, get, gets, modify', put, runState)
+import Data.Graph (SCC (..), stronglyConnComp)
 import qualified Data.Map.Strict as Map
 import Data.Map.Strict (Map)
 import Data.Maybe (fromMaybe)
@@ -85,6 +88,7 @@ data SpecState = SpecState
     , ssNames :: !(Set Identifier)
     , ssClones :: !(Map Identifier FunDecl)
     , ssMarked :: !(Set VarId)
+    , ssSafe :: !(Set Identifier)
     , ssStats :: !SpecializeStats
     }
 
@@ -93,12 +97,96 @@ type Spec = State SpecState
 specializeDictionaries :: CModule -> Either SpecializeError (CModule, SpecializeStats)
 specializeDictionaries cmodule = do
     either (Left . SpecializeInvalid) Right (lintClosedLCNF cmodule)
-    let names = Set.union (Map.keysSet (cmoduleDeclarations cmodule)) (Map.keysSet (cmoduleConstructors cmodule))
-        start = SpecState Map.empty Map.empty 0 [] names Map.empty Set.empty mempty
-        (declarations, final) = runState (run (cmoduleDeclarations cmodule)) start
+    let declarations0 = cmoduleDeclarations cmodule
+        names = Set.union (Map.keysSet declarations0) (Map.keysSet (cmoduleConstructors cmodule))
+        safe = safePureBuilders declarations0
+        start = SpecState Map.empty Map.empty 0 [] names Map.empty Set.empty safe mempty
+        (declarations, final) = runState (run declarations0) start
         result = cmodule{cmoduleDeclarations = declarations}
     either (Left . SpecializeInvalidOutput) Right (lintClosedLCNF result)
     pure (result, ssStats final)
+
+safePureBuilders :: Map Identifier FunDecl -> Set Identifier
+safePureBuilders declarations = loop Set.empty
+  where
+    recursive =
+        Set.union
+            ( Set.fromList
+                [ funName declaration
+                | CyclicSCC members <- stronglyConnComp [(declaration, funName declaration, directTargets (funBody declaration)) | declaration <- Map.elems declarations]
+                , declaration <- members
+                ]
+            )
+            (Set.fromList [funName declaration | declaration <- Map.elems declarations, hasSelfLoopJoin (funBody declaration)])
+    loop safe =
+        let next =
+                Set.fromList
+                    [ name
+                    | (name, declaration) <- Map.toList declarations
+                    , Set.notMember name recursive
+                    , safeCode safe (funBody declaration)
+                    ]
+         in if next == safe then safe else loop next
+    safeCode safe code = case code of
+        CLet _ value rest -> safeValue safe value && safeCode safe rest
+        CLetRec {} -> False
+        CJoin _ _ rhs body -> safeCode safe rhs && safeCode safe body
+        CJump _ _ -> True
+        CCase _ alternatives -> all (safeCode safe . altCode) alternatives
+        CInc _ rest -> safeCode safe rest
+        CDec _ rest -> safeCode safe rest
+        CReturn _ -> True
+        CTailCall target _ -> Set.member target safe
+        CUnreachable -> False
+    safeValue safe value = case value of
+        LValArg _ -> True
+        LValPap _ _ -> True
+        LValClosure _ _ -> True
+        LValCtor _ _ -> True
+        LValProj _ _ -> True
+        LValDirect target _ -> Set.member target safe
+        LValPrim (LPrimPure operation) _ -> isTotalNonTrapping operation
+        _ -> False
+    altCode alt = case alt of
+        AltCtor _ _ body -> body
+        AltLit _ body -> body
+        AltDefault body -> body
+    directTargets code = case code of
+        CLet _ value rest -> valueTargets value ++ directTargets rest
+        CLetRec bindings rest -> concatMap (valueTargets . snd) bindings ++ directTargets rest
+        CJoin _ _ rhs body -> directTargets rhs ++ directTargets body
+        CCase _ alternatives -> concatMap (directTargets . altCode) alternatives
+        CInc _ rest -> directTargets rest
+        CDec _ rest -> directTargets rest
+        CTailCall target _ -> [target]
+        _ -> []
+    valueTargets value = case value of
+        LValDirect target _ -> [target]
+        LValClosure _ body -> directTargets body
+        _ -> []
+    hasSelfLoopJoin code = case code of
+        CLet _ value rest -> hasSelfLoopVal value || hasSelfLoopJoin rest
+        CLetRec bindings rest -> any (hasSelfLoopVal . snd) bindings || hasSelfLoopJoin rest
+        CJoin joinId _ rhs body -> jumpsTo joinId rhs || hasSelfLoopJoin rhs || hasSelfLoopJoin body
+        CCase _ alternatives -> any (hasSelfLoopJoin . altCode) alternatives
+        CInc _ rest -> hasSelfLoopJoin rest
+        CDec _ rest -> hasSelfLoopJoin rest
+        _ -> False
+    hasSelfLoopVal value = case value of
+        LValClosure _ body -> hasSelfLoopJoin body
+        _ -> False
+    jumpsTo joinId inner = case inner of
+        CLet _ value rest -> jumpsToVal joinId value || jumpsTo joinId rest
+        CLetRec bindings rest -> any (jumpsToVal joinId . snd) bindings || jumpsTo joinId rest
+        CJoin _ _ rhs body -> jumpsTo joinId rhs || jumpsTo joinId body
+        CJump target _ -> target == joinId
+        CCase _ alternatives -> any (jumpsTo joinId . altCode) alternatives
+        CInc _ rest -> jumpsTo joinId rest
+        CDec _ rest -> jumpsTo joinId rest
+        _ -> False
+    jumpsToVal joinId value = case value of
+        LValClosure _ body -> jumpsTo joinId body
+        _ -> False
 
 run :: Map Identifier FunDecl -> Spec (Map Identifier FunDecl)
 run originals = do
@@ -260,6 +348,8 @@ specialize removesEvidence decls env target arguments = case Map.lookup target d
                         then skip
                         else do
                             name <- freshName target created
+                            safe <- gets ssSafe
+                            let cloneSafe = Set.member target safe && all (shapeSafe safe) shapes
                             modify'
                                 ( \state ->
                                     state
@@ -268,6 +358,7 @@ specialize removesEvidence decls env target arguments = case Map.lookup target d
                                         , ssTotal = ssTotal state + 1
                                         , ssQueue = ssQueue state ++ [Request target shapes name]
                                         , ssNames = Set.insert name (ssNames state)
+                                        , ssSafe = if cloneSafe then Set.insert name (ssSafe state) else ssSafe state
                                         }
                                 )
                             record mempty{createdDictionarySpecializations = 1}
@@ -275,6 +366,10 @@ specialize removesEvidence decls env target arguments = case Map.lookup target d
                             succeed name
       where
         count = funDictArity callee
+        shapeSafe safe shape = case shape of
+            DictCall calleeName children -> Set.member calleeName safe && all (shapeSafe safe) children
+            DictCtor _ children -> all (shapeSafe safe) children
+            DictPap _ children -> all (shapeSafe safe) children
     _ -> pure Nothing
 
 freshName :: Identifier -> Int -> Spec Identifier
@@ -357,31 +452,33 @@ constructorRecipe env param tag arguments = do
 
 -- | Drops marked evidence bindings nothing uses any more, bottom-up.
 cleanup :: Set VarId -> Code -> Spec Code
-cleanup marked = go
+cleanup marked code0 = do
+    safe <- gets ssSafe
+    go safe code0
   where
-    go code = case code of
+    go safe code = case code of
         CLet param value rest -> do
-            rest' <- go rest
-            if Set.member (paramId param) marked && removable value && Set.notMember (paramId param) (freeVariablesCode rest')
+            rest' <- go safe rest
+            if Set.member (paramId param) marked && removable safe value && Set.notMember (paramId param) (freeVariablesCode rest')
                 then record mempty{removedDictionaryBindings = 1} >> pure rest'
                 else do
-                    value' <- cleanValue value
+                    value' <- cleanValue safe value
                     pure (CLet param value' rest')
-        CLetRec bindings rest -> CLetRec <$> mapM (\(param, value) -> (,) param <$> cleanValue value) bindings <*> go rest
-        CJoin join params rhs body -> CJoin join params <$> go rhs <*> go body
-        CCase scrutinee alternatives -> CCase scrutinee <$> mapM alternative alternatives
-        CInc v rest -> CInc v <$> go rest
-        CDec v rest -> CDec v <$> go rest
+        CLetRec bindings rest -> CLetRec <$> mapM (\(param, value) -> (,) param <$> cleanValue safe value) bindings <*> go safe rest
+        CJoin join params rhs body -> CJoin join params <$> go safe rhs <*> go safe body
+        CCase scrutinee alternatives -> CCase scrutinee <$> mapM (alternative safe) alternatives
+        CInc v rest -> CInc v <$> go safe rest
+        CDec v rest -> CDec v <$> go safe rest
         _ -> pure code
-    alternative alt = case alt of
-        AltCtor tag binders body -> AltCtor tag binders <$> go body
-        AltLit literal body -> AltLit literal <$> go body
-        AltDefault body -> AltDefault <$> go body
-    cleanValue value = case value of
-        LValClosure params body -> LValClosure params <$> go body
+    alternative safe alt = case alt of
+        AltCtor tag binders body -> AltCtor tag binders <$> go safe body
+        AltLit literal body -> AltLit literal <$> go safe body
+        AltDefault body -> AltDefault <$> go safe body
+    cleanValue safe value = case value of
+        LValClosure params body -> LValClosure params <$> go safe body
         _ -> pure value
-    removable value = case value of
-        LValDirect _ _ -> True
+    removable safe value = case value of
+        LValDirect target _ -> Set.member target safe
         LValArg _ -> True
         LValCtor _ _ -> True
         LValPap _ _ -> True

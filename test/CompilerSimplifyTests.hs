@@ -7,6 +7,7 @@ import Compiler.LCNF
 import Compiler.LCNF.Eval (CValue (..), evalLCNF)
 import Compiler.LCNF.Lint (LCNFLintError (..), lintClosedLCNF)
 import Compiler.LCNF.Simplify (SimplifyError (..), SimplifyStats (..), isTotalNonTrapping, simplifyLCNF)
+import Compiler.LCNF.Specialize (SpecializeStats (..), specializeDictionaries)
 import Compiler.LIR (LPrimOp (..))
 import qualified Data.Map.Strict as Map
 import qualified Data.Text as Text
@@ -202,3 +203,44 @@ testCompilerSimplify = do
                 (and [evalLCNF representative (ident name) arguments == evalLCNF once (ident name) arguments | (name, arguments) <- [("f", [CValLit (LitInt 0)]), ("g", [CValLit (LitInt 0), CValLit (LitInt 0)])]])
                 "simplification keeps the meaning"
         Left failure -> assert False ("the representative module simplifies: " ++ show failure)
+
+    -- zero-jump CJoin elimination
+    let deadJoin = CJoin (JoinId 0) [param 1] (returning 1) (CReturn (lit 42))
+        branchDeadJoin =
+            CJoin (JoinId 0) [param 1] (returning 1)
+                (CLet (param 2) (LValCtor trueTag []) (CCase (var 2) [AltCtor trueTag [] (CReturn (lit 9)), AltDefault (CJump (JoinId 0) [lit 0])]))
+    assert (run deadJoin == Just (CReturn (lit 42), stats 0 0 0 0)) "an unreachable CJoin is eliminated"
+    assert (run branchDeadJoin == Just (CReturn (lit 9), stats 0 1 0 1)) "a CJoin left unreachable by case reduction is eliminated"
+
+    -- Specialize preserves non-total dictionary builders while dropping pure ones
+    let dictTag = CtorTag 0 (Identifier "Dict") 1 False
+        method = declaration "method" [param 0] (returning 0)
+        goodDict = declaration "goodDict" [] (CLet (param 0) (LValPap (ident "method") []) (CLet (param 1) (LValCtor dictTag [local 0]) (returning 1)))
+        badDict = declaration "badDict" [] (CLet (param 0) (prim IntDiv [lit 1, lit 0]) CUnreachable)
+        consumer =
+            (declaration "consumer" [param 0, param 1] (returning 1)){funDictArity = 1}
+        specCaller =
+            declaration "specCaller" [param 0]
+                ( CLet (param 1) (LValDirect (ident "goodDict") [])
+                    ( CLet (param 2) (LValDirect (ident "consumer") [local 1, local 0])
+                        ( CLet (param 3) (LValDirect (ident "badDict") [])
+                            (CLet (param 4) (LValDirect (ident "consumer") [local 3, local 2]) (returning 4))
+                        )
+                    )
+                )
+        specMod =
+            CModule
+                { cmoduleConstructors = Map.fromList [(ctorName t, t) | t <- [falseTag, trueTag, pairTag, dictTag]]
+                , cmoduleDeclarations = Map.fromList [(funName d, d) | d <- [method, goodDict, badDict, consumer, specCaller]]
+                }
+        directNames code = case code of
+            CLet _ (LValDirect target _) rest -> target : directNames rest
+            CLet _ _ rest -> directNames rest
+            CTailCall target _ -> [target]
+            _ -> []
+    case specializeDictionaries specMod of
+        Right (specAfter, specStats) -> do
+            let callerTargets = maybe [] (directNames . funBody) (Map.lookup (ident "specCaller") (cmoduleDeclarations specAfter))
+            assert (removedDictionaryBindings specStats == 1) "only the total pure dictionary binding is removed"
+            assert (ident "goodDict" `notElem` callerTargets && ident "badDict" `elem` callerTargets) "badDict binding is preserved while goodDict is dropped"
+        Left failure -> assert False ("specialization adequacy check failed: " ++ show failure)

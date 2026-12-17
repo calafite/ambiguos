@@ -177,4 +177,41 @@ testCompilerReuse = do
             2
             (node 0 (node 9 leaf leaf) leaf, 2, 2, 2, 0)
             (node 0 (node 9 leaf leaf) leaf, 4, 4, 0, 2)
+
+    -- enclosing CJoin (wrapNext) preserves outer owned scrutinees while allowing inner local reuse
+    let wrapNextOuter =
+            declaration "wrapNextOuter" [param 0]
+                ( CJoin (JoinId 0) [param 1] (CReturn (local 1))
+                    ( CCase (var 0)
+                        [ AltCtor nilTag [] (CJump (JoinId 0) [local 0])
+                        , AltCtor consTag [var 2, var 3]
+                            ( CLet (param 4) (LValPrim (LPrimPure IntAdd) [local 2, lit 1])
+                                (CLet (param 5) (LValCtor consTag [local 4, local 3]) (CJump (JoinId 0) [local 5]))
+                            )
+                        ]
+                    )
+                )
+        wrapNextInner =
+            declaration "wrapNextInner" [param 0]
+                ( CJoin (JoinId 0) [param 1] (CReturn (local 1))
+                    ( CLet (param 2) (LValCtor consTag [local 0, local 0])
+                        ( CCase (var 2)
+                            [ AltCtor consTag [var 3, var 4]
+                                (CLet (param 5) (LValCtor consTag [local 3, local 4]) (CJump (JoinId 0) [local 5]))
+                            ]
+                        )
+                    )
+                )
+    case insertReferenceCounts (moduleOf [wrapNextOuter]) of
+        Right countedOuter -> do
+            assert (lintRC countedOuter == Right ()) "Reuse under an enclosing CJoin passes lintRC"
+            assert (howMany isReset countedOuter == 0 && howMany isReuse countedOuter == 0) "outer owned scrutinee under CJoin is not reset"
+            assert (evalLCNF (moduleOf [wrapNextOuter]) (ident "wrapNextOuter") [list [1, 2]] == evalLCNF countedOuter (ident "wrapNextOuter") [list [1, 2]]) "wrapNextOuter keeps its meaning"
+        Left err -> assert False ("wrapNextOuter failed: " ++ show err)
+    case insertReferenceCounts (moduleOf [wrapNextInner]) of
+        Right countedInner -> do
+            assert (lintRC countedInner == Right ()) "inner local reuse under CJoin passes lintRC"
+            assert (howMany isReset countedInner == 1 && howMany isReuse countedInner == 1) "inner local allocated inside CJoin body is still reused"
+            assert (evalLCNF (moduleOf [wrapNextInner]) (ident "wrapNextInner") [CValLit (LitInt 5)] == evalLCNF countedInner (ident "wrapNextInner") [CValLit (LitInt 5)]) "wrapNextInner keeps its meaning"
+        Left err -> assert False ("wrapNextInner failed: " ++ show err)
     pure ()

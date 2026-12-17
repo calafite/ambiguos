@@ -265,5 +265,26 @@ testCompilerInline = do
             prepared <- either (const Nothing) Just (prepareCalls simple)
             fst <$> either (const Nothing) Just (simplifyLCNF prepared)
     assert (fmap (\after -> bodyOf after "main") (pipeline (moduleOf [multiply, add, entryPoint])) == Just (Just (CReturn (lit 126)))) "(40 + 2) * 3 collapses to its value"
+
+    -- dead callee (e.g. abort) does not allocate a zero-jump CJoin
+    let deadCallee = declaration "dead" [param 0] CUnreachable
+        deadCaller = declaration "deadCaller" [param 0] (CLet (param 1) (LValDirect (ident "dead") [local 0]) (returning 1))
+    case inlined [deadCallee, deadCaller] of
+        Just (after, counts) -> do
+            assert (bodyOf after "deadCaller" == Just (CLet (param 2) (LValArg (local 0)) CUnreachable)) "inlining a non-returning callee omits any zero-jump CJoin"
+            assert (counts == InlineStats 1 0 2 && lintClosedLCNF after == Right ()) "non-returning inline is counted and lints cleanly"
+        Nothing -> assert False "the dead callee inlines"
+
+    -- mutual recursion through LValPap and AGlobal is detected
+    let hoApply = declarationWith Never "hoApply" [param 0, param 1] (CLet (param 2) (LValApp (var 0) [local 1]) (returning 2))
+        papA = declaration "papA" [param 0] (CLet (param 1) (LValPap (ident "papB") []) (CTailCall (ident "hoApply") [local 1, local 0]))
+        papB = declaration "papB" [param 0] (CTailCall (ident "papA") [local 0])
+        globA = declaration "globA" [param 0] (CTailCall (ident "hoApply") [AGlobal (ident "globB"), local 0])
+        globB = declaration "globB" [param 0] (CTailCall (ident "globA") [local 0])
+    case inlined [hoApply, papA, papB, globA, globB] of
+        Just (after, counts) -> do
+            assert (counts == mempty) "mutual recursion through LValPap and AGlobal is not inlined"
+            assert (bodyOf after "papB" == Just (funBody papB) && bodyOf after "globB" == Just (funBody globB)) "mutually recursive higher-order callers stay intact"
+        Nothing -> assert False "the higher-order recursive module is accepted"
   where
     body' name after = bodyOf after name

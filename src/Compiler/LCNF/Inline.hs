@@ -80,16 +80,29 @@ callTargets code = case code of
     CLet _ value rest -> valueTargets value ++ callTargets rest
     CLetRec bindings rest -> concatMap (valueTargets . snd) bindings ++ callTargets rest
     CJoin _ _ rhs body -> callTargets rhs ++ callTargets body
+    CJump _ arguments -> argsTargets arguments
     CCase _ alternatives -> concatMap (callTargets . alternativeBody) alternatives
     CInc _ rest -> callTargets rest
     CDec _ rest -> callTargets rest
-    CTailCall target _ -> [target]
-    _ -> []
+    CReturn argument -> argTargets argument
+    CTailCall target arguments -> target : argsTargets arguments
+    CUnreachable -> []
   where
-    valueTargets value = case value of
-        LValDirect target _ -> [target]
-        LValClosure _ body -> callTargets body
+    argTargets argument = case argument of
+        AGlobal target -> [target]
         _ -> []
+    argsTargets = concatMap argTargets
+    valueTargets value = case value of
+        LValArg argument -> argTargets argument
+        LValApp _ arguments -> argsTargets arguments
+        LValDirect target arguments -> target : argsTargets arguments
+        LValPap target arguments -> target : argsTargets arguments
+        LValClosure _ body -> callTargets body
+        LValCtor _ arguments -> argsTargets arguments
+        LValPrim _ arguments -> argsTargets arguments
+        LValReuse _ _ arguments -> argsTargets arguments
+        LValProj _ _ -> []
+        LValReset _ _ -> []
 
 -- | Declarations on a call cycle, self edges included.
 recursiveDeclarations :: CModule -> Set Identifier
@@ -298,11 +311,27 @@ inlineDirect callee result arguments continue = do
             body <- cloneCode renaming Map.empty Nothing (funBody callee)
             rest <- continue
             pure (wrap (replaceReturn (\argument -> CLet result (LValArg argument) rest) body))
-        else do
-            continuation <- freshJoin
-            body <- cloneCode renaming Map.empty (Just (continuation, funRetRep callee)) (funBody callee)
-            rest <- continue
-            pure (CJoin continuation [result] rest (wrap body))
+        else if not (hasReturn (funBody callee))
+            then do
+                body <- cloneCode renaming Map.empty Nothing (funBody callee)
+                pure (wrap body)
+            else do
+                continuation <- freshJoin
+                body <- cloneCode renaming Map.empty (Just (continuation, funRetRep callee)) (funBody callee)
+                rest <- continue
+                pure (CJoin continuation [result] rest (wrap body))
+
+hasReturn :: Code -> Bool
+hasReturn code = case code of
+    CLet _ _ rest -> hasReturn rest
+    CLetRec _ rest -> hasReturn rest
+    CJoin _ _ rhs body -> hasReturn rhs || hasReturn body
+    CCase _ alternatives -> any (hasReturn . alternativeBody) alternatives
+    CInc _ rest -> hasReturn rest
+    CDec _ rest -> hasReturn rest
+    CReturn _ -> True
+    CTailCall _ _ -> True
+    _ -> False
 
 -- | A body that is a plain chain of lets ending in one return needs no join.
 straightLine :: Code -> Bool

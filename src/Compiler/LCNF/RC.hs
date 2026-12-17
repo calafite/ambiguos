@@ -69,7 +69,10 @@ entryEnv cmodule declaration =
     params = funParams declaration
 
 useAll :: Env -> [Use] -> ([RCLintError], Env)
-useAll env = foldl step ([], env)
+useAll env uses =
+    let consumes = [use | use@(Consume _) <- uses]
+        borrows = [use | use@(Borrow _) <- uses]
+     in foldl step ([], env) (consumes ++ borrows)
   where
     step (errors, current) use = let (more, next) = useOne current use in (errors ++ more, next)
 

@@ -350,7 +350,7 @@ insertCounts cmodule = go
             else env
     go env code = case code of
         CLet param value rest ->
-            let live = Set.unions [freeVariablesCode rest, preservedByJoins env, functionOperand value]
+            let live = Set.unions [freeVariablesCode rest, preservedByJoins env, borrowedOperands value]
              in case value of
                     LValReset source _ ->
                         CLet param value (go (bindResult param env{envOwned = Set.delete source (envOwned env)}) rest)
@@ -380,14 +380,20 @@ insertCounts cmodule = go
             let (incs, after) = plan env Set.empty [v | AVar v <- [argument]]
              in increments incs (decrements (envOwned after) code)
         CTailCall target arguments ->
-            let (incs, after) = plan env Set.empty [v | (index, AVar v) <- zip [0 ..] arguments, ownedAt target index]
+            let borrowed = Set.fromList [v | (index, AVar v) <- zip [0 ..] arguments, not (ownedAt target index)]
+                (incs, after) = plan env borrowed [v | (index, AVar v) <- zip [0 ..] arguments, ownedAt target index]
              in increments incs (decrements (envOwned after) code)
         CUnreachable -> decrements (envOwned env) code
         CInc v rest -> CInc v (go env rest)
         CDec v rest -> CDec v (go env rest)
-    -- An unknown call borrows its function operand while consuming arguments.
-    functionOperand value = case value of
+    borrowedOperands value = case value of
         LValApp function _ -> Set.singleton function
+        LValDirect target arguments ->
+            Set.fromList [v | (index, AVar v) <- zip [0 ..] arguments, not (ownedAt target index)]
+        LValProj _ source -> Set.singleton source
+        LValPrim (LPrimPure ArraySet) arguments ->
+            Set.fromList [v | (index, AVar v) <- zip [0 :: Int ..] arguments, index == 1]
+        LValPrim _ arguments -> Set.fromList [v | AVar v <- arguments]
         _ -> Set.empty
     alternative env alt = case alt of
         AltCtor tag binders body ->

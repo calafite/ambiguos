@@ -19,16 +19,16 @@ module Compiler.LIR.Erase
     , reachableDefinitions
     ) where
 
-import AST (CaseBranch (..), Expression (..), GuardedRhs (..), Identifier (..), Literal (..), Pattern (..), PrimOp (..), Statement (..), UniverseLevel (..), Visibility (..))
+import AST (CaseBranch (..), Expression (..), GuardedRhs (..), Identifier (..), Literal (..), Pattern (..), PrimOp (..), PrimType (..), Statement (..), UniverseLevel (..), Visibility (..))
 import Compiler.LIR (LAlt (..), LConTag (..), LDecl (..), LExpr (..), LModule (..), LPrimOp (..), LVar (..))
 import Compiler.LIR.DesugarCase (caseNeedsDesugaring, desugarCaseBranches)
 import Compiler.LIR.Lint (primRuntimeArity)
-import Control.Monad (foldM)
+import Control.Monad (foldM, replicateM)
 import Control.Monad.Reader (ReaderT, ask, runReaderT)
 import Control.Monad.State.Strict (StateT, evalStateT, get, lift, put, runStateT)
 import Data.Either (lefts)
 import Data.Graph (SCC (..), stronglyConnComp)
-import Data.List (sortOn)
+import Data.List (sortOn, (\\))
 import Data.Maybe (catMaybes)
 import qualified Data.Set as Set
 import qualified Data.Map.Strict as Map
@@ -41,11 +41,13 @@ import TypeChecker.Types
     ( Context (..)
     , DataInfo (..)
     , extendContextDefinition
+    , extendContextLet
     , extendContextMutualDefinitions
     , extendContextType
     , resolveAlias
     , weakHeadNormalType
     )
+import TypeChecker.Universe (simplifyUMax)
 
 data ErasureClass
     = Computational
@@ -179,11 +181,89 @@ synthesizeIn context expression =
 -- erased arguments are never re-elaborated; synthesis is only a fallback.
 typeOf :: Context -> Expression -> EraseM Expression
 typeOf context expression = case unlocated expression of
-    Variable name | Just ty <- Map.lookup name (contextTypes context) -> pure ty
+    Variable name
+        | Just ty <- Map.lookup name (contextTypes context) -> pure ty
+        | Just ty <- Map.lookup (resolveAlias context name) (contextTypes context) -> pure ty
+    Literal literal -> pure $ case literal of
+        LitInt _ -> PrimType PTInt
+        LitFloat _ -> PrimType PTFloat
+        LitChar _ -> PrimType PTChar
+        LitString _ -> Application Explicit (Variable (Identifier "List")) (PrimType PTChar)
+    PrimType primitiveType -> pure $ case primitiveType of
+        PTIO -> Pi Explicit (Identifier "_") (Universe (UFixed (-1))) (Universe (UFixed (-1)))
+        PTArray -> Pi Explicit (Identifier "_") (Universe (UFixed (-1))) (Universe (UFixed (-1)))
+        _ -> Universe (UFixed (-1))
+    Universe level -> pure $ case level of
+        UFixed n -> Universe (UFixed (n + 1))
+        _ -> Universe (USucc level)
+    VoidType -> pure (Universe (UFixed (-1)))
+    Identity -> pure $
+        Pi Explicit (Identifier "A") (Universe (UFixed (-1)))
+            (Pi Explicit (Identifier "_") (Variable (Identifier "A"))
+                (Pi Explicit (Identifier "_") (Variable (Identifier "A")) (Universe (UFixed (-1)))))
+    Reflexivity -> pure $
+        Pi Explicit (Identifier "A") (Universe (UFixed (-1)))
+            (Pi Explicit (Identifier "x") (Variable (Identifier "A"))
+                (Application Explicit (Application Explicit (Application Explicit Identity (Variable (Identifier "A"))) (Variable (Identifier "x"))) (Variable (Identifier "x"))))
+    J -> pure $
+        Pi Explicit (Identifier "A") (Universe (UFixed (-1)))
+            $ Pi Explicit (Identifier "x") (Variable (Identifier "A"))
+            $ Pi Explicit (Identifier "P")
+                (Pi Explicit (Identifier "y") (Variable (Identifier "A"))
+                    (Pi Explicit (Identifier "_") (Application Explicit (Application Explicit (Application Explicit Identity (Variable (Identifier "A"))) (Variable (Identifier "x"))) (Variable (Identifier "y"))) (Universe (UFixed (-1)))))
+            $ Pi Explicit (Identifier "d")
+                (Application Explicit (Application Explicit (Variable (Identifier "P")) (Variable (Identifier "x")))
+                    (Application Explicit (Application Explicit Reflexivity (Variable (Identifier "A"))) (Variable (Identifier "x"))))
+            $ Pi Explicit (Identifier "y") (Variable (Identifier "A"))
+            $ Pi Explicit (Identifier "p")
+                (Application Explicit (Application Explicit (Application Explicit Identity (Variable (Identifier "A"))) (Variable (Identifier "x"))) (Variable (Identifier "y")))
+                (Application Explicit (Application Explicit (Variable (Identifier "P")) (Variable (Identifier "y"))) (Variable (Identifier "p")))
+    Abort -> pure $
+        Pi Explicit (Identifier "A") (Universe (UFixed (-1)))
+            (Pi Explicit (Identifier "_") VoidType (Variable (Identifier "A")))
     Annotation _ annotation -> pure annotation
     Lambda visibility name (Just domain) body -> do
         bodyType <- typeOf (extendContextType name domain context) body
         pure (Pi visibility name domain bodyType)
+    Pi _ binder domain codomain -> do
+        domainType <- typeOf context domain
+        codomainType <- typeOf (extendContextType binder domain context) codomain
+        pure $ case (unlocated (weakHeadNormalType context domainType), unlocated (weakHeadNormalType context codomainType)) of
+            (Universe l1, Universe l2) -> Universe (simplifyUMax l1 l2)
+            _ -> Universe (UFixed (-1))
+    Let name maybeAnnotation val body -> do
+        valType <- maybe (typeOf context val) pure maybeAnnotation
+        substitute name val <$> typeOf (extendContextLet name valType val context) body
+    ByRun boolExpr ->
+        pure (Application Explicit (Application Explicit (Application Explicit Identity (Variable (Identifier "Bool"))) boolExpr) (Variable (Identifier "True")))
+    Case target (Just (mv, mt)) _ -> pure (substitute mv target mt)
+    Case target Nothing (CaseBranch pat [GuardedRhs [] body] [] : _) -> case pat of
+        PatWild -> typeOf context body
+        PatLit _ -> typeOf context body
+        PatVar name -> do
+            targetType <- typeOf context target
+            substitute name target <$> typeOf (extendContextType name targetType context) body
+        PatCon constructor children
+            | all isSimpleChild children -> do
+                let canonical = resolveAlias context constructor
+                case Map.lookup canonical (contextTypes context) of
+                    Just fullType -> do
+                        attempted <- tryErase $ do
+                            targetType <- typeOf context target
+                            (_, branchContext, _, _, _) <- bindFields pat targetType context Map.empty fullType children
+                            ty <- typeOf branchContext body
+                            let addedLocals = Set.fromList (contextLocals branchContext \\ contextLocals context)
+                            pure (ty, Set.disjoint (freeVariables ty) addedLocals)
+                        case attempted of
+                            Right (ty, True) -> pure ty
+                            _ -> snd <$> synthesizeIn context expression
+                    Nothing -> snd <$> synthesizeIn context expression
+        _ -> snd <$> synthesizeIn context expression
+      where
+        isSimpleChild child = case child of
+            PatVar _ -> True
+            PatWild -> True
+            _ -> False
     PrimOp operation -> pure (primitiveOpType operation)
     Application _ function argument -> do
         functionType <- typeOf context function
@@ -214,16 +294,18 @@ eraseSelectedDefinitions context names = do
         errors -> Left errors
   where
     dedupe = foldr (\name rest -> name : filter (/= name) rest) []
-    eraseDefinition table constructorTable name = case (Map.lookup name (contextTypes context), Map.lookup name (contextValues context)) of
-        _ | Map.member name constructorTable || Map.member (resolveAlias context name) constructorTable -> Right Nothing
-        (Nothing, _) -> Left (MissingDefinitionType name)
-        (_, Nothing) -> Left (MissingDefinitionValue name)
-        (Just ty, Just value)
-            | classifyType context ty /= Computational -> Right Nothing
-            | otherwise -> case runEraseM table (eraseDefinitionBody context (Map.findWithDefault [] name table) name ty value) of
-                Left (GhostParameterRead global index) -> Left (UnavailableRuntimeArgument global (GhostParameter global index))
-                Left failure -> Left failure
-                Right body -> Right (Just (LDecl name (dictionaryArity context (Map.findWithDefault [] name table) ty) body))
+    eraseDefinition table constructorTable name =
+        let canonical = resolveAlias context name
+         in case (Map.lookup canonical (contextTypes context), Map.lookup canonical (contextValues context)) of
+                _ | Map.member name constructorTable || Map.member canonical constructorTable -> Right Nothing
+                (Nothing, _) -> Left (MissingDefinitionType canonical)
+                (_, Nothing) -> Left (MissingDefinitionValue canonical)
+                (Just ty, Just value)
+                    | classifyType context ty /= Computational -> Right Nothing
+                    | otherwise -> case runEraseM table (eraseDefinitionBody context (Map.findWithDefault [] canonical table) canonical ty value) of
+                        Left (GhostParameterRead global index) -> Left (UnavailableRuntimeArgument global (GhostParameter global index))
+                        Left failure -> Left failure
+                        Right body -> Right (Just (LDecl canonical (dictionaryArity context (Map.findWithDefault [] canonical table) ty) body))
 
 -- | Which parameters of each reachable definition are read at runtime.
 -- Implicit and instance parameters start irrelevant and become relevant when a
@@ -321,14 +403,82 @@ reachableDefinitions context roots = Set.toAscList (visit (Set.fromList unknownR
   where
     constructors = either (const Map.empty) id (buildConstructorTable context)
     isConstructor name = Map.member name constructors || Map.member (resolveAlias context name) constructors
-    unknownRoots = [root | root <- roots, Map.notMember root (contextValues context), not (isConstructor root)]
+    unknownRoots = [root | root <- roots, Map.notMember root (contextValues context), Map.notMember (resolveAlias context root) (contextValues context), not (isConstructor root)]
     visit seen [] = seen
     visit seen (name : rest)
-        | Set.member name seen || isConstructor name = visit seen rest
-        | otherwise = case (Map.lookup name (contextValues context), Map.lookup name (contextTypes context)) of
+        | Set.member canonical seen || isConstructor canonical = visit seen rest
+        | otherwise = case (Map.lookup canonical (contextValues context), Map.lookup canonical (contextTypes context)) of
             (Just body, Just ty)
-                | classifyType context ty == Computational -> visit (Set.insert name seen) (Set.toList (freeVariables body) ++ rest)
+                | classifyType context ty == Computational -> visit (Set.insert canonical seen) (Set.toList (freeVariables body) ++ rest)
             _ -> visit seen rest
+      where
+        canonical = resolveAlias context name
+
+sameErasureShape :: Context -> Expression -> Expression -> Bool
+sameErasureShape context ty1 ty2
+    | comp1 /= comp2 = False
+    | not comp1 = True
+    | otherwise = case (unlocated (weakHeadNormalType context ty1), unlocated (weakHeadNormalType context ty2)) of
+        (Pi _ b1 dom1 cod1, Pi _ b2 dom2 cod2) ->
+            let c1 = classifyType context dom1 == Computational
+                c2 = classifyType context dom2 == Computational
+                used = Set.unions [Set.fromList (contextLocals context), freeVariables cod1, freeVariables cod2]
+                n = freshIdentifier (Identifier "_shape") used
+                ctx' = extendContextType n dom2 context
+                cod1' = substitute b1 (Variable n) cod1
+                cod2' = substitute b2 (Variable n) cod2
+             in c1 == c2 && (not c1 || sameErasureShape context dom1 dom2) && sameErasureShape ctx' cod1' cod2'
+        _ -> True
+  where
+    comp1 = classifyType context ty1 == Computational
+    comp2 = classifyType context ty2 == Computational
+
+coerceErased :: Context -> Expression -> Expression -> LExpr -> EraseM LExpr
+coerceErased context fromType toType expr
+    | not fromComp && not toComp = pure LUnitErased
+    | not fromComp && toComp = case unlocated (weakHeadNormalType context toType) of
+        Pi _ binder domTo codTo -> do
+            let ctxTo' = extendContextType binder domTo context
+            if classifyType context domTo /= Computational
+                then coerceErased ctxTo' fromType codTo LUnitErased
+                else do
+                    v <- fresh
+                    LLam v <$> coerceErased ctxTo' fromType codTo LUnitErased
+        _ -> pure expr
+    | fromComp && not toComp = case expr of
+        LUnitErased -> pure LUnitErased
+        LVarRef _ -> pure LUnitErased
+        LLit _ -> pure LUnitErased
+        LLam _ _ -> pure LUnitErased
+        _ -> do
+            v <- fresh
+            pure (LLet v expr LUnitErased)
+    | otherwise = case (unlocated (weakHeadNormalType context fromType), unlocated (weakHeadNormalType context toType)) of
+        (Pi _ b1 dom1 cod1, Pi _ b2 dom2 cod2) -> do
+            let c1 = classifyType context dom1 == Computational
+                c2 = classifyType context dom2 == Computational
+            n <- freshName
+            let cod1' = substitute b1 (Variable n) cod1
+                cod2' = substitute b2 (Variable n) cod2
+            case (c1, c2) of
+                (False, False) ->
+                    coerceErased (extendContextType n dom2 context) cod1' cod2' expr
+                (True, True)
+                    | sameErasureShape context fromType toType -> pure expr
+                    | otherwise -> do
+                        x <- fresh
+                        arg <- coerceErased context dom2 dom1 (LVarRef x)
+                        LLam x <$> coerceErased (extendContextType n dom2 context) cod1' cod2' (LApp expr arg)
+                (False, True) -> do
+                    x <- fresh
+                    LLam x <$> coerceErased (extendContextType n dom2 context) cod1' cod2' expr
+                (True, False) -> do
+                    arg <- coerceErased context dom2 dom1 LUnitErased
+                    coerceErased (extendContextType n dom1 context) cod1' cod2' (LApp expr arg)
+        _ -> pure expr
+  where
+    fromComp = classifyType context fromType == Computational
+    toComp = classifyType context toType == Computational
 
 eraseAgainst :: Context -> Locals -> Expression -> Expression -> EraseM LExpr
 eraseAgainst context locals expression expected
@@ -339,10 +489,19 @@ eraseAgainst context locals expression expected
             Just ErasedLocal -> unsupported
             Just (GhostLocal (GhostParameter global index)) -> failWith (GhostParameterRead global index)
             Just (GhostLocal origin) -> failWith (UnavailableRuntimeArgument (Identifier "<value>") origin)
-            Nothing
-                | Just (PrimOp operation) <- unlocated <$> Map.lookup name (contextValues context) ->
-                    erasePrimitive context operation expected
-                | otherwise -> pure (LGlobal name)
+            Nothing ->
+                let canonical = resolveAlias context name
+                 in case unlocated <$> Map.lookup canonical (contextValues context) of
+                        Just (PrimOp operation) -> erasePrimitive context operation expected
+                        _ -> do
+                            table <- either (failWith . ConstructorTableFailure) pure (buildConstructorTable context)
+                            case Map.lookup canonical table of
+                                Just tag
+                                    | conArity tag == 0 -> pure (LGlobal canonical)
+                                    | otherwise -> do
+                                        vars <- replicateM (conArity tag) fresh
+                                        pure (foldr LLam (LCon tag (map LVarRef vars)) vars)
+                                Nothing -> pure (LGlobal canonical)
         Literal literal -> pure (LLit literal)
         Annotation term _ -> eraseAgainst context locals term expected
         PrimOp operation -> erasePrimitive context operation expected
@@ -370,17 +529,18 @@ eraseAgainst context locals expression expected
         ByRun _ -> pure LUnitErased
         MetaVar metaId -> failWith (UnavailableRuntimeMeta (Identifier "<value>") metaId)
         application@(Application {}) ->
-            let generic = eraseApplicationSpine context locals expression headExpression arguments
+            let generic = eraseApplicationSpine context locals expression headExpression arguments expected
                 (headExpression, arguments) = spine application []
                 overApplied count =
                     let (prefix, rest) = splitAt count arguments
                         prefixExpression = foldl (\function (visibility, argument) -> Application visibility function argument) headExpression prefix
-                     in eraseApplicationSpine context locals expression prefixExpression rest
+                     in eraseApplicationSpine context locals expression prefixExpression rest expected
              in case (headExpression, arguments) of
                     (Abort, [_, _]) -> pure LUnreachable
                     (J, [_, _, _, (_, base), _, _]) -> do
                         baseType <- typeOf context base
-                        eraseAgainst context locals base baseType
+                        erasedBase <- eraseAgainst context locals base baseType
+                        coerceErased context baseType expected erasedBase
                     (Abort, _ : _ : _ : _) -> overApplied 2
                     (J, _ : _ : _ : _ : _ : _ : _ : _) -> overApplied 6
                     (Variable name, _)
@@ -544,19 +704,17 @@ eraseSimpleCase context locals outerExpected target targetType motive branches =
     lowerAlternative table scrutinee (pattern, wheres, body) = case pattern of
         PatLit literal -> do
             expected <- branchExpected [] (Literal literal)
-            LAltLit literal <$> eraseWhereBlock context locals wheres body expected
+            erasedBody <- eraseWhereBlock context locals wheres body expected
+            LAltLit literal <$> coerceErased context expected outerExpected erasedBody
         PatWild -> do
             expected <- branchExpected [] target
-            LAltDefault <$> eraseWhereBlock context locals wheres body expected
+            erasedBody <- eraseWhereBlock context locals wheres body expected
+            LAltDefault <$> coerceErased context expected outerExpected erasedBody
         PatVar name -> do
             expected <- branchExpected [] target
-            LAltDefault
-                <$> eraseWhereBlock
-                    (extendContextType name targetType context)
-                    (Map.insert name (RuntimeLocal scrutinee) locals)
-                    wheres
-                    body
-                    expected
+            let context' = extendContextType name targetType context
+            erasedBody <- eraseWhereBlock context' (Map.insert name (RuntimeLocal scrutinee) locals) wheres body expected
+            LAltDefault <$> coerceErased context' expected outerExpected erasedBody
         PatCon constructor children -> do
             let canonical = resolveAlias context constructor
             tag <- maybe (failWith (UnsupportedErasurePattern pattern)) pure (Map.lookup canonical table)
@@ -567,13 +725,21 @@ eraseSimpleCase context locals outerExpected target targetType motive branches =
                 else do
                     let matched = foldl (\function (visibility, argument) -> Application visibility function argument) (Variable canonical) applied
                     expected <- branchExpected refinements matched
-                    LAltCon tag binders <$> eraseWhereBlock branchContext branchLocals wheres body expected
+                    erasedBody <- eraseWhereBlock branchContext branchLocals wheres body expected
+                    LAltCon tag binders <$> coerceErased branchContext expected outerExpected erasedBody
         _ -> failWith (UnsupportedErasurePattern pattern)
 
     -- The checker's motive for a branch: the index refinements, then the
     -- matched value for both the `as` binder and a variable scrutinee.
     branchExpected refinements matched = case motive of
-        Nothing -> pure outerExpected
+        Nothing ->
+            let refined = foldl (\ty (variable, replacement) -> substitute variable replacement ty) outerExpected refinements
+                instantiated = case unlocated target of
+                    Variable targetVar -> substitute targetVar matched refined
+                    _ -> refined
+             in if not (stuckTypeFunction outerExpected) && stuckTypeFunction instantiated
+                    then failWith (UnsupportedDependentBranchType instantiated)
+                    else pure instantiated
         Just (motiveVar, motiveType) -> do
             let refined = foldl (\ty (variable, replacement) -> substitute variable replacement ty) motiveType refinements
                 atMotive = substitute motiveVar matched refined
@@ -603,11 +769,51 @@ bindFields pattern targetType context0 locals0 ty0 children0 = do
         resultArguments = snd (applicationSpine (unlocated (weakHeadNormalType neutralContext resultType)))
         targetArguments = snd (applicationSpine (unlocated (weakHeadNormalType context0 targetType)))
         paired = if length resultArguments == length targetArguments then zip (map unlocated resultArguments) targetArguments else []
-        instantiation = [(n, actual) | (Variable n, actual) <- paired, n `elem` names]
+        unifyIndexPatterns :: [(Expression, Expression)] -> [(Identifier, Expression)]
+        unifyIndexPatterns [] = []
+        unifyIndexPatterns ((pat, actual) : rest) = case unlocated pat of
+            Variable n | n `elem` names -> (n, actual) : unifyIndexPatterns rest
+            _ ->
+                let (patHead, patArgs) = applicationSpine pat
+                    (actualHead, actualArgs) = applicationSpine actual
+                 in case (unlocated patHead, unlocated actualHead) of
+                        (Variable n, _)
+                            | n `elem` names && length patArgs == length actualArgs ->
+                                (n, actualHead) : unifyIndexPatterns (zip patArgs actualArgs ++ rest)
+                        (Variable c1, Variable c2)
+                            | resolveAlias context0 c1 == resolveAlias context0 c2 && length patArgs == length actualArgs ->
+                                unifyIndexPatterns (zip patArgs actualArgs ++ rest)
+                        _
+                            | unlocated patHead == unlocated actualHead && length patArgs == length actualArgs ->
+                                unifyIndexPatterns (zip patArgs actualArgs ++ rest)
+                            | otherwise -> unifyIndexPatterns rest
+        instantiation = unifyIndexPatterns paired
         instantiate term = foldl (\ty (n, actual) -> substitute n actual ty) term instantiation
+        constructorNames = Set.fromList [c | info <- Map.elems (contextData context0), (c, _) <- dataConstructors info]
+        isInjectiveHead name =
+            let canon = resolveAlias context0 name
+             in Map.member canon (contextData context0) || Set.member canon constructorNames
+        unifyTargetRefinements :: [(Expression, Expression)] -> [(Identifier, Expression)]
+        unifyTargetRefinements [] = []
+        unifyTargetRefinements ((resultArgument, targetArgument) : rest) = case unlocated targetArgument of
+            Variable v
+                | v `notElem` names
+                , unlocated resultArgument /= Variable v
+                , notBinder (unlocated resultArgument) names ->
+                    (v, resultArgument) : unifyTargetRefinements rest
+            _ ->
+                let (resHead, resArgs) = applicationSpine resultArgument
+                    (tgtHead, tgtArgs) = applicationSpine targetArgument
+                 in case (unlocated resHead, unlocated tgtHead) of
+                        (Variable c1, Variable c2)
+                            | resolveAlias context0 c1 == resolveAlias context0 c2
+                            , isInjectiveHead c1
+                            , length resArgs == length tgtArgs ->
+                                unifyTargetRefinements (zip resArgs tgtArgs ++ rest)
+                        _ -> unifyTargetRefinements rest
         -- Indices of the scrutinee's type that are variables are refined to
         -- the constructor's index expressions, as the checker does.
-        refinements = [(v, instantiate resultArgument) | (resultArgument, targetArgument) <- paired, Variable v <- [unlocated targetArgument], v `notElem` names, resultArgument /= Variable v, notBinder resultArgument names]
+        refinements = unifyTargetRefinements [(instantiate resultArgument, targetArgument) | (resultArgument, targetArgument) <- paired]
         notBinder resultArgument binderNames = case resultArgument of
             Variable n -> n `notElem` binderNames
             _ -> True
@@ -743,20 +949,21 @@ eraseSaturatedConstructor context locals expression name arguments = do
 -- argument is a value or the erased token. If the neutral telescope stops
 -- being a Pi while the instantiated one continues, the instantiated domain
 -- decides the remaining arguments.
-eraseApplicationSpine :: Context -> Locals -> Expression -> Expression -> [(Visibility, Expression)] -> EraseM LExpr
-eraseApplicationSpine context locals expression headExpression arguments = do
+eraseApplicationSpine :: Context -> Locals -> Expression -> Expression -> [(Visibility, Expression)] -> Expression -> EraseM LExpr
+eraseApplicationSpine context locals expression headExpression arguments expected = do
     headType <- typeOf context headExpression
     erasedHead <- eraseAgainst context locals headExpression headType
     go erasedHead (0 :: Int) (Just (context, headType)) headType arguments
   where
     calleeName = case unlocated headExpression of
-        Variable name | Map.notMember name locals -> name
+        Variable name | Map.notMember name locals -> resolveAlias context name
         _ -> Identifier "<local>"
     calleePolicy :: Int -> EraseM (Maybe Bool)
     calleePolicy index = do
         table <- ask
         pure $ case unlocated headExpression of
-            Variable name | Map.notMember name locals -> Map.lookup name table >>= \flags -> if index < length flags then Just (flags !! index) else Nothing
+            Variable name | Map.notMember name locals ->
+                Map.lookup (resolveAlias context name) table >>= \flags -> if index < length flags then Just (flags !! index) else Nothing
             _ -> Nothing
     -- An unavailable index may only reach a parameter proven irrelevant.
     retainedArgument index argument domain = do
@@ -772,13 +979,15 @@ eraseApplicationSpine context locals expression headExpression arguments = do
         UnavailableRuntimeMeta _ metaId -> Just (UnavailableRuntimeMeta calleeName metaId)
         GhostParameterRead {} -> Just failure
         _ -> Nothing
-    go accumulator _ _ _ [] = pure accumulator
+    go accumulator _ neutral instantiatedType [] = case neutral of
+        Just (neutralContext, neutralType) -> coerceErased neutralContext neutralType expected accumulator
+        Nothing -> coerceErased context instantiatedType expected accumulator
     go accumulator index neutral instantiatedType ((visibility, argument) : rest) =
         case unlocated (weakHeadNormalType context instantiatedType) of
             Pi instantiatedVisibility binder domain codomain
                 | instantiatedVisibility /= visibility -> failWith (UnsupportedErasureExpression expression)
                 | otherwise -> do
-                    (retained, neutral') <- case neutral of
+                    (retained, coercion, neutral') <- case neutral of
                         Just (neutralContext, neutralType) -> case unlocated (weakHeadNormalType neutralContext neutralType) of
                             Pi neutralVisibility neutralBinder neutralDomain neutralCodomain
                                 | neutralVisibility /= visibility -> failWith (UnsupportedErasureExpression expression)
@@ -786,13 +995,19 @@ eraseApplicationSpine context locals expression headExpression arguments = do
                                     name <- freshName
                                     pure
                                         ( classifyType neutralContext neutralDomain == Computational
+                                        , Just (neutralContext, neutralDomain)
                                         , Just (extendContextType name neutralDomain neutralContext, substitute neutralBinder (Variable name) neutralCodomain)
                                         )
-                            _ -> pure (classifyType context domain == Computational, Nothing)
-                        Nothing -> pure (classifyType context domain == Computational, Nothing)
+                            _ -> pure (classifyType context domain == Computational, Nothing, Nothing)
+                        Nothing -> pure (classifyType context domain == Computational, Nothing, Nothing)
                     accumulator' <-
                         if retained
-                            then LApp accumulator <$> retainedArgument index argument domain
+                            then do
+                                erasedArg <- retainedArgument index argument domain
+                                coercedArg <- case coercion of
+                                    Just (neutralContext, neutralDomain) -> coerceErased neutralContext domain neutralDomain erasedArg
+                                    Nothing -> pure erasedArg
+                                pure (LApp accumulator coercedArg)
                             else pure accumulator
                     go accumulator' (index + 1) neutral' (substitute binder argument codomain) rest
             _ -> failWith (ExpectedFunctionType instantiatedType)

@@ -19,6 +19,7 @@ import Compiler.LIR.Eval (LValue (LValCon, LValLit), applyPrimitive)
 import Control.Monad.State.Strict (State, modify', runState)
 import qualified Data.Map.Strict as Map
 import Data.Map.Strict (Map)
+import Data.Set (Set)
 import qualified Data.Set as Set
 import qualified Data.Text as Text
 import GHC.Num.Integer (integerLog2)
@@ -186,8 +187,11 @@ simplifyCode cmodule = go
             let inner = forget (map (paramId . fst) bindings) env
             bindings' <- mapM (\(param, value) -> (,) param <$> simplifyValue inner value) bindings
             CLetRec bindings' <$> go inner rest
-        CJoin join params rhs body ->
-            CJoin join params <$> go (forget (map paramId params) env) rhs <*> go env body
+        CJoin join params rhs body -> do
+            body' <- go env body
+            if Set.notMember join (usedJoins body')
+                then pure body'
+                else CJoin join params <$> go (forget (map paramId params) env) rhs <*> pure body'
         CJump join arguments -> pure (CJump join (resolve env arguments))
         CReturn argument -> pure (CReturn (resolveArg env argument))
         CTailCall target arguments -> pure (CTailCall target (resolve env arguments))
@@ -232,6 +236,24 @@ simplifyCode cmodule = go
         LValClosure params body -> LValClosure params <$> go (forget (map paramId params) env) body
         LValProj index source -> pure (LValProj index (resolveVar env source))
         LValReset source capacity -> pure (LValReset (resolveVar env source) capacity)
+    usedJoins :: Code -> Set JoinId
+    usedJoins code = case code of
+        CLet _ value rest -> valueJoins value <> usedJoins rest
+        CLetRec bindings rest -> foldMap (valueJoins . snd) bindings <> usedJoins rest
+        CJoin _ _ rhs body -> usedJoins rhs <> usedJoins body
+        CJump join _ -> Set.singleton join
+        CCase _ alternatives -> foldMap (usedJoins . altCode) alternatives
+        CInc _ rest -> usedJoins rest
+        CDec _ rest -> usedJoins rest
+        _ -> Set.empty
+      where
+        valueJoins value = case value of
+            LValClosure _ body -> usedJoins body
+            _ -> Set.empty
+        altCode alt = case alt of
+            AltCtor _ _ body -> body
+            AltLit _ body -> body
+            AltDefault body -> body
     fold env value = case value of
         LValProj index source -> case knownConstructor cmodule env (AVar source) of
             Just (_, fields) | index >= 0, index < length fields -> do

@@ -5,9 +5,11 @@ module CompilerOwnershipTests (testCompilerOwnership) where
 import AST (Identifier (..), Literal (..), PrimOp (..))
 import Compiler.LCNF
 import Compiler.LCNF.Eval (CValue (..), LCNFEvalError (..), evalLCNF)
+import Compiler.LCNF.Heap (HeapResult (..), HeapStats (..), defaultHeapOptions, simulateHeap)
 import Compiler.LCNF.Lint (lintClosedLCNF)
 import Compiler.LCNF.Ownership (OwnershipError (..), inferBorrowing, insertReferenceCounts)
 import Compiler.LCNF.Pretty (renderCModule)
+import Compiler.LCNF.RC (lintRC)
 import Compiler.LCNF.Reuse (reuseConstructors)
 import Compiler.LIR (LPrimOp (..))
 import Compiler.LIR.Eval (EvalError (..))
@@ -455,3 +457,63 @@ testArrayOwnership = do
         storesCallable = declaration "storesCallable" [param 0, param 1] (CLet (param 2) (LValPrim (LPrimPure ArraySet) [local 0, lit 0, local 1]) (CLet (param 3) (LValPrim (LPrimPure ArrayGet) [local 2, lit 0]) (returning 3)))
     assert (evalLCNF (moduleOf [keepsCallable]) (ident "keepsCallable") [callable] == Right callable) "an array keeps an opaque callable element"
     assert (evalLCNF (moduleOf [storesCallable]) (ident "storesCallable") [input, callable] == Right callable) "an update stores an opaque callable element"
+
+    -- borrow+own aliasing on the same variable retains before the call and drops after
+    let borrowAndOwn =
+            declaration "borrowAndOwn" [param 0, param 1]
+                ( CCase (var 0)
+                    [ AltCtor succTag [var 2]
+                        ( CLet (param 3) (LValProj 0 (var 0))
+                            ( CLet (param 4) (LValCtor succTag [local 1])
+                                (CCase (var 3) [AltLit (LitInt 4) (returning 4), AltDefault (returning 4)])
+                            )
+                        )
+                    , AltDefault (returning 1)
+                    ]
+                )
+        aliasCaller =
+            declaration "aliasCaller" [param 0]
+                (CLet (param 1) (LValDirect (ident "borrowAndOwn") [local 0, local 0]) (returning 1))
+    assert (borrowedFlags [borrowAndOwn, aliasCaller] "borrowAndOwn" == Just [True, False]) "first parameter is borrowed and second is owned"
+    case insertReferenceCounts (moduleOf [borrowAndOwn, aliasCaller]) of
+        Right countedModule -> do
+            assert (lintRC countedModule == Right ()) "borrow+own aliasing passes lintRC"
+            assert
+                ( fmap funBody (Map.lookup (ident "aliasCaller") (cmoduleDeclarations countedModule))
+                    == Just (CInc (var 0) (CLet (param 1) (LValDirect (ident "borrowAndOwn") [local 0, local 0]) (CDec (var 0) (returning 1))))
+                )
+                "borrow+own aliasing retains before the call and releases the borrowed reference afterwards"
+            let sample = CValCon succTag [CValLit (LitInt 4)]
+            assert
+                ( case simulateHeap defaultHeapOptions countedModule (ident "aliasCaller") [sample] of
+                    Right res -> heapAllocations (heapStats res) == heapFrees (heapStats res)
+                    Left _ -> False
+                )
+                "borrow+own aliasing runs cleanly with no leaks or use-after-free"
+        Left err -> assert False ("borrow+own aliasing failed: " ++ show err)
+
+    -- ArraySet aliasing (self-insertion COW and borrowed index aliasing)
+    let selfInsert = declaration "selfInsert" [param 0] (CLet (param 1) (setOf (local 0) (lit 0) (local 0)) (returning 1))
+        aliasIndex = declaration "aliasIndex" [param 0] (CLet (param 1) (setOf (local 0) (local 0) (lit 7)) (returning 1))
+    case insertReferenceCounts (moduleOf [selfInsert, aliasIndex]) of
+        Right countedArr -> do
+            assert (lintRC countedArr == Right ()) "ArraySet aliasing passes lintRC"
+            assert
+                ( case fmap funBody (Map.lookup (ident "selfInsert") (cmoduleDeclarations countedArr)) of
+                    Just (CInc v0 (CLet _ (LValPrim (LPrimPure ArraySet) _) (CReturn _))) -> v0 == var 0
+                    _ -> False
+                )
+                "ArraySet self-insertion retains once for COW"
+            assert
+                ( case fmap funBody (Map.lookup (ident "aliasIndex") (cmoduleDeclarations countedArr)) of
+                    Just (CInc v0 (CLet _ (LValPrim (LPrimPure ArraySet) _) (CDec v0' (CReturn _)))) -> v0 == var 0 && v0' == var 0
+                    _ -> False
+                )
+                "ArraySet aliasing its borrowed index retains before and decrements after"
+            assert
+                ( case simulateHeap defaultHeapOptions countedArr (ident "selfInsert") [input] of
+                    Right res -> heapAllocations (heapStats res) == heapFrees (heapStats res) && heapValue res == CValArray [input, number 2]
+                    Left _ -> False
+                )
+                "ArraySet self-insertion takes the COW path cleanly"
+        Left err -> assert False ("ArraySet aliasing failed: " ++ show err)

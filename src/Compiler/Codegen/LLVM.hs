@@ -244,7 +244,7 @@ renderFunction cmodule pool ints floats declaration = do
         parameterList = Text.intercalate ", " ["i64 " <> varName (paramId p) | p <- params]
         env = Env (Map.fromList [(paramId p, varName (paramId p)) | p <- params]) Map.empty pool ints floats
         initial = GenState 0 [] "entry" [] Map.empty Map.empty []
-    blocks <- evalStateT (compileCode cmodule name (length params) env (funBody declaration) >> finalize name) initial
+    blocks <- evalStateT (compileCode cmodule name (length params) env (funBody declaration) >> finalize) initial
     let fast = ["define fastcc i64 @" <> fastSymbol name <> "(" <> parameterList <> ") {"] ++ concatMap renderBlock blocks ++ ["}"]
         wrapper =
             [ "define i64 @" <> mangleIdentifier name <> "(" <> parameterList <> ") {"
@@ -296,8 +296,8 @@ renderBlock :: Block -> [Text]
 renderBlock block = [blockLabel block <> ":"] ++ map ("  " <>) (blockInstructions block ++ [blockTerminator block])
 
 -- | Expands the phi markers once every incoming edge is known.
-finalize :: Identifier -> Gen [Block]
-finalize name = do
+finalize :: Gen [Block]
+finalize = do
     state <- get
     expanded <- forM (reverse (genBlocks state)) $ \block -> do
         instructions <- fmap concat (mapM (expand state) (blockInstructions block))
@@ -311,9 +311,11 @@ finalize name = do
             let join = JoinId (read (Text.unpack rest))
                 params = Map.findWithDefault [] join (genJoinParams state)
                 incoming = Map.findWithDefault [] join (genPhis state)
-            forM (zip params incoming) $ \(param, edges) -> do
-                when (null edges) (failWith (LLVMInvalidCase name))
-                pure (varName param <> " = phi i64 " <> Text.intercalate ", " ["[ " <> operand <> ", %" <> label <> " ]" | (operand, label) <- edges])
+            forM (zip params incoming) $ \(param, edges) ->
+                pure $
+                    if null edges
+                        then varName param <> " = add i64 0, 0"
+                        else varName param <> " = phi i64 " <> Text.intercalate ", " ["[ " <> operand <> ", %" <> label <> " ]" | (operand, label) <- edges]
         | otherwise = pure [instruction]
 
 freshId :: Gen Int

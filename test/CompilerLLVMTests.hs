@@ -230,6 +230,7 @@ testCompilerLLVM = do
                 (runCode, runOut, runErr) <- readCreateProcessWithExitCode (proc binaryPath []) ""
                 assert (runCode == ExitSuccess && "llvm baseline ok" `Text.isInfixOf` Text.pack runOut) ("the native program passes: " ++ runOut ++ runErr)
                 testPartialLoopOpt optPath clangPath
+                testZeroJumpJoin optPath
             )
                 `finally` mapM_ removeIfPresent [irPath, binaryPath]
         _ -> pure ()
@@ -239,6 +240,44 @@ testCompilerLLVM = do
     removeIfPresent path = do
         exists <- doesFileExist path
         when exists (removeFile path)
+    testZeroJumpJoin optPath = do
+        let deadJoinMod =
+                moduleOf
+                    [ declaration "deadJoin" [param 0] (CJoin (JoinId 0) [param 1] (returning 1) CUnreachable)
+                    ]
+            deadJoinLl = "/tmp/ambiguos-zero-jump-join.ll"
+            driverDeadSrc = "/tmp/ambiguos-batch4-dead.amb"
+            driverDeadBin = "/tmp/ambiguos-batch4-dead"
+            driverDeadProgram =
+                Text.unlines
+                    [ "import prelude"
+                    , ""
+                    , "dead :: Void -> Int"
+                    , "dead v = abort Int v"
+                    , ""
+                    , "useDead :: Bool -> Void -> Int"
+                    , "useDead True v = dead v"
+                    , "useDead False _ = 1"
+                    , ""
+                    , "main :: IO Unit"
+                    , "main = primIOBind (primIOPure (Refl Int 0)) (\\_ -> let xs = map Just (1 : 2 : []) in let f = useDead False in case xs of { Just a : _ -> primIOPutStrLn (primIntToString (primIntAdd a 1)); _ -> primIOPutStrLn \"bad\" })"
+                    ]
+        case renderLLVM deadJoinMod of
+            Right ir -> do
+                assert ("%v1 = add i64 0, 0" `Text.isInfixOf` ir && not ("phi i64" `Text.isInfixOf` ir)) "a zero-jump CJoin emits valid add i64 0, 0 instead of empty phi"
+                TextIO.writeFile deadJoinLl ir
+                (vCode, vOut, vErr) <- readCreateProcessWithExitCode (proc optPath ["-passes=verify", "-disable-output", deadJoinLl]) ""
+                removeIfPresent deadJoinLl
+                assert (vCode == ExitSuccess) ("opt accepts zero-jump CJoin IR: " ++ vOut ++ vErr)
+            Left err -> assert False ("zero-jump CJoin failed to render: " ++ show err)
+        ( do
+            TextIO.writeFile driverDeadSrc driverDeadProgram
+            built <- compileFile (CompileOptions driverDeadSrc (Just driverDeadBin) EmitNative)
+            assert (either (const False) (\summary -> summaryTarget summary == EmitNative) built) ("batch4 driver program builds natively: " ++ show built)
+            (rCode, rOut, rErr) <- readCreateProcessWithExitCode (proc driverDeadBin []) ""
+            assert (rCode == ExitSuccess && rOut == "2\n") ("batch4 driver program runs cleanly: " ++ show (rCode, rOut, rErr))
+          )
+            `finally` mapM_ removeIfPresent [driverDeadSrc, driverDeadBin]
     testPartialLoopOpt optPath clangPath = do
         let mainBodyOf output = fst (Text.breakOn "\n}" (snd (Text.breakOn "@amb_main_fast(" (Text.pack output))))
             preservesLoop body =

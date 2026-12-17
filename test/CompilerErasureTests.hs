@@ -17,14 +17,18 @@ import Compiler.LIR.Erase
     )
 import Compiler.LIR.Eval (EvalError (..), LValue (..), evalExpression, evalModule)
 import Compiler.LIR.Lint (lintModule)
+import Control.Exception (finally)
 import Data.List (isInfixOf)
 import qualified Data.Map.Strict as Map
 import qualified Data.Text as Text
+import qualified Data.Text.IO as TextIO
 import Parser (parseExpressionWith)
 import Support (assert, defineOrDie, stripExpressionLocations)
+import System.Directory (doesFileExist, removeFile)
 import TypeChecker (Context (..), DataInfo (..), emptyContext)
 import TypeChecker.Meta (rewriteSelfReferences)
 import TypeChecker.Types (extendContextType)
+import qualified Module
 
 typeUniverse :: Expression
 typeUniverse = Universe (UFixed (-1))
@@ -859,6 +863,7 @@ testFlatCases prelude = do
     testGeneralizedRecursion prelude
     testDictionaryArity prelude
     testArrays prelude
+    testBatch4Erasure prelude
 
 -- | The stored value of a definition, without source locations.
 storedValue :: Context -> String -> Maybe Expression
@@ -1036,3 +1041,142 @@ testArrays prelude = do
             Left _ -> False
         )
         "the bare array primitives and their wrappers erase and lint"
+
+testBatch4Erasure :: Context -> IO ()
+testBatch4Erasure prelude = do
+    -- Polymorphic higher-order & J arity coercion
+    coercionContext <-
+        defineOrDie prelude $
+            Text.unlines
+                [ "ioProofBind :: IO Int"
+                , "ioProofBind = primIOBind (primIOPure (Refl Int 0)) (\\p -> primIOPure 42)"
+                , "foldProof :: Pair (Id Nat Zero Zero) Int"
+                , "foldProof = Pair (primIntFold 3 (Refl Nat Zero) (\\i acc -> acc)) 9"
+                , "F :: Bool -> Type"
+                , "F True = Id Bool True True"
+                , "F False = Nat"
+                , "neutralJCoerce :: (b :: Bool) -> (eq :: Id Bool True b) -> ((Id Bool True True) -> Int) -> (F b -> Int)"
+                , "neutralJCoerce b eq base = J Bool True (\\t _ -> F t -> Int) base b eq"
+                ]
+    case eraseSelectedDefinitions coercionContext (map Identifier ["ioProofBind", "foldProof", "neutralJCoerce", "primIOPure", "primIOBind"]) of
+        Right lmodule -> do
+            assert (lintModule lmodule == Right ()) "higher-order and J arity coercions erase and lint"
+            assert
+                (evalExpression lmodule (LApp (LGlobal (Identifier "ioProofBind")) LUnitErased) == Right (LValLit (LitInt 42)))
+                "primIOBind over primIOPure (Refl Int 0) runs without arity mismatch"
+            assert
+                ( case evalModule lmodule (Identifier "foldProof") of
+                    Right (LValCon tag [LValErased, LValLit (LitInt 9)]) -> conName tag == Identifier "Pair"
+                    _ -> False
+                )
+                "primIntFold instantiated at an erased proof type wraps step and runs"
+            let trueVal = LCon (lmoduleConstructors lmodule Map.! Identifier "True") []
+            assert
+                ( case Map.lookup (Identifier "neutralJCoerce") (lmoduleDeclarations lmodule) of
+                    Just decl -> evalExpression lmodule (LApp (LApp (LApp (ldeclBody decl) trueVal) (LLit (LitInt 7))) (LLit (LitInt 99))) == Right (LValLit (LitInt 7))
+                    Nothing -> False
+                )
+                "J coerces a proof-domain function to a neutral-domain function"
+        Left errs -> assert False ("higher-order/J coercion erasure failed: " ++ show errs)
+
+    -- GADT branch erasure without explicit motive & compound Succ index refinement
+    gadtContext <-
+        defineOrDie prelude $
+            Text.unlines
+                [ "data Expr :: Type -> Type where"
+                , "    EInt :: Int -> Expr Int"
+                , "    EEq :: Expr (Id Bool True True)"
+                , "    EFn :: (Id Bool True True -> Int) -> Expr (Id Bool True True -> Int)"
+                , "evalExpr :: {a :: Type} -> Expr a -> a"
+                , "evalExpr (EInt n) = n"
+                , "evalExpr EEq = Refl Bool True"
+                , "evalExpr (EFn f) = f"
+                , "evalExprApp :: Int"
+                , "evalExprApp = evalExpr (EFn (\\_ -> 11)) (Refl Bool True)"
+                , "data Vec (a :: Type) :: Nat -> Type where"
+                , "    VNil :: Vec a Zero"
+                , "    VCons :: {n :: Nat} -> a -> Vec a n -> Vec a (Succ n)"
+                , "vheadOne :: {a :: Type} -> Vec a (Succ Zero) -> a"
+                , "vheadOne (VCons x _) = x"
+                ]
+    case eraseSelectedDefinitions gadtContext (map Identifier ["evalExpr", "evalExprApp", "vheadOne"]) of
+        Right lmodule -> do
+            assert (lintModule lmodule == Right ()) "GADT without motive and compound Succ index erase and lint"
+            assert (evalModule lmodule (Identifier "evalExprApp") == Right (LValLit (LitInt 11))) "GADT branch refined to erased-domain function runs"
+            let vconsTag = lmoduleConstructors lmodule Map.! Identifier "VCons"
+                vnilTag = lmoduleConstructors lmodule Map.! Identifier "VNil"
+                vecVal = LCon vconsTag [LLit (LitInt 77), LCon vnilTag []]
+            assert
+                (evalExpression lmodule (LApp (LGlobal (Identifier "vheadOne")) vecVal) == Right (LValLit (LitInt 77)))
+                "compound Succ index pattern refinement evaluates"
+        Left errs -> assert False ("GADT erasure failed: " ++ show errs)
+
+    -- First-class non-nullary constructors and qualified nullary constructors
+    let aliasedPrelude =
+            prelude
+                { contextTypes =
+                    Map.union
+                        (Map.fromList [(Identifier "M.True", Variable (Identifier "Bool"))])
+                        (contextTypes prelude)
+                , contextAliases =
+                    Map.union
+                        (Map.fromList [(Identifier "M.True", Identifier "True"), (Identifier "M.Just", Identifier "Just")])
+                        (contextAliases prelude)
+                }
+        mapJustExpr =
+            Application Explicit
+                (Application Explicit
+                    (Application Implicit (Application Implicit (Variable (Identifier "map")) (PrimType PTInt)) (Application Explicit (Variable (Identifier "Maybe")) (PrimType PTInt)))
+                    (Application Implicit (Variable (Identifier "Just")) (PrimType PTInt)))
+                (Application Explicit (Application Explicit (Application Implicit (Variable (Identifier ":")) (PrimType PTInt)) (Literal (LitInt 5))) (Application Implicit (Variable (Identifier "[]")) (PrimType PTInt)))
+        consApplyExpr =
+            Application Explicit
+                (Application Explicit (Application Implicit (Variable (Identifier ":")) (PrimType PTInt)) (Literal (LitInt 3)))
+                (Application Implicit (Variable (Identifier "[]")) (PrimType PTInt))
+    case eraseSelectedDefinitions aliasedPrelude (reachableDefinitions aliasedPrelude [Identifier "map"]) of
+        Right baseModule -> do
+            case (eraseExpression aliasedPrelude mapJustExpr, eraseExpression aliasedPrelude consApplyExpr, eraseExpression aliasedPrelude (Variable (Identifier "M.True"))) of
+                (Right mappedJust, Right consed, Right qualTrue) -> do
+                    assert (evalExpression baseModule mappedJust /= Left (UnboundGlobal (Identifier "Just"))) "first-class Just eta-expands and runs"
+                    assert
+                        ( case evalExpression baseModule mappedJust of
+                            Right (LValCon consT [LValCon justT [LValLit (LitInt 5)], LValCon nilT []]) ->
+                                conName consT == Identifier ":" && conName justT == Identifier "Just" && conName nilT == Identifier "[]"
+                            _ -> False
+                        )
+                        "map Just [5] produces [Just 5]"
+                    assert
+                        ( case evalExpression baseModule consed of
+                            Right (LValCon consT [LValLit (LitInt 3), LValCon nilT []]) ->
+                                conName consT == Identifier ":" && conName nilT == Identifier "[]"
+                            _ -> False
+                        )
+                        "first-class (:) constructs a list"
+                    assert (qualTrue == LGlobal (Identifier "True")) "qualified nullary constructor resolves to canonical LGlobal"
+                other -> assert False ("first-class/qualified constructor erasure failed: " ++ show other)
+        Left errs -> assert False ("map erasure failed: " ++ show errs)
+
+    -- Real module-system qualified constructor via Module.loadModuleWithGoals
+    let qualPath = "/tmp/ambiguos-qual-erasure-test.amb"
+        removeIfPresent p = doesFileExist p >>= \e -> if e then removeFile p else pure ()
+    ( do
+        TextIO.writeFile qualPath "import prelude\nimport qualified prelude as P\nqualTrue :: P.Bool\nqualTrue = P.True\nqualMap :: P.List (P.Maybe Int)\nqualMap = P.map P.Just [1]\n"
+        loaded <- Module.loadModuleWithGoals emptyContext qualPath
+        case loaded of
+            Right (qualCtx, _) -> case eraseSelectedDefinitions qualCtx (reachableDefinitions qualCtx [Identifier "qualTrue", Identifier "qualMap"]) of
+                Right lmodule -> do
+                    assert (lintModule lmodule == Right ()) "qualified module constructors and map Just erase and lint"
+                    assert
+                        (evalModule lmodule (Identifier "qualTrue") == Right (LValCon (lmoduleConstructors lmodule Map.! Identifier "True") []))
+                        "qualified P.True evaluates to canonical True"
+                    assert
+                        ( case evalModule lmodule (Identifier "qualMap") of
+                            Right (LValCon consT [LValCon justT [LValLit (LitInt 1)], LValCon nilT []]) ->
+                                conName consT == Identifier ":" && conName justT == Identifier "Just" && conName nilT == Identifier "[]"
+                            _ -> False
+                        )
+                        "qualified P.map P.Just evaluates cleanly"
+                Left errs -> assert False ("qualified module erasure failed: " ++ show errs)
+            Left err -> assert False ("failed to load qualified test module: " ++ show err)
+      )
+        `finally` removeIfPresent qualPath

@@ -175,3 +175,22 @@ testCompilerRC = do
             == Left [RCUnsupportedLetRec f]
         )
         "a letrec is reported and checking continues"
+
+    -- simultaneous borrow and consume on the same variable at a call or ArraySet
+    let borrowOwnCallee = declaration "borrowOwn" [borrowed 0, owned 1] (dec 1 (CReturn (lit 1)))
+        badAliasCall = declaration "f" [owned 0] (CLet (owned 1) (LValDirect (ident "borrowOwn") [local 0, local 0]) (returning 1))
+        goodAliasCall = declaration "f" [owned 0] (inc 0 (CLet (owned 1) (LValDirect (ident "borrowOwn") [local 0, local 0]) (dec 0 (returning 1))))
+    assert
+        (check [borrowOwnCallee, badAliasCall] == Left [RCUseAfterConsume f (x 0)])
+        "borrowing and consuming the same owned variable without inc is rejected"
+    assert
+        (check [borrowOwnCallee, goodAliasCall] == Right ())
+        "borrowing and consuming the same variable with inc before and dec after verifies"
+    let badArrayAlias = declaration "f" [owned 0] (CLet (owned 1) (prim ArraySet [local 0, local 0, lit 1]) (returning 1))
+        goodArrayAlias = declaration "f" [owned 0] (inc 0 (CLet (owned 1) (prim ArraySet [local 0, local 0, lit 1]) (dec 0 (returning 1))))
+    assert
+        (check [badArrayAlias] == Left [RCUseAfterConsume f (x 0)])
+        "ArraySet borrowing and consuming the same variable without inc is rejected"
+    assert
+        (check [goodArrayAlias] == Right ())
+        "ArraySet borrowing and consuming the same variable with inc verifies"
