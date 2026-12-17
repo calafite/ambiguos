@@ -83,3 +83,5 @@ renderModuleError fallbackPath moduleError = case moduleError of
         renderTypeDiagnostic (Just filePath) Nothing diagnostic
     Module.ModuleUnsolvedGoals filePath goals ->
         Text.pack filePath <> ": unsolved goal(s):\n" <> renderGoals goals
+    Module.ModuleNameConflict filePath message ->
+        Text.pack filePath <> ": " <> message

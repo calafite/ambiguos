@@ -4,6 +4,7 @@
 module Evaluation.Eval
     ( instantiateClosure
     , evaluate
+    , insertWheres
     , executeIO
     ) where
 
@@ -108,9 +109,13 @@ insertWheres env [] = env
 insertWheres env statements = env'
   where
     env' = foldl insertOne env statements
-    insertOne acc (Definition _ name _ defExpr) =
+    insertOne acc (Definition True name _ _) =
+        LazyMap.insert name (VNeutral (NVar name)) acc
+    insertOne acc (Definition False name _ defExpr) =
         LazyMap.insert name (evaluate env' defExpr) acc
-    insertOne acc (FunctionDefinition _ name mType clauses) =
+    insertOne acc (FunctionDefinition True name _ _) =
+        LazyMap.insert name (VNeutral (NVar name)) acc
+    insertOne acc (FunctionDefinition False name mType clauses) =
         LazyMap.insert name (evaluate env' (compileClauses mType clauses)) acc
     insertOne acc (FunctionClause clause) =
         LazyMap.insert (clauseName clause) (evaluate env' (compileClauses Nothing [clause])) acc

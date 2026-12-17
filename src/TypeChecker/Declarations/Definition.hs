@@ -159,7 +159,7 @@ checkDefinitionWith generalizeDecl isPartial context name maybeDeclaredType body
                                 unless isPartial (checkTerminationElab name zonkedBodyTerm)
                                 zonkedFinalType <- zonk zonkedType
                                 when isPartial $
-                                    void (checkPartialWitness context name zonkedFinalType)
+                                    void (checkPartialWitness elabOps context name zonkedFinalType)
                                 pure (zonkedBodyTerm, zonkedFinalType)
                     (finalBody, generalizedType) <-
                         if maybeDeclaredType == Nothing
@@ -171,7 +171,7 @@ checkDefinitionWith generalizeDecl isPartial context name maybeDeclaredType body
                     witnessedContext <-
                         if isPartial
                             then do
-                                rawWitness <- checkPartialWitness context name resolvedType
+                                rawWitness <- checkPartialWitness elabOps context name resolvedType
                                 solvePendingInstances
                                 requireNoPendingInstances
                                 finalWitness <- zonk rawWitness

@@ -338,10 +338,9 @@ checkMutualCore ops isTopLevel excludedMetas context items = do
     checkNoDependentMutualPartial
         [(isP, name, zType') | (isP, name, _, zType', _) <- reZonked]
 
-    when isTopLevel $
-        forM_ reZonked $ \(isPartial, name, mDecl, zType', _) ->
-            when (isPartial && Maybe.isNothing mDecl) $
-                void (checkPartialWitness context name zType')
+    forM_ reZonked $ \(isPartial, name, mDecl, zType', _) ->
+        when (isPartial && Maybe.isNothing mDecl) $
+            void (checkPartialWitness ops context name zType')
 
     finalDefs <- generalizeGroup isTopLevel excludedMetas context reZonked
     resolvedDefs <-
@@ -362,7 +361,7 @@ checkMutualCore ops isTopLevel excludedMetas context items = do
                         (\(isPartial, name, finalType, _) ->
                             if isPartial
                                 then do
-                                    w <- checkPartialWitness context name finalType
+                                    w <- checkPartialWitness ops context name finalType
                                     solvePendingInstances
                                     requireNoPendingInstances
                                     zw <- zonk w
@@ -373,14 +372,15 @@ checkMutualCore ops isTopLevel excludedMetas context items = do
             else
                 concat
                     <$> traverse
-                        (\(isPartial, name, _, zType', _) ->
+                        (\(isPartial, name, finalType, _) ->
                             if isPartial
                                 then do
-                                    w <- checkPartialWitness context name zType'
-                                    pure [(name, w)]
+                                    w <- checkPartialWitness ops context name finalType
+                                    zw <- zonk w
+                                    pure [(name, zw)]
                                 else pure []
                         )
-                        reZonked
+                        resolvedDefs
 
     zonkedFacts <-
         if isTopLevel
@@ -396,7 +396,11 @@ checkMutualCore ops isTopLevel excludedMetas context items = do
                     else extendContextDefinition name finalType finalBody context
             _ -> extendContextMutualDefinitions resolvedDefs context
         updatedContext = mergeRunFacts zonkedFacts (foldr (\(name, witness) ctx -> recordPartialWitness name witness ctx) baseUpdatedContext witnesses)
-    pure (updatedContext, resolvedDefs)
+        finalContext =
+            if isTopLevel
+                then updatedContext
+                else updatedContext{contextLocals = [name | (_, name, _, _) <- resolvedDefs] ++ contextLocals updatedContext}
+    pure (finalContext, resolvedDefs)
   where
     checkNoDependentMutualPartial defs =
         let partialNames = [name | (True, name, _) <- defs]
@@ -429,8 +433,8 @@ checkMutualCore ops isTopLevel excludedMetas context items = do
                     pure b
             pure (isPartial, name, mDecl, prepType, elabBody)
 
-checkPartialWitness :: Context -> Identifier -> Expression -> Elab Expression
-checkPartialWitness baseContext name defType = do
+checkPartialWitness :: ElabOps -> Context -> Identifier -> Expression -> Elab Expression
+checkPartialWitness ops baseContext name defType = do
     (telescopeBinders, witnessCtx, codomain) <- peelBinders baseContext [] defType
     witnessBody <- case List.find (\(_, dom) -> areDefinitionallyEqual (contextEnv (typeConstructorContext witnessCtx)) dom codomain) (reverse [(p', dom) | (_, p', dom) <- telescopeBinders]) of
         Just (p', _) -> pure (Variable p')
@@ -454,7 +458,10 @@ checkPartialWitness baseContext name defType = do
                                     pure (Application Instance (Application Implicit (Variable (Identifier "default")) codomain) dictExpr)
                                 Nothing ->
                                     throwError (MissingPartialWitness name codomain)
-    pure (foldr (\(vis, p', dom) acc -> Lambda vis p' (Just dom) acc) witnessBody telescopeBinders)
+    let rawWitness = foldr (\(vis, p', dom) acc -> Lambda vis p' (Just dom) acc) witnessBody telescopeBinders
+    catchElab
+        (opCheck ops baseContext rawWitness defType)
+        (\_ -> throwError (MissingPartialWitness name codomain))
   where
     peelBinders ctx binders expr = do
         z <- zonk expr
@@ -514,12 +521,12 @@ generalizeGroup isTopLevel excludedMetas context defs = do
         defs
     let allCands = List.nub (concat candsPerDef)
         allCandSet = Set.fromList allCands
-    zonkedPending <- traverse (\(meta, _, constraint) -> (,) <$> zonk meta <*> zonk constraint) pending
-    let partitionPending (zMeta, zConstraint) =
+    zonkedPending <- traverse (\(meta, savedCtx, constraint) -> (,,) <$> zonk meta <*> pure savedCtx <*> zonk constraint) pending
+    let partitionPending (zMeta, savedCtx, zConstraint) =
             let cMetas = Set.fromList (orderedMetaIds zConstraint)
              in if not (Set.null cMetas) && Set.isSubsetOf cMetas allCandSet
                     then Right (zMeta, zConstraint)
-                    else Left (zMeta, zConstraint)
+                    else Left (zMeta, savedCtx, zConstraint)
         (nonLocalPending, localPending) =
             foldr
                 (\p (bad, good) -> case partitionPending p of
@@ -529,11 +536,11 @@ generalizeGroup isTopLevel excludedMetas context defs = do
                 zonkedPending
     when (isTopLevel && not (null nonLocalPending)) $
         case nonLocalPending of
-            (_, badConstraint) : _ -> throwError (NoInstanceFound badConstraint)
+            (_, _, badConstraint) : _ -> throwError (NoInstanceFound badConstraint)
             [] -> pure ()
     if isTopLevel
         then modify (\s -> s{pendingInstances = []})
-        else modify (\s -> s{pendingInstances = [(m, context, c) | (m, c) <- nonLocalPending]})
+        else modify (\s -> s{pendingInstances = nonLocalPending})
     if null allCands && null localPending
         then pure [(isPartial, name, zType, zBody) | (isPartial, name, _, zType, zBody) <- defs]
         else do
@@ -822,17 +829,26 @@ checkMetaUniversesWith ops = do
                 Universe expectedLevel -> do
                     zonkedSolution <- zonk solution
                     actual <- solutionUniverse context zonkedSolution
-                    forM_ actual $ \actualLevel ->
-                        if hasUniverseVariable actualLevel || hasUniverseVariable expectedLevel
-                            then addUnivConstraint (ULeq actualLevel expectedLevel)
-                            else when (universeLevelToInt actualLevel > universeLevelToInt expectedLevel) $
-                                throwError
-                                    ( UniverseInconsistency
-                                        ( "inferred type '"
-                                            <> prettyExpression zonkedSolution
-                                            <> "' lives in a larger universe than the one it is used at"
-                                        )
+                    case actual of
+                        Nothing ->
+                            throwError
+                                ( UniverseInconsistency
+                                    ( "cannot determine universe level of inferred type '"
+                                        <> prettyExpression zonkedSolution
+                                        <> "'"
                                     )
+                                )
+                        Just actualLevel ->
+                            if hasUniverseVariable actualLevel || hasUniverseVariable expectedLevel
+                                then addUnivConstraint (ULeq actualLevel expectedLevel)
+                                else when (universeLevelToInt actualLevel > universeLevelToInt expectedLevel) $
+                                    throwError
+                                        ( UniverseInconsistency
+                                            ( "inferred type '"
+                                                <> prettyExpression zonkedSolution
+                                                <> "' lives in a larger universe than the one it is used at"
+                                            )
+                                        )
                 _ -> pure ()
   where
     hasUniverseVariable level = case level of
@@ -846,12 +862,18 @@ checkMetaUniversesWith ops = do
         result <-
             catchElab
                 ( do
-                    (_, solutionType) <- opSynthesize ops context solution
+                    (_, solutionType) <- opCheckIsType ops context solution
                     zonkedType <- zonk solutionType
-                    pure $ case weakHeadNormalType context zonkedType of
-                        Universe level -> Just level
-                        _ -> Nothing
+                    after <- get
+                    let mLevel = case weakHeadNormalType context zonkedType of
+                            Universe level -> Just level
+                            _ -> Nothing
+                    pure (Just (mLevel, nextUnivVar after, univConstraints after))
                 )
                 (const (pure Nothing))
         put saved
-        pure result
+        case result of
+            Nothing -> pure Nothing
+            Just (mLevel, newNextUniv, newConstraints) -> do
+                modify (\s -> s{nextUnivVar = max (nextUnivVar s) newNextUniv, univConstraints = newConstraints})
+                pure mLevel

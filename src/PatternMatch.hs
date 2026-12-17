@@ -1,10 +1,10 @@
 {-# LANGUAGE OverloadedStrings #-}
-module PatternMatch (compileCaseBranches, compileClauses) where
+module PatternMatch (compileCaseBranches, compileClauses, normalizePattern) where
 
 import AST (CaseBranch (..), Clause (..), Expression (..), Guard (..), GuardedRhs (..), Identifier (..), Literal (..), Pattern (..), Statement (..), Visibility (..))
 import Data.List (nub)
 import qualified Data.Set as Set
-import Substitution (freeVariables, freshIdentifier, patternBindings, substitute)
+import Substitution (freeVariables, freshIdentifier, patternBindings, statementBindings, substitute)
 import qualified Data.Text as Text
 
 -- | Compile a list of clauses into a nested lambda + case expression.
@@ -131,20 +131,38 @@ assignExplicit remaining [] = [(Explicit, arg, Nothing) | arg <- remaining]
 assignExplicit [] _ = []
 assignExplicit remaining@(arg : more) ((visibility, name, domain) : rest)
     | visibility == Explicit =
-        let rest' = if arg == name then rest else substTelescope name arg rest
+        let rest' = if arg == name then rest else substTelescope (Set.fromList more) name arg rest
          in (Explicit, arg, Just domain) : assignExplicit more rest'
     | otherwise = (visibility, name, Just domain) : assignExplicit remaining rest
 
 substTelescope ::
+    Set.Set Identifier ->
     Identifier ->
     Identifier ->
     [(Visibility, Identifier, Expression)] ->
     [(Visibility, Identifier, Expression)]
-substTelescope _ _ [] = []
-substTelescope old new ((visibility, name, domain) : rest) =
+substTelescope _ _ _ [] = []
+substTelescope extraAvoid old new ((visibility, name, domain) : rest) =
     let updatedDomain = substitute old (Variable new) domain
-        updatedRest = if name == old then rest else substTelescope old new rest
-     in (visibility, name, updatedDomain) : updatedRest
+     in if name == old
+            then (visibility, name, updatedDomain) : rest
+            else
+                if name == new && telescopeHasFree old rest
+                    then
+                        let avoid = Set.unions [extraAvoid, Set.fromList [old, new], telescopeNames rest]
+                            fresh = freshIdentifier name avoid
+                            renamedRest = substTelescope extraAvoid name fresh rest
+                            updatedRest = substTelescope extraAvoid old new renamedRest
+                         in (visibility, fresh, updatedDomain) : updatedRest
+                    else (visibility, name, updatedDomain) : substTelescope extraAvoid old new rest
+
+telescopeHasFree :: Identifier -> [(Visibility, Identifier, Expression)] -> Bool
+telescopeHasFree _ [] = False
+telescopeHasFree target ((_, name, dom) : rest) =
+    Set.member target (freeVariables dom) || (name /= target && telescopeHasFree target rest)
+
+telescopeNames :: [(Visibility, Identifier, Expression)] -> Set.Set Identifier
+telescopeNames = foldr (\(_, name, dom) acc -> Set.insert name (Set.union (freeVariables dom) acc)) Set.empty
 
 -- | Compile pattern matching and guarded fallthrough.
 --
@@ -175,13 +193,23 @@ compileMatrixWithFallback ::
     [Identifier] ->
     [([Pattern], [GuardedRhs], [Statement])] ->
     Expression
-compileMatrixWithFallback fallback args rows = case (args, rows) of
+compileMatrixWithFallback fallback initialArgs =
+    compileMatrixWithBound fallback (Set.fromList initialArgs) initialArgs
+
+compileMatrixWithBound ::
+    Expression ->
+    Set.Set Identifier ->
+    [Identifier] ->
+    [([Pattern], [GuardedRhs], [Statement])] ->
+    Expression
+compileMatrixWithBound fallback bound args rows = case (args, rows) of
     (_, []) -> fallback
-    ([], _) -> compileRows [(rhss, wheres) | (_, rhss, wheres) <- rows] fallback
+    ([], _) -> compileRows bound [(rhss, wheres) | (_, rhss, wheres) <- rows] fallback
     (arg : rest, _)
         | all (isVariablePattern . headPattern . rowPatterns) rows ->
-            compileMatrixWithFallback
+            compileMatrixWithBound
                 fallback
+                bound
                 rest
                 [ (dropFirstPattern ps, rhss', wheres')
                 | (ps, rhss, wheres) <- rows
@@ -189,7 +217,7 @@ compileMatrixWithFallback fallback args rows = case (args, rows) of
                 ]
         | otherwise ->
             Case (Variable arg) Nothing
-                (map (makeBranch fallback arg rest rows) (constructorPatterns rows) ++ fallbackBranch fallback rest arg rows)
+                (map (makeBranch fallback bound arg rest rows) (constructorPatterns rows) ++ fallbackBranch fallback bound rest arg rows)
 
 constructorPatterns :: [([Pattern], [GuardedRhs], [Statement])] -> [Pattern]
 constructorPatterns rows =
@@ -199,14 +227,15 @@ constructorPatterns rows =
         , not (isFallback (headPattern (rowPatterns row)))
         ]
 
-fallbackBranch :: Expression -> [Identifier] -> Identifier -> [([Pattern], [GuardedRhs], [Statement])] -> [CaseBranch]
-fallbackBranch fallback args scrutinee rows
+fallbackBranch :: Expression -> Set.Set Identifier -> [Identifier] -> Identifier -> [([Pattern], [GuardedRhs], [Statement])] -> [CaseBranch]
+fallbackBranch fallback bound args scrutinee rows
     | any (isFallback . headPattern . rowPatterns) rows =
         [ CaseBranch
             PatWild
             [ GuardedRhs []
-                ( compileMatrixWithFallback
+                ( compileMatrixWithBound
                     fallback
+                    bound
                     args
                     [ (dropFirstPattern patterns, updatedRhss, updatedWheres)
                     | (patterns, rhss, wheres) <- rows
@@ -219,8 +248,8 @@ fallbackBranch fallback args scrutinee rows
         ]
     | otherwise = []
 
-makeBranch :: Expression -> Identifier -> [Identifier] -> [([Pattern], [GuardedRhs], [Statement])] -> Pattern -> CaseBranch
-makeBranch fallback scrutinee args rows pattern =
+makeBranch :: Expression -> Set.Set Identifier -> Identifier -> [Identifier] -> [([Pattern], [GuardedRhs], [Statement])] -> Pattern -> CaseBranch
+makeBranch fallback bound scrutinee args rows pattern =
     let childArgs = constructorArguments scrutinee args rows pattern
         branchPat = branchShape pattern childArgs
         branchRows =
@@ -228,7 +257,7 @@ makeBranch fallback scrutinee args rows pattern =
             | row <- rows
             , Just (rest, rhss, wheres) <- [specialize pattern childArgs row scrutinee]
             ]
-     in CaseBranch branchPat [GuardedRhs [] (compileMatrixWithFallback fallback (childArgs ++ args) branchRows)] []
+     in CaseBranch branchPat [GuardedRhs [] (compileMatrixWithBound fallback (foldr Set.insert bound childArgs) (childArgs ++ args) branchRows)] []
 
 constructorArguments :: Identifier -> [Identifier] -> [([Pattern], [GuardedRhs], [Statement])] -> Pattern -> [Identifier]
 constructorArguments scrutinee args rows (PatCon _ patterns) =
@@ -273,35 +302,38 @@ branchShape pattern _ = pattern
 
 
 
-compileRows :: [([GuardedRhs], [Statement])] -> Expression -> Expression
-compileRows [] fallback = fallback
-compileRows ((rhss, wheres) : rest) fallback =
-    wrapWhere wheres (compileRhss rhss (compileRows rest fallback))
+compileRows :: Set.Set Identifier -> [([GuardedRhs], [Statement])] -> Expression -> Expression
+compileRows _ [] fallback = fallback
+compileRows bound ((rhss, wheres) : rest) fallback =
+    let bound' = foldr Set.insert bound (concatMap statementBindings wheres)
+     in wrapWhere wheres (compileRhss bound' rhss (compileRows bound rest fallback))
 
-compileRhss :: [GuardedRhs] -> Expression -> Expression
-compileRhss [] fallback = fallback
-compileRhss (GuardedRhs guards body : rest) fallback =
-    compileGuards guards body (compileRhss rest fallback)
+compileRhss :: Set.Set Identifier -> [GuardedRhs] -> Expression -> Expression
+compileRhss _ [] fallback = fallback
+compileRhss bound (GuardedRhs guards body : rest) fallback =
+    compileGuards bound guards body (compileRhss bound rest fallback)
 
-compileGuards :: [Guard] -> Expression -> Expression -> Expression
-compileGuards [] body _ = body
-compileGuards (BoolGuard condition : guards) body fallback
-    | isAlwaysTrueGuard condition = compileGuards guards body fallback
+compileGuards :: Set.Set Identifier -> [Guard] -> Expression -> Expression -> Expression
+compileGuards _ [] body _ = body
+compileGuards bound (BoolGuard condition : guards) body fallback
+    | isAlwaysTrueGuard bound condition = compileGuards bound guards body fallback
     | otherwise =
         Case condition Nothing
-            [ CaseBranch (PatCon (Identifier "True") []) [GuardedRhs [] (compileGuards guards body fallback)] []
+            [ CaseBranch (PatCon (Identifier "True") []) [GuardedRhs [] (compileGuards bound guards body fallback)] []
             , CaseBranch (PatCon (Identifier "False") []) [GuardedRhs [] fallback] []
             ]
-compileGuards (PatGuard pat expression : guards) body fallback =
-    Case expression Nothing
-        [ CaseBranch pat [GuardedRhs [] (compileGuards guards body fallback)] []
-        , CaseBranch PatWild [GuardedRhs [] fallback] []
-        ]
+compileGuards bound (PatGuard pat expression : guards) body fallback =
+    let bound' = foldr Set.insert bound (patternBindings pat)
+     in Case expression Nothing
+            [ CaseBranch pat [GuardedRhs [] (compileGuards bound' guards body fallback)] []
+            , CaseBranch PatWild [GuardedRhs [] fallback] []
+            ]
 
-isAlwaysTrueGuard :: Expression -> Bool
-isAlwaysTrueGuard (Located _ inner) = isAlwaysTrueGuard inner
-isAlwaysTrueGuard (Variable (Identifier name)) = name == "otherwise" || name == "True"
-isAlwaysTrueGuard _ = False
+isAlwaysTrueGuard :: Set.Set Identifier -> Expression -> Bool
+isAlwaysTrueGuard bound (Located _ inner) = isAlwaysTrueGuard bound inner
+isAlwaysTrueGuard bound (Variable ident@(Identifier name)) =
+    Set.notMember ident bound && (name == "otherwise" || name == "True")
+isAlwaysTrueGuard _ _ = False
 
 wrapWhere :: [Statement] -> Expression -> Expression
 wrapWhere [] body = body

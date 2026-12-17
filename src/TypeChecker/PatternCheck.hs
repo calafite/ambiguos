@@ -26,9 +26,10 @@ import Control.Monad.State.Strict (get, put)
 import qualified Data.Map.Strict as Map
 import qualified Data.Set as Set
 import qualified Data.Text as Text
-import Evaluation (Value (..), areDefinitionallyEqual, evaluate, unwrapGlued)
+import Evaluation (Neutral (..), Value (..), areDefinitionallyEqual, evaluate, insertWheres, unwrapGlued)
+import PatternMatch (normalizePattern)
 import Pretty (prettyPrimType)
-import Substitution (alphaEquivalent, freeVariables, freshIdentifier, substitute)
+import Substitution (alphaEquivalent, freeVariables, freshIdentifier, patternBindings, statementBindings, substitute)
 import TypeChecker.Meta (freshNamedMeta, stripLocated, unfoldApp, zonk)
 import TypeChecker.Types
     ( Context (..)
@@ -81,14 +82,14 @@ resolveBranchAliases context (CaseBranch pattern rhss wheres) =
     resolveGuard other = other
 
 resolvePatternAliases :: Context -> Pattern -> Pattern
-resolvePatternAliases context pattern = case pattern of
-    PatCon constructor arguments -> PatCon (resolveAlias context constructor) (map recurse arguments)
-    PatAs name inner -> PatAs name (recurse inner)
-    PatTuple elements -> PatTuple (map recurse elements)
-    PatList elements -> PatList (map recurse elements)
-    _ -> pattern
+resolvePatternAliases context = go . normalizePattern
   where
-    recurse = resolvePatternAliases context
+    go pattern = case pattern of
+        PatCon constructor arguments -> PatCon (resolveAlias context constructor) (map go arguments)
+        PatAs name inner -> PatAs name (go inner)
+        PatTuple elements -> PatTuple (map go elements)
+        PatList elements -> PatList (map go elements)
+        _ -> pattern
 
 inferMetaTargetType :: Context -> Expression -> [CaseBranch] -> Elab Expression
 inferMetaTargetType context targetType branches = case targetType of
@@ -140,8 +141,8 @@ literalPrimitiveType (LitString _) = Nothing
 hasDefaultPattern :: Context -> [CaseBranch] -> Bool
 hasDefaultPattern context = any isDefault
   where
-    isDefault (CaseBranch pattern rhss _) =
-        isIrrefutableInContext context pattern && hasUnconditionalRhs context rhss
+    isDefault branch@(CaseBranch pattern _ _) =
+        isIrrefutableInContext context pattern && hasUnconditionalRhs context branch
 
 isIrrefutableInContext :: Context -> Pattern -> Bool
 isIrrefutableInContext _ PatWild = True
@@ -155,17 +156,29 @@ isIrrefutableInContext context (PatCon constructor subPatterns) =
         Nothing -> False
 isIrrefutableInContext _ _ = False
 
-hasUnconditionalRhs :: Context -> [GuardedRhs] -> Bool
-hasUnconditionalRhs context = any isUnconditional
+hasUnconditionalRhs :: Context -> CaseBranch -> Bool
+hasUnconditionalRhs context (CaseBranch pat rhss wheres) =
+    any isUnconditional rhss
   where
-    isUnconditional (GuardedRhs guards _) = all isAlwaysTrueGuardExpr guards
-    isAlwaysTrueGuardExpr (BoolGuard expr) = isAlwaysTrueGuard context expr
-    isAlwaysTrueGuardExpr (PatGuard pat _) = isIrrefutableInContext context pat
+    patNames = patternBindings pat
+    whereNames = concatMap statementBindings wheres
+    envWithPat = foldr (\v -> Map.insert v (VNeutral (NVar v))) (contextEnv context) patNames
+    envWithWheres = insertWheres envWithPat wheres
+    localsWithBranch = patNames ++ whereNames ++ contextLocals context
+    isUnconditional (GuardedRhs guards _) = go envWithWheres localsWithBranch guards
+    go _ _ [] = True
+    go env locals (BoolGuard expr : rest) =
+        isAlwaysTrueGuard env locals expr && go env locals rest
+    go env locals (PatGuard guardPat _ : rest) =
+        isIrrefutableInContext context guardPat
+            && let gNames = patternBindings guardPat
+                   env' = foldr (\v -> Map.insert v (VNeutral (NVar v))) env gNames
+                in go env' (gNames ++ locals) rest
 
-isAlwaysTrueGuard :: Context -> Expression -> Bool
-isAlwaysTrueGuard context expr =
-    Identifier "True" `notElem` contextLocals context
-        && case unwrapGlued (evaluate (contextEnv context) expr) of
+isAlwaysTrueGuard :: Map.Map Identifier Value -> [Identifier] -> Expression -> Bool
+isAlwaysTrueGuard env locals expr =
+    Identifier "True" `notElem` locals
+        && case unwrapGlued (evaluate env expr) of
             VCon (Identifier "True") [] -> True
             _ -> False
 
@@ -277,9 +290,9 @@ checkDataCaseBranches synthesizeElab' checkElab' checkWheres' context elabTarget
             expectedConstructors
     let branchConstructors =
             [ c
-            | CaseBranch (PatCon c subPatterns) rhss _ <- branches
+            | branch@(CaseBranch (PatCon c subPatterns) _ _) <- branches
             , all (isIrrefutableInContext context) subPatterns
-            , hasUnconditionalRhs context rhss
+            , hasUnconditionalRhs context branch
             ]
         hasDefault = hasDefaultPattern context branches
         missingConstructors =
@@ -394,14 +407,19 @@ isListConstructor ctx c =
     let resolved = resolveAlias ctx c
      in resolved == Identifier "[]" || resolved == Identifier ":"
 
-expandStringLit :: Text.Text -> Expression
-expandStringLit s = case Text.uncons s of
-    Nothing -> Variable (Identifier "[]")
+expandStringLit :: Bool -> Text.Text -> Expression
+expandStringLit includeChar s = case Text.uncons s of
+    Nothing -> withChar (Variable (Identifier "[]"))
     Just (ch, strRest) ->
         Application
             Explicit
-            (Application Explicit (Variable (Identifier ":")) (Literal (LitChar ch)))
+            (Application Explicit (withChar (Variable (Identifier ":"))) (Literal (LitChar ch)))
             (Literal (LitString strRest))
+  where
+    withChar conExpr =
+        if includeChar
+            then Application Implicit conExpr (PrimType PTChar)
+            else conExpr
 
 unifyDependentIndices ::
     Context ->
@@ -462,10 +480,10 @@ unifyDependentIndices context impVars = go []
                 (_, MetaVar _) -> tryMeta t u subst rest
                 (Literal (LitString s), Variable c)
                     | null args1 && isListConstructor context c ->
-                        go subst ((expandStringLit s, u) : rest)
+                        go subst ((expandStringLit (any ((== Implicit) . fst) args2) s, u) : rest)
                 (Variable c, Literal (LitString s))
                     | null args2 && isListConstructor context c ->
-                        go subst ((t, expandStringLit s) : rest)
+                        go subst ((t, expandStringLit (any ((== Implicit) . fst) args1) s) : rest)
                 (Literal (LitFloat a), Literal (LitFloat b))
                     | (isNaN a && isNaN b) || a == b -> go subst rest
                     | otherwise -> pure AbsurdClash
@@ -489,13 +507,15 @@ unifyDependentIndices context impVars = go []
                     | otherwise -> pure AbsurdClash
                 (Variable c1, Variable c2)
                     | isDataConstructor context c1 && isDataConstructor context c2 ->
-                        let exp1 = [a | (Explicit, a) <- args1]
-                            exp2 = [a | (Explicit, a) <- args2]
-                         in if resolveAlias context c1 == resolveAlias context c2 && length exp1 == length exp2
-                                then go subst (zip exp1 exp2 ++ rest)
-                                else pure AbsurdClash
+                        if resolveAlias context c1 == resolveAlias context c2
+                            && length args1 == length args2
+                            && and (zipWith (\(v1, _) (v2, _) -> v1 == v2) args1 args2)
+                            then go subst (zip (map snd args1) (map snd args2) ++ rest)
+                            else pure AbsurdClash
                     | isDataTypeName context c1 && isDataTypeName context c2 ->
-                        if c1 == c2 && length args1 == length args2
+                        if resolveAlias context c1 == resolveAlias context c2
+                            && length args1 == length args2
+                            && and (zipWith (\(v1, _) (v2, _) -> v1 == v2) args1 args2)
                             then go subst (zip (map snd args1) (map snd args2) ++ rest)
                             else pure (StuckUnify t u)
                 (Pi vis1 p1 dom1 cod1, Pi vis2 p2 dom2 cod2)
@@ -538,9 +558,9 @@ checkIdentityCaseBranches synthesizeElab' checkElab' checkWheres' context elabTa
     reflPossible <- isIdentityReflPossible context lhs rhs
     let hasReflBranch =
             any
-                (\(CaseBranch pat rhss _) -> case pat of
+                (\branch@(CaseBranch pat _ _) -> case pat of
                     PatCon (Identifier "Refl") subPatterns ->
-                        all (isIrrefutableInContext context) subPatterns && hasUnconditionalRhs context rhss
+                        all (isIrrefutableInContext context) subPatterns && hasUnconditionalRhs context branch
                     _ -> False)
                 branches
         hasDefault = hasDefaultPattern context branches
@@ -608,6 +628,9 @@ checkIdentityCaseBranches synthesizeElab' checkElab' checkWheres' context elabTa
                         rebuildWith origPat refContext branchExpected rhss wheres
         PatCon other _ ->
             throwError (UnknownConstructor (Identifier "Id") other)
+        PatLit literal -> do
+            checkLiteralPattern context literal whnfTargetType
+            rebuildWith origPat context (motiveOrExp elabTarget) rhss wheres
         _ ->
             rebuildWith origPat context (motiveOrExp elabTarget) rhss wheres
 
@@ -688,6 +711,9 @@ checkBranch synthesizeElab' checkElab' checkWheres' context elabTarget dataInfo 
                 branch <- checkBranch synthesizeElab' checkElab' checkWheres' context' elabTarget dataInfo paramArgs indexArgs dataTypeName whnfTargetType mMotive expType (CaseBranch inner rhss wheres)
                 pure branch { branchPattern = pat }
             _ -> do
+                case pat of
+                    PatLit literal -> checkLiteralPattern context literal whnfTargetType
+                    _ -> pure ()
                 let extContext = case pat of
                         PatVar v -> extendContextType v whnfTargetType context
                         _ -> context
@@ -709,9 +735,23 @@ branchPatternInfo pattern = case pattern of
             _ -> Identifier ("_pat" <> Text.pack (show index))
          | (index, child) <- zip [(0 :: Int) ..] patterns]
         )
-    PatVar name -> (name, [], [])
+    PatVar _ -> (Identifier "_", [], [])
     PatAs _ _ -> (Identifier "_", [], [])
     _ -> (Identifier "_", [], [])
+
+checkLiteralPattern :: Context -> Literal -> Expression -> Elab ()
+checkLiteralPattern context literal targetTy = do
+    let wTy = weakHeadNormalType context targetTy
+    case wTy of
+        MetaVar _ -> unify context wTy (literalExpressionType literal)
+        PrimType PTFloat -> case literal of
+            LitInt _ -> pure ()
+            LitFloat _ -> pure ()
+            _ -> throwError (TypeMismatch wTy (literalExpressionType literal))
+        PrimType pt
+            | literalPrimitiveType literal == Just pt -> pure ()
+            | otherwise -> throwError (TypeMismatch wTy (literalExpressionType literal))
+        _ -> throwError (TypeMismatch wTy (literalExpressionType literal))
 
 checkConstructorBranch ::
     (Context -> Expression -> Elab (Expression, Expression)) ->
@@ -826,9 +866,12 @@ checkGuard synthesizeElab' _ (guards, guardContext) (PatGuard pattern expression
     pure (guards ++ [PatGuard pattern elaboratedExpression], patternContext)
 
 bindNestedPattern :: Context -> Pattern -> Expression -> Elab (Context, [(Identifier, Expression)])
-bindNestedPattern context pattern ty = case pattern of
+bindNestedPattern context pattern ty = case normalizePattern pattern of
     PatVar name -> pure (extendContextType name ty context, [])
     PatAs name inner -> bindNestedPattern (extendContextType name ty context) inner ty
+    PatLit literal -> do
+        checkLiteralPattern context literal ty
+        pure (context, [])
     PatCon (Identifier "Refl") children -> do
         let wTy = weakHeadNormalType context ty
         case unfoldApp wTy of

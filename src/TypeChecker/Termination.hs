@@ -610,7 +610,30 @@ checkInstanceTerminationElab instanceName projections methods =
         other -> other
 
     selfCallsBranch (CaseBranch pattern rhss wheres) =
-        CaseBranch pattern [GuardedRhs (map selfCallsGuard guards) (selfCalls body) | GuardedRhs guards body <- rhss] wheres
+        CaseBranch
+            pattern
+            [GuardedRhs (map selfCallsGuard guards) (selfCalls body) | GuardedRhs guards body <- rhss]
+            (map selfCallsStatement wheres)
+
+    selfCallsStatement stmt = case stmt of
+        Definition partial name mType expr ->
+            Definition partial name (fmap selfCalls mType) (selfCalls expr)
+        FunctionDefinition partial name mType clauses ->
+            FunctionDefinition partial name (fmap selfCalls mType) (map selfCallsClause clauses)
+        FunctionClause clause ->
+            FunctionClause (selfCallsClause clause)
+        TypeSignature name ty ->
+            TypeSignature name (selfCalls ty)
+        Evaluation expr ->
+            Evaluation (selfCalls expr)
+        other -> other
+
+    selfCallsClause (Clause name pats rhss ws) =
+        Clause
+            name
+            pats
+            [GuardedRhs (map selfCallsGuard guards) (selfCalls body) | GuardedRhs guards body <- rhss]
+            (map selfCallsStatement ws)
 
     selfCallsGuard guard = case guard of
         BoolGuard condition -> BoolGuard (selfCalls condition)

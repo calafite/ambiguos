@@ -4,7 +4,7 @@ module EvaluationTests (
     testEvaluation
   ) where
 
-import AST (CaseBranch (..), Expression (..), Guard (..), GuardedRhs (..), Identifier (..), Literal (..), Pattern (..), PrimOp (..), PrimType (..), Visibility (..))
+import AST (CaseBranch (..), Clause (..), Expression (..), Guard (..), GuardedRhs (..), Identifier (..), Literal (..), Pattern (..), PrimOp (..), PrimType (..), Statement (..), Visibility (..))
 import qualified Data.Map.Strict as Map
 import qualified Data.Set as Set
 import Evaluation (Neutral (..), Value (..), areDefinitionallyEqual, emptyEnvironment, evaluate, evaluateWeakHeadNormalForm, normalize)
@@ -143,5 +143,101 @@ testEvaluation = do
     assert (alphaEquivalent whnfPiResult (Pi Explicit (Identifier "x") (PrimType PTInt) (Variable (Identifier "boom")))) "WHNF on Pi substitutes domain without forcing glued codomain"
     lamWithCapturedGlued <- parseOrDie "(\\f -> \\x -> f) boom"
     assert (alphaEquivalent (evaluateWeakHeadNormalForm errorGluedEnv lamWithCapturedGlued) (Lambda Explicit (Identifier "x") Nothing (Variable (Identifier "boom")))) "WHNF on Lambda substitutes captured glued value without forcing its thunk"
+    let shadowedOuterEnv = Map.fromList [(Identifier "x", VCon (Identifier "False") [])]
+        capturedTrueEnv = Map.fromList [(Identifier "x", VCon (Identifier "True") [])]
+        capturedLambda = evaluate capturedTrueEnv (Lambda Explicit (Identifier "y") Nothing (Variable (Identifier "x")))
+        shadowedClosureEnv = Map.insert (Identifier "g") capturedLambda shadowedOuterEnv
+        whnfShadowed = evaluateWeakHeadNormalForm shadowedClosureEnv (Variable (Identifier "g"))
+    assert (alphaEquivalent whnfShadowed (Lambda Explicit (Identifier "y") Nothing (Variable (Identifier "True")))) "WHNF quotation substitutes closure-captured constructors even when shadowed in outer env"
+    let tNatEnv = Map.singleton (Identifier "T") (VGlued (NVar (Identifier "T")) (VNeutral (NVar (Identifier "Nat"))))
+        fnDef = Lambda Explicit (Identifier "x") Nothing (Lambda Explicit (Identifier "y") Nothing (Variable (Identifier "T")))
+        tVoidEnv =
+            Map.fromList
+                [ (Identifier "T", VGlued (NVar (Identifier "T")) VVoidType)
+                , (Identifier "fn", VGlued (NVar (Identifier "fn")) (evaluate tNatEnv fnDef))
+                ]
+        fnApplied = Application Explicit (Application Explicit (Variable (Identifier "fn")) (Variable (Identifier "Zero"))) (Variable (Identifier "Zero"))
+    assert (areDefinitionallyEqual tVoidEnv fnApplied (Variable (Identifier "Nat"))) "shadowed type T=Nat; fn; T=Void keeps lexical T=Nat in fn"
+    assert (not (areDefinitionallyEqual tVoidEnv fnApplied VoidType)) "shadowed type T=Nat; fn; T=Void does not collapse fn to Void"
+    let motiveCase =
+            Case
+                (Variable (Identifier "scrut"))
+                (Just (Identifier "y", Application Explicit (Variable (Identifier "y")) (Variable (Identifier "src"))))
+                []
+        substMotiveRes = substitute (Identifier "src") (Variable (Identifier "y")) motiveCase
+    assert
+        ( substMotiveRes
+            == Case
+                (Variable (Identifier "scrut"))
+                (Just (Identifier "y1", Application Explicit (Variable (Identifier "y1")) (Variable (Identifier "y"))))
+                []
+        )
+        "substitution avoids capture by case motive binder"
+    let whereBranchCase =
+            Case
+                (Variable (Identifier "scrut"))
+                Nothing
+                [ CaseBranch
+                    PatWild
+                    [GuardedRhs [] (Application Explicit (Variable (Identifier "y")) (Variable (Identifier "src")))]
+                    [Definition False (Identifier "y") Nothing (Literal (LitInt 1))]
+                ]
+        substWhereRes = substitute (Identifier "src") (Variable (Identifier "y")) whereBranchCase
+    assert
+        ( substWhereRes
+            == Case
+                (Variable (Identifier "scrut"))
+                Nothing
+                [ CaseBranch
+                    PatWild
+                    [GuardedRhs [] (Application Explicit (Variable (Identifier "y1")) (Variable (Identifier "y")))]
+                    [Definition False (Identifier "y1") Nothing (Literal (LitInt 1))]
+                ]
+        )
+        "substitution avoids capture by case branch where bindings"
+    let fnClauseStmt =
+            FunctionDefinition
+                False
+                (Identifier "y")
+                Nothing
+                [Clause (Identifier "y") [PatWild] [GuardedRhs [] (Application Explicit (Variable (Identifier "y1")) (Variable (Identifier "src")))] []]
+        whereWithFnCase =
+            Case
+                (Variable (Identifier "scrut"))
+                Nothing
+                [CaseBranch PatWild [GuardedRhs [] (Variable (Identifier "src"))] [fnClauseStmt]]
+        substFnWhereRes = substitute (Identifier "src") (Variable (Identifier "y")) whereWithFnCase
+    assert
+        ( substFnWhereRes
+            == Case
+                (Variable (Identifier "scrut"))
+                Nothing
+                [ CaseBranch
+                    PatWild
+                    [GuardedRhs [] (Variable (Identifier "y"))]
+                    [ FunctionDefinition
+                        False
+                        (Identifier "y2")
+                        Nothing
+                        [Clause (Identifier "y2") [PatWild] [GuardedRhs [] (Application Explicit (Variable (Identifier "y1")) (Variable (Identifier "y")))] []]
+                    ]
+                ]
+        )
+        "substitution avoids free variables in FunctionDefinition clauses when renaming"
+    let partialLoopCase =
+            Case
+                (Literal (LitInt 1))
+                Nothing
+                [ CaseBranch
+                    PatWild
+                    [GuardedRhs [BoolGuard (Variable (Identifier "loop"))] (Literal (LitInt 0))]
+                    [Definition True (Identifier "loop") Nothing (Variable (Identifier "loop"))]
+                ]
+    assert
+        ( case evaluateWeakHeadNormalForm emptyEnvironment partialLoopCase of
+            Case {} -> True
+            _ -> False
+        )
+        "WHNF on Case with partial where loop keeps loop opaque without diverging"
   where
     floatString value = (Explicit, Literal (LitString value))

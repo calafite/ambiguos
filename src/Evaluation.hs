@@ -6,6 +6,7 @@ module Evaluation
     , emptyEnvironment
     , unwrapGlued
     , evaluate
+    , insertWheres
     , evaluateWeakHeadNormalForm
     , normalize
     , quote
@@ -14,6 +15,6 @@ module Evaluation
     ) where
 
 import Evaluation.Equality (areDefinitionallyEqual)
-import Evaluation.Eval (evaluate, executeIO)
+import Evaluation.Eval (evaluate, executeIO, insertWheres)
 import Evaluation.Quote (evaluateWeakHeadNormalForm, normalize, quote)
 import Evaluation.Value (Closure (..), Environment, Neutral (..), Value (..), emptyEnvironment, unwrapGlued)

@@ -17,10 +17,12 @@ import Data.List (isInfixOf)
 import qualified Data.Map.Strict as Map
 import Data.Text (Text)
 import qualified Data.Text as Text
+import qualified Data.Text.IO as TextIO
 import Evaluation (Value (..), evaluate)
 import qualified Module
 import Repl.Load (renderModuleErrorWithSource)
 import Parser (parseExpressionWith, parseProgramWith)
+import System.Directory (createDirectoryIfMissing, getTemporaryDirectory, removePathForcibly)
 import System.Exit (exitFailure)
 import TypeChecker (Context (..), TypeDiagnostic (..), checkStatements, emptyContext, synthesize)
 import TypeChecker.Declarations.Data (checkDataDeclaration)
@@ -919,6 +921,33 @@ testRegressions prelude = do
             , Evaluates "primStringSlice \"abc\" 100000000000000000000" "\"\""
             , Accepts "sliceClamp :: Id Bool (primStringSlice \"abc\" 100000000000000000000 == \"\") True\nsliceClamp = byRun (primStringSlice \"abc\" 100000000000000000000 == \"\")"
             , Accepts "emptyStringByRun :: Id Bool (case ([] :: String) of { \"\" -> True; _ -> False }) True\nemptyStringByRun = byRun (case ([] :: String) of { \"\" -> True; _ -> False })"
+            , RejectsWith "badWhereByRun :: Nat -> Id Bool True True\nbadWhereByRun _ = byRun flag\n  where\n    flag :: Bool\n    flag = True" "ByRunNotClosed"
+            , RejectsWith "badWhereByRunTrans :: Nat -> Id Bool True True\nbadWhereByRunTrans x = byRun helper\n  where\n    helper :: Bool\n    helper = x == x" "ByRunNotClosed"
+            , Accepts "partialLoopGuard :: Nat\npartialLoopGuard = case True of\n  b | loopBool -> Zero\n    where\n      partial loopBool :: Bool\n      loopBool = loopBool\n  _ -> Succ Zero"
+            , Accepts "partialLoopNbE :: Id Bool (case True of { b | loopBool -> True where { partial loopBool = loopBool }; _ -> False }) (case True of { b | loopBool -> True where { partial loopBool = loopBool }; _ -> False })\npartialLoopNbE = Refl"
+            ]
+        , runGroup prelude "batch 3 isolation, pattern check & universes" batch3Setup
+            [ Accepts "okShadow :: fn Zero Zero\nokShadow = Zero"
+            , Rejects "badShadow :: Id Type (fn Zero Zero) Void\nbadShadow = Refl"
+            , Rejects "badLetUnbound :: Nat\nbadLetUnbound = let g = \\n -> Succ (g n) in g Zero"
+            , Accepts "letShadow :: Id Nat (let f = \\n -> Succ (f n) in f Zero) (Succ Zero)\nletShadow = Refl"
+            , Evaluates "let f = \\n -> Succ (f n) in f Zero" "Succ Zero"
+            , RejectsWith "badPolyBig :: Big -> Big\nbadPolyBig = poly fnBig" "UniverseInconsistency"
+            , RejectsWith "badLitPat :: Maybe Bool -> Bool\nbadLitPat x = case x of { Just 42 -> True; _ -> False }" "TypeMismatch"
+            , Accepts "patVarId :: Bool -> Bool\npatVarId b = case b of { b -> b }"
+            , Evaluates "case True of { b -> b }" "True"
+            , RejectsWith "badShadowOtherwise :: Bool -> Nat\nbadShadowOtherwise b = case b of\n  True | otherwise -> Zero where { otherwise = False }\n  False -> Succ Zero" "NonExhaustivePatternMatch"
+            , Evaluates "shadowOtherwiseFallback True" "Succ Zero"
+            , Evaluates "shadowClauseOtherwise True" "Succ Zero"
+            , Rejects "badDepRefl :: Id Dep (MkDep {Zero}) (MkDep {Succ Zero}) -> Nat\nbadDepRefl p = case p of { Refl -> Zero }"
+            , Accepts "absurdDep :: Id Dep (MkDep {Zero}) (MkDep {Succ Zero}) -> Void\nabsurdDep p = case p of {}"
+            , Accepts "teleCapture :: (x :: Nat) -> (y :: Nat) -> (p :: Id Nat x y) -> Id Nat x y\nteleCapture y _ p = p"
+            , Rejects "badTeleCapture :: (x :: Nat) -> (y :: Nat) -> (p :: Id Nat x y) -> Id Nat x x\nbadTeleCapture y _ p = p"
+            ]
+        , runGroup emptyContext "fake Inhabited witness rejection" ""
+            [ RejectsWith
+                "data Unit = Unit\nrecord Inhabited (a :: Type) :: Type where\n    default :: Unit\ninstance Inhabited Void where\n    default = Unit\npartial bad :: Void\nbad = bad"
+                "MissingPartialWitness"
             ]
         ]
     filterModule <- Module.loadModule "filter.amb"
@@ -943,6 +972,29 @@ testRegressions prelude = do
     rightOpsQualifiedUse <- loadFixture "RightOpsQualifiedUse.amb"
     rightOpsQualifiedClash <- loadFixture "RightOpsQualifiedClash.amb"
     preludeChain <- loadFixture "PreludeChain.amb"
+    sysTmp <- getTemporaryDirectory
+    let conflictDir = sysTmp ++ "/ambiguos-batch3-module-tests"
+    (conflictRes, hidingConflictRes, diamondRes, overlapInstRes) <- Exception.bracket
+        (createDirectoryIfMissing True conflictDir >> pure conflictDir)
+        removePathForcibly
+        (\dir -> do
+            TextIO.writeFile (dir ++ "/ModA.amb") "import prelude\nflag :: Bool\nflag = False\n"
+            TextIO.writeFile (dir ++ "/ModB.amb") "import prelude\nflag :: Bool\nflag = True\n"
+            TextIO.writeFile (dir ++ "/MainConflict.amb") "import qualified ModA as A\nimport qualified ModB as B\np :: Id Bool B.flag True\np = byRun B.flag\n"
+            TextIO.writeFile (dir ++ "/MainHidingConflict.amb") "import ModA hiding (flag)\nimport ModB\nx :: Bool\nx = flag\n"
+            TextIO.writeFile (dir ++ "/DiaA.amb") "import prelude\naVal :: Nat\naVal = Succ Zero\n"
+            TextIO.writeFile (dir ++ "/DiaB.amb") "import prelude\nbVal :: Nat\nbVal = Succ (Succ Zero)\n"
+            TextIO.writeFile (dir ++ "/MainDiamond.amb") "import DiaA\nimport DiaB\nsumDia :: Nat\nsumDia = addition aVal bVal\n"
+            TextIO.writeFile (dir ++ "/Box.amb") "import prelude\ndata Box (a :: Type) = MkBox a\n"
+            TextIO.writeFile (dir ++ "/InstA.amb") "import prelude\nimport Box\ninstance Eq a => Eq (Box a) where\n    MkBox x == MkBox y = x == y\n    MkBox x /= MkBox y = x /= y\n"
+            TextIO.writeFile (dir ++ "/InstB.amb") "import prelude\nimport Box\ninstance Eq (Box Int) where\n    MkBox x == MkBox y = x == y\n    MkBox x /= MkBox y = x /= y\n"
+            TextIO.writeFile (dir ++ "/MainOverlap.amb") "import InstA\nimport InstB\n"
+            c1 <- Module.loadModule (dir ++ "/MainConflict.amb")
+            c2 <- Module.loadModule (dir ++ "/MainHidingConflict.amb")
+            d1 <- Module.loadModule (dir ++ "/MainDiamond.amb")
+            o1 <- Module.loadModule (dir ++ "/MainOverlap.amb")
+            pure (c1, c2, d1, o1)
+        )
     preservedContext <- case tryDefine prelude "kept :: Int\nkept = 7" of
         Left _ -> pure Nothing
         Right ctx -> either (const Nothing) Just <$> Module.loadModuleWithContext ctx "test/fixtures/Selective.amb"
@@ -1052,6 +1104,18 @@ testRegressions prelude = do
                                    && tryEval ctx "libOne" == Right (VLit (LitInt 99))
                                    && tryEval ctx "sumLib" == Right (VLit (LitInt 100))
                        )
+                   ]
+                ++ [ "two-module qualified conflict on flag is rejected with ModuleNameConflict"
+                   | not (case conflictRes of Left (Module.ModuleNameConflict _ _) -> True; _ -> False)
+                   ]
+                ++ [ "two-module hiding conflict on flag is rejected with ModuleNameConflict"
+                   | not (case hidingConflictRes of Left (Module.ModuleNameConflict _ _) -> True; _ -> False)
+                   ]
+                ++ [ "diamond import of prelude across two modules succeeds: " ++ show diamondRes
+                   | isLeft diamondRes
+                   ]
+                ++ [ "overlapping instances across two modules are rejected with ModuleNameConflict"
+                   | not (case overlapInstRes of Left (Module.ModuleNameConflict _ _) -> True; _ -> False)
                    ]
         failures = concat groups ++ filterFailures ++ fixityFailures ++ direct
     mapM_ (putStrLn . ("FAIL: " ++)) failures
@@ -1572,4 +1636,33 @@ byRunSetup = Text.unlines
     , "loopBool u = loopBool u"
     , "ioHelper :: Unit -> Bool"
     , "ioHelper _ = let act = primIOPutStrLn \"impure\" in True"
+    ]
+
+batch3Setup :: Text
+batch3Setup = Text.unlines
+    [ "T :: Type"
+    , "T = Nat"
+    , "fn :: Nat -> Nat -> Type"
+    , "fn _ _ = T"
+    , "T :: Type"
+    , "T = Void"
+    , "f :: Nat -> Nat"
+    , "f _ = Zero"
+    , "data Big :: Type 1 where"
+    , "    Big :: Type -> Big"
+    , "poly :: {A :: Type} -> (A -> A) -> A -> A"
+    , "poly fnArg x = fnArg x"
+    , "fnBig :: Big -> Big"
+    , "fnBig x = x"
+    , "shadowOtherwiseFallback :: Bool -> Nat"
+    , "shadowOtherwiseFallback b = case b of"
+    , "    True | otherwise -> Zero where { otherwise = False }"
+    , "    _ -> Succ Zero"
+    , "shadowClauseOtherwise :: Bool -> Nat"
+    , "shadowClauseOtherwise True | otherwise = Zero"
+    , "  where"
+    , "    otherwise = False"
+    , "shadowClauseOtherwise _ = Succ Zero"
+    , "data Dep :: Type where"
+    , "    MkDep :: {n :: Nat} -> Dep"
     ]

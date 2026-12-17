@@ -13,6 +13,7 @@ module TypeChecker.Types
     , weakHeadNormalType
     , extendContextType
     , extendContextDefinition
+    , extendContextLet
     , extendContextPartialDefinition
     , extendContextMutualDefinitions
     , recordPartialWitness
@@ -265,6 +266,8 @@ extendContextType :: Identifier -> Expression -> Context -> Context
 extendContextType identifier expressionType context =
     context
         { contextTypes = Map.insert identifier expressionType (contextTypes context)
+        , contextValues = Map.delete identifier (contextValues context)
+        , contextPartialWitnesses = Map.delete identifier (contextPartialWitnesses context)
         , contextEnv = Map.delete identifier (contextEnv context)
         , contextRuntimeEnv = Map.delete identifier (contextRuntimeEnv context)
         , contextLocals = identifier : contextLocals context
@@ -272,23 +275,30 @@ extendContextType identifier expressionType context =
         }
 
 extendContextDefinition :: Identifier -> Expression -> Expression -> Context -> Context
-extendContextDefinition identifier expressionType expressionValue context =
+extendContextDefinition = extendContextDefWith True
+
+extendContextLet :: Identifier -> Expression -> Expression -> Context -> Context
+extendContextLet = extendContextDefWith False
+
+extendContextDefWith :: Bool -> Identifier -> Expression -> Expression -> Context -> Context
+extendContextDefWith allowSelfRecursion identifier expressionType expressionValue context =
     let oldEnv = contextEnv context
         unfoldedValue =
-            if isFunctionExpression expressionValue
+            if allowSelfRecursion && isFunctionExpression expressionValue
                 then evaluate recursiveEnv expressionValue
                 else evaluate oldEnv expressionValue
         gluedValue = VGlued (NVar identifier) unfoldedValue
         recursiveEnv = Map.insert identifier gluedValue oldEnv
         oldRuntimeEnv = contextRuntimeEnv context
         runtimeValue =
-            if isFunctionExpression expressionValue
+            if allowSelfRecursion && isFunctionExpression expressionValue
                 then evaluate recursiveRuntimeEnv expressionValue
                 else evaluate oldRuntimeEnv expressionValue
         recursiveRuntimeEnv = Map.insert identifier runtimeValue oldRuntimeEnv
      in context
             { contextTypes = Map.insert identifier expressionType (contextTypes context)
             , contextValues = Map.insert identifier expressionValue (contextValues context)
+            , contextPartialWitnesses = Map.delete identifier (contextPartialWitnesses context)
             , contextEnv = Map.insert identifier gluedValue oldEnv
             , contextRuntimeEnv = Map.insert identifier runtimeValue oldRuntimeEnv
             , contextHidden = Set.delete identifier (contextHidden context)
@@ -337,9 +347,17 @@ extendContextMutualDefinitions defs context =
                 (\(_, name, _, body) acc -> Map.insert name body acc)
                 (contextValues context)
                 defs
+        witnesses' =
+            foldr
+                (\(isPartial, name, _, _) acc ->
+                    if isPartial then acc else Map.delete name acc
+                )
+                (contextPartialWitnesses context)
+                defs
      in context
             { contextTypes = types'
             , contextValues = values'
+            , contextPartialWitnesses = witnesses'
             , contextEnv = compileEnv'
             , contextRuntimeEnv = runtimeEnv'
             , contextHidden = foldr (\(_, name, _, _) acc -> Set.delete name acc) (contextHidden context) defs

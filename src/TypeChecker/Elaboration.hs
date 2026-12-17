@@ -69,7 +69,7 @@ import TypeChecker.Types
     , MetaInfo (..)
     , TypeError (..)
     , UnivConstraint (..)
-    , extendContextDefinition
+    , extendContextLet
     , extendContextType
     , localSpan
     , lookupVisible
@@ -313,17 +313,19 @@ synthesizeByRun context rawBool = do
     solvePendingInstances
     zonkedBool <- zonk elabBool
     let active = contextActiveDefinitions context
+        localSet = Set.fromList (contextLocals context)
+        visitedGlobals = reachableGlobals context zonkedBool
         localOffenders =
-            [ v
-            | v <- Set.toList (freeVariables zonkedBool)
-            , v `elem` contextLocals context
-            , Set.notMember v active
-            ]
+            nub
+                [ v
+                | v <- Set.toList (freeVariables zonkedBool) ++ visitedGlobals
+                , Set.member v localSet
+                , Set.notMember v active
+                ]
     if not (null (orderedMetaIds zonkedBool)) || containsHole zonkedBool || not (null localOffenders)
         then throwError (ByRunNotClosed zonkedBool localOffenders)
         else pure ()
-    let visitedGlobals = reachableGlobals context zonkedBool
-        activeOffenders = nub [name | name <- visitedGlobals, Set.member name active]
+    let activeOffenders = nub [name | name <- visitedGlobals, Set.member name active]
     if not (null activeOffenders)
         then throwError (ByRunUnstratified zonkedBool activeOffenders)
         else pure ()
@@ -460,7 +462,7 @@ synthesizeLet context param maybeDeclaredType defExpr body = do
             pure (elabVal, zonkedType)
     zonkedDef <- zonk elabDef
     zonkedDefType <- zonk defType
-    let extContext = extendContextDefinition param zonkedDefType zonkedDef context
+    let extContext = extendContextLet param zonkedDefType zonkedDef context
         extContextWithLocal = extContext{contextLocals = param : contextLocals context}
     (elabBody, bodyType) <- synthesizeElab extContextWithLocal body
     zonkedBody <- zonk elabBody
@@ -895,7 +897,7 @@ checkLet context parameter maybeDeclaredType definition body expected = do
             pure (elaboratedValue, zonkedType)
     zonkedDefinition <- zonk elaboratedDefinition
     zonkedDefinitionType <- zonk definitionType
-    let extendedContext = extendContextDefinition parameter zonkedDefinitionType zonkedDefinition context
+    let extendedContext = extendContextLet parameter zonkedDefinitionType zonkedDefinition context
         extendedContextWithLocal = extendedContext{contextLocals = parameter : contextLocals context}
     elaboratedBody <- checkElab extendedContextWithLocal body expected
     zonkedBody <- zonk elaboratedBody

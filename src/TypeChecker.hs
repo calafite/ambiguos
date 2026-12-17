@@ -8,6 +8,7 @@ module TypeChecker
     , emptyContext
     , checkStatement
     , checkStatements
+    , instancesOverlap
     , synthesize
     , lookupContext
     , renderTypeDiagnostic
@@ -21,6 +22,7 @@ import TypeChecker.CaseSplit (caseSplitGoal)
 import TypeChecker.Declarations
     ( checkStatement
     , checkStatements
+    , instancesOverlap
     , synthesize
     )
 import TypeChecker.Diagnostics

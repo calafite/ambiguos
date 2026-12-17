@@ -428,7 +428,6 @@ quoteWeakHeadClosure outerEnv _param (Closure cParam cBody cEnv) =
             | (name, value) <- Map.toList cEnv
             , Set.member name bodyFree
             , not (isSelfBinding name value)
-            , not (isSameOuterEntry outerEnv name value)
             , not (isWeakHeadRecursive name value)
             ]
         replacementFree = Set.unions (map (freeVariables . snd) needed)
@@ -451,16 +450,6 @@ isWeakHeadRecursive name value = case value of
             _ -> False
     _ -> False
 
-isSameOuterEntry :: Environment -> Identifier -> Value -> Bool
-isSameOuterEntry outerEnv name value = case Map.lookup name outerEnv of
-    Nothing -> False
-    Just outerValue -> sameOuterHead outerValue value
-  where
-    sameOuterHead (VGlued (NVar n1) _) (VGlued (NVar n2) _) = n1 == name && n2 == name
-    sameOuterHead (VNeutral (NVar n1)) (VNeutral (NVar n2)) = n1 == name && n2 == name
-    sameOuterHead (VCon c1 []) (VCon c2 []) = c1 == name && c2 == name
-    sameOuterHead _ _ = False
-
 quoteWeakHeadNeutral :: Environment -> Neutral -> Expression
 quoteWeakHeadNeutral outerEnv neutralTerm = case neutralTerm of
     NVar x -> Variable x
@@ -477,7 +466,6 @@ quoteWeakHeadNeutral outerEnv neutralTerm = case neutralTerm of
                 | (name, value) <- Map.toList env
                 , Set.member name branchVars
                 , not (isSelfBinding name value)
-                , not (isSameOuterEntry outerEnv name value)
                 , not (isWeakHeadRecursive name value)
                 ]
             extraAvoid = Set.unions [Set.fromList (concatMap branchBinders branches), Map.keysSet env]

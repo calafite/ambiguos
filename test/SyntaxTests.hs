@@ -20,6 +20,7 @@ import qualified Module
 import Parser (ParseError (..), defaultFixityEnv, parseExpression, parseProgram, parseProgramWith, renderParseError)
 import Pretty (PrettyConfig (..), defaultPrettyConfig, formatProgram, prettyExpression, prettyExpressionWith, prettyProgramWith)
 import Repl.Completion (completionCandidates, isFilenameCompletion)
+import Repl.Load (renderModuleError)
 import Repl.State (emptyReplState)
 import System.Directory (listDirectory)
 import System.Exit (exitFailure)
@@ -1184,6 +1185,8 @@ testParser = do
         assert
             (case tokenize "#" of Left (UnexpectedCharacter _ '#') -> True; _ -> False)
             "unexpected characters report lexical errors"
+        let modErrText = renderModuleError "Main.amb" (Module.ModuleNameConflict "Main.amb" "Conflicting definitions for imported name 'flag'")
+        assert ("Main.amb" `Text.isInfixOf` modErrText && "flag" `Text.isInfixOf` modErrText) "ModuleNameConflict renders path and message"
     testPrettyRoundTrips = do
         let roundTripSample source = do
                 parsed <- parseOrDie source

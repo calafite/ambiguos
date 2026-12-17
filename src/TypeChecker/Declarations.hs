@@ -3,6 +3,7 @@
 module TypeChecker.Declarations
     ( checkStatement
     , checkStatements
+    , instancesOverlap
     , statementNames
     , synthesize
     ) where
@@ -22,7 +23,7 @@ import TypeChecker.Declarations.Definition
     , checkTypeAlias
     , synthesize
     )
-import TypeChecker.Declarations.Record (checkClassDeclaration, checkInstanceDeclaration, checkRecordDeclaration)
+import TypeChecker.Declarations.Record (checkClassDeclaration, checkInstanceDeclaration, checkRecordDeclaration, instancesOverlap)
 import TypeChecker.Deriving (expandDeriving, hasDerivingClause)
 import TypeChecker.Mutual (StatementGroup (..), groupMutualStatements)
 import TypeChecker.Types (Context (..), DataInfo (..), Goal, TypeDiagnostic, TypeError (..), plainDiagnostic)

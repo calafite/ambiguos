@@ -5,6 +5,7 @@ module TypeChecker.Declarations.Record
     , stripRecordParameters
     , checkClassDeclaration
     , checkInstanceDeclaration
+    , instancesOverlap
     ) where
 
 import AST
@@ -25,6 +26,7 @@ import TypeChecker.Termination (checkInstanceTerminationElab, checkPositive, che
 import TypeChecker.Types
     ( Context (..)
     , DataInfo (..)
+    , Elab
     , ElabState (..)
     , TypeDiagnostic
     , TypeError (..)
@@ -369,11 +371,23 @@ checkInstanceDeclaration context className headType methods = do
                         zHead <- zonk newHead
                         throwError (AmbiguousInstance zHead [existingName])
 
-    instantiateHead ctx ty = do
-        z <- zonk ty
-        case weakHeadNormalType ctx z of
-            Pi Implicit param dom cod -> do
-                meta <- freshMeta ctx dom
-                instantiateHead ctx (substitute param meta cod)
-            Pi Instance _ _ cod -> instantiateHead ctx cod
-            other -> pure other
+instancesOverlap :: Context -> Expression -> Expression -> Bool
+instancesOverlap ctx ty1 ty2 =
+    case runElab (checkPair ty1 ty2) of
+        Right res -> res
+        Left _ -> False
+  where
+    checkPair t1 t2 = do
+        h1 <- instantiateHead ctx t1
+        h2 <- instantiateHead ctx t2
+        catchElab (unify ctx h1 h2 >> pure True) (const (pure False))
+
+instantiateHead :: Context -> Expression -> Elab Expression
+instantiateHead ctx ty = do
+    z <- zonk ty
+    case weakHeadNormalType ctx z of
+        Pi Implicit param dom cod -> do
+            meta <- freshMeta ctx dom
+            instantiateHead ctx (substitute param meta cod)
+        Pi Instance _ _ cod -> instantiateHead ctx cod
+        other -> pure other

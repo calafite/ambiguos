@@ -8,7 +8,7 @@ module Module
     , parseModuleWithImports
     ) where
 
-import AST (Identifier (..), ImportSpec (..), Statement (..))
+import AST (Expression (..), Identifier (..), ImportSpec (..), RecordField (..), RecordInfo (..), Statement (..), Visibility (..))
 import Control.Monad (filterM, foldM)
 import qualified Data.List as List
 import qualified Data.Map.Strict as Map
@@ -21,7 +21,7 @@ import Parser (FixityEnv, ParseError, defaultFixityEnv, parseImportsWith, parseP
 import Substitution (alphaEquivalent, freshIdentifier)
 import System.Directory (doesFileExist)
 import System.FilePath ((<.>), (</>), takeDirectory, takeExtension)
-import TypeChecker (Context (..), Goal, TypeDiagnostic, checkStatements, emptyContext)
+import TypeChecker (Context (..), DataInfo (..), Goal, TypeDiagnostic, checkStatements, emptyContext, instancesOverlap)
 
 data ModuleError
     = ModuleNotFound [FilePath]
@@ -29,6 +29,7 @@ data ModuleError
     | ModuleParseError FilePath ParseError
     | ModuleTypeError FilePath TypeDiagnostic
     | ModuleUnsolvedGoals FilePath [Goal]
+    | ModuleNameConflict FilePath Text
     deriving (Eq, Show)
 
 type ModuleCache = Map.Map FilePath Context
@@ -106,7 +107,7 @@ prepareModule
     -> IO (Either ModuleError (Context, [Goal], [Statement]), ModuleCache)
 prepareModule searchPaths stack cache startCtx path content = do
     let leadingImports = parseImportsWith (contextFixities startCtx) content
-    imported <- foldM (loadImport searchPaths stack) (Right (startCtx, []), cache) leadingImports
+    imported <- foldM (loadImport path searchPaths stack) (Right (startCtx, []), cache) leadingImports
     case imported of
         (Left err, c) -> pure (Left err, c)
         (Right (base, _), c) ->
@@ -114,24 +115,25 @@ prepareModule searchPaths stack cache startCtx path content = do
                 Left err -> pure (Left (ModuleParseError path err), c)
                 Right statements -> do
                     let lateImports = drop (length leadingImports) [stmt | stmt@ImportStmt{} <- statements]
-                    completed <- foldM (loadImport searchPaths stack) imported lateImports
+                    completed <- foldM (loadImport path searchPaths stack) imported lateImports
                     pure $ case completed of
                         (Left err, c') -> (Left err, c')
                         (Right (ctx, goals), c') -> (Right (ctx, goals, statements), c')
 
-loadImport :: [FilePath] -> [FilePath] -> ImportState -> Statement -> IO ImportState
-loadImport searchPaths stack (Right (base, accGoals), c) (ImportStmt isQualified path mSpec mAlias) = do
+loadImport :: FilePath -> [FilePath] -> [FilePath] -> ImportState -> Statement -> IO ImportState
+loadImport importerPath searchPaths stack (Right (base, accGoals), c) (ImportStmt isQualified path mSpec mAlias) = do
     (result, c') <- loadFile emptyContext searchPaths stack c (modulePath path)
     case result of
         Left err -> pure (Left err, c')
         Right (importedCtx, importGoals) ->
             let modPrefix = pathModuleIdentifier path mAlias
                 contribution = importContribution isQualified modPrefix mSpec importedCtx
-                merged = mergeContexts base contribution
-             in pure (Right (merged, accGoals ++ importGoals), c')
+             in case mergeContexts base contribution of
+                    Left conflictMsg -> pure (Left (ModuleNameConflict importerPath conflictMsg), c')
+                    Right merged -> pure (Right (merged, accGoals ++ importGoals), c')
   where
     modulePath = foldl (</>) "" . map (Text.unpack . unIdentifier)
-loadImport _ _ state _ = pure state
+loadImport _ _ _ state _ = pure state
 
 pathModuleIdentifier :: [Identifier] -> Maybe Identifier -> Text
 pathModuleIdentifier _ (Just alias) = unIdentifier alias
@@ -221,26 +223,107 @@ contextNames ctx =
 -- the importer's current fixities, so that e.g. a library redeclaring a
 -- default operator's fixity is honoured; built-in defaults never override
 -- anything.
-mergeContexts :: Context -> Context -> Context
-mergeContexts a b = Context
-    { contextTypes = mergeScoped contextTypes
-    , contextValues = mergeScoped contextValues
-    , contextPartialWitnesses = mergeScoped contextPartialWitnesses
-    , contextEnv = mergeScoped contextEnv
-    , contextRuntimeEnv = mergeScoped contextRuntimeEnv
-    , contextLocals = contextLocals a ++ contextLocals b
-    , contextData = mergeScoped contextData
-    , contextFixities = Map.unions [declaredFixities, contextFixities a, contextFixities b]
-    , contextRecords = mergeScoped contextRecords
-    , contextInstances = Map.unionWith (\xs ys -> List.nub (xs ++ ys)) (contextInstances a) (contextInstances b)
-    , contextClassDefaults = Map.union (contextClassDefaults a) (contextClassDefaults b)
-    , contextClassSuperclasses = Map.union (contextClassSuperclasses a) (contextClassSuperclasses b)
-    , contextAliases = Map.union (contextAliases a) (contextAliases b)
-    , contextHidden = Set.difference (Set.union (contextHidden a) (contextHidden b)) (Set.union (visible a) (visible b))
-    , contextRunFacts = mergeRunFactLists (contextRunFacts a) (contextRunFacts b)
-    , contextActiveDefinitions = Set.union (contextActiveDefinitions a) (contextActiveDefinitions b)
-    }
+mergeContexts :: Context -> Context -> Either Text Context
+mergeContexts a b = do
+    mapM_ checkNameConflict sharedNames
+    mapM_ checkAliasConflict sharedAliases
+    let merged = Context
+            { contextTypes = mergeScoped contextTypes
+            , contextValues = mergeScoped contextValues
+            , contextPartialWitnesses = mergeScoped contextPartialWitnesses
+            , contextEnv = mergeScoped contextEnv
+            , contextRuntimeEnv = mergeScoped contextRuntimeEnv
+            , contextLocals = contextLocals a ++ contextLocals b
+            , contextData = mergeScoped contextData
+            , contextFixities = Map.unions [declaredFixities, contextFixities a, contextFixities b]
+            , contextRecords = mergeScoped contextRecords
+            , contextInstances = Map.unionWith (\xs ys -> List.nub (xs ++ ys)) (contextInstances a) (contextInstances b)
+            , contextClassDefaults = Map.union (contextClassDefaults a) (contextClassDefaults b)
+            , contextClassSuperclasses = Map.union (contextClassSuperclasses a) (contextClassSuperclasses b)
+            , contextAliases = Map.union (contextAliases a) (contextAliases b)
+            , contextHidden = Set.difference (Set.union (contextHidden a) (contextHidden b)) (Set.union (visible a) (visible b))
+            , contextRunFacts = mergeRunFactLists (contextRunFacts a) (contextRunFacts b)
+            , contextActiveDefinitions = Set.union (contextActiveDefinitions a) (contextActiveDefinitions b)
+            }
+    mapM_ (checkInstanceCoherence merged) sharedClasses
+    pure merged
   where
+    allEntityNames ctx =
+        Set.unions
+            [ Map.keysSet (contextTypes ctx)
+            , Map.keysSet (contextValues ctx)
+            , Map.keysSet (contextPartialWitnesses ctx)
+            , Map.keysSet (contextData ctx)
+            , Map.keysSet (contextRecords ctx)
+            ]
+    sharedNames = Set.toList (Set.intersection (allEntityNames a) (allEntityNames b))
+    sharedAliases = Set.toList (Set.intersection (Map.keysSet (contextAliases a)) (Map.keysSet (contextAliases b)))
+    sharedClasses = Set.toList (Set.intersection (Map.keysSet (contextInstances a)) (Map.keysSet (contextInstances b)))
+
+    checkNameConflict n =
+        if sameMaybe alphaEquivalent (Map.lookup n (contextTypes a)) (Map.lookup n (contextTypes b))
+            && sameMaybe alphaEquivalent (Map.lookup n (contextValues a)) (Map.lookup n (contextValues b))
+            && sameMaybe alphaEquivalent (Map.lookup n (contextPartialWitnesses a)) (Map.lookup n (contextPartialWitnesses b))
+            && sameMaybe dataInfoEquivalent (Map.lookup n (contextData a)) (Map.lookup n (contextData b))
+            && sameMaybe recordInfoEquivalent (Map.lookup n (contextRecords a)) (Map.lookup n (contextRecords b))
+            && sameMaybe (==) (Map.lookup n (contextAliases a)) (Map.lookup n (contextAliases b))
+            && sameMaybe (==) (Map.lookup n (contextClassSuperclasses a)) (Map.lookup n (contextClassSuperclasses b))
+            && sameMaybe (liftListEq (\(m1, e1) (m2, e2) -> m1 == m2 && alphaEquivalent e1 e2)) (Map.lookup n (contextClassDefaults a)) (Map.lookup n (contextClassDefaults b))
+            then Right ()
+            else Left ("Conflicting definitions for imported name '" <> unIdentifier n <> "'")
+
+    checkAliasConflict n
+        | Map.lookup n (contextAliases a) == Map.lookup n (contextAliases b) = Right ()
+        | otherwise = Left ("Conflicting imported alias '" <> unIdentifier n <> "'")
+
+    checkInstanceCoherence merged clsName =
+        let instsA = Map.findWithDefault [] clsName (contextInstances a)
+            instsB = Map.findWithDefault [] clsName (contextInstances b)
+         in sequence_
+                [ case (Map.lookup instA (contextTypes a), Map.lookup instB (contextTypes b)) of
+                    (Just tyA, Just tyB)
+                        | instancesOverlap merged tyA tyB ->
+                            Left ("Conflicting or overlapping instances for class '" <> unIdentifier clsName <> "'")
+                    _ -> Right ()
+                | instA <- instsA
+                , instB <- instsB
+                , instA /= instB
+                ]
+
+    sameMaybe _ Nothing Nothing = True
+    sameMaybe eq (Just x) (Just y) = eq x y
+    sameMaybe _ _ _ = False
+
+    liftListEq eq xs ys = length xs == length ys && and (zipWith eq xs ys)
+
+    dataInfoEquivalent d1 d2 =
+        length (dataParams d1) == length (dataParams d2)
+            && map (\(v, _, _) -> v) (dataParams d1) == map (\(v, _, _) -> v) (dataParams d2)
+            && length (dataIndices d1) == length (dataIndices d2)
+            && map (\(v, _, _) -> v) (dataIndices d1) == map (\(v, _, _) -> v) (dataIndices d2)
+            && alphaEquivalent (telescopeType (dataParams d1 ++ dataIndices d1) (dataUniverse d1)) (telescopeType (dataParams d2 ++ dataIndices d2) (dataUniverse d2))
+            && length (dataConstructors d1) == length (dataConstructors d2)
+            && and
+                [ c1 == c2 && alphaEquivalent (telescopeType (dataParams d1) t1) (telescopeType (dataParams d2) t2)
+                | ((c1, t1), (c2, t2)) <- zip (dataConstructors d1) (dataConstructors d2)
+                ]
+      where
+        telescopeType binders result = foldr (\(vis, param, dom) cod -> Pi vis param dom cod) result binders
+
+    recordInfoEquivalent r1 r2 =
+        recordName r1 == recordName r2
+            && recordConName r1 == recordConName r2
+            && length (recordParams r1) == length (recordParams r2)
+            && map (\(v, _, _) -> v) (recordParams r1) == map (\(v, _, _) -> v) (recordParams r2)
+            && map recordFieldName (recordFields r1) == map recordFieldName (recordFields r2)
+            && alphaEquivalent (recordShape r1) (recordShape r2)
+      where
+        recordShape r =
+            foldr
+                (\(vis, param, dom) cod -> Pi vis param dom cod)
+                (foldr (\(RecordField fn ft) cod -> Pi Explicit fn ft cod) (recordUniverse r) (recordFields r))
+                (recordParams r)
+
     mergeRunFactLists baseFacts incomingFacts = foldl addFact baseFacts incomingFacts
       where
         addFact acc (name, expr, steps)

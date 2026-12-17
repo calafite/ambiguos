@@ -37,8 +37,23 @@ substitute targetVariable replacementExpression sourceExpression =
         Case target mMotive branches ->
             Case
                 (substitute targetVariable replacementExpression target)
-                (fmap (\(mv, mt) -> (mv, substitute targetVariable replacementExpression mt)) mMotive)
+                (fmap substituteMotive mMotive)
                 (map (substituteBranch targetVariable replacementExpression) branches)
+          where
+            substituteMotive (mv, mt)
+                | mv == targetVariable = (mv, mt)
+                | Set.member mv replacementFreeVars && Set.notMember targetVariable mtFreeVars = (mv, mt)
+                | Set.member mv replacementFreeVars =
+                    let fresh =
+                            freshIdentifier
+                                mv
+                                (Set.unions [replacementFreeVars, mtFreeVars, Set.singleton targetVariable])
+                        renamedMt = substitute mv (Variable fresh) mt
+                     in (fresh, substitute targetVariable replacementExpression renamedMt)
+                | otherwise = (mv, substitute targetVariable replacementExpression mt)
+              where
+                replacementFreeVars = freeVariables replacementExpression
+                mtFreeVars = freeVariables mt
         Let param maybeParamType defExpr body ->
             let substType = fmap (substitute targetVariable replacementExpression) maybeParamType
                 substDef = substitute targetVariable replacementExpression defExpr
@@ -94,7 +109,7 @@ substituteBranch target replacement (CaseBranch pat rhss wheres)
     | target `elem` patternBindings pat || target `elem` concatMap statementBindings wheres =
         CaseBranch pat rhss wheres
     | otherwise =
-        let collisions = filter (`Set.member` replacementFreeVariables) (nub (patternBindings pat))
+        let collisions = filter (`Set.member` replacementFreeVariables) (nub (patternBindings pat ++ concatMap statementBindings wheres))
             (_, pat', rhss', wheres') = foldl renameOne (used, pat, rhss, wheres) collisions
          in CaseBranch pat'
                 (map (substituteRhs target replacement) rhss')
@@ -115,8 +130,39 @@ substituteBranch target replacement (CaseBranch pat rhss wheres)
          in ( Set.insert fresh currentUsed
             , renamePattern name fresh currentPat
             , map (substituteRhs name (Variable fresh)) currentRhss
-            , map (substituteStmt name (Variable fresh)) currentWheres
+            , map (renameWhereStmt name fresh) currentWheres
             )
+
+renameWhereStmt :: Identifier -> Identifier -> Statement -> Statement
+renameWhereStmt old new stmt = case stmt of
+    TypeSignature name ty ->
+        TypeSignature (if name == old then new else name) (substitute old (Variable new) ty)
+    Definition partial name mType expr ->
+        Definition
+            partial
+            (if name == old then new else name)
+            (fmap (substitute old (Variable new)) mType)
+            (substitute old (Variable new) expr)
+    FunctionDefinition partial name mType clauses ->
+        FunctionDefinition
+            partial
+            (if name == old then new else name)
+            (fmap (substitute old (Variable new)) mType)
+            (map renameWhereClause clauses)
+    FunctionClause clause ->
+        FunctionClause (renameWhereClause clause)
+    other -> substituteStmt old (Variable new) other
+  where
+    renameWhereClause (Clause cName pats rhss ws) =
+        let cName' = if cName == old then new else cName
+         in if old `elem` concatMap patternBindings pats
+                then Clause cName' pats rhss ws
+                else
+                    Clause
+                        cName'
+                        pats
+                        (map (substituteRhs old (Variable new)) rhss)
+                        (map (renameWhereStmt old new) ws)
 
 substituteRhs :: Identifier -> Expression -> GuardedRhs -> GuardedRhs
 substituteRhs target replacement (GuardedRhs guards body) = go guards body
@@ -166,7 +212,12 @@ substituteStmt target replacement stmt = case stmt of
             let (name', clauses') =
                     if name `Set.member` freeVariables replacement
                         then
-                            let fresh = freshIdentifier name (Set.union (freeVariables replacement) (Set.singleton target))
+                            let clausesUsed =
+                                    Set.unions
+                                        ( maybe Set.empty freeVariables mType
+                                            : map clauseNames clauses
+                                        )
+                                fresh = freshIdentifier name (Set.unions [freeVariables replacement, Set.singleton target, clausesUsed])
                              in (fresh, map (renameClause name fresh) clauses)
                         else (name, clauses)
              in FunctionDefinition partial name' (fmap (substitute target replacement) mType)
@@ -181,23 +232,39 @@ substituteStmt target replacement stmt = case stmt of
         Clause new pats
             (map (substituteRhs old (Variable new)) rhss)
             (map (substituteStmt old (Variable new)) wheres)
+    clauseNames (Clause _ pats rhss wheres) =
+        Set.unions
+            ( Set.fromList (concatMap patternBindings pats)
+                : Set.fromList (concatMap statementBindings wheres)
+                : map freeVariablesRhs rhss
+                ++ map freeVariablesStmt wheres
+            )
 
 substituteClause :: Identifier -> Expression -> Clause -> Clause
 substituteClause target replacement (Clause name pats rhss wheres)
-    | target `elem` concatMap patternBindings pats = Clause name pats rhss wheres
+    | target `elem` concatMap patternBindings pats || target `elem` concatMap statementBindings wheres =
+        Clause name pats rhss wheres
     | otherwise =
-        let collisions = nub (filter (`Set.member` freeVariables replacement) (concatMap patternBindings pats))
+        let collisions = nub (filter (`Set.member` freeVariables replacement) (concatMap patternBindings pats ++ concatMap statementBindings wheres))
             (pats', rhss', wheres') = foldl renameOne (pats, rhss, wheres) collisions
          in Clause name pats'
                 (map (substituteRhs target replacement) rhss')
                 (map (substituteStmt target replacement) wheres')
   where
-    used = Set.unions [freeVariables replacement, Set.singleton target, Set.fromList (concatMap patternBindings pats)]
+    used =
+        Set.unions
+            ( freeVariables replacement
+                : Set.singleton target
+                : Set.fromList (concatMap patternBindings pats)
+                : Set.fromList (concatMap statementBindings wheres)
+                : map freeVariablesRhs rhss
+                ++ map freeVariablesStmt wheres
+            )
     renameOne (currentPats, currentRhss, currentWheres) old =
         let fresh = freshIdentifier old used
          in ( map (renamePattern old fresh) currentPats
             , map (substituteRhs old (Variable fresh)) currentRhss
-            , map (substituteStmt old (Variable fresh)) currentWheres
+            , map (renameWhereStmt old fresh) currentWheres
             )
 
 renamePattern :: Identifier -> Identifier -> Pattern -> Pattern
