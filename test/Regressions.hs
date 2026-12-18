@@ -1049,6 +1049,52 @@ testRegressions prelude = do
                 , Accepts "partialLoopNbE :: Id Bool (case True of { b | loopBool -> True where { partial loopBool = loopBool }; _ -> False }) (case True of { b | loopBool -> True where { partial loopBool = loopBool }; _ -> False })\npartialLoopNbE = Refl"
                 ]
             , runGroup
+                emptyContext
+                "byRun erased Refl endpoints"
+                ( Text.unlines
+                    [ "data Bool = False | True"
+                    , "reflValCase :: Id Bool x y -> Bool"
+                    , "reflValCase prf = case prf of { Refl _ endpoint -> endpoint }"
+                    , "reflValClause :: Id Bool x y -> Bool"
+                    , "reflValClause (Refl _ endpoint) = endpoint"
+                    , "flip :: Bool -> Bool"
+                    , "flip b = case b of { True -> False; _ -> True }"
+                    , "reflValIsLeft :: {x y :: Bool} -> (p :: Id Bool x y) -> Id Bool (reflValCase p) x"
+                    , "reflValIsLeft p = case p of { Refl -> Refl }"
+                    , "flipCong :: {a b :: Bool} -> Id Bool a b -> Id Bool (flip a) (flip b)"
+                    , "flipCong p = case p of { Refl -> Refl }"
+                    , "trans :: {a b c :: Bool} -> Id Bool a b -> Id Bool b c -> Id Bool a c"
+                    , "trans p q = case q of { Refl -> p }"
+                    , "sym :: {a b :: Bool} -> Id Bool a b -> Id Bool b a"
+                    , "sym p = case p of { Refl -> Refl }"
+                    ]
+                )
+                [ RejectsWith
+                    "badCase :: Id Bool (flip (reflValCase (byRun True))) True\nbadCase = byRun (flip (reflValCase (byRun True)))"
+                    "ByRunDidNotReturnTrue"
+                , RejectsWith
+                    "badClause :: Id Bool (flip (reflValClause (byRun True))) True\nbadClause = byRun (flip (reflValClause (byRun True)))"
+                    "ByRunDidNotReturnTrue"
+                , RejectsWith
+                    ( Text.unlines
+                        [ "bad :: Id Bool (flip (reflValCase (byRun True))) True"
+                        , "bad = byRun (flip (reflValCase (byRun True)))"
+                        , "falseIsTrue :: Id Bool False True"
+                        , "falseIsTrue = trans (sym (flipCong (reflValIsLeft (byRun True)))) bad"
+                        , "boom :: Void"
+                        , "boom = case falseIsTrue of {}"
+                        ]
+                    )
+                    "ByRunDidNotReturnTrue"
+                , RejectsWith
+                    "badExhaustive :: Id Bool (flip (reflValCase (byRun True))) True\nbadExhaustive = byRun (case reflValCase (byRun True) of { True -> False; False -> True })"
+                    "ByRunDidNotReturnTrue"
+                , Accepts "explicitReflByRun :: Id Bool (reflValCase (Refl Bool True)) True\nexplicitReflByRun = byRun (reflValCase (Refl Bool True))"
+                , Accepts "nonBindingReflByRun :: Id Bool (case Refl Bool True of { Refl -> True }) True\nnonBindingReflByRun = byRun (case Refl Bool True of { Refl -> True })"
+                , Accepts "ignoredTypeArgument :: {a :: Type} -> a -> Bool\nignoredTypeArgument _ = True\nignoredImplicitByRun :: Id Bool (ignoredTypeArgument True) True\nignoredImplicitByRun = byRun (ignoredTypeArgument True)"
+                , Accepts "nestedReflByRun :: Id Bool (reflValCase (byRun True)) True\nnestedReflByRun = byRun (reflValCase (byRun True))"
+                ]
+            , runGroup
                 prelude
                 "batch 3 isolation, pattern check & universes"
                 batch3Setup

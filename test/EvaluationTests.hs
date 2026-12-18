@@ -15,7 +15,7 @@ import qualified Data.Map.Strict as Map
 import Data.Maybe (isJust)
 import qualified Data.Set as Set
 import Evaluation (Neutral (..), Value (..), areDefinitionallyEqual, emptyEnvironment, environmentFromList, evaluate, evaluateWeakHeadNormalForm, insertVar, normalize)
-import Evaluation.Strict (StrictValue (..), defaultByRunStepLimit, evalStrictClosed)
+import Evaluation.Strict (StrictEvalError (..), StrictValue (..), defaultByRunStepLimit, evalStrictClosed)
 import Substitution (alphaEquivalent, freeVariables, substitute)
 import Support (assert, parseOrDie)
 
@@ -30,6 +30,8 @@ testEvaluation = do
     renamedIdentity <- parseOrDie "\\y -> y"
     assert (not (areDefinitionallyEqual emptyEnvironment firstLambda secondLambda)) "closures with distinct bound-variable use are not definitionally equal"
     assert (areDefinitionallyEqual emptyEnvironment identityLambda renamedIdentity) "alpha-equivalent identities are definitionally equal"
+    let lazyByRun = ByRun (Variable (Identifier "True"))
+    assert (normalize emptyEnvironment lazyByRun == lazyByRun) "lazy evaluation keeps by-run evidence neutral"
     let env = environmentFromList [(Identifier "free", VNeutral (NVar (Identifier "y")))]
         quoted = normalize env (Lambda Explicit (Identifier "y") Nothing (Variable (Identifier "free")))
     assert
@@ -178,6 +180,99 @@ testEvaluation = do
     assert (case strictCase (LitFloat (-0.0)) of Right (SValLit (LitInt 2), _) -> True; _ -> False) "strict float matching distinguishes signed zero"
     assert (evaluate emptyEnvironment (floatCase nanFloat) == VLit (LitInt 2)) "lazy NaN matching reaches the default"
     assert (case strictCase nanFloat of Right (SValLit (LitInt 2), _) -> True; _ -> False) "strict NaN matching reaches the default"
+    let strictConstructors = Set.fromList [Identifier "False", Identifier "True"]
+        strictRun = evalStrictClosed 32 Map.empty strictConstructors
+        abortingLambda = Lambda Explicit (Identifier "proof") Nothing Abort
+        -- \| builds a boolean case selected by one exact float pattern.
+        floatBooleanCase actual expected =
+            Case
+                (Literal (LitFloat actual))
+                Nothing
+                [ CaseBranch (PatLit (LitFloat expected)) [GuardedRhs [] (Variable (Identifier "True"))] []
+                , CaseBranch PatWild [GuardedRhs [] (Variable (Identifier "False"))] []
+                ]
+        falseFlagBody = Variable (Identifier "flag")
+        trueFlagEnvironment = Map.singleton (Identifier "flag") (Variable (Identifier "True"))
+        falseFlagEnvironment = Map.singleton (Identifier "flag") (Variable (Identifier "False"))
+        validatedTrueFlag = evalStrictClosed 32 trueFlagEnvironment strictConstructors falseFlagBody
+        sameEnvironmentFlagCheck = evalStrictClosed 32 trueFlagEnvironment strictConstructors (ByRun falseFlagBody)
+        crossEnvironmentFlagCheck = evalStrictClosed 32 falseFlagEnvironment strictConstructors (ByRun falseFlagBody)
+        positiveZeroValueBody = floatBooleanCase 0.0 0.0
+        negativeZeroValueBody = floatBooleanCase (-0.0) 0.0
+        negativeZeroPatternBody = floatBooleanCase 0.0 (-0.0)
+        validatedPositiveZero = evalStrictClosed 32 Map.empty strictConstructors positiveZeroValueBody
+        checkedPositiveZero = strictRun (ByRun positiveZeroValueBody)
+        negativeZeroValueWithFuel = strictRun (ByRun negativeZeroValueBody)
+        negativeZeroPatternWithFuel = strictRun (ByRun negativeZeroPatternBody)
+        erasedWildcardCase = Case Abort Nothing [CaseBranch PatWild [GuardedRhs [] (Variable (Identifier "True"))] []]
+        erasedVariableCase = Case Abort Nothing [CaseBranch (PatVar (Identifier "ghost")) [GuardedRhs [] (Variable (Identifier "True"))] []]
+        erasedPatternGuardCase =
+            Case
+                (Variable (Identifier "True"))
+                Nothing
+                [CaseBranch PatWild [GuardedRhs [PatGuard PatWild Abort] (Variable (Identifier "True"))] []]
+        erasedNestedCase =
+            Case
+                (Tuple [Literal (LitInt 1), Abort])
+                Nothing
+                [ CaseBranch (PatTuple [PatWild, PatCon (Identifier "True") []]) [GuardedRhs [] (Variable (Identifier "False"))] []
+                , CaseBranch PatWild [GuardedRhs [] (Variable (Identifier "True"))] []
+                ]
+        ignoredErasedField =
+            Case
+                (Tuple [Literal (LitInt 1), Abort])
+                Nothing
+                [CaseBranch (PatTuple [PatWild, PatWild]) [GuardedRhs [] (Variable (Identifier "True"))] []]
+        ignoredImplicit =
+            Application
+                Implicit
+                (Lambda Implicit (Identifier "ignored") Nothing (Variable (Identifier "True")))
+                (Variable (Identifier "missing"))
+        implicitWildcardCase =
+            Application
+                Implicit
+                ( Lambda
+                    Implicit
+                    (Identifier "ghost")
+                    Nothing
+                    (Case (Variable (Identifier "ghost")) Nothing [CaseBranch PatWild [GuardedRhs [] (Variable (Identifier "True"))] []])
+                )
+                (Variable (Identifier "missing"))
+        checkedRunBody =
+            Case
+                (Variable (Identifier "True"))
+                Nothing
+                [CaseBranch (PatCon (Identifier "True") []) [GuardedRhs [] (Variable (Identifier "True"))] []]
+        checkedNestedRun = strictRun (ByRun checkedRunBody)
+    assert
+        (case strictRun (ByRun (Variable (Identifier "True"))) of Right (SValRefl SValErased (SValCon (Identifier "True") []), _) -> True; _ -> False)
+        "strict evaluation represents a true byRun as canonical Refl evidence"
+    assert
+        (case strictRun (ByRun (Variable (Identifier "False"))) of Left (StrictRuntimeError _) -> True; _ -> False)
+        "direct strict evaluation rejects an unverified false byRun"
+    assert
+        (case strictRun (ByRun (Literal (LitInt 1))) of Left (StrictRuntimeError _) -> True; _ -> False)
+        "direct strict evaluation rejects a non-boolean byRun body"
+    assert
+        (case strictRun abortingLambda of Right (SValClosure{}, _) -> True; _ -> False)
+        "strict evaluation does not run an unapplied lambda body"
+    assert
+        (case checkedNestedRun of Right (SValRefl SValErased (SValCon (Identifier "True") []), _) -> True; _ -> False)
+        "strict evaluation checks nested run evidence without external facts"
+    assert (case validatedTrueFlag of Right (SValCon (Identifier "True") [], _) -> True; _ -> False) "strict flag evaluates to true in its certification environment"
+    assert (case sameEnvironmentFlagCheck of Right (SValRefl SValErased (SValCon (Identifier "True") []), _) -> True; _ -> False) "strict byRun succeeds in the same environment"
+    assert (case crossEnvironmentFlagCheck of Left (StrictRuntimeError "byRun body did not evaluate to True: False") -> True; _ -> False) "strict byRun rejects a false flag in the current environment"
+    assert (case validatedPositiveZero of Right (SValCon (Identifier "True") [], _) -> True; _ -> False) "strict float values select the positive zero pattern"
+    assert (case checkedPositiveZero of Right (SValRefl SValErased (SValCon (Identifier "True") []), _) -> True; _ -> False) "strict byRun checks a positive zero value case"
+    assert (case negativeZeroValueWithFuel of Left (StrictRuntimeError "byRun body did not evaluate to True: False") -> True; _ -> False) "strict byRun rejects the negative zero value case"
+    assert (case negativeZeroPatternWithFuel of Left (StrictRuntimeError "byRun body did not evaluate to True: False") -> True; _ -> False) "strict byRun rejects the negative zero pattern case"
+    assert (case strictRun erasedWildcardCase of Left (StrictRuntimeError _) -> True; _ -> False) "strict cases reject wildcard selection on an erased value"
+    assert (case strictRun erasedVariableCase of Left (StrictRuntimeError _) -> True; _ -> False) "strict cases reject variable selection on an erased value"
+    assert (case strictRun erasedPatternGuardCase of Left (StrictRuntimeError _) -> True; _ -> False) "strict pattern guards reject erased values"
+    assert (case strictRun implicitWildcardCase of Left (StrictRuntimeError _) -> True; _ -> False) "strict implicit fallback cannot select a wildcard branch"
+    assert (case strictRun erasedNestedCase of Left (StrictRuntimeError _) -> True; _ -> False) "strict cases reject nested constructor selection on an erased field"
+    assert (case strictRun ignoredErasedField of Right (SValCon (Identifier "True") [], _) -> True; _ -> False) "strict cases allow erased fields to be ignored"
+    assert (case strictRun ignoredImplicit of Right (SValCon (Identifier "True") [], _) -> True; _ -> False) "strict evaluation preserves ignored implicit arguments"
     assert (alphaEquivalent (Literal (LitFloat (0 / 0))) (Literal (LitFloat (0 / 0)))) "NaN literals are alpha-equivalent"
     assert (alphaEquivalent (PrimType PTInt) (PrimType PTInt) && not (alphaEquivalent (PrimType PTInt) (PrimType PTFloat))) "primitive types compare in alpha-equivalence"
     assert (alphaEquivalent (PrimOp IntAdd) (PrimOp IntAdd) && not (alphaEquivalent (PrimOp IntAdd) (PrimOp IntSub))) "primitive operations compare in alpha-equivalence"

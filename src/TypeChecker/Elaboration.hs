@@ -367,9 +367,9 @@ synthesizeByRun context rawBool = do
                 | info <- Map.elems (contextData context)
                 , (con, _) <- dataConstructors info
                 ]
+    existingFacts <- gets elabRunFacts
     case evalStrictClosed defaultByRunStepLimit (contextValues context) ctorNames zonkedBool of
         Right (SValCon (Identifier "True") [], stepsUsed) -> do
-            existingFacts <- gets elabRunFacts
             let usedFactNames = Set.fromList [n | (n, _, _) <- contextRunFacts context ++ existingFacts]
                 baseIdx = length (contextRunFacts context) + length existingFacts
                 factName = freshLocalIdentifier (Identifier ("_byRun_" <> Text.pack (show baseIdx))) usedFactNames
