@@ -50,6 +50,9 @@ identityOf ty left right = Application Explicit (Application Explicit (Applicati
 syntheticData :: [Identifier] -> DataInfo
 syntheticData constructors = DataInfo [] [] typeUniverse [(c, typeUniverse) | c <- constructors]
 
+{- | verifies erasure classifications and compiler layout invariants.
+each focused probe checks one callable or storage behavior against the context.
+-}
 testCompilerErasure :: Context -> IO ()
 testCompilerErasure prelude = do
     let x = Identifier "x"
@@ -68,6 +71,9 @@ testCompilerErasure prelude = do
     assert (classify (Pi Explicit x nat (identityOf nat (var x) (var x))) == ErasedProof) "proof family is erased"
     assert (classify (Pi Explicit a typeUniverse typeUniverse) == ErasedType) "type family is erased"
     assert (classify (Pi Explicit x nat nat) == Computational) "function type is computational"
+    testImplicitConstructorSlot prelude
+    testInstanceConstructorSlot prelude
+    testEmptyDomainConstructorSlot prelude
 
     let table = buildConstructorTable prelude
         tagOf name = either (const Nothing) (Map.lookup (Identifier name)) table
@@ -111,6 +117,111 @@ testCompilerErasure prelude = do
 
     testTermErasure prelude
     testFlatCases prelude
+
+{- | adds constructor signatures and their owning data declarations to a context.
+constructor signatures define callable slots and data entries define tags.
+-}
+extendConstructorContext :: Context -> [(Identifier, Expression)] -> [(Identifier, [Identifier])] -> Context
+extendConstructorContext context signatures declarations =
+    context
+        { contextTypes = Map.union (Map.fromList signatures) (contextTypes context)
+        , contextData =
+            Map.union
+                (Map.fromList [(name, syntheticData constructors) | (name, constructors) <- declarations])
+                (contextData context)
+        }
+
+{- | checks that an implicit computational constructor has one callable slot.
+its argument is accepted at runtime but does not increase constructor arity.
+-}
+testImplicitConstructorSlot :: Context -> IO ()
+testImplicitConstructorSlot prelude =
+    let dataName = Identifier "ImplicitCallableData"
+        constructorName = Identifier "ImplicitCallable"
+        binder = Identifier "implicitValue"
+        constructorType = Pi Implicit binder (PrimType PTInt) (var dataName)
+        context =
+            extendConstructorContext
+                prelude
+                [(constructorName, constructorType)]
+                [(dataName, [constructorName])]
+     in do
+            assert (classifyType context (PrimType PTInt) == Computational) "implicit constructor input is computational"
+            assert
+                ( case (buildConstructorTable context, eraseCheckedExpression context (var constructorName) constructorType) of
+                    (Right constructors, Right callable@(LLam _ (LCon tag []))) ->
+                        conName tag == constructorName
+                            && conArity tag == 0
+                            && Map.lookup constructorName constructors == Just tag
+                            && evalExpression (LModule constructors Map.empty) (LApp callable (LLit (LitInt 5)))
+                                == Right (LValCon tag [])
+                    _ -> False
+                )
+                "an implicit computational constructor keeps a slot but no payload"
+
+{- | checks that an instance computational constructor retains a callable slot.
+the dictionary binder is runtime relevant but is not a stored constructor field.
+-}
+testInstanceConstructorSlot :: Context -> IO ()
+testInstanceConstructorSlot prelude =
+    let dataName = Identifier "InstanceCallableData"
+        constructorName = Identifier "InstanceCallable"
+        binder = Identifier "instanceValue"
+        domain = Application Explicit (var (Identifier "Eq")) (PrimType PTInt)
+        constructorType = Pi Instance binder domain (var dataName)
+        context =
+            extendConstructorContext
+                prelude
+                [(constructorName, constructorType)]
+                [(dataName, [constructorName])]
+     in do
+            assert (classifyType context domain == Computational) "instance constructor dictionary is computational"
+            assert
+                ( case (buildConstructorTable context, eraseCheckedExpression context (var constructorName) constructorType) of
+                    (Right constructors, Right callable@(LLam _ (LCon tag []))) ->
+                        conName tag == constructorName
+                            && conArity tag == 0
+                            && Map.lookup constructorName constructors == Just tag
+                            && evalExpression (LModule constructors Map.empty) (LApp callable (LLit (LitInt 5)))
+                                == Right (LValCon tag [])
+                    _ -> False
+                )
+                "an instance computational constructor keeps a slot but no payload"
+
+{- | checks an empty-domain constructor prefix without supplying a source value.
+the erased argument becomes one unit token and never forces the aborting term.
+-}
+testEmptyDomainConstructorSlot :: Context -> IO ()
+testEmptyDomainConstructorSlot prelude = do
+    context <-
+        defineOrDie
+            prelude
+            ( Text.unlines
+                [ "data EmptyThenInt = EmptyThenInt Void Int"
+                , "emptyPrefix :: Void -> Int -> EmptyThenInt"
+                , "emptyPrefix value = EmptyThenInt (abort Void value)"
+                ]
+            )
+    assert (classifyType context VoidType == ErasedEmpty) "the explicit constructor input is empty"
+    case eraseSelectedDefinitions context [Identifier "emptyPrefix"] of
+        Right lmodule -> do
+            assert (lintModule lmodule == Right ()) "the empty-domain constructor slot lints"
+            assert
+                ( case Map.lookup (Identifier "emptyPrefix") (lmoduleDeclarations lmodule) of
+                    Just (LDecl _ _ (LLam _ (LApp (LLam _ (LLam payload (LCon tag [LVarRef stored]))) LUnitErased))) ->
+                        conName tag == Identifier "EmptyThenInt" && conArity tag == 1 && payload == stored
+                    _ -> False
+                )
+                "the empty-domain binder keeps a slot but not a payload"
+            assert
+                ( case Map.lookup (Identifier "EmptyThenInt") (lmoduleConstructors lmodule) of
+                    Just tag ->
+                        evalExpression lmodule (LApp (LApp (LGlobal (Identifier "emptyPrefix")) LUnitErased) (LLit (LitInt 31)))
+                            == Right (LValCon tag [LValLit (LitInt 31)])
+                    Nothing -> False
+                )
+                "the erased unit does not force the empty-domain argument"
+        Left failures -> assert False ("empty-domain constructor erasure failed: " ++ show failures)
 
 malformedConstructorContext :: Context
 malformedConstructorContext =
@@ -337,6 +448,9 @@ testTermErasure prelude = do
     onRight predicate result = either (const False) predicate result
     onRight' function result = either (const Nothing) (Just . function) result
 
+{- | verifies flat applications and cases erase without forcing erased values.
+the source is checked once, then selected definitions are inspected and run.
+-}
 testFlatCases :: Context -> IO ()
 testFlatCases prelude = do
     context <-

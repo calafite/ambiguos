@@ -35,7 +35,22 @@ constructorPair = Pair (ProofArg (Refl Nat Zero)) 9
 constructorPairCall :: ProofArg
 constructorPairCall = case constructorPair of { Pair constructor _ -> constructor 10 }
 
+data EmptyThenInt = EmptyThenInt Void Int
+
+-- stores a callable empty-domain constructor prefix in a pair.
+-- no source value of the empty domain is supplied or forced.
+emptyThenIntPrefix :: Void -> Int -> EmptyThenInt
+emptyThenIntPrefix value = EmptyThenInt (abort Void value)
+
+emptyThenIntPair :: Pair (Void -> Int -> EmptyThenInt) Int
+emptyThenIntPair = Pair emptyThenIntPrefix 23
+
+-- observes the ordinary payload without invoking the impossible prefix.
+-- the native smoke still reaches the stored callable through the pair.
+emptyThenIntStored :: Int
+emptyThenIntStored = case emptyThenIntPair of { Pair _ value -> value }
+
 -- runs the constructor application through the native entry point.
 -- success requires the partial constructor to accept its remaining integer slot.
 main :: IO Unit
-main = primIOPutStrLn (if proofArgValue (partialProofArg 7) == 7 && proofAfterValue (partialProofAfter (Refl Nat Zero)) == 8 && typeArgCall == 3 && proofArgValue constructorPairCall == 10 then "constructor-slot-ok" else "constructor-slot-failed")
+main = primIOPutStrLn (if proofArgValue (partialProofArg 7) == 7 && proofAfterValue (partialProofAfter (Refl Nat Zero)) == 8 && typeArgCall == 3 && proofArgValue constructorPairCall == 10 && emptyThenIntStored == 23 then "constructor-slot-ok" else "constructor-slot-failed")

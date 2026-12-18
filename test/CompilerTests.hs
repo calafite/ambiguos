@@ -1,24 +1,34 @@
 {-# LANGUAGE OverloadedStrings #-}
 
+-- author: Walter Linhares
+-- created: 2026-12-07
+-- modified: 2026-12-18
 module CompilerTests (testCompiler) where
 
-import Compiler.Driver
-    ( CompileError (..)
-    , CompileOptions (..)
-    , CompileSummary (..)
-    , EmitTarget (..)
-    , compileFile
-    , emitTargetName
-    , parseCompileOptions
-    , prepareCompilation
-    )
 import AST (Identifier (..))
+import Compiler.Driver (
+    CompileError (..),
+    CompileOptions (..),
+    CompileSummary (..),
+    EmitTarget (..),
+    compileFile,
+    emitTargetName,
+    parseCompileOptions,
+    prepareCompilation,
+ )
 import Compiler.LCNF.Reachable (ReachabilityError (..))
+import Control.Exception (bracket)
 import qualified Data.Text as Text
 import qualified Data.Text.IO as TextIO
-import System.Directory (doesFileExist, removeFile)
 import Support (assert)
+import System.Directory (doesFileExist, getTemporaryDirectory, removeFile)
+import System.Exit (ExitCode (..))
+import System.IO (hClose, openTempFile)
+import System.Process (proc, readCreateProcessWithExitCode)
 
+{- | verifies compiler option handling and output behavior.
+compile failures remain explicit assertions and artifacts are cleaned up.
+-}
 testCompiler :: IO ()
 testCompiler = do
     assert (parseCompileOptions ["prelude.amb"] == Right (CompileOptions "prelude.amb" Nothing EmitNative)) "default options"
@@ -234,3 +244,46 @@ testCompiler = do
             _ -> False
         )
         "an unwritable output is a structured error"
+    testNativeConstructorFixture
+
+{- | compiles and runs the constructor-slot smoke fixture once.
+the executable must report the expected marker and exit successfully.
+-}
+testNativeConstructorFixture :: IO ()
+testNativeConstructorFixture = bracket acquireOutput cleanupOutput runFixture
+  where
+    {-\| allocates a unique path for the native executable.
+    the placeholder is removed so the compiler creates the output itself.
+    -}
+    acquireOutput :: IO FilePath
+    acquireOutput = do
+        temporaryDirectory <- getTemporaryDirectory
+        (outputPath, handle) <- openTempFile temporaryDirectory "ambiguos-constructor-slot-"
+        hClose handle
+        removeFile outputPath
+        pure outputPath
+
+    {-\| removes the generated executable if compilation created it.
+    cleanup is safe after both successful and failed compilation.
+    -}
+    cleanupOutput :: FilePath -> IO ()
+    cleanupOutput outputPath = do
+        exists <- doesFileExist outputPath
+        if exists then removeFile outputPath else pure ()
+
+    {-\| compiles and runs the smoke fixture at the allocated path.
+    both the reported output target and executable result are checked.
+    -}
+    runFixture :: FilePath -> IO ()
+    runFixture outputPath = do
+        compilation <- compileFile (CompileOptions "test/fixtures/ConstructorSlots.amb" (Just outputPath) EmitNative)
+        case compilation of
+            Right summary -> do
+                assert
+                    (summaryOutput summary == Just outputPath && summaryTarget summary == EmitNative && summaryDefinitionCount summary > 0)
+                    "the constructor-slot fixture compiles as a native executable"
+                (exitCode, output, errors) <- readCreateProcessWithExitCode (proc outputPath []) ""
+                assert
+                    (exitCode == ExitSuccess && output == "constructor-slot-ok\n" && null errors)
+                    ("the constructor-slot executable reports success: " ++ output ++ errors)
+            Left failure -> assert False ("the constructor-slot fixture compiles: " ++ show failure)
