@@ -14,6 +14,7 @@ import Compiler.LIR.Erase (
     GhostOrigin (..),
     buildConstructorTable,
     classifyType,
+    eraseCheckedExpression,
     eraseContext,
     eraseExpression,
     eraseSelectedDefinitions,
@@ -90,6 +91,9 @@ testCompilerErasure prelude = do
     assert
         (buildConstructorTable (withTypes [] [(box, syntheticData [k])]) == Left (MissingConstructorType k))
         "missing constructor type"
+    testModuleMetadataValidation
+    testRequiredMetadata
+    testUnrelatedMetadata
     let conflicting =
             withTypes
                 [(k, var box), (Identifier "Other", var box)]
@@ -107,6 +111,45 @@ testCompilerErasure prelude = do
 
     testTermErasure prelude
     testFlatCases prelude
+
+malformedConstructorContext :: Context
+malformedConstructorContext =
+    emptyContext
+        { contextData = Map.insert (Identifier "Box") (syntheticData [Identifier "K"]) (contextData emptyContext)
+        }
+
+{- | verifies module erasure still validates the whole constructor table.
+strict module validation reports malformed metadata even for an empty selection.
+-}
+testModuleMetadataValidation :: IO ()
+testModuleMetadataValidation =
+    assert
+        ( eraseSelectedDefinitions malformedConstructorContext []
+            == Left [ConstructorTableFailure (MissingConstructorType (Identifier "K"))]
+        )
+        "module erasure still validates constructor metadata eagerly"
+
+{- | verifies a referenced constructor still requests its missing type entry.
+the eraser must propagate the constructor-table failure instead of hiding it.
+-}
+testRequiredMetadata :: IO ()
+testRequiredMetadata =
+    assert
+        ( eraseCheckedExpression malformedConstructorContext (var (Identifier "K")) (PrimType PTInt)
+            == Left (ConstructorTableFailure (MissingConstructorType (Identifier "K")))
+        )
+        "referenced constructors still require valid metadata"
+
+{- | verifies unrelated checked literals do not validate constructor metadata.
+expression erasure should build only the metadata needed by that expression.
+-}
+testUnrelatedMetadata :: IO ()
+testUnrelatedMetadata =
+    assert
+        ( eraseCheckedExpression malformedConstructorContext (Literal (LitInt 7)) (PrimType PTInt)
+            == Right (LLit (LitInt 7))
+        )
+        "unrelated checked literals ignore malformed constructor metadata"
 
 testTermErasure :: Context -> IO ()
 testTermErasure prelude = do

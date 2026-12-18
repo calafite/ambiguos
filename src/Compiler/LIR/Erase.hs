@@ -156,13 +156,24 @@ buildConstructorLayouts context tags = Map.traverseWithKey layoutFor tags
         Just ty -> Right (constructorArgumentLayout context ty)
         Nothing -> Left (MissingConstructorType name)
 
+type ConstructorMetadata = (Map Identifier LConTag, Map Identifier [ConstructorArgument])
+
+{- | builds constructor tags and callable layouts once for a context. the
+returned pair is shared by consumers, and table or layout failures are kept.
+-}
+buildConstructorMetadata :: Context -> Either ConstructorTableError ConstructorMetadata
+buildConstructorMetadata context = do
+    tags <- buildConstructorTable context
+    layouts <- buildConstructorLayouts context tags
+    pure (tags, layouts)
+
 {- | erase a constructor value using its callable telescope while keeping the
 runtime payload representation controlled by the constructor layout.
 -}
 eraseConstructorValue :: Identifier -> LConTag -> EraseM LExpr
 eraseConstructorValue name tag = do
-    environment <- ask
-    arguments <- maybe (failWith (ConstructorTableFailure (MissingConstructorType name))) pure (Map.lookup name (environmentConstructorLayouts environment))
+    (_, layouts) <- requireConstructorMetadata
+    arguments <- maybe (failWith (ConstructorTableFailure (MissingConstructorType name))) pure (Map.lookup name layouts)
     if any constructorArgumentHasSlot arguments
         then buildConstructorValue tag arguments []
         else pure (LGlobal name)
@@ -224,8 +235,7 @@ type RelevanceTable = Map Identifier [Bool]
 
 data EraseEnvironment = EraseEnvironment
     { environmentRelevance :: !RelevanceTable
-    , environmentConstructors :: !(Map Identifier LConTag)
-    , environmentConstructorLayouts :: !(Map Identifier [ConstructorArgument])
+    , environmentConstructorMetadata :: Either ConstructorTableError ConstructorMetadata
     }
 
 type EraseM = ReaderT EraseEnvironment (StateT Int (Either EraseError))
@@ -234,6 +244,14 @@ data LocalBinding
     = RuntimeLocal !LVar
     | ErasedLocal
     | GhostLocal !GhostOrigin
+
+{- | forces the shared metadata result on first use and returns it to later
+consumers. construction failures become the eraser's explicit failure type.
+-}
+requireConstructorMetadata :: EraseM ConstructorMetadata
+requireConstructorMetadata = do
+    environment <- ask
+    either (failWith . ConstructorTableFailure) pure (environmentConstructorMetadata environment)
 
 {- | runs an erasure action with shared constructor metadata and fresh local
 numbering. the action's first erasure failure is returned unchanged.
@@ -413,13 +431,11 @@ eraseExpression context expression = do
 re-elaborating quoted normal forms, which may retain solved type metas.
 -}
 eraseCheckedExpression :: Context -> Expression -> Expression -> Either EraseError LExpr
-eraseCheckedExpression context elaborated ty = do
-    constructors <- either (Left . ConstructorTableFailure) Right (buildConstructorTable context)
-    layouts <- either (Left . ConstructorTableFailure) Right (buildConstructorLayouts context constructors)
-    let initialEnvironment = EraseEnvironment Map.empty constructors layouts
+eraseCheckedExpression context elaborated ty =
+    let initialEnvironment = EraseEnvironment Map.empty (buildConstructorMetadata context)
         relevance = inferRelevance context (reachableDefinitions context (Set.toList (freeVariables elaborated))) initialEnvironment
         environment = initialEnvironment{environmentRelevance = relevance}
-    runEraseM environment (eraseAgainst context Map.empty elaborated ty)
+     in runEraseM environment (eraseAgainst context Map.empty elaborated ty)
 
 {- | erases the requested checked definitions after computing one shared
 constructor layout table and the relevance fixpoint. missing types and body
@@ -427,9 +443,9 @@ failures are collected in the returned error list.
 -}
 eraseSelectedDefinitions :: Context -> [Identifier] -> Either [EraseError] LModule
 eraseSelectedDefinitions context names = do
-    constructorTable <- either (Left . pure . ConstructorTableFailure) Right (buildConstructorTable context)
-    layouts <- either (Left . pure . ConstructorTableFailure) Right (buildConstructorLayouts context constructorTable)
-    let initialEnvironment = EraseEnvironment Map.empty constructorTable layouts
+    metadata <- either (Left . pure . ConstructorTableFailure) Right (buildConstructorMetadata context)
+    let (constructorTable, _) = metadata
+        initialEnvironment = EraseEnvironment Map.empty (Right metadata)
         relevance = inferRelevance context (reachableDefinitions context names) initialEnvironment
         environment = initialEnvironment{environmentRelevance = relevance}
         results = map (eraseDefinition environment constructorTable) (dedupe names)
@@ -667,8 +683,8 @@ eraseAgainst context locals expression expected
                  in case unlocated <$> Map.lookup canonical (contextValues context) of
                         Just (PrimOp operation) -> erasePrimitive context operation expected
                         _ -> do
-                            environment <- ask
-                            case Map.lookup canonical (environmentConstructors environment) of
+                            (constructors, _) <- requireConstructorMetadata
+                            case Map.lookup canonical constructors of
                                 Just tag -> eraseConstructorValue canonical tag
                                 Nothing -> pure (LGlobal canonical)
         Literal literal -> pure (LLit literal)
@@ -803,8 +819,7 @@ missing built-in tags fail with a constructor-table error.
 -}
 booleanTags :: EraseM (LConTag, LConTag)
 booleanTags = do
-    environment <- ask
-    let table = environmentConstructors environment
+    (table, _) <- requireConstructorMetadata
     let tagNamed name = maybe (failWith (ConstructorTableFailure (MissingConstructorType name))) pure (Map.lookup name table)
     (,) <$> tagNamed (Identifier "True") <*> tagNamed (Identifier "False")
 
@@ -852,8 +867,7 @@ unsupported patterns and missing constructor tags remain explicit failures.
 -}
 eraseSimpleCase :: Context -> Locals -> Expression -> Expression -> Expression -> Maybe (Identifier, Expression) -> [CaseBranch] -> EraseM LExpr
 eraseSimpleCase context locals outerExpected target targetType motive branches = do
-    environment <- ask
-    let table = environmentConstructors environment
+    (table, _) <- requireConstructorMetadata
     simple <- mapM (\branch -> (,) branch <$> simpleBranch branch) branches
     mapM_ (checkShape . snd) simple
     checkDefaultLast simple
@@ -1103,8 +1117,7 @@ type or proof. partial applications use generic lowering.
 -}
 eraseSaturatedConstructor :: Context -> Locals -> Expression -> Identifier -> [(Visibility, Expression)] -> EraseM (Maybe LExpr)
 eraseSaturatedConstructor context locals expression name arguments = do
-    environment <- ask
-    let table = environmentConstructors environment
+    (table, _) <- requireConstructorMetadata
     let canonical = resolveAlias context name
     case (Map.lookup canonical table, Map.lookup canonical (contextTypes context)) of
         (Just tag, Just fullType) -> do
