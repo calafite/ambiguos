@@ -1,16 +1,21 @@
 {-# LANGUAGE OverloadedStrings #-}
 
--- | Independent validation of a Core signature: deterministic namespaces,
--- well-sorted types, inductive-family telescopes with uniform parameters,
--- conservative strict positivity per mutual group, and checked definitions.
--- Errors are reported in a fixed order: namespaces, ordinary types, data
--- declarations, positivity, definitions.
-module Core.Validate
-    ( GlobalNamespace (..)
-    , ValidationError (..)
-    , validateGlobalEnv
-    , validateClosedGlobalEnv
-    ) where
+-- author: Walter Linhares
+-- created: 2026-12-07
+-- modified: 2026-12-18
+
+{- | independent validation of a core signature: deterministic namespaces,
+well-sorted types, inductive-family telescopes with uniform parameters,
+conservative strict positivity per mutual group, and checked definitions.
+errors are reported in a fixed order: namespaces, ordinary types, data
+declarations, definitions, termination, positivity, partial witnesses, and run facts.
+-}
+module Core.Validate (
+    GlobalNamespace (..),
+    ValidationError (..),
+    validateGlobalEnv,
+    validateClosedGlobalEnv,
+) where
 
 import AST (Identifier (..), Literal (..), PrimOp (..), Visibility (..))
 import Control.Monad (forM_, unless, when)
@@ -58,14 +63,18 @@ data ValidationError
     | InvalidRunFact !Identifier !CoreError
     deriving (Eq, Show)
 
+{- | validate a global environment in dependency-safe order. the environment is
+immutable; each phase preserves its first error, and no positivity decision
+runs before termination has been established.
+-}
 validateGlobalEnv :: GlobalEnv -> Either ValidationError ()
 validateGlobalEnv env = do
     validateNamespaces env
     mapM_ validateType (Map.toAscList (globalTypes env))
     mapM_ (validateData env) (Map.toAscList (globalDataDeclarations env))
-    validatePositivity env
     mapM_ validateDefinition (Map.toAscList (globalDefinitions env))
     validateTermination env
+    validatePositivity env
     validatePartialWitnesses env
     validateRunFacts env
   where
@@ -75,6 +84,9 @@ validateGlobalEnv env = do
         Nothing -> Left (DefinitionWithoutType name)
         Just ty -> either (Left . InvalidGlobalDefinition name) Right (check env [] body ty)
 
+{- | require every declared type to have a definition or partial witness. the
+open-environment checks run first; the first missing inhabitant is returned.
+-}
 validateClosedGlobalEnv :: GlobalEnv -> Either ValidationError ()
 validateClosedGlobalEnv env = do
     validateGlobalEnv env
@@ -112,6 +124,10 @@ validateNamespaces env = do
                                         then Left (PartialWitnessWithoutType name)
                                         else Right ()
 
+{- | normalize leading products without reducing under a binder. the returned
+telescope is ordered from outermost to innermost, and evaluator errors pass
+through unchanged.
+-}
 peelNormalized :: GlobalEnv -> Term -> Either CoreError ([(Visibility, Term)], Term)
 peelNormalized env term = do
     normalized <- weakHeadNormalize env term
@@ -121,6 +137,10 @@ peelNormalized env term = do
             pure ((visibility, domain) : rest, result)
         _ -> Right ([], normalized)
 
+{- | validate one inductive declaration. its type must end in a sort, its
+parameters must be uniform, and every constructor field must fit that sort;
+the first invalid constructor shape is returned.
+-}
 validateData :: GlobalEnv -> (Identifier, DataDecl) -> Either ValidationError ()
 validateData env (name, declaration) = do
     either (Left . InvalidDataType name) (const (Right ())) (inferSort env [] (coreDataType declaration))
@@ -168,45 +188,79 @@ validateData env (name, declaration) = do
                     unless (fieldSort <= dataSort) (Left (ConstructorFieldUniverseTooLarge name constructor fieldSort dataSort))
             checkBinders parametersCount (fieldDomain : locals) rest
 
+{- | collect every datatype reachable through a term and its transparent
+definitions. normalization and traversal share a fuel budget; repeated stuck
+structure is summarized syntactically, so uncertainty never proves absence.
+fuel exhaustion is returned as an error for callers to reject.
+-}
 occurrences :: GlobalEnv -> Term -> Either CoreError (Set Identifier)
-occurrences env = go Set.empty
+occurrences env rootTerm = evalStateT (go [] rootTerm) 10000
   where
     dataNames = Map.keysSet (globalDataDeclarations env)
-    go unfolded term = do
-        (unfolded', normalized) <- evalStateT (whnfBounded unfolded term) 10000
-        case normalized of
-            Global (DataRef name) -> Right (if Set.member name dataNames then Set.singleton name else Set.empty)
-            Pi _ domain codomain -> Set.union <$> go unfolded' domain <*> go unfolded' codomain
-            Lambda _ domain body -> Set.union <$> go unfolded' domain <*> go unfolded' body
-            Application _ function argument -> Set.union <$> go unfolded' function <*> go unfolded' argument
-            Let annotation value body -> Set.unions <$> mapM (go unfolded') [annotation, value, body]
-            Case scrutinee motive alternatives -> Set.unions <$> mapM (go unfolded') (scrutinee : motive : map alternativeBody alternatives)
-            ByRun body -> go unfolded' body
-            _ -> Right Set.empty
 
-    whnfBounded :: Set Identifier -> Term -> StateT Int (Either CoreError) (Set Identifier, Term)
-    whnfBounded unfolded term = do
+    -- \| traverse one term, stopping exact structural cycles with a conservative
+    -- reachable-data summary rather than treating them as empty.
+    go activeTerms currentTerm
+        | currentTerm `elem` activeTerms = pure (dataSummary Set.empty currentTerm)
+        | otherwise = do
+            normalized <- whnfBounded Set.empty currentTerm
+            let activeTerms' = currentTerm : activeTerms
+            case normalized of
+                Global (DataRef name) -> pure (if Set.member name dataNames then Set.singleton name else Set.empty)
+                Pi _ domain codomain -> Set.union <$> go activeTerms' domain <*> go activeTerms' codomain
+                Lambda _ domain body -> Set.union <$> go activeTerms' domain <*> go activeTerms' body
+                Application _ function argument -> Set.union <$> go activeTerms' function <*> go activeTerms' argument
+                Let annotation value body -> Set.unions <$> mapM (go activeTerms') [annotation, value, body]
+                Case scrutinee motive alternatives -> Set.unions <$> mapM (go activeTerms') (scrutinee : motive : map alternativeBody alternatives)
+                ByRun body -> go activeTerms' body
+                _ -> pure Set.empty
+
+    -- \| scan all syntactic branches and referenced definitions with cycle-safe
+    -- visitation. this over-approximates reachable datatype dependencies.
+    dataSummary visited currentTerm = case currentTerm of
+        Global (DataRef name) -> if Set.member name dataNames then Set.singleton name else Set.empty
+        Global (DefinitionRef name)
+            | Set.notMember name visited
+            , Just definition <- Map.lookup name (globalDefinitions env) ->
+                dataSummary (Set.insert name visited) definition
+        Lambda _ domain body -> Set.union (dataSummary visited domain) (dataSummary visited body)
+        Application _ function argument -> Set.union (dataSummary visited function) (dataSummary visited argument)
+        Pi _ domain codomain -> Set.union (dataSummary visited domain) (dataSummary visited codomain)
+        Let annotation value body -> Set.unions (map (dataSummary visited) [annotation, value, body])
+        Case scrutinee motive alternatives -> Set.unions (map (dataSummary visited) (scrutinee : motive : map alternativeBody alternatives))
+        ByRun body -> dataSummary visited body
+        _ -> Set.empty
+
+    -- \| compute one weak-head step sequence. definition history is local to the
+    -- current head spine and resets after beta, let, or case computation.
+    -- repeated aliases and exhausted fuel fail instead of certifying a result.
+    whnfBounded :: Set Identifier -> Term -> StateT Int (Either CoreError) Term
+    whnfBounded unfolded currentTerm = do
         fuel <- get
         when (fuel <= 0) (StateT (const (Left ConversionFuelExhausted)))
         put (fuel - 1)
-        case term of
-            Application v f a -> do
-                (unfolded', f') <- whnfBounded unfolded f
-                case f' of
-                    Lambda _ _ body -> whnfBounded unfolded' (substituteTop a body)
-                    _ -> pure (unfolded', Application v f' a)
-            Let _ value body -> whnfBounded unfolded (substituteTop value body)
+        case currentTerm of
+            Application visibility function argument -> do
+                normalizedFunction <- whnfBounded unfolded function
+                case normalizedFunction of
+                    Lambda _ _ body -> whnfBounded Set.empty (substituteTop argument body)
+                    _ -> pure (Application visibility normalizedFunction argument)
+            Let _ value body -> whnfBounded Set.empty (substituteTop value body)
             Global (DefinitionRef name)
-                | not (Set.member name unfolded)
-                , Just definition <- Map.lookup name (globalDefinitions env) ->
+                | Set.member name unfolded -> StateT (const (Left ConversionFuelExhausted))
+                | Just definition <- Map.lookup name (globalDefinitions env) ->
                     whnfBounded (Set.insert name unfolded) definition
             Case scrutinee motive alternatives -> do
-                (unfolded', scrutinee') <- whnfBounded unfolded scrutinee
-                case reduceCase env scrutinee' alternatives of
-                    Just reduced -> whnfBounded unfolded' reduced
-                    Nothing -> pure (unfolded', Case scrutinee' motive alternatives)
-            _ -> pure (unfolded, term)
+                normalizedScrutinee <- whnfBounded Set.empty scrutinee
+                case reduceCase env normalizedScrutinee alternatives of
+                    Just reduced -> whnfBounded Set.empty reduced
+                    Nothing -> pure (Case normalizedScrutinee motive alternatives)
+            _ -> pure currentTerm
 
+{- | extract non-parameter fields from a validated constructor telescope. the
+declaration's parameter count determines the prefix removed; peeling errors
+are attributed to the owning constructor.
+-}
 fieldsOf :: GlobalEnv -> Identifier -> Identifier -> DataDecl -> Term -> Either ValidationError [Term]
 fieldsOf env owner constructor declaration constructorType =
     either
@@ -214,6 +268,10 @@ fieldsOf env owner constructor declaration constructorType =
         (Right . drop (coreDataParameterCount declaration) . map snd . fst)
         (peelNormalized env constructorType)
 
+{- | build strongly connected data groups, then check every field against its
+group's positivity rule. occurrence-analysis failures are wrapped as
+validation errors and cannot be interpreted as an empty dependency set.
+-}
 validatePositivity :: GlobalEnv -> Either ValidationError ()
 validatePositivity env = do
     edges <- traverse dependencies (Map.toAscList declarations)
@@ -484,7 +542,7 @@ collectEdges env arities caller callerArity = go
         Global (DefinitionRef callee)
             | Just calleeArity <- Map.lookup callee arities ->
                 [(caller, callee, SizeMatrix callerArity calleeArity Map.empty)]
-        Application {} ->
+        Application{} ->
             let (headTerm, arguments) = applicationSpine term
                 argEdges = concatMap (go depth sizeMap conSizes bounded letConds . snd) arguments
              in case headTerm of
