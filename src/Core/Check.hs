@@ -1,32 +1,34 @@
 {-# LANGUAGE OverloadedStrings #-}
 
-module Core.Check
-    ( CoreError (..)
-    , infer
-    , check
-    , inferSort
-    , convertible
-    , weakHeadNormalize
-    , shift
-    , substituteTop
-    ) where
+-- author: Walter Linhares
+-- created: 2026-12-07
+-- modified: 2026-12-18
+
+module Core.Check (
+    CoreError (..),
+    infer,
+    check,
+    inferSort,
+    convertible,
+    weakHeadNormalize,
+    shift,
+    substituteTop,
+) where
 
 import AST (Identifier (..), Literal (..), PrimOp (..), PrimType (..), Visibility (..))
 import Control.Monad (when)
 import Control.Monad.State.Strict (StateT (..), evalStateT, get, put)
-import qualified Data.Map.Strict as Map
-import Data.Set (Set)
-import qualified Data.Set as Set
-import GHC.Float (castDoubleToWord64)
-import Core.Check.Case (CaseOps (..), inferCase, reduceCase)
+import Core.Check.Case (CaseOps (..), inferCase, reduceCase, termToStringLiteral)
 import Core.Error (CoreError (..))
 import Core.Syntax (CaseAlt (..), DataDecl (coreDataType), GlobalEnv (..), GlobalRef (..), Term (..), alternativeBody, globalTypeOf)
 import Core.Term (applicationSpine, applyMany, isClosedCore, shift, substituteTop)
-
+import qualified Data.Map.Strict as Map
+import Data.Set (Set)
+import qualified Data.Set as Set
+import LiteralSemantics (sameFloatForConversion)
 
 initialFuel :: Int
 initialFuel = 10000
-
 
 type Normalize = StateT Int (Either CoreError)
 
@@ -40,44 +42,46 @@ tick = do
     put (fuel - 1)
 
 whnf :: GlobalEnv -> Set Identifier -> Term -> Normalize Term
-whnf env unfolding term = tick >> case term of
-    Application v f a -> do
-        f' <- whnf env unfolding f
-        case f' of
-            Lambda _ _ body -> whnf env unfolding (substituteTop a body)
-            _ -> pure (Application v f' a)
-    Let _ value body -> whnf env unfolding (substituteTop value body)
-    Global (DefinitionRef name)
-        | not (Set.member name unfolding)
-        , Just definition <- Map.lookup name (globalDefinitions env) ->
-            whnf env (Set.insert name unfolding) definition
-    Case scrutinee motive alternatives -> do
-        scrutinee' <- whnf env unfolding scrutinee
-        case reduceCase env scrutinee' alternatives of
-            Just reduced -> whnf env unfolding reduced
-            Nothing -> pure (Case scrutinee' motive alternatives)
-    _ -> pure term
+whnf env unfolding term =
+    tick >> case term of
+        Application v f a -> do
+            f' <- whnf env unfolding f
+            case f' of
+                Lambda _ _ body -> whnf env unfolding (substituteTop a body)
+                _ -> pure (Application v f' a)
+        Let _ value body -> whnf env unfolding (substituteTop value body)
+        Global (DefinitionRef name)
+            | not (Set.member name unfolding)
+            , Just definition <- Map.lookup name (globalDefinitions env) ->
+                whnf env (Set.insert name unfolding) definition
+        Case scrutinee motive alternatives -> do
+            scrutinee' <- whnf env unfolding scrutinee
+            case reduceCase env scrutinee' alternatives of
+                Just reduced -> whnf env unfolding reduced
+                Nothing -> pure (Case scrutinee' motive alternatives)
+        _ -> pure term
 
 whnfNoDelta :: GlobalEnv -> Term -> Normalize (Term, Bool)
-whnfNoDelta env term = tick >> case term of
-    Application v f a -> do
-        (f', r1) <- whnfNoDelta env f
-        case f' of
-            Lambda _ _ body -> do
-                (res, _) <- whnfNoDelta env (substituteTop a body)
-                pure (res, True)
-            _ -> pure (Application v f' a, r1)
-    Let _ value body -> do
-        (res, _) <- whnfNoDelta env (substituteTop value body)
-        pure (res, True)
-    Case scrutinee motive alternatives -> do
-        scrutinee' <- whnf env Set.empty scrutinee
-        case reduceCase env scrutinee' alternatives of
-            Just reduced -> do
-                (res, _) <- whnfNoDelta env reduced
-                pure (res, True)
-            Nothing -> pure (Case scrutinee motive alternatives, False)
-    _ -> pure (term, False)
+whnfNoDelta env term =
+    tick >> case term of
+        Application v f a -> do
+            (f', r1) <- whnfNoDelta env f
+            case f' of
+                Lambda _ _ body -> do
+                    (res, _) <- whnfNoDelta env (substituteTop a body)
+                    pure (res, True)
+                _ -> pure (Application v f' a, r1)
+        Let _ value body -> do
+            (res, _) <- whnfNoDelta env (substituteTop value body)
+            pure (res, True)
+        Case scrutinee motive alternatives -> do
+            scrutinee' <- whnf env Set.empty scrutinee
+            case reduceCase env scrutinee' alternatives of
+                Just reduced -> do
+                    (res, _) <- whnfNoDelta env reduced
+                    pure (res, True)
+                Nothing -> pure (Case scrutinee motive alternatives, False)
+        _ -> pure (term, False)
 
 unfoldHead :: GlobalEnv -> Set Identifier -> Term -> Maybe (Identifier, Term)
 unfoldHead env unfolded term = case applicationSpine term of
@@ -87,13 +91,13 @@ unfoldHead env unfolded term = case applicationSpine term of
             Just (name, applyMany def args)
     _ -> Nothing
 
-allM :: Monad m => (a -> m Bool) -> [a] -> m Bool
+allM :: (Monad m) => (a -> m Bool) -> [a] -> m Bool
 allM _ [] = pure True
 allM predicate (x : xs) = do
     ok <- predicate x
     if ok then allM predicate xs else pure False
 
-(&&^) :: Monad m => m Bool -> m Bool -> m Bool
+(&&^) :: (Monad m) => m Bool -> m Bool -> m Bool
 left &&^ right = do
     ok <- left
     if ok then right else pure False
@@ -107,14 +111,16 @@ conv env unfoldedL unfoldedR left right = do
         uR = if reducedR then Set.empty else unfoldedR
     if sameCoreTerm l r
         then pure True
-        else case (applicationSpine l, applicationSpine r) of
-            ((Global (DefinitionRef nL), lArgs), (Global (DefinitionRef nR), rArgs))
-                | nL == nR
-                , length lArgs == length rArgs
-                , map fst lArgs == map fst rArgs -> do
-                    sameArgs <- allM (\((_, a), (_, b)) -> conv env Set.empty Set.empty a b) (zip lArgs rArgs)
-                    if sameArgs then pure True else unfoldStep uL uR l r
-            _ -> unfoldStep uL uR l r
+        else case (termToStringLiteral env l, termToStringLiteral env r) of
+            (Just leftText, Just rightText) -> pure (leftText == rightText)
+            _ -> case (applicationSpine l, applicationSpine r) of
+                ((Global (DefinitionRef nL), lArgs), (Global (DefinitionRef nR), rArgs))
+                    | nL == nR
+                    , length lArgs == length rArgs
+                    , map fst lArgs == map fst rArgs -> do
+                        sameArgs <- allM (\((_, a), (_, b)) -> conv env Set.empty Set.empty a b) (zip lArgs rArgs)
+                        if sameArgs then pure True else unfoldStep uL uR l r
+                _ -> unfoldStep uL uR l r
   where
     unfoldStep uL uR l r = case (unfoldHead env uL l, unfoldHead env uR r) of
         (Just (nL, l'), Nothing) -> conv env (Set.insert nL uL) uR l' r
@@ -150,7 +156,7 @@ conv env unfoldedL unfoldedR left right = do
         _ -> pure False
 
 sameFloat :: Double -> Double -> Bool
-sameFloat a b = (isNaN a && isNaN b) || castDoubleToWord64 a == castDoubleToWord64 b
+sameFloat = sameFloatForConversion
 
 sameCoreTerm :: Term -> Term -> Bool
 sameCoreTerm left right = case (left, right) of
@@ -193,7 +199,7 @@ convertible env left right = runNormalize (conv env Set.empty Set.empty left rig
 whnfPure :: GlobalEnv -> Term -> Either CoreError Term
 whnfPure env term = runNormalize (whnf env Set.empty term)
 
--- | Weak-head normal form under the global definitions.
+-- | weak-head normal form under the global definitions.
 weakHeadNormalize :: GlobalEnv -> Term -> Either CoreError Term
 weakHeadNormalize = whnfPure
 
@@ -330,21 +336,22 @@ identityApplied ty left right =
 identityType, reflexivityType, jType, abortType :: Term
 identityType = Pi Explicit typeSort (Pi Explicit (Bound 0) (Pi Explicit (Bound 1) typeSort))
 reflexivityType =
-    Pi Explicit typeSort $
-        Pi Explicit (Bound 0) $
-            identityApplied (Bound 1) (Bound 0) (Bound 0)
+    Pi Explicit typeSort
+        $ Pi Explicit (Bound 0)
+        $ identityApplied (Bound 1) (Bound 0) (Bound 0)
 jType =
-    Pi Explicit typeSort $ -- A
-        Pi Explicit (Bound 0) $ -- x
-            Pi Explicit motive $ -- P
-                Pi Explicit base $ -- d
-                    Pi Explicit (Bound 3) $ -- y
-                        Pi Explicit (identityApplied (Bound 4) (Bound 3) (Bound 0)) $ -- p
-                            Application Explicit (Application Explicit (Bound 3) (Bound 1)) (Bound 0)
+    Pi Explicit typeSort
+        $ Pi Explicit (Bound 0) -- A
+        $ Pi Explicit motive -- x
+        $ Pi Explicit base -- P
+        $ Pi Explicit (Bound 3) -- d
+        $ Pi Explicit (identityApplied (Bound 4) (Bound 3) (Bound 0)) -- y
+        $ Application Explicit (Application Explicit (Bound 3) (Bound 1)) (Bound 0) -- p
   where
     motive = Pi Explicit (Bound 1) (Pi Explicit (identityApplied (Bound 2) (Bound 1) (Bound 0)) typeSort)
     base =
-        Application Explicit
+        Application
+            Explicit
             (Application Explicit (Bound 0) (Bound 1))
             (Application Explicit (Application Explicit Reflexivity (Bound 2)) (Bound 1))
 abortType = Pi Explicit typeSort (Pi Explicit Void (Bound 1))
@@ -402,18 +409,18 @@ primitiveOpType operation = case operation of
     ArrayGet -> Pi Implicit typeSort (Pi Explicit (arrayOf (Bound 0)) (Pi Explicit int (Bound 2)))
     ArraySet -> Pi Implicit typeSort (Pi Explicit (arrayOf (Bound 0)) (Pi Explicit int (Pi Explicit (Bound 2) (arrayOf (Bound 3)))))
     IntFold ->
-        Pi Implicit typeSort $ -- A
-            Pi Explicit int $ -- n
-                Pi Explicit (Bound 1) $ -- z
-                    Pi Explicit (Pi Explicit int (Pi Explicit (Bound 3) (Bound 4))) $ -- step
-                        Bound 3
+        Pi Implicit typeSort
+            $ Pi Explicit int -- A
+            $ Pi Explicit (Bound 1) -- n
+            $ Pi Explicit (Pi Explicit int (Pi Explicit (Bound 3) (Bound 4))) -- z
+            $ Bound 3 -- step
     IOPure -> Pi Implicit typeSort (Pi Explicit (Bound 0) (ioOf (Bound 1)))
     IOBind ->
-        Pi Implicit typeSort $ -- a
-            Pi Implicit typeSort $ -- b
-                Pi Explicit (ioOf (Bound 1)) $
-                    Pi Explicit (Pi Explicit (Bound 2) (ioOf (Bound 2))) $
-                        ioOf (Bound 2)
+        Pi Implicit typeSort
+            $ Pi Implicit typeSort -- a
+            $ Pi Explicit (ioOf (Bound 1)) -- b
+            $ Pi Explicit (Pi Explicit (Bound 2) (ioOf (Bound 2)))
+            $ ioOf (Bound 2)
     IOPutStr -> unary charList (ioOf unit)
     IOPutStrLn -> unary charList (ioOf unit)
     IOGetLine -> ioOf charList

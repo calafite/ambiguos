@@ -1,26 +1,32 @@
 {-# LANGUAGE OverloadedStrings #-}
 
--- | Pure reference evaluator for pre-closure-conversion LCNF. Control flow,
--- joins, local recursion and closures are interpreted independently from LIR;
--- primitive boundary semantics are shared with the LIR evaluator.
-module Compiler.LCNF.Eval
-    ( CValue (..)
-    , LCNFEvalError (..)
-    , evalLCNF
-    ) where
+-- author: Walter Linhares
+-- created: 2026-12-07
+-- modified: 2026-12-18
+
+{- | pure reference evaluator for pre-closure-conversion lcnf. control flow,
+joins, local recursion and closures are interpreted independently from lir;
+primitive boundary semantics are shared with the lir evaluator.
+-}
+module Compiler.LCNF.Eval (
+    CValue (..),
+    LCNFEvalError (..),
+    evalLCNF,
+) where
 
 import AST (Identifier (..), Literal (..), PrimOp (..))
 import Compiler.LCNF
-import Compiler.LIR
-    ( LConTag (..)
-    , LModule (..)
-    , LPrimOp (..)
-    )
+import Compiler.LIR (
+    LConTag (..),
+    LModule (..),
+    LPrimOp (..),
+ )
 import qualified Compiler.LIR.Eval as LIR
 import Control.Monad (foldM)
 import qualified Data.Map.Lazy as Lazy
 import qualified Data.Map.Strict as Map
 import qualified Data.Text as Text
+import LiteralSemantics (literalPatternMatches)
 
 type Env = Lazy.Map VarId (Either LCNFEvalError CValue)
 
@@ -28,9 +34,9 @@ type Globals = Lazy.Map Identifier (Either LCNFEvalError CValue)
 
 type Joins = Map.Map JoinId JoinClosure
 
--- The captured environment excludes the join itself. A jump reinstalls the
+-- the captured environment excludes the join itself. a jump reinstalls the
 -- closure while evaluating its body, permitting recursion without a cyclic
--- map that would retain every loop iteration.
+-- map that retains every loop iteration.
 data JoinClosure = JoinClosure !JoinId ![Param] !Code !Env !Joins
 
 data CValue
@@ -239,12 +245,11 @@ selectAlternative cmodule globals env joins value alternatives = case alternativ
                     else Left (LCNFMalformedAlternative tag (length binders))
         _ -> selectAlternative cmodule globals env joins value rest
     AltLit literal body : rest -> case value of
-        CValLit actual | actual == literal -> evalCode cmodule globals env joins body
+        CValLit actual | literalPatternMatches actual literal -> evalCode cmodule globals env joins body
         _ -> selectAlternative cmodule globals env joins value rest
     AltDefault body : _ -> evalCode cmodule globals env joins body
 
--- String is represented as a packed literal until constructor matching needs
--- its list view, matching both NbE and the LIR evaluator.
+-- strings stay packed literals until constructor matching needs their list view.
 stringAsList :: CModule -> CValue -> CValue
 stringAsList cmodule value = case value of
     CValLit (LitString text) ->
@@ -260,7 +265,7 @@ stringAsList cmodule value = case value of
 
 evalPrimitive :: CModule -> LPrimOp -> [CValue] -> Either LCNFEvalError CValue
 evalPrimitive cmodule operation values = case (operation, values) of
-    -- Arrays are polymorphic, so their elements may be any value, callable ones included.
+    -- arrays are polymorphic, so their elements may be any value, including callable ones.
     (LPrimPure ArrayNew, [CValLit (LitInt count), initial])
         | count < 0 || count > maxArrayLength -> Left (LCNFPrimitiveFailure (LIR.ArrayLengthOutOfRange count))
         | otherwise -> Right (CValArray (replicate (fromInteger count) initial))
@@ -281,7 +286,9 @@ evalConvertedPrimitive :: CModule -> LPrimOp -> [CValue] -> Either LCNFEvalError
 evalConvertedPrimitive cmodule operation values = do
     lirValues <- traverse toLValue values
     result <-
-        either (Left . LCNFPrimitiveFailure) Right
+        either
+            (Left . LCNFPrimitiveFailure)
+            Right
             (LIR.applyPrimitive (primitiveModule cmodule) operation lirValues)
     fromLValue cmodule result
 
@@ -314,4 +321,4 @@ fromLValue cmodule value = case value of
         CValCon ctag <$> traverse (fromLValue cmodule) fields
     LIR.LValArray elements -> CValArray <$> traverse (fromLValue cmodule) elements
     LIR.LValErased -> Right CValErased
-    LIR.LValClosure {} -> Left (LCNFPrimitiveFailure (LIR.NotAFunction value))
+    LIR.LValClosure{} -> Left (LCNFPrimitiveFailure (LIR.NotAFunction value))

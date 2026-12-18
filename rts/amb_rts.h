@@ -1,7 +1,12 @@
-/* Runtime ABI for natively compiled Ambiguos programs: tagged values,
+/*
+ * author: Walter Linhares
+ * created: 2026-12-08
+ * modified: 2026-12-18
+ */
+/* runtime ABI for natively compiled Ambiguos programs: tagged values,
  * constructor and partial-application objects, and reference counting.
  *
- * Value encoding (low bits):
+ * value encoding (low bits):
  *   00  heap pointer to an AmbObj (never zero)
  *   x1  fixnum, a 63-bit signed integer in [-2^62, 2^62-1]
  *   10  immediate; bits 2..7 select the subkind, the payload starts at bit 8
@@ -64,9 +69,9 @@ typedef struct {
     double value;
 } AmbFloat;
 
-/* Big integers: an integer outside the fixnum range. The sign is exactly -1 or
+/* big integers: an integer outside the fixnum range. the sign is exactly -1 or
  * +1 (zero is always a fixnum) and the magnitude is canonical: len > 0 limbs of
- * base 2^32, little-endian, the top limb nonzero. Every integer operation
+ * base 2^32, little-endian, the top limb nonzero. every integer operation
  * returns a fixnum whenever the result fits, so a boxed integer is always out
  * of fixnum range. */
 typedef struct {
@@ -76,8 +81,8 @@ typedef struct {
     uint32_t limbs[];
 } AmbBigInt;
 
-/* UTF-8 text. A nonempty string is either self-owned (its bytes follow the
- * header) or a slice into a root string that it keeps alive through owner. The
+/* UTF-8 text. a nonempty string is either self-owned (its bytes follow the
+ * header) or a slice into a root string that it keeps alive through owner. the
  * empty string is the immediate nullary tag 0, the same value as the empty
  * list, so strings and lists of characters stay interchangeable. */
 typedef struct {
@@ -88,8 +93,8 @@ typedef struct {
     AmbObj *owner;
 } AmbString;
 
-/* Owned copy-on-write array of values. len elements are live; cap is the
- * allocated capacity (always equal to len today). The elements are traced by
+/* owned copy-on-write array of values. len elements are live; cap is the
+ * allocated capacity (always equal to len today). the elements are traced by
  * amb_free_slow, not through num_ptrs. */
 typedef struct {
     AmbObj hdr; /* kind ARRAY, num_ptrs 0 */
@@ -136,7 +141,7 @@ static inline bool amb_is_immediate(AmbVal value) {
     return (value & AMB_TAG_MASK) == AMB_IMMEDIATE_BITS;
 }
 
-/* Precondition: AMB_FIXNUM_MIN <= number <= AMB_FIXNUM_MAX. */
+/* precondition: AMB_FIXNUM_MIN <= number <= AMB_FIXNUM_MAX. */
 static inline AmbVal amb_fixnum(int64_t number) {
     uint64_t bits;
     memcpy(&bits, &number, sizeof bits);
@@ -174,18 +179,18 @@ AmbVal amb_alloc_pap(void *fn_fast, AmbSlowFn fn_clos, uint16_t arity, uint16_t 
 void amb_inc(AmbVal value);
 void amb_dec(AmbVal value);
 void amb_free_slow(AmbObj *object);
-/* Application ABI: amb_apply1 and slow entries borrow the function and
+/* application ABI: amb_apply1 and slow entries borrow the function and
  * CONSUME one owned argument; the returned value is owned by the caller.
  * amb_pap_extend borrows its PAP and consumes the new argument (it moves into
  * the extended PAP without a new reference), taking its own reference to every
  * old capture, so the original PAP stays valid and both can be released in
- * either order. amb_pap_arg is borrowed. All three abort on a null or non-PAP value, and extend aborts
+ * either order. amb_pap_arg is borrowed. all three abort on a null or non-PAP value, and extend aborts
  * unless the result would still be under-saturated. */
 AmbVal amb_apply1(AmbVal function, AmbVal argument);
 uint16_t amb_pap_count(const AmbPap *pap);
 AmbVal amb_pap_arg(const AmbPap *pap, uint16_t index);
 AmbVal amb_pap_extend(AmbPap *pap, AmbVal argument);
-/* Constructor access. amb_con_get BORROWS the source and returns an OWNED
+/* constructor access. amb_con_get BORROWS the source and returns an OWNED
  * value: a projected heap field gains a reference that the caller must
  * release, immediates need nothing, and a packed string's head is an immediate
  * character while its tail is an owned slice. amb_con_set transfers ownership
@@ -193,9 +198,9 @@ AmbVal amb_pap_extend(AmbPap *pap, AmbVal argument);
 uint16_t amb_value_tag(AmbVal value);
 AmbVal amb_con_get(AmbVal value, uint8_t index);
 void amb_con_set(AmbVal value, uint8_t index, AmbVal field);
-AmbVal amb_bool(bool value); /* False is tag 0, True is tag 1 */
+AmbVal amb_bool(bool value); /* false is tag 0, True is tag 1 */
 
-/* Scalar and natural-number primitives. Operands are borrowed and results
+/* scalar and natural-number primitives. operands are borrowed and results
  * owned. */
 AmbVal amb_nat_to_int(AmbVal nat);
 AmbVal amb_bool_eq(AmbVal left, AmbVal right);
@@ -203,10 +208,10 @@ AmbVal amb_char_eq(AmbVal left, AmbVal right);
 AmbVal amb_char_to_int(AmbVal ch);
 AmbVal amb_int_to_char(AmbVal value);
 
-/* Integer primitives over arbitrary-precision integers. Operands are borrowed
+/* integer primitives over arbitrary-precision integers. operands are borrowed
  * and results owned: a fixnum whenever the value fits, otherwise a boxed big
- * integer. Division and modulo are floored and total: a zero divisor yields 0.
- * A negative exponent yields 0. */
+ * integer. division and modulo are floored and total: a zero divisor yields 0.
+ * a negative exponent yields 0. */
 AmbVal amb_int_from_decimal(const char *digits, uint64_t length);
 AmbVal amb_int_add(AmbVal left, AmbVal right);
 AmbVal amb_int_sub(AmbVal left, AmbVal right);
@@ -222,8 +227,8 @@ AmbVal amb_int_le(AmbVal left, AmbVal right);
 AmbVal amb_int_gt(AmbVal left, AmbVal right);
 AmbVal amb_int_ge(AmbVal left, AmbVal right);
 
-/* Boxed IEEE doubles. Every operation borrows its operands and returns an
- * owned value; comparisons follow C semantics (false for NaN). Conversions to
+/* boxed IEEE doubles. every operation borrows its operands and returns an
+ * owned value; comparisons follow C semantics (false for NaN). conversions to
  * integers return 0 for NaN and infinities and otherwise return an arbitrary-
  * precision Int. amb_float_to_int rounds to nearest, ties to even. */
 AmbVal amb_float_new(double value);
@@ -234,6 +239,8 @@ AmbVal amb_float_mul(AmbVal left, AmbVal right);
 AmbVal amb_float_div(AmbVal left, AmbVal right);
 AmbVal amb_float_neg(AmbVal value);
 AmbVal amb_float_eq(AmbVal left, AmbVal right);
+/* returns true only for identical non-nan float representations. */
+AmbVal amb_float_pattern_eq(AmbVal left, AmbVal right);
 AmbVal amb_float_lt(AmbVal left, AmbVal right);
 AmbVal amb_float_le(AmbVal left, AmbVal right);
 AmbVal amb_float_gt(AmbVal left, AmbVal right);
@@ -247,10 +254,10 @@ AmbVal amb_int_to_float(AmbVal value);
 AmbVal amb_float_to_int(AmbVal value);
 AmbVal amb_float_truncate(AmbVal value);
 
-/* Strings. Arguments are borrowed and results owned. Primitives accept packed
+/* strings. arguments are borrowed and results owned. primitives accept packed
  * strings and ordinary Nil/Cons lists of characters alike; amb_con_get on a
  * nonempty string returns the head character and an owned O(1) tail slice.
- * Invalid UTF-8 decodes as U+FFFD, one byte at a time. */
+ * invalid UTF-8 decodes as U+FFFD, one byte at a time. */
 AmbVal amb_string_new(const char *utf8, uint64_t byte_len);
 const char *amb_string_data(AmbVal value);
 uint64_t amb_string_byte_len(AmbVal value);
@@ -265,37 +272,37 @@ AmbVal amb_int_to_string(AmbVal value);
 AmbVal amb_float_to_string(AmbVal value);
 AmbVal amb_char_to_string(AmbVal value);
 
-/* Effects. The world token is borrowed and ignored. Text and path arguments
- * may be packed strings or lists of characters. Every failure to read, write,
+/* effects. the world token is borrowed and ignored. text and path arguments
+ * may be packed strings or lists of characters. every failure to read, write,
  * open or close aborts loudly. putstr/putstrln/writefile return Unit. */
 AmbVal amb_io_putstr(AmbVal text, AmbVal world);
 AmbVal amb_io_putstrln(AmbVal text, AmbVal world);
 AmbVal amb_io_getline(AmbVal world);
 AmbVal amb_io_readfile(AmbVal path, AmbVal world);
 AmbVal amb_io_writefile(AmbVal path, AmbVal contents, AmbVal world);
-/* Runs an IO action: obtains it from entry_fn, applies it to the world token,
+/* runs an IO action: obtains it from entry_fn, applies it to the world token,
  * releases both, flushes the standard streams, and returns 0 iff no object is
- * left alive. When AMB_RTS_REPORT_REUSE is set it first prints one line,
+ * left alive. when AMB_RTS_REPORT_REUSE is set it first prints one line,
  * "amb_rts: reuse hits=<n> misses=<n>", to stderr. */
 int amb_run_main(AmbVal (*entry_fn)(void));
 
-/* Constructor reuse. amb_reset CONSUMES one owned reference. If the value is a
+/* constructor reuse. amb_reset CONSUMES one owned reference. if the value is a
  * heap constructor with rc == 1 and at least min_fields fields, and the
  * environment variable AMB_RTS_FORCE_SHARE is unset, it releases every field
  * (each slot is overwritten with AMB_ERASED_UNIT before the release), counts a
- * reuse hit, and returns the same block as a token. Otherwise it counts a miss,
- * releases the reference (immediates need nothing) and returns 0. Strings,
+ * reuse hit, and returns the same block as a token. otherwise it counts a miss,
+ * releases the reference (immediates need nothing) and returns 0. strings,
  * PAPs, floats, immortal and shared objects always miss.
  * amb_reuse CONSUMES a token: a 0 token allocates like amb_alloc_con; a real
  * token must be a unique reset constructor with capacity for num_fields, or
  * the runtime aborts. Zero fields release the block and return the immediate
- * nullary. Fields stay erased until amb_con_set installs new owned values. */
+ * nullary. fields stay erased until amb_con_set installs new owned values. */
 AmbVal amb_reset(AmbVal value, uint8_t min_fields);
 AmbVal amb_reuse(AmbVal token, uint16_t tag, uint8_t num_fields);
 uint64_t amb_reuse_hits(void);
 uint64_t amb_reuse_misses(void);
 
-/* Arrays. new borrows length and initial and returns one owned array of exactly
+/* arrays. new borrows length and initial and returns one owned array of exactly
  * length elements, each holding its own reference to initial; length must be an
  * Int in [0, AMB_FIXNUM_MAX] ("array length out of range" otherwise), and a
  * zero length is still a heap array. length borrows the array and returns a
@@ -304,8 +311,8 @@ uint64_t amb_reuse_misses(void);
  * owned array: a unique array (rc 1) is updated in place with no allocation,
  * releasing the old element after storing the replacement; a shared or
  * immortal array is copied exactly (unchanged elements retained, the input
- * reference released) so every other owner sees it unchanged. The index is
- * checked before anything is consumed. Out-of-range indices abort with "array
+ * reference released) so every other owner sees it unchanged. the index is
+ * checked before anything is consumed. out-of-range indices abort with "array
  * index out of bounds" and a non-array operand with "expected an array". */
 AmbVal amb_array_new(AmbVal length, AmbVal initial);
 AmbVal amb_array_length(AmbVal array);

@@ -1,20 +1,24 @@
 {-# LANGUAGE OverloadedStrings #-}
 
+-- author: Walter Linhares
+-- created: 2026-12-07
+-- modified: 2026-12-18
 module CompilerErasureTests (testCompilerErasure) where
 
-import AST (CaseBranch (..), Clause (..), Expression (..), Guard (..), GuardedRhs (..), Identifier (..), Literal (..), Pattern (..), PrimOp (..), PrimType (..), Statement (..), UniverseLevel (..), Visibility (..))
-import Compiler.LIR (LAlt (..), LConTag (..), LDecl (..), LExpr (..), LModule (..), LPrimOp (..))
-import Compiler.LIR.Erase
-    ( ConstructorTableError (..)
-    , eraseContext
-    , reachableDefinitions
-    , EraseError (..)
-    , ErasureClass (..)
-    , buildConstructorTable
-    , classifyType
-    , eraseExpression
-    , eraseSelectedDefinitions
-    )
+import AST (CaseBranch (..), Clause (..), Expression (..), Guard (..), GuardedRhs (..), Identifier (..), Literal (..), Pattern (..), PrimOp (..), PrimType (..), Statement (..), UniverseLevel (..), Visibility (..), identifierLocalId, unIdentifier)
+import Compiler.LIR (LAlt (..), LConTag (..), LDecl (..), LExpr (..), LModule (..), LPrimOp (..), LVar (..))
+import Compiler.LIR.Erase (
+    ConstructorTableError (..),
+    EraseError (..),
+    ErasureClass (..),
+    GhostOrigin (..),
+    buildConstructorTable,
+    classifyType,
+    eraseContext,
+    eraseExpression,
+    eraseSelectedDefinitions,
+    reachableDefinitions,
+ )
 import Compiler.LIR.Eval (EvalError (..), LValue (..), evalExpression, evalModule)
 import Compiler.LIR.Lint (lintModule)
 import Control.Exception (finally)
@@ -22,13 +26,13 @@ import Data.List (isInfixOf)
 import qualified Data.Map.Strict as Map
 import qualified Data.Text as Text
 import qualified Data.Text.IO as TextIO
+import qualified Module
 import Parser (parseExpressionWith)
 import Support (assert, defineOrDie, stripExpressionLocations)
 import System.Directory (doesFileExist, removeFile)
 import TypeChecker (Context (..), DataInfo (..), emptyContext)
 import TypeChecker.Meta (rewriteSelfReferences)
 import TypeChecker.Types (extendContextType)
-import qualified Module
 
 typeUniverse :: Expression
 typeUniverse = Universe (UFixed (-1))
@@ -130,8 +134,21 @@ testTermErasure prelude = do
     assert
         (evalExpression runtime `onRight'` erase (applyTo (applyTo polymorphicIdentity int) three) == Just (Right (LValLit (LitInt 3))))
         "type argument is dropped and the identity evaluates"
-    assert (erase (applyTo (Lambda Explicit (Identifier "p") (Just (identityOf nat zero zero)) three) refl) == Right (LLit (LitInt 3)))
-        "proof lambda and argument are dropped"
+    assert
+        ( erase (applyTo (Lambda Explicit (Identifier "p") (Just (identityOf nat zero zero)) three) refl)
+            == Right (LApp (LLam (LVar 0) (LLit (LitInt 3))) LUnitErased)
+        )
+        "an explicit proof lambda keeps a unit runtime argument"
+    let proofRead = Identifier "proofRead"
+        proofDomain = identityOf nat zero zero
+        ghostContext =
+            prelude
+                { contextTypes = Map.insert proofRead (Pi Explicit (Identifier "p") proofDomain int) (contextTypes prelude)
+                , contextValues = Map.insert proofRead (Lambda Explicit (Identifier "p") (Just proofDomain) (var (Identifier "p"))) (contextValues prelude)
+                }
+    assert
+        (eraseSelectedDefinitions ghostContext [proofRead] == Left [UnavailableRuntimeArgument proofRead (GhostParameter proofRead 0)])
+        "an explicit proof slot never exposes its erased argument"
     assert (erase (Let x (Just typeUniverse) int three) == Right (LLit (LitInt 3))) "let bound to a type is dropped"
     assert
         ( case erase (Let x (Just int) three (var x)) of
@@ -159,7 +176,9 @@ testTermErasure prelude = do
             _ -> False
         )
         "J erases to its base case"
-    assert (erase abortTerm == Right LUnreachable) "Abort erases to unreachable"
+    assert
+        (erase abortTerm == Right (LLam (LVar 0) LUnreachable))
+        "an empty-domain function keeps its delayed unreachable body"
 
     assert
         ( case erase (Case zero Nothing [caseBranch (PatCon (Identifier "Zero") []), caseBranch (PatCon (Identifier "Succ") [PatWild])]) of
@@ -308,6 +327,33 @@ testFlatCases prelude = do
                 , "proofMaybeCase = case proofMaybe of"
                 , "    Just _ -> Succ Zero"
                 , "    Nothing -> Zero"
+                , "data Wrap (a :: Type) = Wrap a"
+                , "data ProofArg = ProofArg (Id Nat Zero Zero) Int"
+                , "saturatedProofArg :: ProofArg"
+                , "saturatedProofArg = ProofArg (Refl Nat Zero) 7"
+                , "partialProofArg :: Int -> ProofArg"
+                , "partialProofArg = ProofArg (Refl Nat Zero)"
+                , "proofArgValue :: ProofArg -> Int"
+                , "proofArgValue (ProofArg _ value) = value"
+                , "data ProofAfter = ProofAfter Int (Id Nat Zero Zero)"
+                , "partialProofAfter :: Id Nat Zero Zero -> ProofAfter"
+                , "partialProofAfter = ProofAfter 8"
+                , "proofAfterValue :: ProofAfter -> Int"
+                , "proofAfterValue (ProofAfter value _) = value"
+                , "constructorPair :: Pair (Int -> ProofArg) Int"
+                , "constructorPair = Pair (ProofArg (Refl Nat Zero)) 9"
+                , "constructorPairCall :: ProofArg"
+                , "constructorPairCall = case constructorPair of { Pair constructor _ -> constructor 10 }"
+                , "proofWrapped :: Wrap (Id Nat Zero Zero -> Int)"
+                , "proofWrapped = Wrap (\\p -> 11)"
+                , "voidWrapped :: Wrap (Void -> Int)"
+                , "voidWrapped = Wrap (\\value -> abort Int value)"
+                , "wrappedProofCall :: Int"
+                , "wrappedProofCall = case proofWrapped of { Wrap f -> f (Refl Nat Zero) }"
+                , "proofLambdaPartial :: Int -> Int"
+                , "proofLambdaPartial = (\\p -> \\n -> n) (Refl Nat Zero)"
+                , "proofLambdaPartialCall :: Int"
+                , "proofLambdaPartialCall = proofLambdaPartial 13"
                 , "intMaybe :: Maybe Int"
                 , "intMaybe = Just 7"
                 , "intMaybeCase :: Int"
@@ -485,18 +531,41 @@ testFlatCases prelude = do
         "variable default binds the scrutinee once"
     assert
         ( case linted ["voidCase"] of
-            Just m -> fmap ldeclBody (Map.lookup (Identifier "voidCase") (lmoduleDeclarations m)) == Just LUnreachable
+            Just m ->
+                fmap ldeclBody (Map.lookup (Identifier "voidCase") (lmoduleDeclarations m)) == Just (LLam (LVar 0) LUnreachable)
+                    && case evalModule m (Identifier "voidCase") of
+                        Right LValClosure{} -> evalExpression m (LApp (LGlobal (Identifier "voidCase")) LUnitErased) == Left UnreachableReached
+                        _ -> False
             Nothing -> False
         )
-        "empty Void case is unreachable"
+        "an empty Void case stays inside its function body"
+    assert
+        ( case linted ["voidWrapped"] of
+            Just m ->
+                ( case evalModule m (Identifier "voidWrapped") of
+                    Right (LValCon tag [LValClosure{}]) -> conName tag == Identifier "Wrap"
+                    _ -> False
+                )
+                    && case Map.lookup (Identifier "Wrap") (lmoduleConstructors m) of
+                        Just tag ->
+                            evalExpression
+                                m
+                                (LCase (LGlobal (Identifier "voidWrapped")) [LAltCon tag [LVar 99] (LApp (LVarRef (LVar 99)) LUnitErased)])
+                                == Left UnreachableReached
+                        Nothing -> False
+            Nothing -> False
+        )
+        "a void-input function stays in its container until called"
     assert
         ( case linted ["reflUse"] of
             Just m -> case Map.lookup (Identifier "reflUse") (lmoduleDeclarations m) of
-                Just (LDecl _ _ (LLam _ (LLam _ (LLam n (LVarRef r))))) -> n == r
+                Just (LDecl _ _ body) -> case body of
+                    LLam _ (LLam _ (LLam _ (LLam n (LVarRef r)))) -> n == r
+                    _ -> False
                 _ -> False
             Nothing -> False
         )
-        "Refl without fields returns its branch"
+        "Refl proof input has a unit slot while the branch returns its value"
     assert
         ( case linted ["reflVal", "reflValUse"] of
             Just m -> evalModule m (Identifier "reflValUse") == Right (LValLit (LitInt 9))
@@ -513,6 +582,74 @@ testFlatCases prelude = do
         )
         "a proof instantiation keeps the uniform Just layout"
     assert
+        ( case linted ["partialProofArg", "proofArgValue"] of
+            Just m -> case Map.lookup (Identifier "partialProofArg") (lmoduleDeclarations m) of
+                Just (LDecl _ _ (LApp (LLam _ (LLam payload (LCon tag [LVarRef stored]))) LUnitErased)) ->
+                    conName tag == Identifier "ProofArg" && conArity tag == 1 && payload == stored
+                _ -> False
+            Nothing -> False
+        )
+        "a proof-first constructor keeps its callable slot after partial application"
+
+    assert
+        ( case linted ["partialProofAfter"] of
+            Just m -> case Map.lookup (Identifier "partialProofAfter") (lmoduleDeclarations m) of
+                Just (LDecl _ _ (LApp (LLam payload (LLam proof (LCon tag [LVarRef stored]))) (LLit (LitInt 8)))) ->
+                    conName tag == Identifier "ProofAfter" && conArity tag == 1 && payload == stored && proof /= stored
+                _ -> False
+            Nothing -> False
+        )
+        "a proof-last constructor keeps its callable slot after partial application"
+
+    assert
+        ( case linted ["constructorPair"] of
+            Just m -> case Map.lookup (Identifier "constructorPair") (lmoduleDeclarations m) of
+                Just
+                    ( LDecl
+                            _
+                            _
+                            ( LCon
+                                    pairTag
+                                    [ LApp (LLam _ (LLam payload (LCon proofTag [LVarRef stored]))) LUnitErased
+                                        , LLit (LitInt 9)
+                                        ]
+                                )
+                        ) -> conName pairTag == Identifier "Pair" && conArity pairTag == 2 && conName proofTag == Identifier "ProofArg" && conArity proofTag == 1 && payload == stored
+                _ -> False
+            Nothing -> False
+        )
+        "a partially applied constructor keeps its remaining slot when stored in a pair"
+
+    assert
+        ( case linted ["saturatedProofArg"] of
+            Just m ->
+                case Map.lookup (Identifier "saturatedProofArg") (lmoduleDeclarations m) of
+                    Just (LDecl _ _ (LCon tag [LLit (LitInt 7)])) -> conName tag == Identifier "ProofArg" && conArity tag == 1
+                    _ -> False
+            Nothing -> False
+        )
+        "a saturated constructor stores only its computational payload"
+
+    assert
+        ( case linted ["proofWrapped", "wrappedProofCall"] of
+            Just m ->
+                ( case fmap ldeclBody (Map.lookup (Identifier "proofWrapped") (lmoduleDeclarations m)) of
+                    Just (LCon tag [LLam _ (LLit (LitInt 11))]) -> conName tag == Identifier "Wrap" && conArity tag == 1
+                    _ -> False
+                )
+                    && evalModule m (Identifier "wrappedProofCall") == Right (LValLit (LitInt 11))
+            Nothing -> False
+        )
+        "a proof lambda transported through Wrap keeps its call slot"
+
+    assert
+        ( case linted ["proofLambdaPartial", "proofLambdaPartialCall"] of
+            Just m -> evalModule m (Identifier "proofLambdaPartialCall") == Right (LValLit (LitInt 13))
+            Nothing -> False
+        )
+        "partial application retains an explicit proof lambda slot"
+
+    assert
         ( case linted ["intMaybe", "intMaybeCase"] of
             Just m ->
                 fmap ldeclBody (Map.lookup (Identifier "intMaybe") (lmoduleDeclarations m)) == Just (constructor m "Just" [int 7])
@@ -520,6 +657,7 @@ testFlatCases prelude = do
             Nothing -> False
         )
         "a computational instantiation is unchanged"
+
     assert
         ( case linted ["taggedValue", "taggedCase"] of
             Just m ->
@@ -528,6 +666,7 @@ testFlatCases prelude = do
             Nothing -> False
         )
         "an explicit proof field is not stored"
+
     assert
         ( case linted ["justFn", "justFnUse"] of
             Just m -> evalModule m (Identifier "justFnUse") == Right (LValLit (LitInt 4))
@@ -537,6 +676,7 @@ testFlatCases prelude = do
 
     let declBody m name = fmap ldeclBody (Map.lookup (Identifier name) (lmoduleDeclarations m))
         applied name arguments = foldl LApp (global name) arguments
+
     assert
         ( case linted ["ignoreProof", "proofCall"] of
             Just m ->
@@ -546,24 +686,31 @@ testFlatCases prelude = do
             Nothing -> False
         )
         "a neutral argument stays a runtime argument at a proof instantiation"
+
     assert
         ( case linted ["idAt", "idCall"] of
             Just m -> declBody m "idCall" == Just (applied "idAt" [int 3]) && evalModule m (Identifier "idCall") == Right (LValLit (LitInt 3))
             Nothing -> False
         )
         "computational instantiation is unchanged"
+
     assert
         ( case linted ["inlineProof"] of
             Just m -> evalModule m (Identifier "inlineProof") == Right (LValLit (LitInt 7))
             Nothing -> False
         )
         "an inline polymorphic lambda at a proof type keeps its runtime argument"
+
     assert
         ( case linted ["typeArg", "typeCall"] of
-            Just m -> declBody m "typeCall" == Just (applied "typeArg" [int 3]) && evalModule m (Identifier "typeCall") == Right (LValLit (LitInt 3))
+            Just m ->
+                (case declBody m "typeArg" of Just (LLam _ (LVarRef _)) -> True; _ -> False)
+                    && declBody m "typeCall" == Just (applied "typeArg" [int 3])
+                    && evalModule m (Identifier "typeCall") == Right (LValLit (LitInt 3))
             Nothing -> False
         )
         "a Type argument is still dropped"
+
     assert
         ( case linted ["pairArgs", "partialProof", "partialUse"] of
             Just m ->
@@ -572,6 +719,7 @@ testFlatCases prelude = do
             Nothing -> False
         )
         "a partial polymorphic application is a closure of the remaining arity"
+
     assert (linted ["transport"] /= Nothing) "J applied to extra arguments still erases"
 
     assert
@@ -736,8 +884,8 @@ testFlatCases prelude = do
     assert
         ( case linted ["depOrder"] of
             Just m -> case declBody m "depOrder" of
-                Just (LLam _ (LLet _ _ (LCase _ [LAltDefault (LLet helper _ (LLet result (LApp (LVarRef helper') _) (LVarRef result')))])))
-                    -> helper == helper' && result == result' && call m "depOrder" (int 4) == Right (LValLit (LitInt 5))
+                Just (LLam _ (LLet _ _ (LCase _ [LAltDefault (LLet helper _ (LLet result (LApp (LVarRef helper') _) (LVarRef result')))]))) ->
+                    helper == helper' && result == result' && call m "depOrder" (int 4) == Right (LValLit (LitInt 5))
                 _ -> False
             Nothing -> False
         )
@@ -793,15 +941,18 @@ testFlatCases prelude = do
             Right m ->
                 lintModule m == Right ()
                     && all (`Map.notMember` lmoduleDeclarations m) (Map.keys (lmoduleConstructors m))
-                    && (case parsedAndErased "not True" of
+                    && ( case parsedAndErased "not True" of
                             Right e -> evalExpression m e == Right (valueOf m "False" [])
-                            Left _ -> False)
-                    && (case parsedAndErased "addition (Succ Zero) (Succ Zero)" of
+                            Left _ -> False
+                       )
+                    && ( case parsedAndErased "addition (Succ Zero) (Succ Zero)" of
                             Right e -> evalExpression m e == Right (valueOf m "Succ" [valueOf m "Succ" [valueOf m "Zero" []]])
-                            Left _ -> False)
-                    && (case parsedAndErased "compare 1 2" of
+                            Left _ -> False
+                       )
+                    && ( case parsedAndErased "compare 1 2" of
                             Right e -> evalExpression m e == Right (valueOf m "LT" [])
-                            Left _ -> False)
+                            Left _ -> False
+                       )
             Left _ -> False
         )
         "selecting every prelude definition omits constructors and evaluates"
@@ -815,9 +966,10 @@ testFlatCases prelude = do
                     && run m (LPrim (LPrimPure StringEq) [mixed m, LLit (LitString "abc")]) == Right (valueOf m "False" [])
                     && run m (LPrim (LPrimPure StringLength) [mixed m]) == Right (LValLit (LitInt 4))
                     && run m (LPrim (LPrimPure StringAppend) [mixed m, LLit (LitString "!")]) == Right (LValLit (LitString "abcd!"))
-                    && (case parsedAndErased "show (Just 3) == \"Just 3\"" of
+                    && ( case parsedAndErased "show (Just 3) == \"Just 3\"" of
                             Right e -> run m e == Right (valueOf m "True" [])
-                            Left _ -> False)
+                            Left _ -> False
+                       )
             Left _ -> False
         )
         "string primitives accept mixed list and literal strings"
@@ -865,17 +1017,24 @@ testFlatCases prelude = do
     testArrays prelude
     testBatch4Erasure prelude
 
--- | The stored value of a definition, without source locations.
+-- | the stored value of a definition, without source locations.
 storedValue :: Context -> String -> Maybe Expression
 storedValue context name = stripExpressionLocations <$> Map.lookup (Identifier (Text.pack name)) (contextValues context)
 
--- | The leading binders of a value, outermost first.
+-- | the leading binders of a value, outermost first.
 leadingBinders :: Expression -> [(Visibility, Identifier)]
 leadingBinders expression = case expression of
     Lambda visibility name _ body | visibility /= Explicit -> (visibility, name) : leadingBinders body
     _ -> []
 
--- | Every application spine headed by the name, with its arguments.
+-- | the first explicit lambda binder in a stored value, if present.
+leadingExplicitBinder :: Expression -> Maybe Identifier
+leadingExplicitBinder expression = case expression of
+    Lambda Explicit binder _ _ -> Just binder
+    Lambda _ _ _ body -> leadingExplicitBinder body
+    _ -> Nothing
+
+-- | every application spine headed by the name, with its arguments.
 selfSpines :: Identifier -> Expression -> [[(Visibility, Expression)]]
 selfSpines self = go
   where
@@ -884,7 +1043,7 @@ selfSpines self = go
         Located _ inner -> spine inner arguments
         _ -> (expression, arguments)
     go expression = case expression of
-        Application {} -> case spine expression [] of
+        Application{} -> case spine expression [] of
             (Variable name, arguments) | name == self -> map (fmap strip) arguments : concatMap (go . snd) arguments
             (head', arguments) -> go head' ++ concatMap (go . snd) arguments
         Lambda _ _ mType body -> maybe [] go mType ++ go body
@@ -911,12 +1070,14 @@ testGeneralizedRecursion prelude = do
     let loopName = Identifier "loopAny"
     loopContext <- defineOrDie prelude "partial loopAny x = loopAny x"
     case storedValue loopContext "loopAny" of
-        Just value -> case leadingBinders value of
-            binders@[(Implicit, firstType), (Implicit, secondType), (Instance, dict)] ->
+        Just value -> case (leadingBinders value, leadingExplicitBinder value) of
+            (binders@[(Implicit, firstType), (Implicit, secondType), (Instance, dict)], Just argumentBinder) ->
                 assert
                     ( selfSpines loopName value
-                        == [[(Implicit, Variable firstType), (Implicit, Variable secondType), (Instance, Variable dict), (Explicit, Variable (Identifier "x"))]]
+                        == [[(Implicit, Variable firstType), (Implicit, Variable secondType), (Instance, Variable dict), (Explicit, Variable argumentBinder)]]
                         && length binders == 3
+                        && identifierLocalId argumentBinder /= Nothing
+                        && unIdentifier argumentBinder == "x"
                     )
                     "a recursive self call is applied to both generalized type variables and its Inhabited dictionary in order"
             other -> assert False ("loopAny generalizes over two type variables and an Inhabited dictionary: " ++ show other)
@@ -924,14 +1085,16 @@ testGeneralizedRecursion prelude = do
 
     idLoopContext <- defineOrDie prelude "partial idLoop x = if True then x else idLoop x"
     case storedValue idLoopContext "idLoop" of
-        Just value -> case leadingBinders value of
-            binders@[(Implicit, a)] ->
+        Just value -> case (leadingBinders value, leadingExplicitBinder value) of
+            (binders@[(Implicit, a)], Just argumentBinder) ->
                 assert
                     ( selfSpines (Identifier "idLoop") value
-                        == [[(Implicit, Variable a), (Explicit, Variable (Identifier "x"))]]
+                        == [[(Implicit, Variable a), (Explicit, Variable argumentBinder)]]
                         && length binders == 1
+                        && identifierLocalId argumentBinder /= Nothing
+                        && unIdentifier argumentBinder == "x"
                     )
-                    "an endomorphic partial loop generalizes over a single type variable with no dictionary"
+                    "an endomorphic partial loop keeps its resolved argument and single generalized type variable"
             other -> assert False ("idLoop generalizes over one type variable with no dictionary: " ++ show other)
         Nothing -> assert False "idLoop is stored"
 
@@ -1044,7 +1207,7 @@ testArrays prelude = do
 
 testBatch4Erasure :: Context -> IO ()
 testBatch4Erasure prelude = do
-    -- Polymorphic higher-order & J arity coercion
+    -- polymorphic function and identity elimination checks
     coercionContext <-
         defineOrDie prelude $
             Text.unlines
@@ -1071,15 +1234,18 @@ testBatch4Erasure prelude = do
                 )
                 "primIntFold instantiated at an erased proof type wraps step and runs"
             let trueVal = LCon (lmoduleConstructors lmodule Map.! Identifier "True") []
+                baseFunction = LLam (LVar 99) (LLit (LitInt 7))
             assert
                 ( case Map.lookup (Identifier "neutralJCoerce") (lmoduleDeclarations lmodule) of
-                    Just decl -> evalExpression lmodule (LApp (LApp (LApp (ldeclBody decl) trueVal) (LLit (LitInt 7))) (LLit (LitInt 99))) == Right (LValLit (LitInt 7))
+                    Just decl ->
+                        evalExpression lmodule (foldl LApp (ldeclBody decl) [trueVal, LUnitErased, baseFunction, LLit (LitInt 99)])
+                            == Right (LValLit (LitInt 7))
                     Nothing -> False
                 )
-                "J coerces a proof-domain function to a neutral-domain function"
+                "J preserves a proof-function slot across a neutral type instantiation"
         Left errs -> assert False ("higher-order/J coercion erasure failed: " ++ show errs)
 
-    -- GADT branch erasure without explicit motive & compound Succ index refinement
+    -- gadt branch erasure without a motive and compound successor refinement
     gadtContext <-
         defineOrDie prelude $
             Text.unlines
@@ -1111,7 +1277,7 @@ testBatch4Erasure prelude = do
                 "compound Succ index pattern refinement evaluates"
         Left errs -> assert False ("GADT erasure failed: " ++ show errs)
 
-    -- First-class non-nullary constructors and qualified nullary constructors
+    -- first-class constructors and qualified nullary constructors
     let aliasedPrelude =
             prelude
                 { contextTypes =
@@ -1124,13 +1290,17 @@ testBatch4Erasure prelude = do
                         (contextAliases prelude)
                 }
         mapJustExpr =
-            Application Explicit
-                (Application Explicit
+            Application
+                Explicit
+                ( Application
+                    Explicit
                     (Application Implicit (Application Implicit (Variable (Identifier "map")) (PrimType PTInt)) (Application Explicit (Variable (Identifier "Maybe")) (PrimType PTInt)))
-                    (Application Implicit (Variable (Identifier "Just")) (PrimType PTInt)))
+                    (Application Implicit (Variable (Identifier "Just")) (PrimType PTInt))
+                )
                 (Application Explicit (Application Explicit (Application Implicit (Variable (Identifier ":")) (PrimType PTInt)) (Literal (LitInt 5))) (Application Implicit (Variable (Identifier "[]")) (PrimType PTInt)))
         consApplyExpr =
-            Application Explicit
+            Application
+                Explicit
                 (Application Explicit (Application Implicit (Variable (Identifier ":")) (PrimType PTInt)) (Literal (LitInt 3)))
                 (Application Implicit (Variable (Identifier "[]")) (PrimType PTInt))
     case eraseSelectedDefinitions aliasedPrelude (reachableDefinitions aliasedPrelude [Identifier "map"]) of
@@ -1156,27 +1326,27 @@ testBatch4Erasure prelude = do
                 other -> assert False ("first-class/qualified constructor erasure failed: " ++ show other)
         Left errs -> assert False ("map erasure failed: " ++ show errs)
 
-    -- Real module-system qualified constructor via Module.loadModuleWithGoals
+    -- qualified constructors loaded through the real module system
     let qualPath = "/tmp/ambiguos-qual-erasure-test.amb"
         removeIfPresent p = doesFileExist p >>= \e -> if e then removeFile p else pure ()
     ( do
-        TextIO.writeFile qualPath "import prelude\nimport qualified prelude as P\nqualTrue :: P.Bool\nqualTrue = P.True\nqualMap :: P.List (P.Maybe Int)\nqualMap = P.map P.Just [1]\n"
-        loaded <- Module.loadModuleWithGoals emptyContext qualPath
-        case loaded of
-            Right (qualCtx, _) -> case eraseSelectedDefinitions qualCtx (reachableDefinitions qualCtx [Identifier "qualTrue", Identifier "qualMap"]) of
-                Right lmodule -> do
-                    assert (lintModule lmodule == Right ()) "qualified module constructors and map Just erase and lint"
-                    assert
-                        (evalModule lmodule (Identifier "qualTrue") == Right (LValCon (lmoduleConstructors lmodule Map.! Identifier "True") []))
-                        "qualified P.True evaluates to canonical True"
-                    assert
-                        ( case evalModule lmodule (Identifier "qualMap") of
-                            Right (LValCon consT [LValCon justT [LValLit (LitInt 1)], LValCon nilT []]) ->
-                                conName consT == Identifier ":" && conName justT == Identifier "Just" && conName nilT == Identifier "[]"
-                            _ -> False
-                        )
-                        "qualified P.map P.Just evaluates cleanly"
-                Left errs -> assert False ("qualified module erasure failed: " ++ show errs)
-            Left err -> assert False ("failed to load qualified test module: " ++ show err)
-      )
+            TextIO.writeFile qualPath "import prelude\nimport qualified prelude as P\nqualTrue :: P.Bool\nqualTrue = P.True\nqualMap :: P.List (P.Maybe Int)\nqualMap = P.map P.Just [1]\n"
+            loaded <- Module.loadModuleWithGoals emptyContext qualPath
+            case loaded of
+                Right (qualCtx, _) -> case eraseSelectedDefinitions qualCtx (reachableDefinitions qualCtx [Identifier "qualTrue", Identifier "qualMap"]) of
+                    Right lmodule -> do
+                        assert (lintModule lmodule == Right ()) "qualified module constructors and map Just erase and lint"
+                        assert
+                            (evalModule lmodule (Identifier "qualTrue") == Right (LValCon (lmoduleConstructors lmodule Map.! Identifier "True") []))
+                            "qualified P.True evaluates to canonical True"
+                        assert
+                            ( case evalModule lmodule (Identifier "qualMap") of
+                                Right (LValCon consT [LValCon justT [LValLit (LitInt 1)], LValCon nilT []]) ->
+                                    conName consT == Identifier ":" && conName justT == Identifier "Just" && conName nilT == Identifier "[]"
+                                _ -> False
+                            )
+                            "qualified P.map P.Just evaluates cleanly"
+                    Left errs -> assert False ("qualified module erasure failed: " ++ show errs)
+                Left err -> assert False ("failed to load qualified test module: " ++ show err)
+        )
         `finally` removeIfPresent qualPath

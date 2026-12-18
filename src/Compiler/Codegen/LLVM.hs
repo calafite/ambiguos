@@ -1,14 +1,19 @@
 {-# LANGUAGE OverloadedStrings #-}
 
--- | Textual LLVM 21 (opaque pointers, @i64@ for runtime values) for
--- closed, call-prepared first-order LCNF. Control flow uses SSA blocks with
--- phi nodes for joins. Closures, partial applications, strings, floats, IO and
--- big literals are rejected with structured errors in this first slice.
-module Compiler.Codegen.LLVM
-    ( LLVMError (..)
-    , renderLLVM
-    , mangleIdentifier
-    ) where
+-- author: Walter Linhares
+-- created: 2026-12-08
+-- modified: 2026-12-18
+
+{- | textual llvm 21 with opaque pointers and i64 runtime values for closed,
+call-prepared first-order lcnf. control flow uses ssa blocks with phi nodes for
+joins. closures, partial applications, strings, floats, io and big literals
+are rejected with structured errors in this first slice.
+-}
+module Compiler.Codegen.LLVM (
+    LLVMError (..),
+    renderLLVM,
+    mangleIdentifier,
+) where
 
 import AST (Identifier (..), Literal (..), PrimOp (..))
 import Compiler.LCNF
@@ -19,8 +24,8 @@ import Control.Monad.State.Strict (StateT, evalStateT, get, gets, lift, modify',
 import qualified Data.ByteString as ByteString
 import Data.Char (ord, toUpper)
 import Data.List (sortOn)
-import qualified Data.Map.Strict as Map
 import Data.Map.Strict (Map)
+import qualified Data.Map.Strict as Map
 import qualified Data.Set as Set
 import Data.Text (Text)
 import qualified Data.Text as Text
@@ -41,10 +46,11 @@ data LLVMError
     | LLVMInvalidCase Identifier
     deriving (Eq, Show)
 
--- | @amb_@ followed by the UTF-8 bytes of the identifier: ASCII letters and
--- digits stay, every other byte (including underscore) becomes @_hh@. The
--- prefix already makes a leading digit a valid symbol character, and the
--- encoding is injective.
+{- | @amb_@ followed by the UTF-8 bytes of the identifier: ASCII letters and
+digits stay, every other byte (including underscore) becomes @_hh@. the
+prefix already makes a leading digit a valid symbol character, and the
+encoding is injective.
+-}
 mangleIdentifier :: Identifier -> Text
 mangleIdentifier (Identifier name) =
     "amb_" <> Text.concat (map encodeByte (ByteString.unpack (Encoding.encodeUtf8 name)))
@@ -101,20 +107,23 @@ renderLLVM cmodule = do
     functions <- mapM (renderFunction cmodule pool ints floats) (Map.elems (cmoduleDeclarations cmodule))
     pure (Text.unlines (stringGlobals pool ++ floatGlobals floats ++ integerGlobals ints ++ declarations ++ concat functions))
 
--- | Every nonempty string literal, deduplicated, numbered in ascending text
--- order. The empty string is the immediate empty list.
+{- | every nonempty string literal, deduplicated, numbered in ascending text
+order. the empty string is the immediate empty list.
+-}
 stringPool :: CModule -> Map Text Int
 stringPool cmodule =
     Map.fromList (zip (Set.toAscList (Set.fromList [text | LitString text <- moduleLiterals cmodule, not (Text.null text)])) [0 ..])
 
--- | Every float literal by its exact bits, so the two zeros and distinct NaNs
--- stay distinct, numbered in ascending bit order.
+{- | every float literal by its exact bits, so the two zeros and distinct NaNs
+stay distinct, numbered in ascending bit order.
+-}
 floatPool :: CModule -> Map Word64 Int
 floatPool cmodule =
     Map.fromList (zip (Set.toAscList (Set.fromList [castDoubleToWord64 n | LitFloat n <- moduleLiterals cmodule])) [0 ..])
 
--- | Every integer literal outside the fixnum range, numbered in ascending
--- numeric order.
+{- | every integer literal outside the fixnum range, numbered in ascending
+numeric order.
+-}
 integerPool :: CModule -> Map Integer Int
 integerPool cmodule =
     Map.fromList (zip (Set.toAscList (Set.fromList [n | LitInt n <- moduleLiterals cmodule, not (isFixnum n)])) [0 ..])
@@ -122,7 +131,7 @@ integerPool cmodule =
 isFixnum :: Integer -> Bool
 isFixnum n = n >= -(2 ^ (62 :: Int)) && n <= 2 ^ (62 :: Int) - 1
 
--- | Every literal of the module: arguments and case alternatives.
+-- | every literal in the module: arguments and case alternatives.
 moduleLiterals :: CModule -> [Literal]
 moduleLiterals cmodule = concatMap (codeStrings . funBody) (Map.elems (cmoduleDeclarations cmodule))
   where
@@ -178,11 +187,11 @@ stringDataSymbol index = "@.amb.str.data." <> Text.pack (show index)
 floatSymbol :: Int -> Text
 floatSymbol index = "@.amb.float." <> Text.pack (show index)
 
--- | A constant address of a static immortal object, as a value operand.
+-- | a constant address of a static immortal object, as a value operand.
 staticOperand :: Text -> Text
 staticOperand symbol = "ptrtoint (ptr " <> symbol <> " to i64)"
 
--- | Immortal float objects with the layout of @AmbFloat@.
+-- | immortal float objects with the layout of @AmbFloat@.
 floatGlobals :: Map Word64 Int -> [Text]
 floatGlobals pool =
     [ floatSymbol index <> " = private constant { i32, i16, i8, i8, double } { i32 -1, i16 0, i8 2, i8 0, double " <> hexDouble bits <> " }, align 8"
@@ -198,10 +207,10 @@ stringGlobals pool =
         | (text, index) <- sortOn snd (Map.toList pool)
         , let bytes = Encoding.encodeUtf8 text
         ]
-        ++ [ "declare i64 @" <> helper <> "(i64, i64)" | helper <- ["amb_string_append", "amb_string_eq", "amb_string_index", "amb_string_slice", "amb_array_new", "amb_array_get"]]
+        ++ ["declare i64 @" <> helper <> "(i64, i64)" | helper <- ["amb_string_append", "amb_string_eq", "amb_string_index", "amb_string_slice", "amb_array_new", "amb_array_get"]]
         ++ ["declare i64 @amb_array_length(i64)", "declare i64 @amb_array_set(i64, i64, i64)"]
-        ++ [ "declare i64 @" <> helper <> "(i64)" | helper <- ["amb_string_length", "amb_string_to_list", "amb_list_to_string", "amb_int_to_string", "amb_float_to_string", "amb_char_to_string"]]
-        ++ [ "declare i64 @" <> helper <> "(i64, i64)" | helper <- ["amb_io_putstr", "amb_io_putstrln", "amb_io_readfile"]]
+        ++ ["declare i64 @" <> helper <> "(i64)" | helper <- ["amb_string_length", "amb_string_to_list", "amb_list_to_string", "amb_int_to_string", "amb_float_to_string", "amb_char_to_string"]]
+        ++ ["declare i64 @" <> helper <> "(i64, i64)" | helper <- ["amb_io_putstr", "amb_io_putstrln", "amb_io_readfile"]]
         ++ ["declare i64 @amb_io_getline(i64)", "declare i64 @amb_io_writefile(i64, i64, i64)"]
         ++ [""]
   where
@@ -229,9 +238,9 @@ declarations =
     , "declare i64 @amb_pap_arg(ptr, i16 zeroext)"
     , "declare i64 @amb_pap_extend(ptr, i64)"
     ]
-        ++ [ "declare i64 @" <> helper <> "(i64, i64)" | helper <- ["amb_int_add", "amb_int_sub", "amb_int_mul", "amb_int_div", "amb_int_mod", "amb_int_pow", "amb_int_eq", "amb_int_ne", "amb_int_lt", "amb_int_le", "amb_int_gt", "amb_int_ge", "amb_bool_eq", "amb_char_eq"]]
-        ++ [ "declare i64 @" <> helper <> "(i64, i64)" | helper <- ["amb_float_add", "amb_float_sub", "amb_float_mul", "amb_float_div", "amb_float_eq", "amb_float_lt", "amb_float_le", "amb_float_gt", "amb_float_ge"]]
-        ++ [ "declare i64 @" <> helper <> "(i64)" | helper <- ["amb_nat_to_int", "amb_int_neg", "amb_char_to_int", "amb_int_to_char", "amb_float_neg", "amb_float_sqrt", "amb_float_sin", "amb_float_cos", "amb_float_exp", "amb_float_log", "amb_int_to_float", "amb_float_to_int", "amb_float_truncate"]]
+        ++ ["declare i64 @" <> helper <> "(i64, i64)" | helper <- ["amb_int_add", "amb_int_sub", "amb_int_mul", "amb_int_div", "amb_int_mod", "amb_int_pow", "amb_int_eq", "amb_int_ne", "amb_int_lt", "amb_int_le", "amb_int_gt", "amb_int_ge", "amb_bool_eq", "amb_char_eq"]]
+        ++ ["declare i64 @" <> helper <> "(i64, i64)" | helper <- ["amb_float_add", "amb_float_sub", "amb_float_mul", "amb_float_div", "amb_float_eq", "amb_float_pattern_eq", "amb_float_lt", "amb_float_le", "amb_float_gt", "amb_float_ge"]]
+        ++ ["declare i64 @" <> helper <> "(i64)" | helper <- ["amb_nat_to_int", "amb_int_neg", "amb_char_to_int", "amb_int_to_char", "amb_float_neg", "amb_float_sqrt", "amb_float_sin", "amb_float_cos", "amb_float_exp", "amb_float_log", "amb_int_to_float", "amb_float_to_int", "amb_float_truncate"]]
         ++ [""]
 
 varName :: VarId -> Text
@@ -259,8 +268,9 @@ renderFunction cmodule pool ints floats declaration = do
   where
     parameterList' params = Text.intercalate ", " ["i64 " <> varName (paramId p) | p <- params]
 
--- | The closure-calling entry of a declaration: saturates the partial
--- application with its captures and the new argument, or extends it.
+{- | the closure-calling entry of a declaration: saturates the partial
+application with its captures and the new argument, or extends it.
+-}
 slowEntry :: FunDecl -> Either LLVMError [Text]
 slowEntry declaration
     | arity == 0 = Right []
@@ -277,9 +287,9 @@ slowEntry declaration
                 ++ [ "  %a" <> Text.pack (show index) <> " = call i64 @amb_pap_arg(ptr %pap, i16 " <> Text.pack (show index) <> ")"
                    | index <- [0 .. arity - 2]
                    ]
-                ++ [ "  call void @amb_inc(i64 %a" <> Text.pack (show index) <> ")" | (index, param) <- zip [0 :: Int ..] (take (arity - 1) params), not (paramBorrowed param)]
-                ++ [ "  %result = call fastcc i64 @" <> fastSymbol name <> "(" <> Text.intercalate ", " (["i64 %a" <> Text.pack (show index) | index <- [0 .. arity - 2]] ++ ["i64 %arg"]) <> ")" ]
-                ++ [ "  call void @amb_dec(i64 %arg)" | paramBorrowed (last params) ]
+                ++ ["  call void @amb_inc(i64 %a" <> Text.pack (show index) <> ")" | (index, param) <- zip [0 :: Int ..] (take (arity - 1) params), not (paramBorrowed param)]
+                ++ ["  %result = call fastcc i64 @" <> fastSymbol name <> "(" <> Text.intercalate ", " (["i64 %a" <> Text.pack (show index) | index <- [0 .. arity - 2]] ++ ["i64 %arg"]) <> ")"]
+                ++ ["  call void @amb_dec(i64 %arg)" | paramBorrowed (last params)]
                 ++ [ "  ret i64 %result"
                    , "extend:"
                    , "  %extended = call i64 @amb_pap_extend(ptr %pap, i64 %arg)"
@@ -295,7 +305,7 @@ slowEntry declaration
 renderBlock :: Block -> [Text]
 renderBlock block = [blockLabel block <> ":"] ++ map ("  " <>) (blockInstructions block ++ [blockTerminator block])
 
--- | Expands the phi markers once every incoming edge is known.
+-- | expands phi markers once every incoming edge is known.
 finalize :: Gen [Block]
 finalize = do
     state <- get
@@ -370,7 +380,7 @@ argument cmodule name env arg = case arg of
         Just tag | ctorArity tag == 0 -> pure (Text.pack (show (ctorIndex tag * 256 + 2)))
         _ -> failWith (LLVMUnsupportedArgument name arg)
 
--- | The exact IEEE bits as an LLVM hexadecimal double constant.
+-- | the exact ieee bits as an llvm hexadecimal double constant.
 hexDouble :: Word64 -> Text
 hexDouble bits =
     let digits = map toUpper (showHex bits "")
@@ -437,7 +447,7 @@ compileCode cmodule name arity = go
         AltDefault body : _ -> go env body
         AltCtor tag binders body : rest -> do
             when (ctorIndex tag < 0 || ctorIndex tag > 65535) (failWith (LLVMInvalidConstructorArity name tag (length binders)))
-            -- Only heap objects and immediate nullary constructors have a tag;
+            -- only heap objects and immediate nullary constructors have a tag;
             -- fixnums, characters and the erased token fall through.
             low2 <- freshTemp
             zeroLow <- freshTemp
@@ -473,7 +483,7 @@ compileCode cmodule name arity = go
         AltLit literal body : rest -> do
             encoded <- argument cmodule name env (ALit literal)
             test <- freshTemp
-            -- Fixnums and characters are canonical immediates, so identity
+            -- fixnums and characters are canonical immediates, so identity
             -- decides; every boxed literal compares through its runtime helper
             -- and the freshly built pattern is released straight away.
             let boxedEquality helper = do
@@ -483,7 +493,7 @@ compileCode cmodule name arity = go
                     emit (test <> " = icmp eq i64 " <> equal <> ", 258")
             case literal of
                 LitInt n | not (isFixnum n) -> boxedEquality "amb_int_eq"
-                LitFloat _ -> boxedEquality "amb_float_eq"
+                LitFloat _ -> boxedEquality "amb_float_pattern_eq"
                 LitString _ -> boxedEquality "amb_string_eq"
                 _ -> emit (test <> " = icmp eq i64 " <> scrutinee <> ", " <> encoded)
             arm <- freshLabel "arm"

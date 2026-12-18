@@ -286,6 +286,8 @@ Import lists use Haskell's syntax: names separated by commas, operators in paren
 
 Fixity declarations travel with their operators across imports, transitively: `import prelude` is enough to parse the prelude's `infixr 1 ==< ==<> >==` chains. A selective import keeps the fixities of the operators it lists, a `hiding` list drops the fixities of the operators it hides, and a `qualified` import keeps them only under the qualified name, so a bare operator of the same name keeps the importer's own (or default) fixity. `ambiguos check`, `run`, `format` and the REPL all parse with these imported fixities.
 
+Top-level declarations cannot replace a name already declared or imported, including a name hidden from unqualified source lookup. Use a distinct top-level name instead. Lexical binders such as lambda and `let` parameters may still shadow names locally. Import merging tracks each binding's origin using a canonical module path and declaration allocation slot: repeated and diamond imports of one file share identity, while separate same-named declarations conflict when brought into the same unqualified scope. Distinct qualified term bindings remain addressable through their aliases. Qualified same-spelled data and record types still resolve through source-name aliases, and origin metadata does not survive when a caller passes the returned `Context` into a separate module load.
+
 ---
 
 ## Syntax Reference

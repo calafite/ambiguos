@@ -1,27 +1,35 @@
 {-# LANGUAGE OverloadedStrings #-}
 
-module Evaluation.Strict
-    ( StrictValue (..)
-    , StrictEvalError (..)
-    , defaultByRunStepLimit
-    , evalStrictClosed
-    , renderStrictValue
-    , renderStrictError
-    ) where
+{-
+author: Walter Linhares
+created: 2026-12-16
+modified: 2026-12-18
+-}
 
-import AST
-    ( CaseBranch (..)
-    , Clause (..)
-    , Expression (..)
-    , Guard (..)
-    , GuardedRhs (..)
-    , Identifier (..)
-    , Literal (..)
-    , Pattern (..)
-    , PrimOp (..)
-    , Statement (..)
-    , Visibility (..)
-    )
+module Evaluation.Strict (
+    StrictValue (..),
+    StrictEvalError (..),
+    defaultByRunStepLimit,
+    evalStrictClosed,
+    renderStrictValue,
+    renderStrictError,
+) where
+
+import AST (
+    BindingKey,
+    CaseBranch (..),
+    Clause (..),
+    Expression (..),
+    Guard (..),
+    GuardedRhs (..),
+    Identifier (..),
+    Literal (..),
+    Pattern (..),
+    PrimOp (..),
+    Statement (..),
+    Visibility (..),
+    bindingKey,
+ )
 import Control.Monad (foldM)
 import Control.Monad.Reader (ReaderT (..), ask, runReaderT)
 import Control.Monad.State.Strict (StateT (..), get, put, runStateT)
@@ -34,12 +42,13 @@ import qualified Data.Set as Set
 import Data.Text (Text)
 import qualified Data.Text as Text
 import Evaluation.Primitive (isIOPrimOp, maxReferenceArrayLength, primitiveArity)
+import LiteralSemantics (literalPatternMatches)
 import PatternMatch (compileClauses)
 
 data StrictValue
     = SValLit !Literal
     | SValCon !Identifier ![StrictValue]
-    | SValClosure !Visibility !Identifier !Expression (Map Identifier StrictValue)
+    | SValClosure !Visibility !Identifier !Expression (Map BindingKey StrictValue)
     | SValPrimOp !PrimOp ![StrictValue]
     | SValPrimReflexivity ![StrictValue]
     | SValRefl !StrictValue !StrictValue
@@ -62,13 +71,22 @@ data StrictConfig = StrictConfig
     , strictConstructors :: !(Set Identifier)
     }
 
-type StrictEnv = Map Identifier StrictValue
+type StrictEnv = Map BindingKey StrictValue
+
+-- | inserts a local binding by identity while preserving its display name.
+insertStrictLocal :: Identifier -> StrictValue -> StrictEnv -> StrictEnv
+insertStrictLocal name value = Map.insert (bindingKey name) value
 
 type StrictM = ReaderT StrictConfig (StateT Int (Either StrictEvalError))
 
+-- | supplies the default reduction budget for compile-time execution.
 defaultByRunStepLimit :: Int
 defaultByRunStepLimit = 1000000
 
+{- | evaluates a closed expression with a bounded step budget and global inputs.
+local bindings use typed keys, while global definitions keep source names.
+returns the value and consumed steps or the first strict evaluation failure.
+-}
 evalStrictClosed ::
     Int ->
     Map Identifier Expression ->
@@ -81,6 +99,9 @@ evalStrictClosed stepLimit defs ctorNames expr = do
     (val, remaining) <- runStateT (runReaderT (evalStrict Map.empty expr) cfg) stepLimit
     pure (val, stepLimit - remaining)
 
+{- | consumes one unit of the configured evaluation budget.
+fails with the configured limit when no fuel remains.
+-}
 tickStep :: StrictM ()
 tickStep = do
     cfg <- ask
@@ -89,15 +110,22 @@ tickStep = do
         then lift (lift (Left (StrictStepLimitExceeded (strictStepLimit cfg))))
         else lift (put (fuel - 1))
 
+-- | raises a strict evaluation error in the evaluator stack.
 throwStrict :: StrictEvalError -> StrictM a
 throwStrict = lift . lift . Left
 
+{- | retries with a fallback only when the primary computation is unbound.
+the fallback starts with the fuel available before the primary attempt.
+-}
 catchStrictUnbound :: StrictM StrictValue -> StrictM StrictValue -> StrictM StrictValue
 catchStrictUnbound primary fallback = ReaderT $ \cfg -> StateT $ \fuel ->
     case runStateT (runReaderT primary cfg) fuel of
         Left (StrictUnboundVariable _) -> runStateT (runReaderT fallback cfg) fuel
         other -> other
 
+{- | evaluates an expression to a strict value in its lexical environment.
+binder insertion always uses the resolved key rather than display spelling.
+-}
 evalStrict :: StrictEnv -> Expression -> StrictM StrictValue
 evalStrict env expression = case unfoldStrictApp expression of
     (J, args)
@@ -110,7 +138,7 @@ evalStrict env expression = case unfoldStrictApp expression of
         Located _ inner -> evalStrict env inner
         Annotation term _ -> evalStrict env term
         Universe _ -> pure SValErased
-        Pi {} -> pure SValErased
+        Pi{} -> pure SValErased
         PrimType _ -> pure SValErased
         Identity -> pure SValErased
         Reflexivity -> pure (SValPrimReflexivity [])
@@ -127,7 +155,7 @@ evalStrict env expression = case unfoldStrictApp expression of
         Lambda vis param _ body -> pure (SValClosure vis param body env)
         Let param _ defExpr body -> do
             defVal <- evalStrict env defExpr
-            evalStrict (Map.insert param defVal env) body
+            evalStrict (insertStrictLocal param defVal env) body
         Variable ident -> evalStrictVariable env ident
         Application vis fn arg -> do
             fnVal <- evalStrict env fn
@@ -151,8 +179,11 @@ evalStrict env expression = case unfoldStrictApp expression of
             tickStep
             evalStrictCase env targetVal branches
 
+{- | resolves a local binding before checking constructors and global definitions.
+local lookup is by typed identity; failures retain the source-facing name.
+-}
 evalStrictVariable :: StrictEnv -> Identifier -> StrictM StrictValue
-evalStrictVariable env ident = case Map.lookup ident env of
+evalStrictVariable env ident = case Map.lookup (bindingKey ident) env of
     Just val -> pure val
     Nothing -> do
         cfg <- ask
@@ -164,6 +195,7 @@ evalStrictVariable env ident = case Map.lookup ident env of
                     evalStrict Map.empty defExpr
                 Nothing -> throwStrict (StrictUnboundVariable ident)
 
+-- | evaluates an argument according to visibility and applies its function.
 evalArgAndApply :: StrictEnv -> Visibility -> StrictValue -> Expression -> StrictM StrictValue
 evalArgAndApply env vis fnVal arg = do
     argVal <- case vis of
@@ -171,14 +203,18 @@ evalArgAndApply env vis fnVal arg = do
         _ -> evalStrict env arg
     applyStrictWithVisibility vis fnVal argVal
 
+-- | applies a value with explicit visibility.
 applyStrictValue :: StrictValue -> StrictValue -> StrictM StrictValue
 applyStrictValue = applyStrictWithVisibility Explicit
 
+{- | applies closures, constructors, and primitive values with visibility rules.
+closure environments are extended by the parameter's typed local key.
+-}
 applyStrictWithVisibility :: Visibility -> StrictValue -> StrictValue -> StrictM StrictValue
 applyStrictWithVisibility vis fnVal argVal = case fnVal of
     SValClosure _ param body closureEnv -> do
         tickStep
-        evalStrict (Map.insert param argVal closureEnv) body
+        evalStrict (insertStrictLocal param argVal closureEnv) body
     SValCon con args
         | vis == Explicit -> pure (SValCon con (args ++ [argVal]))
         | otherwise -> pure (SValCon con args)
@@ -204,6 +240,7 @@ applyStrictWithVisibility vis fnVal argVal = case fnVal of
     SValErased -> pure SValErased
     _ -> throwStrict (StrictRuntimeError ("cannot apply non-function value: " <> renderStrictValue fnVal))
 
+-- | separates a left-associated application into its head and ordered spine.
 unfoldStrictApp :: Expression -> (Expression, [(Visibility, Expression)])
 unfoldStrictApp = go []
   where
@@ -211,24 +248,29 @@ unfoldStrictApp = go []
         Application vis fn arg -> go ((vis, arg) : acc) fn
         other -> (other, acc)
 
+-- | removes source locations and annotations before structural inspection.
 stripAnnLoc :: Expression -> Expression
 stripAnnLoc (Located _ inner) = stripAnnLoc inner
 stripAnnLoc (Annotation inner _) = stripAnnLoc inner
 stripAnnLoc expr = expr
 
+{- | selects the first matching case branch and evaluates its guards and body.
+pattern bindings retain typed local identity in the extended environment.
+-}
 evalStrictCase :: StrictEnv -> StrictValue -> [CaseBranch] -> StrictM StrictValue
 evalStrictCase _ targetVal [] = throwStrict (StrictNonExhaustiveCase targetVal)
 evalStrictCase env targetVal (CaseBranch pat rhss wheres : rest) =
     case tryMatchStrict pat targetVal of
         Nothing -> evalStrictCase env targetVal rest
         Just bindings -> do
-            let envWithBindings = foldr (uncurry Map.insert) env bindings
+            let envWithBindings = foldr (uncurry insertStrictLocal) env bindings
             envWithWheres <- bindStrictWheres envWithBindings wheres
             mResult <- evalStrictGuards envWithWheres rhss
             case mResult of
                 Just result -> pure result
                 Nothing -> evalStrictCase env targetVal rest
 
+-- | evaluates local declarations and ties recursive function groups.
 bindStrictWheres :: StrictEnv -> [Statement] -> StrictM StrictEnv
 bindStrictWheres env [] = pure env
 bindStrictWheres env stmts = go env stmts
@@ -240,20 +282,20 @@ bindStrictWheres env stmts = go env stmts
                 then
                     let knottedEnv =
                             foldl
-                                (\acc (n, vis, p, b) -> Map.insert n (SValClosure vis p b knottedEnv) acc)
+                                (\acc (n, vis, p, b) -> insertStrictLocal n (SValClosure vis p b knottedEnv) acc)
                                 curEnv
                                 fnItems
                      in go knottedEnv restAfterFns
                 else case remaining of
                     Definition _ name _ defExpr : rest -> do
                         val <- evalStrict curEnv defExpr
-                        go (Map.insert name val curEnv) rest
+                        go (insertStrictLocal name val curEnv) rest
                     FunctionDefinition _ name mType clauses : rest -> do
                         val <- evalStrict curEnv (compileClauses mType clauses)
-                        go (Map.insert name val curEnv) rest
+                        go (insertStrictLocal name val curEnv) rest
                     FunctionClause clause : rest -> do
                         val <- evalStrict curEnv (compileClauses Nothing [clause])
-                        go (Map.insert (clauseName clause) val curEnv) rest
+                        go (insertStrictLocal (clauseName clause) val curEnv) rest
                     _ : rest -> go curEnv rest
 
     spanFunctionWheres [] = ([], [])
@@ -274,6 +316,7 @@ bindStrictWheres env stmts = go env stmts
         _ -> Nothing
     asFunctionWhere _ = Nothing
 
+-- | checks guarded right-hand sides in order and returns the first result.
 evalStrictGuards :: StrictEnv -> [GuardedRhs] -> StrictM (Maybe StrictValue)
 evalStrictGuards _ [] = pure Nothing
 evalStrictGuards env (GuardedRhs guards body : rest) = do
@@ -292,9 +335,10 @@ evalStrictGuards env (GuardedRhs guards body : rest) = do
     evalGuards curEnv (PatGuard pat gExpr : gs) = do
         gVal <- evalStrict curEnv gExpr
         case tryMatchStrict pat gVal of
-            Just bindings -> evalGuards (foldr (uncurry Map.insert) curEnv bindings) gs
+            Just bindings -> evalGuards (foldr (uncurry insertStrictLocal) curEnv bindings) gs
             Nothing -> pure Nothing
 
+-- | matches a strict value and returns bindings with their resolved identities.
 tryMatchStrict :: Pattern -> StrictValue -> Maybe [(Identifier, StrictValue)]
 tryMatchStrict pat value = case pat of
     PatWild -> Just []
@@ -304,7 +348,7 @@ tryMatchStrict pat value = case pat of
         actualText <- strictValueToText value
         if expectedText == actualText then Just [] else Nothing
     PatLit lit -> case value of
-        SValLit actualLit | lit == actualLit -> Just []
+        SValLit actualLit | literalPatternMatches lit actualLit -> Just []
         _ -> Nothing
     PatCon con pats -> case (con, pats, value) of
         (Identifier "[]", [], SValLit (LitString s))
@@ -342,6 +386,7 @@ tryMatchStrict pat value = case pat of
     PatList (firstPat : restPats) ->
         tryMatchStrict (PatCon (Identifier ":") [firstPat, PatList restPats]) value
 
+-- | matches parallel pattern and value lists when their lengths agree.
 zipMatchStrict :: [Pattern] -> [StrictValue] -> Maybe [(Identifier, StrictValue)]
 zipMatchStrict [] [] = Just []
 zipMatchStrict (p : ps) (v : vs) = do
@@ -350,6 +395,7 @@ zipMatchStrict (p : ps) (v : vs) = do
     pure (b1 ++ b2)
 zipMatchStrict _ _ = Nothing
 
+-- | executes a saturated primitive operation or rejects unsupported input.
 applyStrictPrimOp :: PrimOp -> [StrictValue] -> StrictM StrictValue
 applyStrictPrimOp operation args
     | isIOPrimOp operation = throwStrict (StrictImpureIO operation)
@@ -362,8 +408,9 @@ applyStrictPrimOp operation args
             throwStrict (StrictRuntimeError "primIntDiv: division by zero")
         (IntMod, [SValLit (LitInt _), SValLit (LitInt 0)]) ->
             throwStrict (StrictRuntimeError "primIntMod: division by zero")
-        (IntPow, [SValLit (LitInt _), SValLit (LitInt b)]) | b < 0 ->
-            throwStrict (StrictRuntimeError "primIntPow: negative exponent")
+        (IntPow, [SValLit (LitInt _), SValLit (LitInt b)])
+            | b < 0 ->
+                throwStrict (StrictRuntimeError "primIntPow: negative exponent")
         (_, [SValLit (LitInt a), SValLit (LitInt b)])
             | Just result <- intBinaryStrict operation a b -> pure result
         (IntFold, [_ty, SValLit (LitInt n), z, step]) ->
@@ -489,6 +536,7 @@ applyStrictPrimOp operation args
             (\c rest -> SValCon (Identifier ":") [SValLit (LitChar c), rest])
             (SValCon (Identifier "[]") [])
 
+-- | extracts text from strict strings and character lists.
 strictValueToText :: StrictValue -> Maybe Text
 strictValueToText val = case val of
     SValLit (LitString s) -> Just s
@@ -497,6 +545,7 @@ strictValueToText val = case val of
         Text.cons c <$> strictValueToText rest
     _ -> Nothing
 
+-- | renders a strict value for diagnostics.
 renderStrictValue :: StrictValue -> Text
 renderStrictValue val = case val of
     SValLit (LitInt n) -> Text.pack (show n)
@@ -505,7 +554,7 @@ renderStrictValue val = case val of
     SValLit (LitString s) -> Text.pack (show s)
     SValCon (Identifier name) [] -> name
     SValCon (Identifier name) args -> name <> " " <> Text.unwords (map renderAtom args)
-    SValClosure {} -> "<function>"
+    SValClosure{} -> "<function>"
     SValPrimOp op _ -> "prim" <> Text.pack (show op)
     SValPrimReflexivity [] -> "Refl"
     SValPrimReflexivity args -> "Refl " <> Text.unwords (map renderAtom args)
@@ -515,9 +564,10 @@ renderStrictValue val = case val of
     SValErased -> "<erased>"
   where
     renderAtom v@(SValCon _ (_ : _)) = "(" <> renderStrictValue v <> ")"
-    renderAtom v@(SValRefl {}) = "(" <> renderStrictValue v <> ")"
+    renderAtom v@(SValRefl{}) = "(" <> renderStrictValue v <> ")"
     renderAtom v = renderStrictValue v
 
+-- | renders strict evaluation failures with their useful source details.
 renderStrictError :: StrictEvalError -> Text
 renderStrictError err = case err of
     StrictStepLimitExceeded limit -> "step limit exceeded (" <> Text.pack (show limit) <> " steps)"

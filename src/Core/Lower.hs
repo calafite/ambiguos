@@ -1,22 +1,26 @@
 {-# LANGUAGE OverloadedStrings #-}
 
--- | The untrusted adapter from surface expressions into 'Core.Syntax'.
---
--- It accepts fully elaborated expressions only: annotations were already
--- checked by the elaborator, so they have no role in Core and are dropped.
--- Forms the kernel cannot check (dependent elimination, unsolved holes and
--- metas, records, tuples, non-fixed universes) are rejected explicitly instead
--- of being partially accepted.
-module Core.Lower
-    ( LowerError (..)
-    , lowerTerm
-    , lowerContextTerm
-    , lowerCheckedTerm
-    , lowerCheckedTermWithType
-    , lowerCheckedContext
-    , lowerGlobalEnv
-    , lowerDataDeclarations
-    ) where
+{-
+author: Walter Linhares
+created: 2026-12-07
+modified: 2026-12-18
+-}
+
+{- | the untrusted adapter from elaborated surface expressions into core terms.
+
+annotations are discarded, and forms the kernel cannot check are rejected
+explicitly rather than partially accepted.
+-}
+module Core.Lower (
+    LowerError (..),
+    lowerTerm,
+    lowerContextTerm,
+    lowerCheckedTerm,
+    lowerCheckedTermWithType,
+    lowerCheckedContext,
+    lowerGlobalEnv,
+    lowerDataDeclarations,
+) where
 
 import AST (CaseBranch (..), Expression, GuardedRhs (..), Identifier (..), Pattern (..), PrimType (..), Statement (..), UniverseLevel (..), Visibility (..))
 import qualified AST
@@ -34,7 +38,7 @@ import Data.Set (Set)
 import qualified Data.Set as Set
 import qualified Data.Text as Text
 import Evaluation (areDefinitionallyEqual)
-import Substitution (freeVariables, freshIdentifier, substitute)
+import Substitution (freeVariables, freshLocalIdentifier, substitute)
 import TypeChecker.Types (Context (..), DataInfo (..), emptyContext, extendContextDefinition, extendContextType, resolveAlias, typeConstructorContext, weakHeadNormalType)
 
 data LowerError
@@ -62,18 +66,16 @@ data NameMode
     | TypeMode
     deriving (Eq)
 
--- | Lower under a local scope listed innermost first. Free names are
--- definitions.
+{- | lowers under a local scope listed innermost first, treating free names as
+definitions.
+-}
 lowerTerm :: [Identifier] -> Expression -> Either LowerError Term
 lowerTerm = lowerWith (Right . Left . Core.DefinitionRef)
 
--- | Lowers a type-oriented expression of a checked context: free names that
--- are datatypes become datatype references, constructors become references
--- qualified by their owner, and everything else is a definition. A name that is
--- both a datatype and a constructor (@Pair@, @Unit@) resolves to the datatype.
--- Telling a same-spelled constructor value in a dependent index apart needs
--- resolved-reference tags from the elaborator, which this untagged helper
--- cannot infer.
+{- | lowers a checked-context expression, resolving free names to datatype,
+constructor, primitive, or definition references. ambiguous shared names
+require elaborator reference tags that this helper does not receive.
+-}
 lowerContextTerm :: Context -> [Identifier] -> Expression -> Either LowerError Term
 lowerContextTerm context locals expression = do
     resolve <- contextResolver context
@@ -136,11 +138,11 @@ lowerWith resolve = go
         AST.ByRun body -> Core.ByRun <$> go locals body
         AST.Located _ inner -> go locals inner
         AST.Annotation term _ -> go locals term
-        AST.Case {} -> Left (UnsupportedExpression expression)
+        AST.Case{} -> Left (UnsupportedExpression expression)
         AST.Hole _ -> Left (UnsupportedExpression expression)
         AST.MetaVar _ -> Left (UnsupportedExpression expression)
-        AST.Projection {} -> Left (UnsupportedExpression expression)
-        AST.RecordLiteral {} -> Left (UnsupportedExpression expression)
+        AST.Projection{} -> Left (UnsupportedExpression expression)
+        AST.RecordLiteral{} -> Left (UnsupportedExpression expression)
         AST.Tuple _ -> Left (UnsupportedExpression expression)
 
 lowerGlobalEnv :: Map Identifier Expression -> Map Identifier Expression -> Either LowerError GlobalEnv
@@ -149,11 +151,9 @@ lowerGlobalEnv types definitions =
         <$> traverse (lowerTerm []) types
         <*> traverse (lowerTerm []) definitions
 
--- | The data declarations of a checked context. A datatype's type is rebuilt
--- from its parameters and universe (which already carries the indices), because
--- @contextTypes@ holds one entry per spelling and a constructor named like its
--- datatype overwrites it. Constructor types come from @contextTypes@. Builtin
--- data (@Void@) is a kernel constant, so it is not a declaration.
+{- | lowers checked-context data declarations, rebuilding their types from
+parameters and universes while retaining constructor types and dependencies.
+-}
 lowerDataDeclarations :: Context -> Either LowerError (Map Identifier DataDecl)
 lowerDataDeclarations context = do
     let declared = Map.difference (contextData context) (contextData emptyContext)
@@ -214,7 +214,7 @@ constructorPrefix context dataName params conType =
   where
     peelBinders ctx used acc expr = case weakHeadNormalType ctx expr of
         AST.Pi _ binder domain codomain ->
-            let fresh = freshIdentifier (if binder == AST.Identifier "_" then AST.Identifier "_p" else binder) used
+            let fresh = freshLocalIdentifier (if binder == AST.Identifier "_" then AST.Identifier "_p" else binder) used
                 used' = Set.insert fresh used
                 codomain' = if binder == fresh then codomain else substitute binder (AST.Variable fresh) codomain
                 ctx' = extendContextType fresh domain ctx
@@ -232,16 +232,10 @@ constructorPrefix context dataName params conType =
                 else count
     matchingPrefix _ count _ _ _ _ = count
 
--- | Lowers an elaborated value, tracking lambda and let locals. Types are
--- lowered type-orientedly. It also understands one limited @Case@ shape: an
--- explicit motive over a variable of a datatype with concrete parameters and
--- indices that are distinct bound variables (flat constructor patterns of
--- plain variables; hidden constructor binders become Core branch binders and
--- index variables are refined to the constructor's indices in each branch), or
--- of a primitive or String type (literal patterns and a wildcard default). All
--- branches are unconditional.
--- A free name that is both a datatype and a constructor is rejected instead of
--- guessed. The result is untrusted: Core checks it independently.
+{- | lowers an elaborated term and tracks local binders by identity. supported
+cases require unconditional branches with flat variable patterns or
+primitive literals; unsupported dependent forms are rejected for core checks.
+-}
 lowerCheckedTerm :: Context -> [Identifier] -> Expression -> Either LowerError Term
 lowerCheckedTerm context0 locals0 expression0 =
     lowerCheckedTermWith False Core.emptyGlobalEnv ValueMode context0 locals0 (initialCoreLocals context0 locals0) Nothing expression0
@@ -505,8 +499,8 @@ lowerCheckedTermWith allowAmbiguous coreEnv mode0 context0 locals0 coreLocals0 e
                         Core.ByRun <$> go ValueMode context locals coreLocals (Just (Core.Global (Core.DataRef (Identifier "Bool")))) body
                     AST.Hole _ -> Left (UnsupportedExpression expression)
                     AST.MetaVar _ -> Left (UnsupportedExpression expression)
-                    AST.Projection {} -> Left (UnsupportedExpression expression)
-                    AST.RecordLiteral {} -> Left (UnsupportedExpression expression)
+                    AST.Projection{} -> Left (UnsupportedExpression expression)
+                    AST.RecordLiteral{} -> Left (UnsupportedExpression expression)
                     AST.Tuple _ -> Left (UnsupportedExpression expression)
 
         lowerCaseEntry context locals coreLocals expectedCore expression target motive branches =
@@ -525,7 +519,7 @@ lowerCheckedTermWith allowAmbiguous coreEnv mode0 context0 locals0 coreLocals0 e
                 Just ty -> Right (maybe ty id (whnfMaybe coreEnv ty))
                 Nothing -> Left (UnsupportedCaseTarget target)
             let taken = Set.unions [Set.fromList (contextLocals context ++ locals), Map.keysSet (contextTypes context), freeVariables target, maybe Set.empty (freeVariables . snd) motive]
-                scrutVar = freshIdentifier (Identifier "_scrut") taken
+                scrutVar = freshLocalIdentifier (Identifier "_scrut") taken
                 surfaceType = coreToSurface taken locals scrutineeType
                 context' = extendContextType scrutVar surfaceType context
                 locals' = scrutVar : locals
@@ -580,7 +574,7 @@ lowerCheckedTermWith allowAmbiguous coreEnv mode0 context0 locals0 coreLocals0 e
                             (Just (motiveName, motiveResult), _) -> do
                                 indexSources <- indexVariables (Set.fromList (contextLocals context ++ locals)) indexArguments
                                 let used = Set.unions [Set.fromList (contextLocals context ++ locals), Set.fromList [motiveName, targetName], freeVariables motiveResult, Set.unions (map freeVariables typeArguments)]
-                                    (indexNames, _) = foldl (\(names, taken) (_, binder, _) -> let name = freshIdentifier (if binder == AST.Identifier "_" then AST.Identifier "index" else binder) taken in (names ++ [name], Set.insert name taken)) ([], used) indexBindersInfo
+                                    (indexNames, _) = foldl (\(names, taken) (_, binder, _) -> let name = freshLocalIdentifier (if binder == AST.Identifier "_" then AST.Identifier "index" else binder) taken in (names ++ [name], Set.insert name taken)) ([], used) indexBindersInfo
                                     indexBinders = zip3 [visibility | (visibility, _, _) <- indexBindersInfo] indexNames (indexDomains paramBinders indexBindersInfo parameterArguments indexNames)
                                     family = foldl (\function (visibility, argument) -> AST.Application visibility function argument) (AST.Variable dataName) (zip (map (\(v, _, _) -> v) allBinders) (parameterArguments ++ map AST.Variable indexNames))
                                     generalized = foldl (\body (source, name) -> substitute source (AST.Variable name) body) (if motiveName == targetName then motiveResult else substitute targetName (AST.Variable motiveName) motiveResult) [(source, name) | (source, name) <- zip indexSources indexNames, source /= motiveName]
@@ -688,7 +682,7 @@ lowerCheckedTermWith allowAmbiguous coreEnv mode0 context0 locals0 coreLocals0 e
             loweredMotive <- case (motive, expectedCore) of
                 (Just (motiveName, motiveResult), _) -> do
                     let used = Set.unions [bound, Set.fromList [targetName, motiveName], freeVariables motiveResult, freeVariables typeA, freeVariables left, freeVariables right]
-                        rightName = freshIdentifier (AST.Identifier "right") used
+                        rightName = freshLocalIdentifier (AST.Identifier "right") used
                         identityOf endpoint = AST.Application Explicit (AST.Application Explicit (AST.Application Explicit AST.Identity typeA) left) endpoint
                         targetAbstracted = if motiveName == targetName then motiveResult else substitute targetName (AST.Variable motiveName) motiveResult
                         generalized = case rightSource of
@@ -813,11 +807,12 @@ lowerCheckedTermWith allowAmbiguous coreEnv mode0 context0 locals0 coreLocals0 e
                     let explicitTaken0 = Set.fromList (contextLocals context ++ locals ++ [v | Just v <- maybeVars] ++ [s | Just s <- maybeIndexSources])
                         (variables, _) =
                             foldr
-                                (\mv (acc, taken) -> case mv of
+                                ( \mv (acc, taken) -> case mv of
                                     Just v -> (v : acc, taken)
                                     Nothing ->
-                                        let fresh = freshIdentifier (Identifier "_pat") taken
-                                         in (fresh : acc, Set.insert fresh taken))
+                                        let fresh = freshLocalIdentifier (Identifier "_pat") taken
+                                         in (fresh : acc, Set.insert fresh taken)
+                                )
                                 ([], explicitTaken0)
                                 (reverse maybeVars)
                         variablesOrdered = reverse variables
@@ -828,7 +823,7 @@ lowerCheckedTermWith allowAmbiguous coreEnv mode0 context0 locals0 coreLocals0 e
                     (paramVisibilities, remaining) <- maybe (Left (UnsupportedConstructorBinders constructor)) Right (peelLeadingParameters parameterArguments constructorType)
                     let localType = maybe (AST.Variable dataName) id (lookup constructor (dataConstructors info))
                         usedParameters = snd (foldr (\parameter@(_, name, domain) (needed, found) -> if Set.member name needed then (Set.union needed (freeVariables domain), parameter : found) else (needed, found)) (freeVariables localType, []) (dataParams info))
-                        reserved = foldl (\taken (_, name, _) -> Set.insert (freshIdentifier name taken) taken) (Set.fromList (contextLocals context ++ locals ++ variablesOrdered)) usedParameters
+                        reserved = foldl (\taken (_, name, _) -> Set.insert (freshLocalIdentifier name taken) taken) (Set.fromList (contextLocals context ++ locals ++ variablesOrdered)) usedParameters
                     (binders, result) <- replayBinders context constructor reserved variablesOrdered remaining
                     let (_, resultArguments) = applicationSpine result
                         refinements = [(source, refinement) | (Just source, refinement) <- zip maybeIndexSources (drop effectiveParamCount resultArguments)]
@@ -885,7 +880,7 @@ lowerCheckedTermWith allowAmbiguous coreEnv mode0 context0 locals0 coreLocals0 e
                                         surfaceDom = coreToSurface taken bLocals dom
                                         binderName =
                                             if depName `elem` fieldNames
-                                                then freshIdentifier (Identifier "_convoy") (Set.fromList (contextLocals bCtx ++ bLocals))
+                                                then freshLocalIdentifier (Identifier "_convoy") (Set.fromList (contextLocals bCtx ++ bLocals))
                                                 else depName
                                      in (extendContextType binderName surfaceDom bCtx, binderName : bLocals, Just dom : bCoreLocals)
                                 (finalCtx, finalLocals, finalCoreLocals) = foldl extendConvoy (bodyContext, bodyLocals, bodyCoreLocals) (zip depVars convoyDomains)
@@ -929,18 +924,18 @@ lowerCheckedTermWith allowAmbiguous coreEnv mode0 context0 locals0 coreLocals0 e
         replayBinders context constructor taken variables expression = case (weakHeadNormalType context expression, variables) of
             (AST.Pi visibility binder domain codomain, _)
                 | visibility /= Explicit ->
-                    let name = freshIdentifier binder taken
+                    let name = freshLocalIdentifier binder taken
                      in prepend (visibility, name, domain) <$> replayBinders context constructor (Set.insert name taken) variables (substitute binder (AST.Variable name) codomain)
             (AST.Pi _ binder domain codomain, name : rest) ->
                 prepend (Explicit, name, domain) <$> replayBinders context constructor taken rest (substitute binder (AST.Variable name) codomain)
-            (AST.Pi {}, []) -> Left (UnsupportedConstructorBinders constructor)
+            (AST.Pi{}, []) -> Left (UnsupportedConstructorBinders constructor)
             (_, _ : _) -> Left (UnsupportedConstructorBinders constructor)
             (result, []) -> Right ([], result)
 
         replayAllBinders context taken expression = case weakHeadNormalType context expression of
             AST.Pi visibility binder domain codomain ->
                 let baseName = if binder == AST.Identifier "_" then Identifier "_f" else binder
-                    name = freshIdentifier baseName taken
+                    name = freshLocalIdentifier baseName taken
                  in prepend (visibility, name, domain) <$> replayAllBinders context (Set.insert name taken) (substitute binder (AST.Variable name) codomain)
             result -> Right ([], result)
 
@@ -1094,7 +1089,7 @@ coreToSurface taken0 locals0 = go (Set.union taken0 (Set.fromList disambiguated)
     disambiguate _ _ [] = []
     disambiguate seen avoid (name : rest)
         | Set.member name seen =
-            let fresh = freshIdentifier name avoid
+            let fresh = freshLocalIdentifier name avoid
              in fresh : disambiguate (Set.insert fresh seen) (Set.insert fresh avoid) rest
         | otherwise = name : disambiguate (Set.insert name seen) avoid rest
     go taken locals term = case term of
@@ -1106,15 +1101,15 @@ coreToSurface taken0 locals0 = go (Set.union taken0 (Set.fromList disambiguated)
         Core.Global (Core.ConstructorRef _ name) -> AST.Variable name
         Core.Sort level -> AST.Universe (UFixed level)
         Core.Lambda vis dom body ->
-            let v = freshIdentifier (Identifier "_x") taken
+            let v = freshLocalIdentifier (Identifier "_x") taken
              in AST.Lambda vis v (Just (go taken locals dom)) (go (Set.insert v taken) (v : locals) body)
         Core.Application vis fn arg ->
             AST.Application vis (go taken locals fn) (go taken locals arg)
         Core.Pi vis dom cod ->
-            let v = freshIdentifier (Identifier "_x") taken
+            let v = freshLocalIdentifier (Identifier "_x") taken
              in AST.Pi vis v (go taken locals dom) (go (Set.insert v taken) (v : locals) cod)
         Core.Let ann val body ->
-            let v = freshIdentifier (Identifier "_x") taken
+            let v = freshLocalIdentifier (Identifier "_x") taken
              in AST.Let v (Just (go taken locals ann)) (go taken locals val) (go (Set.insert v taken) (v : locals) body)
         Core.Literal lit -> AST.Literal lit
         Core.PrimitiveType pt -> AST.PrimType pt
@@ -1142,7 +1137,7 @@ coreToSurface taken0 locals0 = go (Set.union taken0 (Set.fromList disambiguated)
             CaseBranch (PatCon (Identifier "Refl") []) [GuardedRhs [] (go taken locals body)] []
     allocFresh 0 taken acc = (reverse acc, taken)
     allocFresh n taken acc =
-        let v = freshIdentifier (Identifier "_p") taken
+        let v = freshLocalIdentifier (Identifier "_p") taken
          in allocFresh (n - 1) (Set.insert v taken) (v : acc)
 
 stripLocations :: Expression -> Expression

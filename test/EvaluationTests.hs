@@ -1,16 +1,27 @@
 {-# LANGUAGE OverloadedStrings #-}
 
-module EvaluationTests (
-    testEvaluation
-  ) where
+{-
+author: Walter Linhares
+created: 2026-11-29
+modified: 2026-12-18
+-}
 
-import AST (CaseBranch (..), Clause (..), Expression (..), Guard (..), GuardedRhs (..), Identifier (..), Literal (..), Pattern (..), PrimOp (..), PrimType (..), Statement (..), Visibility (..))
+module EvaluationTests (
+    testEvaluation,
+) where
+
+import AST (CaseBranch (..), Clause (..), Expression (..), Guard (..), GuardedRhs (..), Identifier (..), Literal (..), Pattern (..), PrimOp (..), PrimType (..), Statement (..), Visibility (..), identifierLocalId, unIdentifier)
 import qualified Data.Map.Strict as Map
+import Data.Maybe (isJust)
 import qualified Data.Set as Set
-import Evaluation (Neutral (..), Value (..), areDefinitionallyEqual, emptyEnvironment, evaluate, evaluateWeakHeadNormalForm, normalize)
+import Evaluation (Neutral (..), Value (..), areDefinitionallyEqual, emptyEnvironment, environmentFromList, evaluate, evaluateWeakHeadNormalForm, insertVar, normalize)
+import Evaluation.Strict (StrictValue (..), defaultByRunStepLimit, evalStrictClosed)
 import Substitution (alphaEquivalent, freeVariables, substitute)
 import Support (assert, parseOrDie)
 
+{- | checks evaluation, quotation, and alpha equivalence across local scopes.
+quoted binders must keep display names while carrying stable identities.
+-}
 testEvaluation :: IO ()
 testEvaluation = do
     firstLambda <- parseOrDie "\\a b -> a"
@@ -19,15 +30,42 @@ testEvaluation = do
     renamedIdentity <- parseOrDie "\\y -> y"
     assert (not (areDefinitionallyEqual emptyEnvironment firstLambda secondLambda)) "closures with distinct bound-variable use are not definitionally equal"
     assert (areDefinitionallyEqual emptyEnvironment identityLambda renamedIdentity) "alpha-equivalent identities are definitionally equal"
-    let env = Map.singleton (Identifier "free") (VNeutral (NVar (Identifier "y")))
+    let env = environmentFromList [(Identifier "free", VNeutral (NVar (Identifier "y")))]
         quoted = normalize env (Lambda Explicit (Identifier "y") Nothing (Variable (Identifier "free")))
-    assert (quoted == Lambda Explicit (Identifier "y1") Nothing (Variable (Identifier "y"))) "quotation freshens a binder that would capture a closure variable"
-    let innerEnv = Map.singleton (Identifier "inner") (VNeutral (NVar (Identifier "y")))
-        nestedEnv = Map.singleton (Identifier "constant") (evaluate innerEnv (Lambda Explicit (Identifier "z") Nothing (Variable (Identifier "inner"))))
+    assert
+        ( case quoted of
+            Lambda Explicit binder Nothing (Variable freeReference) ->
+                unIdentifier binder == "y1"
+                    && isJust (identifierLocalId binder)
+                    && freeReference == Identifier "y"
+            _ -> False
+        )
+        "quotation freshens a binder that would capture a closure variable"
+    let innerEnv = environmentFromList [(Identifier "inner", VNeutral (NVar (Identifier "y")))]
+        nestedEnv = environmentFromList [(Identifier "constant", evaluate innerEnv (Lambda Explicit (Identifier "z") Nothing (Variable (Identifier "inner"))))]
         nestedQuoted = normalize nestedEnv (Lambda Explicit (Identifier "y") Nothing (Application Explicit (Variable (Identifier "constant")) (Variable (Identifier "y"))))
-    assert (nestedQuoted == Lambda Explicit (Identifier "y1") Nothing (Variable (Identifier "y"))) "quotation freshens a binder against variables hidden in nested closure environments"
+    assert
+        ( case nestedQuoted of
+            Lambda Explicit binder Nothing (Variable freeReference) ->
+                unIdentifier binder == "y1"
+                    && isJust (identifierLocalId binder)
+                    && freeReference == Identifier "y"
+            _ -> False
+        )
+        "quotation freshens a binder against variables hidden in nested closure environments"
     let shadowed = normalize emptyEnvironment (Lambda Explicit (Identifier "x") Nothing (Lambda Explicit (Identifier "x") Nothing (Variable (Identifier "x"))))
-    assert (shadowed == Lambda Explicit (Identifier "x") Nothing (Lambda Explicit (Identifier "x") Nothing (Variable (Identifier "x")))) "quotation keeps binder names when no capture is possible"
+    assert
+        ( case shadowed of
+            Lambda Explicit outerBinder Nothing (Lambda Explicit innerBinder Nothing (Variable reference)) ->
+                unIdentifier outerBinder == "x"
+                    && unIdentifier innerBinder == "x"
+                    && isJust (identifierLocalId outerBinder)
+                    && isJust (identifierLocalId innerBinder)
+                    && outerBinder /= innerBinder
+                    && reference == innerBinder
+            _ -> False
+        )
+        "quotation keeps binder names when no capture is possible"
     let outerUse = normalize emptyEnvironment (Lambda Explicit (Identifier "x") Nothing (Lambda Explicit (Identifier "x") Nothing (Variable (Identifier "x"))))
         constFirst = Lambda Explicit (Identifier "a") Nothing (Lambda Explicit (Identifier "a1") Nothing (Variable (Identifier "a")))
     assert (alphaEquivalent (normalize emptyEnvironment constFirst) constFirst && not (alphaEquivalent (normalize emptyEnvironment constFirst) outerUse)) "quotation preserves which binder a variable refers to"
@@ -36,40 +74,76 @@ testEvaluation = do
     assert (alphaEquivalent (normalize emptyEnvironment stuckJ) stuckJ) "stuck J quotes back to its applications"
     let abortExpr = Application Explicit (Application Explicit Abort (Variable (Identifier "Nat"))) (Variable (Identifier "notVoid"))
     assert (alphaEquivalent (normalize emptyEnvironment abortExpr) abortExpr) "stuck Abort quotes back with its type and argument"
-    let caseEnv = Map.singleton (Identifier "captured") (VLit (LitInt 42))
-        stuckCase = Case (Variable (Identifier "scrutinee")) Nothing
-            [CaseBranch (PatCon (Identifier "Just") [PatVar (Identifier "x")]) [GuardedRhs [] (Variable (Identifier "captured"))] []]
+    let caseEnv = environmentFromList [(Identifier "captured", VLit (LitInt 42))]
+        stuckCase =
+            Case
+                (Variable (Identifier "scrutinee"))
+                Nothing
+                [CaseBranch (PatCon (Identifier "Just") [PatVar (Identifier "x")]) [GuardedRhs [] (Variable (Identifier "captured"))] []]
         quotedCase = normalize caseEnv stuckCase
-    assert (quotedCase == Case (Variable (Identifier "scrutinee")) Nothing
-        [CaseBranch (PatCon (Identifier "Just") [PatVar (Identifier "x")]) [GuardedRhs [] (Literal (LitInt 42))] []]) "stuck cases quote closed-over values"
-    let justBranch binder body = CaseBranch (PatCon (Identifier "Just") [PatVar (Identifier binder)]) [GuardedRhs [] body] []
-        pairOf l r = Application Explicit (Variable (Identifier l)) (Variable (Identifier r))
-        swapEnv = Map.fromList [(Identifier "p", VNeutral (NVar (Identifier "q"))), (Identifier "q", VLit (LitInt 5))]
+    assert
+        ( case quotedCase of
+            Case _ _ [CaseBranch (PatCon _ [PatVar binder]) [GuardedRhs [] (Literal (LitInt 42))] []] ->
+                isJust (identifierLocalId binder)
+                    && alphaEquivalent
+                        quotedCase
+                        ( Case
+                            (Variable (Identifier "scrutinee"))
+                            Nothing
+                            [CaseBranch (PatCon (Identifier "Just") [PatVar (Identifier "x")]) [GuardedRhs [] (Literal (LitInt 42))] []]
+                        )
+            _ -> False
+        )
+        "stuck cases quote closed-over values"
+    let
+        -- \| creates a branch that binds one named value.
+        justBranch binderName bodyExpression = CaseBranch (PatCon (Identifier "Just") [PatVar (Identifier binderName)]) [GuardedRhs [] bodyExpression] []
+        -- \| applies two named variables to one another.
+        pairOf leftName rightName = Application Explicit (Variable (Identifier leftName)) (Variable (Identifier rightName))
+        swapEnv = environmentFromList [(Identifier "p", VNeutral (NVar (Identifier "q"))), (Identifier "q", VLit (LitInt 5))]
         swapCase = Case (Variable (Identifier "scrutinee")) Nothing [justBranch "x" (Variable (Identifier "p"))]
-    assert (normalize swapEnv swapCase == Case (Variable (Identifier "scrutinee")) Nothing [justBranch "x" (Variable (Identifier "q"))]) "stuck case substitution is simultaneous"
-    let captureEnv = Map.singleton (Identifier "outer") (VNeutral (NVar (Identifier "x")))
+    assert (alphaEquivalent (normalize swapEnv swapCase) (Case (Variable (Identifier "scrutinee")) Nothing [justBranch "x" (Variable (Identifier "q"))])) "stuck case substitution is simultaneous"
+    let captureEnv = environmentFromList [(Identifier "outer", VNeutral (NVar (Identifier "x")))]
         binderCase = Case (Variable (Identifier "scrutinee")) Nothing [justBranch "x" (pairOf "outer" "x")]
         expectedCapture = Case (Variable (Identifier "scrutinee")) Nothing [justBranch "x1" (pairOf "x" "x1")]
     assert (alphaEquivalent (normalize captureEnv binderCase) expectedCapture) "stuck case substitution avoids capture by pattern binders"
     emptyString <- parseOrDie "\"\""
     emptyList <- parseOrDie "[]"
     assert (areDefinitionallyEqual emptyEnvironment emptyString emptyList) "empty strings equal empty character lists"
-    let apply op args = foldl (\fn (vis, arg) -> Application vis fn arg) (PrimOp op) args
-        int n = (Explicit, Literal (LitInt n))
-        float n = (Explicit, Literal (LitFloat n))
-        stuck op args = case evaluate emptyEnvironment (apply op args) of
-            VPrimOp op' _ -> op == op'
+    let
+        -- \| applies a primitive operation to visibility-tagged arguments.
+        apply primitive arguments = foldl (\function (visibility, argument) -> Application visibility function argument) (PrimOp primitive) arguments
+        -- \| creates an explicit integer argument.
+        int literalValue = (Explicit, Literal (LitInt literalValue))
+        -- \| creates an explicit floating-point argument.
+        float literalValue = (Explicit, Literal (LitFloat literalValue))
+        -- \| checks that an operation remains unreduced for its arguments.
+        stuck primitive arguments = case evaluate emptyEnvironment (apply primitive arguments) of
+            VPrimOp actualPrimitive _ -> primitive == actualPrimitive
             _ -> False
-        foldStep = Lambda Explicit (Identifier "i") Nothing
-            (Lambda Explicit (Identifier "acc") Nothing
-                (apply IntAdd [intVariable "i", intVariable "acc"]))
-        intVariable name = (Explicit, Variable (Identifier name))
-        natEnvironment = Map.fromList
-            [ (Identifier "Succ", VCon (Identifier "Succ") [])
-            , (Identifier "Zero", VCon (Identifier "Zero") [])
-            ]
-        natExpr = Application Explicit (Variable (Identifier "Succ"))
-            (Application Explicit (Variable (Identifier "Succ")) (Variable (Identifier "Zero")))
+        foldStep =
+            Lambda
+                Explicit
+                (Identifier "i")
+                Nothing
+                ( Lambda
+                    Explicit
+                    (Identifier "acc")
+                    Nothing
+                    (apply IntAdd [intVariable "i", intVariable "acc"])
+                )
+        -- \| creates an explicit argument from a source variable name.
+        intVariable variableName = (Explicit, Variable (Identifier variableName))
+        natEnvironment =
+            environmentFromList
+                [ (Identifier "Succ", VCon (Identifier "Succ") [])
+                , (Identifier "Zero", VCon (Identifier "Zero") [])
+                ]
+        natExpr =
+            Application
+                Explicit
+                (Variable (Identifier "Succ"))
+                (Application Explicit (Variable (Identifier "Succ")) (Variable (Identifier "Zero")))
     assert (stuck IntDiv [int 4, int 0]) "division by zero remains stuck"
     assert (stuck IntMod [int 4, int 0]) "modulo by zero remains stuck"
     assert (stuck IntPow [int 2, int (-1)]) "negative integer powers remain stuck"
@@ -83,41 +157,91 @@ testEvaluation = do
     assert (evaluate emptyEnvironment (apply FloatLog [float 1]) == VLit (LitFloat 0)) "FloatLog reduces"
     assert (evaluate natEnvironment (Application Explicit (PrimOp NatToInt) natExpr) == VLit (LitInt 2)) "NatToInt reduces"
     assert (evaluate emptyEnvironment (apply IntFold [(Implicit, PrimType PTInt), int 3, int 0, (Explicit, foldStep)]) == VLit (LitInt 3)) "IntFold reduces with its four arguments"
-    assert (evaluate emptyEnvironment (apply StringIndex [floatString "abc", int 1]) ==
-        VCon (Identifier "Just") [(Implicit, VPrimType PTChar), (Explicit, VLit (LitChar 'b'))]) "StringIndex reduces"
+    assert
+        ( evaluate emptyEnvironment (apply StringIndex [floatString "abc", int 1])
+            == VCon (Identifier "Just") [(Implicit, VPrimType PTChar), (Explicit, VLit (LitChar 'b'))]
+        )
+        "StringIndex reduces"
     assert (evaluate emptyEnvironment (apply StringSlice [floatString "abc", int 1]) == VLit (LitString "bc")) "StringSlice reduces"
+    assert (not (alphaEquivalent (Literal (LitFloat 0.0)) (Literal (LitFloat (-0.0))))) "signed-zero literals remain structurally distinct"
+    let floatCase actual =
+            Case
+                (Literal actual)
+                Nothing
+                [ CaseBranch (PatLit (LitFloat 0.0)) [GuardedRhs [] (Literal (LitInt 1))] []
+                , CaseBranch PatWild [GuardedRhs [] (Literal (LitInt 2))] []
+                ]
+        strictCase actual = evalStrictClosed defaultByRunStepLimit Map.empty Set.empty (floatCase actual)
+        nanFloat = LitFloat (0 / 0)
+    assert (evaluate emptyEnvironment (floatCase (LitFloat 0.0)) == VLit (LitInt 1)) "lazy float matching selects an exact zero"
+    assert (evaluate emptyEnvironment (floatCase (LitFloat (-0.0))) == VLit (LitInt 2)) "lazy float matching distinguishes signed zero"
+    assert (case strictCase (LitFloat (-0.0)) of Right (SValLit (LitInt 2), _) -> True; _ -> False) "strict float matching distinguishes signed zero"
+    assert (evaluate emptyEnvironment (floatCase nanFloat) == VLit (LitInt 2)) "lazy NaN matching reaches the default"
+    assert (case strictCase nanFloat of Right (SValLit (LitInt 2), _) -> True; _ -> False) "strict NaN matching reaches the default"
     assert (alphaEquivalent (Literal (LitFloat (0 / 0))) (Literal (LitFloat (0 / 0)))) "NaN literals are alpha-equivalent"
     assert (alphaEquivalent (PrimType PTInt) (PrimType PTInt) && not (alphaEquivalent (PrimType PTInt) (PrimType PTFloat))) "primitive types compare in alpha-equivalence"
     assert (alphaEquivalent (PrimOp IntAdd) (PrimOp IntAdd) && not (alphaEquivalent (PrimOp IntAdd) (PrimOp IntSub))) "primitive operations compare in alpha-equivalence"
     assert (alphaEquivalent (Projection (Variable (Identifier "r")) (Identifier "x")) (Projection (Variable (Identifier "r")) (Identifier "x"))) "projections compare in alpha-equivalence"
     assert (alphaEquivalent (RecordLiteral (Identifier "R") [(Identifier "x", Literal (LitInt 1))]) (RecordLiteral (Identifier "R") [(Identifier "x", Literal (LitInt 1))])) "record literals compare in alpha-equivalence"
-    let branchCase name = Case (Variable (Identifier "target")) Nothing
-            [CaseBranch (PatVar (Identifier name)) [GuardedRhs [] (Variable (Identifier name))] []]
-        guardCase name = Case (Variable (Identifier "target")) Nothing
-            [CaseBranch PatWild [GuardedRhs [PatGuard (PatVar (Identifier name)) (Variable (Identifier "source"))] (Variable (Identifier name))] []]
+    let
+        -- \| creates a branch whose binder is also returned.
+        branchCase binderName =
+            Case
+                (Variable (Identifier "target"))
+                Nothing
+                [CaseBranch (PatVar (Identifier binderName)) [GuardedRhs [] (Variable (Identifier binderName))] []]
+        -- \| creates a guarded branch with one local pattern binder.
+        guardCase binderName =
+            Case
+                (Variable (Identifier "target"))
+                Nothing
+                [CaseBranch PatWild [GuardedRhs [PatGuard (PatVar (Identifier binderName)) (Variable (Identifier "source"))] (Variable (Identifier binderName))] []]
     assert (alphaEquivalent (branchCase "x") (branchCase "y")) "case branch pattern binders alpha-rename"
     assert (alphaEquivalent (guardCase "x") (guardCase "y")) "pattern guard binders alpha-rename"
-    let captureCase = Case (Variable (Identifier "source")) Nothing
-            [CaseBranch (PatAs (Identifier "y") (PatVar (Identifier "inside"))) [GuardedRhs [] (Variable (Identifier "source"))] []]
+    let captureCase =
+            Case
+                (Variable (Identifier "source"))
+                Nothing
+                [CaseBranch (PatAs (Identifier "y") (PatVar (Identifier "inside"))) [GuardedRhs [] (Variable (Identifier "source"))] []]
         captureResult = substitute (Identifier "source") (Variable (Identifier "y")) captureCase
-    assert (captureResult == Case (Variable (Identifier "y")) Nothing
-        [CaseBranch (PatAs (Identifier "y1") (PatVar (Identifier "inside"))) [GuardedRhs [] (Variable (Identifier "y"))] []]) "substitution renames colliding PatAs binders"
-    let guardCapture = Case (Variable (Identifier "target")) Nothing
-            [CaseBranch PatWild [GuardedRhs [PatGuard (PatVar (Identifier "y")) (Variable (Identifier "source"))] (Variable (Identifier "source"))] []]
-    assert (substitute (Identifier "source") (Variable (Identifier "y")) guardCapture ==
-        Case (Variable (Identifier "target")) Nothing
-            [CaseBranch PatWild [GuardedRhs [PatGuard (PatVar (Identifier "y1")) (Variable (Identifier "y"))] (Variable (Identifier "y"))] []]) "substitution avoids capture by pattern guards"
-    let guardedFree = Case (Variable (Identifier "target")) Nothing
-            [CaseBranch PatWild [GuardedRhs [PatGuard (PatVar (Identifier "x")) (Variable (Identifier "external"))] (Variable (Identifier "x"))] []]
+    assert
+        ( captureResult
+            == Case
+                (Variable (Identifier "y"))
+                Nothing
+                [CaseBranch (PatAs (Identifier "y1") (PatVar (Identifier "inside"))) [GuardedRhs [] (Variable (Identifier "y"))] []]
+        )
+        "substitution renames colliding PatAs binders"
+    let guardCapture =
+            Case
+                (Variable (Identifier "target"))
+                Nothing
+                [CaseBranch PatWild [GuardedRhs [PatGuard (PatVar (Identifier "y")) (Variable (Identifier "source"))] (Variable (Identifier "source"))] []]
+    assert
+        ( substitute (Identifier "source") (Variable (Identifier "y")) guardCapture
+            == Case
+                (Variable (Identifier "target"))
+                Nothing
+                [CaseBranch PatWild [GuardedRhs [PatGuard (PatVar (Identifier "y1")) (Variable (Identifier "y"))] (Variable (Identifier "y"))] []]
+        )
+        "substitution avoids capture by pattern guards"
+    let guardedFree =
+            Case
+                (Variable (Identifier "target"))
+                Nothing
+                [CaseBranch PatWild [GuardedRhs [PatGuard (PatVar (Identifier "x")) (Variable (Identifier "external"))] (Variable (Identifier "x"))] []]
     assert (freeVariables guardedFree == Set.fromList [Identifier "target", Identifier "external"]) "pattern guards bind only subsequent guards and body"
     additionBody <- parseOrDie "\\x y -> case x of { Zero -> y; Succ n -> Succ (addition n y) }"
-    let gluedEnv = Map.fromList
-            [ (Identifier "Zero", VCon (Identifier "Zero") [])
-            , (Identifier "Succ", VCon (Identifier "Succ") [])
-            , (Identifier "addition", VGlued (NVar (Identifier "addition")) (evaluate gluedEnv additionBody))
-            ]
-        gluedSucc expr = Application Explicit (Variable (Identifier "Succ")) expr
-        gluedAdd left right = Application Explicit (Application Explicit (Variable (Identifier "addition")) left) right
+    let gluedEnv =
+            environmentFromList
+                [ (Identifier "Zero", VCon (Identifier "Zero") [])
+                , (Identifier "Succ", VCon (Identifier "Succ") [])
+                , (Identifier "addition", VGlued (NVar (Identifier "addition")) (evaluate gluedEnv additionBody))
+                ]
+        -- \| applies the successor constructor to one expression.
+        gluedSucc expression = Application Explicit (Variable (Identifier "Succ")) expression
+        -- \| applies the addition function to two expressions.
+        gluedAdd leftExpression rightExpression = Application Explicit (Application Explicit (Variable (Identifier "addition")) leftExpression) rightExpression
         varX = Variable (Identifier "x")
         varY = Variable (Identifier "y")
         zeroExpr = Variable (Identifier "Zero")
@@ -126,7 +250,7 @@ testEvaluation = do
     assert (areDefinitionallyEqual gluedEnv (gluedAdd varX varY) (gluedAdd varX varY)) "glued addition x y equals itself"
     assert (normalize gluedEnv (gluedAdd varX varY) == gluedAdd varX varY) "glued quotation keeps blocked addition folded"
     assert (normalize gluedEnv (gluedAdd (gluedSucc varX) varY) == gluedSucc (gluedAdd varX varY)) "glued quotation keeps recursive blocked addition folded under Succ"
-    let errorGluedEnv = Map.singleton (Identifier "boom") (VGlued (NVar (Identifier "boom")) (error "should not unfold identical glued neutral"))
+    let errorGluedEnv = environmentFromList [(Identifier "boom", VGlued (NVar (Identifier "boom")) (error "should not unfold identical glued neutral"))]
     assert (areDefinitionallyEqual errorGluedEnv (Variable (Identifier "boom")) (Variable (Identifier "boom"))) "identical glued neutral short-circuits without forcing unfolded thunk"
     redexId <- parseOrDie "(\\x -> x) 42"
     assert (evaluateWeakHeadNormalForm emptyEnvironment redexId == Literal (LitInt 42)) "WHNF reduces head beta-redex"
@@ -134,25 +258,31 @@ testEvaluation = do
     assert (alphaEquivalent (evaluateWeakHeadNormalForm emptyEnvironment piRedex) (Pi Explicit (Identifier "_") (PrimType PTInt) (PrimType PTInt))) "WHNF reduces outer application to Pi"
     nestedRedex <- parseOrDie "\\x -> (\\y -> y) x"
     assert (alphaEquivalent (evaluateWeakHeadNormalForm emptyEnvironment nestedRedex) nestedRedex) "WHNF leaves beta-redex under Lambda unreduced"
-    assert (normalize emptyEnvironment nestedRedex == Lambda Explicit (Identifier "x") Nothing (Variable (Identifier "x"))) "normalize reduces beta-redex under Lambda"
+    assert
+        ( case normalize emptyEnvironment nestedRedex of
+            Lambda Explicit binder Nothing (Variable reference) ->
+                isJust (identifierLocalId binder) && reference == binder
+            _ -> False
+        )
+        "normalize reduces beta-redex under Lambda"
     let pairWithExpensive = Application Explicit (Application Explicit (Variable (Identifier "Pair")) (Variable (Identifier "boom"))) (Literal (LitInt 1))
-        whnfPairEnv = Map.insert (Identifier "Pair") (VCon (Identifier "Pair") []) errorGluedEnv
+        whnfPairEnv = insertVar (Identifier "Pair") (VCon (Identifier "Pair") []) errorGluedEnv
     assert (evaluateWeakHeadNormalForm whnfPairEnv pairWithExpensive == pairWithExpensive) "WHNF on Pair does not force glued argument thunk"
     piWithExpensive <- parseOrDie "(\\a -> (x :: a) -> boom) Int"
     let whnfPiResult = evaluateWeakHeadNormalForm errorGluedEnv piWithExpensive
     assert (alphaEquivalent whnfPiResult (Pi Explicit (Identifier "x") (PrimType PTInt) (Variable (Identifier "boom")))) "WHNF on Pi substitutes domain without forcing glued codomain"
     lamWithCapturedGlued <- parseOrDie "(\\f -> \\x -> f) boom"
     assert (alphaEquivalent (evaluateWeakHeadNormalForm errorGluedEnv lamWithCapturedGlued) (Lambda Explicit (Identifier "x") Nothing (Variable (Identifier "boom")))) "WHNF on Lambda substitutes captured glued value without forcing its thunk"
-    let shadowedOuterEnv = Map.fromList [(Identifier "x", VCon (Identifier "False") [])]
-        capturedTrueEnv = Map.fromList [(Identifier "x", VCon (Identifier "True") [])]
+    let shadowedOuterEnv = environmentFromList [(Identifier "x", VCon (Identifier "False") [])]
+        capturedTrueEnv = environmentFromList [(Identifier "x", VCon (Identifier "True") [])]
         capturedLambda = evaluate capturedTrueEnv (Lambda Explicit (Identifier "y") Nothing (Variable (Identifier "x")))
-        shadowedClosureEnv = Map.insert (Identifier "g") capturedLambda shadowedOuterEnv
+        shadowedClosureEnv = insertVar (Identifier "g") capturedLambda shadowedOuterEnv
         whnfShadowed = evaluateWeakHeadNormalForm shadowedClosureEnv (Variable (Identifier "g"))
     assert (alphaEquivalent whnfShadowed (Lambda Explicit (Identifier "y") Nothing (Variable (Identifier "True")))) "WHNF quotation substitutes closure-captured constructors even when shadowed in outer env"
-    let tNatEnv = Map.singleton (Identifier "T") (VGlued (NVar (Identifier "T")) (VNeutral (NVar (Identifier "Nat"))))
+    let tNatEnv = environmentFromList [(Identifier "T", VGlued (NVar (Identifier "T")) (VNeutral (NVar (Identifier "Nat"))))]
         fnDef = Lambda Explicit (Identifier "x") Nothing (Lambda Explicit (Identifier "y") Nothing (Variable (Identifier "T")))
         tVoidEnv =
-            Map.fromList
+            environmentFromList
                 [ (Identifier "T", VGlued (NVar (Identifier "T")) VVoidType)
                 , (Identifier "fn", VGlued (NVar (Identifier "fn")) (evaluate tNatEnv fnDef))
                 ]
@@ -235,7 +365,7 @@ testEvaluation = do
                 ]
     assert
         ( case evaluateWeakHeadNormalForm emptyEnvironment partialLoopCase of
-            Case {} -> True
+            Case{} -> True
             _ -> False
         )
         "WHNF on Case with partial where loop keeps loop opaque without diverging"

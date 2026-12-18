@@ -1,22 +1,37 @@
 {-# LANGUAGE OverloadedStrings #-}
 
-module Evaluation.Value
-    ( Environment
-    , Closure (..)
-    , Value (..)
-    , Neutral (..)
-    , emptyEnvironment
-    , lookupVar
-    , unwrapGlued
-    ) where
+{-
+author: Walter Linhares
+created: 2026-11-29
+modified: 2026-12-18
+-}
 
-import AST (CaseBranch (..), Expression (..), Identifier (..), Literal (..), PrimOp (..), PrimType (..), UniverseLevel (..), Visibility (..))
-import Data.Map.Strict (Map)
-import qualified Data.Map.Strict as Map
+module Evaluation.Value (
+    Environment,
+    Closure (..),
+    Value (..),
+    Neutral (..),
+    emptyEnvironment,
+    environmentEntries,
+    environmentNames,
+    environmentFromList,
+    environmentLookup,
+    environmentUnion,
+    insertVar,
+    deleteVar,
+    lookupVar,
+    unwrapGlued,
+) where
 
-type Environment = Map Identifier Value
+import AST (BindingKey, CaseBranch (..), Expression (..), Identifier (..), Literal (..), PrimOp (..), PrimType (..), UniverseLevel (..), Visibility (..), bindingKey, identifierForBindingKey, isSourceIdentifier)
+import qualified Data.Map.Lazy as Map
+import Data.Set (Set)
+import qualified Data.Set as Set
 
--- | A closure pairs an un-evaluated expression body with its lexical environment.
+newtype Environment = Environment (Map.Map BindingKey Value)
+    deriving (Eq, Show)
+
+-- | a closure pairs an un-evaluated expression body with its lexical environment.
 data Closure = Closure
     { closureParam :: !Identifier
     , closureBody :: !Expression
@@ -24,7 +39,7 @@ data Closure = Closure
     }
     deriving (Eq, Show)
 
--- | Semantic values in the domain of interpretation.
+-- | semantic values in the domain of interpretation.
 data Value
     = VUniverse UniverseLevel
     | VPi !Visibility !Identifier !Value !Closure
@@ -46,7 +61,7 @@ data Value
     | VGlued !Neutral Value
     deriving (Eq, Show)
 
--- | Neutral terms: computations blocked on an unknown variable or unsolved hole.
+-- | neutral terms: computations blocked on an unknown variable or unsolved hole.
 data Neutral
     = NVar !Identifier
     | NLevel !Int
@@ -61,19 +76,60 @@ data Neutral
     | NByRun Value
     deriving (Eq, Show)
 
+-- | creates an empty lexical environment for expression evaluation.
 emptyEnvironment :: Environment
-emptyEnvironment = Map.empty
+emptyEnvironment = Environment Map.empty
 
+-- | returns environment bindings with their display names restored.
+environmentEntries :: Environment -> [(Identifier, Value)]
+environmentEntries (Environment bindings) =
+    [(identifierForBindingKey key, value) | (key, value) <- Map.toList bindings]
+
+-- | returns the display identifiers for every typed environment key.
+environmentNames :: Environment -> Set Identifier
+environmentNames = Set.fromList . map fst . environmentEntries
+
+-- | builds an environment by assigning each identifier its typed key.
+environmentFromList :: [(Identifier, Value)] -> Environment
+environmentFromList entries =
+    Environment (Map.fromList [(bindingKey name, value) | (name, value) <- entries])
+
+-- | looks up a typed binding without creating a neutral variable on a miss.
+environmentLookup :: Identifier -> Environment -> Maybe Value
+environmentLookup name (Environment bindings) =
+    Map.lookup (bindingKey name) bindings
+
+-- | unions environments with bindings from the left side taking precedence.
+environmentUnion :: Environment -> Environment -> Environment
+environmentUnion (Environment left) (Environment right) =
+    Environment (Map.union left right)
+
+-- | inserts a binding by local id or unresolved global spelling.
+insertVar :: Identifier -> Value -> Environment -> Environment
+insertVar name value (Environment bindings) =
+    Environment (Map.insert (bindingKey name) value bindings)
+
+-- | removes a binding by local id or unresolved global spelling.
+deleteVar :: Identifier -> Environment -> Environment
+deleteVar name (Environment bindings) =
+    Environment (Map.delete (bindingKey name) bindings)
+
+{- | looks up a local or global variable without conflating local ids with builtins.
+constructor shortcuts apply only to unresolved source names; missing ordinary
+variables remain neutral so evaluation can proceed under binders.
+-}
 lookupVar :: Identifier -> Environment -> Value
-lookupVar ident env =
+lookupVar ident (Environment env) =
     case ident of
-        Identifier "[]" -> VCon ident []
-        Identifier ":" -> VCon ident []
-        _ -> case Map.lookup ident env of
+        Identifier "[]" | isSourceIdentifier ident -> VCon ident []
+        Identifier ":" | isSourceIdentifier ident -> VCon ident []
+        _ -> case Map.lookup (bindingKey ident) env of
             Just val -> val
             Nothing -> VNeutral (NVar ident)
 
--- | Unwrap outer glued layers to inspect the unfolded value.
+{- | unwraps outer glued layers to inspect the unfolded value.
+each step removes one semantic wrapper and terminates at a non-glued value.
+-}
 unwrapGlued :: Value -> Value
 unwrapGlued (VGlued _ unfolded) = unwrapGlued unfolded
 unwrapGlued val = val

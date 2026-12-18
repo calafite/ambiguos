@@ -1,23 +1,31 @@
 {-# LANGUAGE OverloadedStrings #-}
 
--- | Typing and reduction of @Case@ on constructors, literals and equality
--- proofs. It sits beside the generic
--- kernel and reaches it only through 'CaseOps', so it cannot depend on it.
-module Core.Check.Case
-    ( CaseOps (..)
-    , inferCase
-    , reduceCase
-    ) where
+-- author: Walter Linhares
+-- created: 2026-12-08
+-- modified: 2026-12-18
 
-import AST (Identifier (..), Literal (..), Visibility (..))
+{- | typing and reduction of @case@ on constructors, literals and equality
+proofs. it sits beside the generic kernel and reaches it only through the
+case operations record, so it cannot depend on the kernel implementation.
+-}
+module Core.Check.Case (
+    CaseOps (..),
+    inferCase,
+    reduceCase,
+    termToStringLiteral,
+) where
+
+import AST (Identifier (..), Literal (..), PrimType (PTChar), Visibility (..))
 import Control.Monad (foldM_, unless, when)
 import Core.Error (CoreError (..))
 import Core.Syntax (CaseAlt (..), DataDecl (..), GlobalEnv (..), GlobalRef (..), Term (..), alternativeBody, globalTypeOf)
 import Core.Term (applicationSpine, applyMany, shift, substituteTop)
 import Data.List (sortOn)
 import qualified Data.Map.Strict as Map
+import qualified Data.Set as Set
 import Data.Text (Text)
 import qualified Data.Text as Text
+import LiteralSemantics (literalPatternMatches, literalPatternsOverlap)
 
 data CaseOps = CaseOps
     { caseInfer :: [Term] -> Term -> Either CoreError Term
@@ -26,11 +34,13 @@ data CaseOps = CaseOps
     , caseConvertible :: Term -> Term -> Either CoreError Bool
     }
 
--- | Selects the alternative a scrutinee reduces to: a constructor application
--- substitutes its fields (last field first), a literal takes its first matching
--- literal alternative or the default, and a reflexivity proof takes the
--- equality alternative. Malformed alternatives and neutral scrutinees stay stuck.
+{- | selects the alternative a scrutinee reduces to: a constructor application
+substitutes its fields (last field first), a literal takes its first matching
+literal alternative or the default, and a reflexivity proof takes the
+equality alternative. malformed alternatives and neutral scrutinees stay stuck.
+-}
 reduceCase :: GlobalEnv -> Term -> [CaseAlt] -> Maybe Term
+reduceCase _ _ [DefaultAlt body] = Just body
 reduceCase env scrutinee alternatives = case (scrutinee, applicationSpine scrutinee) of
     (Literal literal, _) -> reduceLiteral literal alternatives
     (_, (Global reference@(ConstructorRef owner _), arguments))
@@ -55,24 +65,56 @@ isLiteralForm alternative = case alternative of
     DefaultAlt _ -> True
     _ -> False
 
+-- | reduces a string literal or a char list with reducible aliases to text.
 termToStringLiteral :: GlobalEnv -> Term -> Maybe Text
-termToStringLiteral env term = case term of
-    Literal (LitString s) -> Just s
-    _ -> case applicationSpine term of
-        (Global (ConstructorRef (Identifier "List") (Identifier "[]")), arguments) -> do
-            paramCount <- listParamCount
-            if length arguments == paramCount
-                then Just Text.empty
-                else Nothing
-        (Global (ConstructorRef (Identifier "List") (Identifier ":")), arguments) -> do
-            paramCount <- listParamCount
-            case drop paramCount arguments of
-                [(Explicit, Literal (LitChar c)), (Explicit, rest)] ->
-                    Text.cons c <$> termToStringLiteral env rest
-                _ -> Nothing
-        _ -> Nothing
+termToStringLiteral env = stringText Set.empty
   where
-    listParamCount = coreDataParameterCount <$> Map.lookup (Identifier "List") (globalDataDeclarations env)
+    stringText unfolded term = do
+        (unfolded', normalized) <- normalizeHead unfolded term
+        case normalized of
+            Literal (LitString text) -> Just text
+            _ -> case applicationSpine normalized of
+                (Global (ConstructorRef (Identifier "List") (Identifier "[]")), arguments) -> do
+                    parameterCount <- listParameterCount
+                    if charParameters parameterCount arguments && length arguments == parameterCount
+                        then Just Text.empty
+                        else Nothing
+                (Global (ConstructorRef (Identifier "List") (Identifier ":")), arguments) -> do
+                    parameterCount <- listParameterCount
+                    if not (charParameters parameterCount arguments)
+                        then Nothing
+                        else case drop parameterCount arguments of
+                            [(Explicit, headTerm), (Explicit, rest)] -> do
+                                character <- charLiteral unfolded' headTerm
+                                Text.cons character <$> stringText unfolded' rest
+                            _ -> Nothing
+                _ -> Nothing
+
+    normalizeHead unfolded term = case term of
+        Let _ value body -> normalizeHead unfolded (substituteTop value body)
+        _ -> case applicationSpine term of
+            (Global (DefinitionRef name), arguments)
+                | Set.notMember name unfolded
+                , Just definition <- Map.lookup name (globalDefinitions env) ->
+                    normalizeHead (Set.insert name unfolded) (applyMany definition arguments)
+            (Lambda visibility _ body, (argumentVisibility, argument) : remaining)
+                | visibility == argumentVisibility ->
+                    normalizeHead unfolded (applyMany (substituteTop argument body) remaining)
+            _ -> Just (unfolded, term)
+
+    charLiteral unfolded term = do
+        (_, normalized) <- normalizeHead unfolded term
+        case normalized of
+            Literal (LitChar character) -> Just character
+            _ -> Nothing
+
+    charParameters parameterCount arguments =
+        parameterCount == 1
+            && case take parameterCount arguments of
+                [(_, PrimitiveType PTChar)] -> True
+                _ -> False
+
+    listParameterCount = coreDataParameterCount <$> Map.lookup (Identifier "List") (globalDataDeclarations env)
 
 reduceLiteral :: Literal -> [CaseAlt] -> Maybe Term
 reduceLiteral literal alternatives = do
@@ -82,19 +124,21 @@ reduceLiteral literal alternatives = do
         _ -> Nothing
     if any (uncurry literalsOverlap) (earlierPairs patterns) || length patterns + 1 /= length alternatives
         then Nothing
-        else Just (case [body | LiteralAlt pattern body <- alternatives, literalsOverlap pattern literal] of
-            body : _ -> body
-            [] -> defaultBody)
+        else
+            Just
+                ( case [body | LiteralAlt pattern body <- alternatives, literalPatternMatches literal pattern] of
+                    body : _ -> body
+                    [] -> defaultBody
+                )
 
--- | Runtime pattern equality: NaN matches nothing and the two zeros match.
+-- | checks whether two literal patterns can match the same runtime value.
 literalsOverlap :: Literal -> Literal -> Bool
-literalsOverlap (LitFloat left) (LitFloat right) = not (isNaN left || isNaN right) && left == right
-literalsOverlap left right = left == right
+literalsOverlap = literalPatternsOverlap
 
 earlierPairs :: [a] -> [(a, a)]
 earlierPairs items = [(earlier, later) | (position, later) <- zip [0 :: Int ..] items, earlier <- take position items]
 
--- | The Pi binders of a type after normalizing at every step.
+-- | the pi binders of a type after normalizing at every step.
 peelTelescope :: CaseOps -> Term -> Either CoreError ([(Visibility, Term)], Term)
 peelTelescope ops term = do
     normalized <- caseWhnf ops term
@@ -104,8 +148,9 @@ peelTelescope ops term = do
             pure ((visibility, domain) : rest, result)
         _ -> Right ([], normalized)
 
--- | Applies the leading Pis of a type to arguments, checking each against its
--- domain. Returns the Pi visibilities and the instantiated remainder.
+{- | applies the leading pis of a type to arguments, checking each against its
+domain. returns the pi visibilities and the instantiated remainder.
+-}
 instantiateLeading :: CaseOps -> [Term] -> [Term] -> Term -> Either CoreError ([Visibility], Term)
 instantiateLeading ops locals arguments ty = go arguments ty []
   where
@@ -211,8 +256,9 @@ checkAlternatives ops env locals dataName declaration parameters motive alternat
             expected = applyMany (shift fieldCount 0 motive) (constructorIndices ++ [(Explicit, constructorValue)])
         caseCheck ops branchLocals body expected
 
--- | Checks a motive that binds the listed domains explicitly, each expressed
--- under the binders before it, and returns a type.
+{- | checks a motive that binds the listed domains explicitly, each expressed
+under the binders before it, and returns a type.
+-}
 checkSimpleMotive :: CaseOps -> [Term] -> Term -> Either CoreError ()
 checkSimpleMotive ops = go 0
   where
@@ -228,6 +274,7 @@ checkSimpleMotive ops = go 0
             ([], Sort level) | level >= -1 -> Right ()
             ([], _) -> Left (CaseMotiveResultNotType (ExpectedSort actual))
 
+-- | checks literal alternatives and applies the motive to the scrutinee type.
 inferLiteralCase :: CaseOps -> [Term] -> Term -> Term -> [CaseAlt] -> Either CoreError Term
 inferLiteralCase ops locals scrutinee motive alternatives = do
     mapM_ (\alternative -> case alternative of LiteralAlt _ _ -> Right (); DefaultAlt _ -> Right (); other -> Left (CaseAlternativeForm other)) alternatives

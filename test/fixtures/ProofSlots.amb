@@ -1,0 +1,21 @@
+-- author: Walter Linhares
+-- created: 2026-12-18
+-- modified: 2026-12-18
+import prelude
+
+data Wrap (a :: Type) = Wrap a
+
+packWrap :: {a :: Type} -> a -> Wrap a
+packWrap value = Wrap value
+
+proofWrapped :: Wrap (Id Nat Zero Zero -> Int)
+proofWrapped = packWrap (\p -> 11)
+
+wrappedProofCall :: Int
+wrappedProofCall = case proofWrapped of { Wrap f -> f (Refl Nat Zero) }
+
+voidWrapped :: Wrap (Void -> Int)
+voidWrapped = packWrap (\value -> abort Int value)
+
+main :: IO Unit
+main = primIOBind (primIOPutStrLn (if wrappedProofCall == 11 then "proof-slot-ok" else "proof-slot-failed")) (\_ -> case voidWrapped of { Wrap _ -> primIOPutStrLn "void-slot-safe"})

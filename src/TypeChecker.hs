@@ -1,41 +1,47 @@
 {-# LANGUAGE OverloadedStrings #-}
 
-module TypeChecker
-    ( TypeDiagnostic (..)
-    , Goal (..)
-    , Context (..)
-    , DataInfo (..)
-    , emptyContext
-    , checkStatement
-    , checkStatements
-    , instancesOverlap
-    , synthesize
-    , lookupContext
-    , renderTypeDiagnostic
-    , renderGoals
-    , renderGoalsWith
-    , renderGoalWith
-    , caseSplitGoal
-    ) where
+{-
+author: Walter Linhares
+created: 2026-10-31
+modified: 2026-12-18
+-}
+
+module TypeChecker (
+    TypeDiagnostic (..),
+    Goal (..),
+    Context (..),
+    DataInfo (..),
+    emptyContext,
+    checkStatement,
+    checkStatements,
+    instancesOverlap,
+    synthesize,
+    lookupContext,
+    renderTypeDiagnostic,
+    renderGoals,
+    renderGoalsWith,
+    renderGoalWith,
+    caseSplitGoal,
+) where
 
 import TypeChecker.CaseSplit (caseSplitGoal)
-import TypeChecker.Declarations
-    ( checkStatement
-    , checkStatements
-    , instancesOverlap
-    , synthesize
-    )
-import TypeChecker.Diagnostics
-    ( renderGoalWith
-    , renderGoals
-    , renderGoalsWith
-    , renderTypeDiagnostic
-    )
-import TypeChecker.Types
-    ( Context (..)
-    , DataInfo (..)
-    , Goal (..)
-    , TypeDiagnostic (..)
-    , emptyContext
-    , lookupContext
-    )
+import TypeChecker.Declarations (
+    checkStatement,
+    checkStatements,
+    instancesOverlap,
+    synthesize,
+ )
+import TypeChecker.Diagnostics (
+    renderGoalWith,
+    renderGoals,
+    renderGoalsWith,
+    renderTypeDiagnostic,
+ )
+import TypeChecker.Types (
+    Context (..),
+    DataInfo (..),
+    Goal (..),
+    TypeDiagnostic (..),
+    emptyContext,
+    lookupContext,
+ )

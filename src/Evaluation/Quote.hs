@@ -1,12 +1,18 @@
 {-# LANGUAGE OverloadedStrings #-}
 
-module Evaluation.Quote
-    ( quote
-    , quoteNeutral
-    , quoteNeutralPair
-    , evaluateWeakHeadNormalForm
-    , normalize
-    ) where
+{-
+author: Walter Linhares
+created: 2026-11-29
+modified: 2026-12-18
+-}
+
+module Evaluation.Quote (
+    quote,
+    quoteNeutral,
+    quoteNeutralPair,
+    evaluateWeakHeadNormalForm,
+    normalize,
+) where
 
 import AST (CaseBranch (..), Clause (..), Expression (..), Guard (..), GuardedRhs (..), Identifier (..), Statement (..), Visibility (..))
 import Data.Map.Strict (Map)
@@ -16,7 +22,8 @@ import qualified Data.Set as Set
 import qualified Data.Text as Text
 import Evaluation.Eval (evaluate, instantiateClosure)
 import Evaluation.Primitive (primitiveArity)
-import Evaluation.Value (Closure (..), Environment, Neutral (..), Value (..), unwrapGlued)
+import Evaluation.Value (Closure (..), Environment, Neutral (..), Value (..), environmentEntries, environmentLookup, environmentNames, unwrapGlued)
+import SourceResolution (resolveExpression)
 import Substitution (freeVariables, freshIdentifier, patternBindings, statementBindings, substitute)
 
 data QuoteResult = QuoteResult
@@ -25,12 +32,15 @@ data QuoteResult = QuoteResult
     , qrBuild :: !(Map Int Identifier -> Expression)
     }
 
+-- | creates a quote result with no free names or blocked levels.
 pureQR :: Expression -> QuoteResult
 pureQR expr = QuoteResult Set.empty Map.empty (const expr)
 
+-- | applies an expression transformation after the quoted result is built.
 mapQR :: (Expression -> Expression) -> QuoteResult -> QuoteResult
 mapQR f res = res{qrBuild = f . qrBuild res}
 
+-- | combines quote results while merging their free names and blocked levels.
 combineQR :: (Expression -> Expression -> Expression) -> QuoteResult -> QuoteResult -> QuoteResult
 combineQR f r1 r2 =
     QuoteResult
@@ -38,14 +48,16 @@ combineQR f r1 r2 =
         (Map.unionWith Set.union (qrBlocked r1) (qrBlocked r2))
         (\lvlMap -> f (qrBuild r1 lvlMap) (qrBuild r2 lvlMap))
 
+-- | builds an explicit application spine from quoted arguments.
 foldAppExplicit :: Expression -> [QuoteResult] -> QuoteResult
 foldAppExplicit headExpr =
     foldl (combineQR (Application Explicit)) (pureQR headExpr)
 
--- | Quotation: convert a semantic value back to an expression.
+-- | quotes a semantic value and resolves every binder in the output expression.
 quote :: Set Identifier -> Value -> Expression
-quote _ val = qrBuild (quoteAt 0 val) Map.empty
+quote _ val = resolveExpression (qrBuild (quoteAt 0 val) Map.empty)
 
+-- | quotes a value at a depth while retaining neutral level dependencies.
 quoteAt :: Int -> Value -> QuoteResult
 quoteAt depth val = case val of
     VUniverse lvl -> pureQR (Universe lvl)
@@ -95,6 +107,7 @@ quoteAt depth val = case val of
     VMetaVar _ -> pureQR (Hole Nothing)
     VHole _ -> pureQR (Hole Nothing)
 
+-- | opens a closure at a fresh level and builds its corresponding binder.
 quoteBinder ::
     Int ->
     Identifier ->
@@ -109,9 +122,11 @@ quoteBinder depth param clos =
         remainingBlocked = Map.map (Set.insert param') (Map.delete depth (qrBlocked bodyRes))
      in (param', bodyFree, remainingBlocked, \lvlMap -> qrBuild bodyRes (Map.insert depth param' lvlMap))
 
+-- | quotes a neutral term without introducing surrounding binders.
 quoteNeutral :: Set Identifier -> Neutral -> Expression
 quoteNeutral _ neutralTerm = qrBuild (quoteNeutralRes 0 neutralTerm) Map.empty
 
+-- | quotes two neutrals with one shared level-name allocation.
 quoteNeutralPair :: Int -> Neutral -> Neutral -> (Expression, Expression)
 quoteNeutralPair depth n1 n2 =
     let r1 = quoteNeutralRes depth n1
@@ -126,6 +141,7 @@ quoteNeutralPair depth n1 n2 =
         lvlMap = pickLevelNames depth avoid
      in (qrBuild r1 lvlMap, qrBuild r2 lvlMap)
 
+-- | assigns fresh display names to levels while avoiding existing names.
 pickLevelNames :: Int -> Set Identifier -> Map Int Identifier
 pickLevelNames depth initialAvoid =
     snd (foldl step (initialAvoid, Map.empty) [0 .. depth - 1])
@@ -134,6 +150,7 @@ pickLevelNames depth initialAvoid =
         let name = freshIdentifier (Identifier ("_l" <> Text.pack (show lvl))) used
          in (Set.insert name used, Map.insert lvl name acc)
 
+-- | quotes neutral variables, applications, and eliminators at a given depth.
 quoteNeutralRes :: Int -> Neutral -> QuoteResult
 quoteNeutralRes depth neutralTerm = case neutralTerm of
     NVar x -> QuoteResult (Set.singleton x) Map.empty (const (Variable x))
@@ -169,6 +186,7 @@ quoteNeutralRes depth neutralTerm = case neutralTerm of
     NByRun inner ->
         mapQR ByRun (quoteAt depth inner)
 
+-- | quotes case branches while closing over variables from the environment.
 quoteNeutralCase :: Int -> Neutral -> [CaseBranch] -> Environment -> QuoteResult
 quoteNeutralCase depth target branches env =
     let targetRes = quoteNeutralRes depth target
@@ -177,17 +195,17 @@ quoteNeutralCase depth target branches env =
         binders = Set.fromList (concatMap branchBinders branches)
         needed =
             [ (name, quoteAt depth value)
-            | (name, value) <- Map.toList env
+            | (name, value) <- environmentEntries env
             , Set.member name branchVars
             , not (isSelfBinding name value)
             , not (isRecursiveDefinition name value)
             ]
         allNeededFree = Set.unions (map (qrFreeVars . snd) needed)
         allNeededLevelKeys = Map.keysSet (Map.unions (map (qrBlocked . snd) needed))
-        baseAvoid = Set.unions [branchVars, binders, Map.keysSet env, allNeededFree]
+        baseAvoid = Set.unions [branchVars, binders, environmentNames env, allNeededFree]
         (avoidWithLvlPh, lvlPhMap) =
             Set.foldl'
-                (\(used, acc) lvl ->
+                ( \(used, acc) lvl ->
                     let ph = freshIdentifier (Identifier ("_lvl" <> Text.pack (show lvl))) used
                      in (Set.insert ph used, Map.insert lvl ph acc)
                 )
@@ -216,6 +234,7 @@ quoteNeutralCase depth target branches env =
             (Map.unionWith Set.union (qrBlocked targetRes) neededBlocked)
             buildCase
 
+-- | collects every binder spelling occurring in an expression.
 allBindersExpr :: Expression -> Set Identifier
 allBindersExpr expr = case expr of
     Lambda _ param mType body ->
@@ -239,6 +258,7 @@ allBindersExpr expr = case expr of
     Tuple elems -> Set.unions (map allBindersExpr elems)
     _ -> Set.empty
 
+-- | collects pattern, guard, and local binders from a branch.
 allBindersBranch :: CaseBranch -> Set Identifier
 allBindersBranch (CaseBranch pat rhss wheres) =
     Set.fromList (patternBindings pat)
@@ -246,6 +266,7 @@ allBindersBranch (CaseBranch pat rhss wheres) =
         <> Set.fromList (concatMap statementBindings wheres)
         <> Set.unions (map allBindersStmt wheres)
 
+-- | collects binders introduced by guards and the guarded body.
 allBindersRhs :: GuardedRhs -> Set Identifier
 allBindersRhs (GuardedRhs guards body) =
     Set.unions (map allBindersGuard guards) <> allBindersExpr body
@@ -253,6 +274,7 @@ allBindersRhs (GuardedRhs guards body) =
     allBindersGuard (BoolGuard cond) = allBindersExpr cond
     allBindersGuard (PatGuard pat gExpr) = Set.fromList (patternBindings pat) <> allBindersExpr gExpr
 
+-- | collects names bound by a local statement.
 allBindersStmt :: Statement -> Set Identifier
 allBindersStmt stmt = case stmt of
     Definition _ name mType expr ->
@@ -262,6 +284,7 @@ allBindersStmt stmt = case stmt of
     FunctionClause clause -> allBindersClause clause
     _ -> Set.empty
 
+-- | collects pattern and local binders from a clause.
 allBindersClause :: Clause -> Set Identifier
 allBindersClause (Clause _ pats rhss wheres) =
     Set.fromList (concatMap patternBindings pats)
@@ -269,10 +292,12 @@ allBindersClause (Clause _ pats rhss wheres) =
         <> Set.fromList (concatMap statementBindings wheres)
         <> Set.unions (map allBindersStmt wheres)
 
+-- | renames bound references in a branch without changing its patterns.
 replaceBranchVars :: Map Identifier Identifier -> CaseBranch -> CaseBranch
 replaceBranchVars renames (CaseBranch pat rhss wheres) =
     CaseBranch pat (map (replaceRhsVars renames) rhss) (map (replaceStmtVars renames) wheres)
 
+-- | renames references in guarded expressions and their bodies.
 replaceRhsVars :: Map Identifier Identifier -> GuardedRhs -> GuardedRhs
 replaceRhsVars renames (GuardedRhs guards body) =
     GuardedRhs (map replaceGuardVars guards) (replaceExprVars renames body)
@@ -280,6 +305,7 @@ replaceRhsVars renames (GuardedRhs guards body) =
     replaceGuardVars (BoolGuard cond) = BoolGuard (replaceExprVars renames cond)
     replaceGuardVars (PatGuard pat gExpr) = PatGuard pat (replaceExprVars renames gExpr)
 
+-- | renames references in local statement expressions.
 replaceStmtVars :: Map Identifier Identifier -> Statement -> Statement
 replaceStmtVars renames stmt = case stmt of
     TypeSignature name ty -> TypeSignature name (replaceExprVars renames ty)
@@ -294,6 +320,7 @@ replaceStmtVars renames stmt = case stmt of
     replaceClauseVars (Clause name pats rhss wheres) =
         Clause name pats (map (replaceRhsVars renames) rhss) (map (replaceStmtVars renames) wheres)
 
+-- | renames variable references throughout an expression tree.
 replaceExprVars :: Map Identifier Identifier -> Expression -> Expression
 replaceExprVars renames expr = case expr of
     Variable name -> Variable (Map.findWithDefault name name renames)
@@ -319,42 +346,48 @@ replaceExprVars renames expr = case expr of
     Tuple elems -> Tuple (map (replaceExprVars renames) elems)
     other -> other
 
+-- | detects values blocked on a neutral eliminator.
 isBlockedOnEliminator :: Value -> Bool
 isBlockedOnEliminator val = case unwrapGlued val of
     VNeutral neu -> isEliminatorNeutral neu
     VPrimOp operation args -> length args == primitiveArity operation
     _ -> False
 
+-- | identifies neutral terms that represent eliminators.
 isEliminatorNeutral :: Neutral -> Bool
 isEliminatorNeutral neu = case neu of
-    NCase {} -> True
-    NJ {} -> True
-    NAbort {} -> True
-    NPrimOp {} -> True
+    NCase{} -> True
+    NJ{} -> True
+    NAbort{} -> True
+    NPrimOp{} -> True
     NApp fn _ _ -> isEliminatorNeutral fn
     NStuck inner -> isBlockedOnEliminator inner
     _ -> False
 
+-- | detects an environment binding that evaluates back to its own variable.
 isSelfBinding :: Identifier -> Value -> Bool
 isSelfBinding name value = case value of
     VNeutral (NVar other) -> other == name
     _ -> False
 
+-- | detects a recursive definition before unfolding it during quotation.
 isRecursiveDefinition :: Identifier -> Value -> Bool
 isRecursiveDefinition name value = case unwrapGlued value of
     VLambda _ param _ (Closure closureParameter body closureEnvironment) ->
-        case fmap unwrapGlued (Map.lookup name closureEnvironment) of
+        case fmap unwrapGlued (environmentLookup name closureEnvironment) of
             Just (VLambda _ param' _ (Closure closureParameter' body' _)) ->
                 param == param' && closureParameter == closureParameter' && body == body'
             _ -> False
     _ -> False
 
+-- | lists names introduced by a branch pattern.
 branchBinders :: CaseBranch -> [Identifier]
 branchBinders (CaseBranch pat rhss wheres) =
     patternBindings pat
         ++ concat [patternBindings guardPattern | GuardedRhs guards _ <- rhss, PatGuard guardPattern _ <- guards]
         ++ concatMap statementBindings wheres
 
+-- | substitutes several environment bindings without capture.
 substituteSimultaneous :: Set Identifier -> [(Identifier, Expression)] -> Expression -> Expression
 substituteSimultaneous extraAvoid bindings targetExpr
     | null bindings = targetExpr
@@ -373,12 +406,14 @@ substituteSimultaneous extraAvoid bindings targetExpr
             renamed = foldl (\acc (name, placeholder, _) -> substitute name (Variable placeholder) acc) targetExpr placeholders
          in foldl (\acc (_, placeholder, replacement) -> substitute placeholder replacement acc) renamed placeholders
 
--- | Evaluates an expression to weak head normal form without reducing under
--- binders or forcing nested glued thunks.
+{- | evaluates an expression to weak head normal form without reducing under
+binders or forcing nested glued thunks.
+-}
 evaluateWeakHeadNormalForm :: Environment -> Expression -> Expression
 evaluateWeakHeadNormalForm env expr =
-    quoteWeakHeadTop env (evaluate env expr)
+    resolveExpression (quoteWeakHeadTop env (evaluate env expr))
 
+-- | quotes a top-level value while unfolding only when it is not stuck.
 quoteWeakHeadTop :: Environment -> Value -> Expression
 quoteWeakHeadTop outerEnv val = case val of
     VGlued neu unfolded ->
@@ -387,6 +422,7 @@ quoteWeakHeadTop outerEnv val = case val of
             else quoteWeakHeadTop outerEnv unfolded
     _ -> quoteWeakHeadSub outerEnv val
 
+-- | quotes a subvalue without reducing beneath its binders.
 quoteWeakHeadSub :: Environment -> Value -> Expression
 quoteWeakHeadSub outerEnv val = case val of
     VUniverse lvl -> Universe lvl
@@ -420,18 +456,19 @@ quoteWeakHeadSub outerEnv val = case val of
     VMetaVar _ -> Hole Nothing
     VHole _ -> Hole Nothing
 
+-- | quotes a closure while substituting only captured values used by its body.
 quoteWeakHeadClosure :: Environment -> Identifier -> Closure -> (Identifier, Expression)
 quoteWeakHeadClosure outerEnv _param (Closure cParam cBody cEnv) =
     let bodyFree = Set.delete cParam (freeVariables cBody)
         needed =
             [ (name, quoteWeakHeadSub outerEnv value)
-            | (name, value) <- Map.toList cEnv
+            | (name, value) <- environmentEntries cEnv
             , Set.member name bodyFree
             , not (isSelfBinding name value)
             , not (isWeakHeadRecursive name value)
             ]
         replacementFree = Set.unions (map (freeVariables . snd) needed)
-        avoid = Set.unions [replacementFree, freeVariables cBody, allBindersExpr cBody, Map.keysSet cEnv]
+        avoid = Set.unions [replacementFree, freeVariables cBody, allBindersExpr cBody, environmentNames cEnv]
         cParam' = if Set.member cParam replacementFree then freshIdentifier cParam avoid else cParam
         renamedBody =
             if cParam' /= cParam
@@ -439,17 +476,19 @@ quoteWeakHeadClosure outerEnv _param (Closure cParam cBody cEnv) =
                 else cBody
      in (cParam', substituteSimultaneous avoid needed renamedBody)
 
+-- | detects a recursive closure that must remain an external reference.
 isWeakHeadRecursive :: Identifier -> Value -> Bool
 isWeakHeadRecursive name value = case value of
     VGlued (NVar other) _ -> other == name
     VLambda _ param _ (Closure closureParameter body closureEnvironment) ->
-        case Map.lookup name closureEnvironment of
+        case environmentLookup name closureEnvironment of
             Just (VLambda _ param' _ (Closure closureParameter' body' _)) ->
                 param == param' && closureParameter == closureParameter' && body == body'
             Just (VGlued (NVar other) _) -> other == name
             _ -> False
     _ -> False
 
+-- | quotes a neutral value and closes over required case-branch variables.
 quoteWeakHeadNeutral :: Environment -> Neutral -> Expression
 quoteWeakHeadNeutral outerEnv neutralTerm = case neutralTerm of
     NVar x -> Variable x
@@ -463,12 +502,12 @@ quoteWeakHeadNeutral outerEnv neutralTerm = case neutralTerm of
             branchVars = freeVariables shell
             needed =
                 [ (name, quoteWeakHeadSub outerEnv value)
-                | (name, value) <- Map.toList env
+                | (name, value) <- environmentEntries env
                 , Set.member name branchVars
                 , not (isSelfBinding name value)
                 , not (isWeakHeadRecursive name value)
                 ]
-            extraAvoid = Set.unions [Set.fromList (concatMap branchBinders branches), Map.keysSet env]
+            extraAvoid = Set.unions [Set.fromList (concatMap branchBinders branches), environmentNames env]
          in case substituteSimultaneous extraAvoid needed shell of
                 Case _ ann branches' -> Case (quoteWeakHeadNeutral outerEnv target) ann branches'
                 other -> other
@@ -491,7 +530,7 @@ quoteWeakHeadNeutral outerEnv neutralTerm = case neutralTerm of
     NByRun inner ->
         ByRun (quoteWeakHeadSub outerEnv inner)
 
--- | Fully normalizes an expression (evaluates under binders).
+-- | fully normalizes an expression by evaluating under binders.
 normalize :: Environment -> Expression -> Expression
 normalize env expr =
-    quote (Map.keysSet env `Set.union` freeVariables expr) (evaluate env expr)
+    quote (environmentNames env `Set.union` freeVariables expr) (evaluate env expr)

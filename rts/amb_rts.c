@@ -1,3 +1,8 @@
+/*
+ * author: Walter Linhares
+ * created: 2026-12-08
+ * modified: 2026-12-18
+ */
 #include "amb_rts.h"
 
 #include <stdio.h>
@@ -440,6 +445,16 @@ AmbVal amb_float_eq(AmbVal left, AmbVal right) {
     return amb_bool(amb_float_value(left) == amb_float_value(right));
 }
 
+/* returns true only for identical non-nan float representations.
+ * arguments are borrowed and the result is an immediate runtime boolean.
+ */
+AmbVal amb_float_pattern_eq(AmbVal left, AmbVal right) {
+    double left_number = amb_float_value(left);
+    double right_number = amb_float_value(right);
+    return amb_bool(!isnan(left_number) && !isnan(right_number) &&
+                    memcmp(&left_number, &right_number, sizeof(double)) == 0);
+}
+
 AmbVal amb_float_lt(AmbVal left, AmbVal right) {
     return amb_bool(amb_float_value(left) < amb_float_value(right));
 }
@@ -574,7 +589,7 @@ AmbVal amb_string_new(const char *utf8, uint64_t byte_len) {
     return (AmbVal)string;
 }
 
-/* Appends the bytes of a string or of a Nil/Cons list of characters. */
+/* appends the bytes of a string or of a Nil/Cons list of characters. */
 static void amb_collect_text(AmbVal value, AmbBuffer *buffer) {
     for (;;) {
         if (amb_is_nil(value)) {
@@ -696,7 +711,7 @@ AmbVal amb_string_eq(AmbVal left, AmbVal right) {
     return amb_bool(equal);
 }
 
-/* Byte offset of the character at the given index (index <= char count). */
+/* byte offset of the character at the given index (index <= char count). */
 static uint64_t amb_char_offset(const AmbString *string, uint64_t index) {
     uint64_t offset = 0;
     for (uint64_t seen = 0; seen < index; seen++) {
@@ -809,8 +824,8 @@ static AmbVal amb_string_from_c(const char *text) {
 
 /* ---- arbitrary-precision integers ---- */
 
-/* A working integer: sign (-1, 0, +1) and a canonical little-endian base-2^32
- * magnitude (len == 0 exactly when sign == 0). The limbs are malloc'd. */
+/* a working integer: sign (-1, 0, +1) and a canonical little-endian base-2^32
+ * magnitude (len == 0 exactly when sign == 0). the limbs are malloc'd. */
 typedef struct {
     int sign;
     uint32_t *limbs;
@@ -873,7 +888,7 @@ static AmbNum amb_num_of(AmbVal value) {
     return amb_num_make(big->sign, limbs, big->len);
 }
 
-/* Consumes the number and returns the canonical value: a fixnum whenever it
+/* consumes the number and returns the canonical value: a fixnum whenever it
  * fits, otherwise a boxed big integer. */
 static AmbVal amb_num_finish(AmbNum number) {
     number.len = amb_trim(number.limbs, number.len);
@@ -966,7 +981,7 @@ static AmbNum amb_mag_mul(const uint32_t *a, size_t la, const uint32_t *b, size_
     return amb_num_make(1, limbs, length);
 }
 
-/* Divides the magnitude in place by a small divisor and returns the remainder. */
+/* divides the magnitude in place by a small divisor and returns the remainder. */
 static uint32_t amb_mag_divmod_small(uint32_t *limbs, size_t length, uint32_t divisor) {
     uint64_t remainder = 0;
     for (size_t index = length; index > 0; index--) {
@@ -1008,7 +1023,7 @@ static AmbNum amb_mag_shift_left(const uint32_t *a, size_t la, uint64_t bits) {
     return amb_num_make(1, limbs, length);
 }
 
-/* Unsigned division by binary long division. */
+/* unsigned division by binary long division. */
 static void amb_mag_divmod(const uint32_t *a, size_t la, const uint32_t *b, size_t lb, AmbNum *quotient, AmbNum *remainder) {
     if (amb_mag_cmp(a, la, b, lb) < 0) {
         uint32_t *copy = amb_xalloc(la == 0 ? 1 : la, sizeof(uint32_t));
@@ -1109,8 +1124,8 @@ static AmbNum amb_num_mul(AmbNum a, AmbNum b) {
     return amb_num_make(a.sign * b.sign, product.limbs, product.len);
 }
 
-/* Floored division: the quotient rounds toward negative infinity and the
- * remainder takes the divisor's sign. A zero divisor yields zero for both. */
+/* floored division: the quotient rounds toward negative infinity and the
+ * remainder takes the divisor's sign. a zero divisor yields zero for both. */
 static void amb_num_divmod(AmbNum a, AmbNum b, AmbNum *quotient, AmbNum *remainder) {
     if (b.sign == 0 || a.sign == 0) {
         *quotient = amb_num_make(1, amb_xalloc(1, sizeof(uint32_t)), 0);
@@ -1268,7 +1283,7 @@ AmbVal amb_int_pow(AmbVal base, AmbVal exponent) {
         }
         return amb_fixnum(sign < 0 && odd ? -1 : 1);
     }
-    /* Square-and-multiply over every bit of the exponent, lowest first. */
+    /* square-and-multiply over every bit of the exponent, lowest first. */
     size_t top_limb = e.len - 1;
     unsigned top_bit = 31;
     while (((e.limbs[top_limb] >> top_bit) & 1u) == 0) {
@@ -1396,7 +1411,7 @@ AmbVal amb_int_to_string(AmbVal value) {
     return result;
 }
 
-/* Position-like arguments (string indices) clamp big values to the int64 range. */
+/* position-like arguments (string indices) clamp big values to the int64 range. */
 static int64_t amb_index_operand(AmbVal value) {
     if (amb_is_fixnum(value)) {
         return amb_unfixnum(value);
@@ -1502,7 +1517,7 @@ AmbVal amb_int_to_float(AmbVal value) {
     return amb_float_new(result);
 }
 
-/* The exact integer value of an integral, finite double, from its bits. */
+/* the exact integer value of an integral, finite double, from its bits. */
 static AmbVal amb_integral_to_int(double integral) {
     if (integral > -4611686018427387904.0 && integral < 4611686018427387904.0) {
         return amb_fixnum((int64_t)integral);
@@ -1682,7 +1697,7 @@ AmbVal amb_io_getline(AmbVal world) {
     return result;
 }
 
-/* A NUL-terminated copy of a path, rejecting embedded NUL bytes. */
+/* a NUL-terminated copy of a path, rejecting embedded NUL bytes. */
 static char *amb_path_copy(const AmbString *string) {
     uint64_t length = amb_text_bytes(string);
     if (length > 0 && memchr(string->data, '\0', (size_t)length) != NULL) {

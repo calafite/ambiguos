@@ -1,14 +1,20 @@
 {-# LANGUAGE OverloadedStrings #-}
 
-module InferenceTests (
-    testInference
-  ) where
+{-
+author: Walter Linhares
+created: 2026-11-29
+modified: 2026-12-18
+-}
 
-import AST (Expression (..), Identifier (..), Literal (..), PrimType (..), Visibility (..))
+module InferenceTests (
+    testInference,
+) where
+
+import AST (Expression (..), Identifier (..), Literal (..), PrimType (..), Visibility (..), identifierLocalId)
 import qualified Data.Map.Strict as Map
 import qualified Data.Set as Set
 import qualified Data.Text as Text
-import Evaluation (Neutral (..), Value (..), evaluate, executeIO)
+import Evaluation (Neutral (..), Value (..), environmentLookup, evaluate, executeIO, insertVar)
 import Parser (parseProgram)
 import Support (assert, assertType, defineOrDie, evalOrDie, loadOrDie, orFail, parseOrDie)
 import TypeChecker (Context (..), Goal (..), caseSplitGoal, checkStatement, checkStatements, lookupContext, renderGoals, renderTypeDiagnostic, synthesize)
@@ -31,7 +37,16 @@ testInference = do
     lastValue <- evalOrDie chuddyContext "lastElement [1, 2, 3]"
     assert (lastValue == VCon (Identifier "Just") [(Implicit, VPrimType PTInt), (Explicit, VLit (LitInt 3))]) "polymorphic list pattern evaluates"
     inferredContext <- defineOrDie preludeContext "ronaldo x = if x then \"cio\" else \"normal\""
-    assert (lookupContext (Identifier "ronaldo") inferredContext == Right (Pi Explicit (Identifier "x") (Variable (Identifier "Bool")) (Application Explicit (Variable (Identifier "List")) (PrimType PTChar)))) "boolean function infers its input type"
+    assert
+        ( case lookupContext (Identifier "ronaldo") inferredContext of
+            Right (Pi Explicit binder (Variable booleanType) resultType) ->
+                identifierLocalId binder /= Nothing
+                    && unIdentifier binder == "x"
+                    && booleanType == Identifier "Bool"
+                    && resultType == Application Explicit (Variable (Identifier "List")) (PrimType PTChar)
+            _ -> False
+        )
+        "boolean function infers its input type with a resolved binder"
     ronaldoTrue <- evalOrDie inferredContext "ronaldo True"
     assert (ronaldoTrue == VLit (LitString "cio")) "inferred boolean function evaluates"
     ronaldoFalse <- evalOrDie inferredContext "ronaldo False"
@@ -88,13 +103,21 @@ testInference = do
                 ]
         )
         "generalized myFmap works on List"
-    holeProgram <- orFail "hole parse"
-        (parseProgram "foo :: Int -> Int\nfoo x = _")
+    holeProgram <-
+        orFail
+            "hole parse"
+            (parseProgram "foo :: Int -> Int\nfoo x = _")
     case holeProgram of
         [holeStatement] -> do
             (holeContext, _, goals) <- orFail "hole typecheck" (checkStatement preludeContext holeStatement)
             assert (not (null goals)) "explicit holes report unsolved goals"
-            assert (lookupContext (Identifier "foo") holeContext == Right (Pi Explicit (Identifier "_") (PrimType PTInt) (PrimType PTInt))) "explicit holes keep the declared type"
+            assert
+                ( case lookupContext (Identifier "foo") holeContext of
+                    Right (Pi Explicit binder (PrimType PTInt) (PrimType PTInt)) ->
+                        identifierLocalId binder /= Nothing && unIdentifier binder == "_"
+                    _ -> False
+                )
+                "explicit holes keep the declared type with a resolved binder"
         _ -> assert False "hole program has a single definition"
     tupleLet <- evalOrDie preludeContext "let (a, b) = (1, 2) in a + b"
     assert (tupleLet == VLit (LitInt 3)) "tuple let binding evaluates"
@@ -109,8 +132,8 @@ testInference = do
         Left diag ->
             let rendered = renderTypeDiagnostic Nothing Nothing diag
              in do
-                 assert ("?a" `Text.isInfixOf` rendered) ("diagnostic names implicit meta after binder: " ++ Text.unpack rendered)
-                 assert ("Expected: Int  |  Actual: Maybe ?a" `Text.isInfixOf` rendered) ("compact type mismatch prints side by side: " ++ Text.unpack rendered)
+                    assert ("?a" `Text.isInfixOf` rendered) ("diagnostic names implicit meta after binder: " ++ Text.unpack rendered)
+                    assert ("Expected: Int  |  Actual: Maybe ?a" `Text.isInfixOf` rendered) ("compact type mismatch prints side by side: " ++ Text.unpack rendered)
         Right _ -> assert False "Nothing :: Int should fail typechecking"
     longMismatch <- parseOrDie "(True :: (Int -> Int) -> (Int -> Int) -> (Int -> Int) -> Int)"
     case synthesize preludeContext longMismatch of
@@ -148,14 +171,16 @@ testHoleContextAndCaseSplit preludeContext = do
             assert ("(= " `Text.isInfixOf` rendered) ("hole renders index refinements: " ++ Text.unpack rendered)
         _ -> assert False "refHole produces one goal"
 
-    splitCtx <- defineOrDie preludeContext $ Text.unlines
-        [ "data Vec (n :: Nat) (a :: Type) :: Type where"
-        , "  VNil :: Vec Zero a"
-        , "  VCons :: {k :: Nat} -> a -> Vec k a -> Vec (Succ k) a"
-        , "data Fin :: Nat -> Type where"
-        , "  FZ :: {n :: Nat} -> Fin (Succ n)"
-        , "  FS :: {n :: Nat} -> Fin n -> Fin (Succ n)"
-        ]
+    splitCtx <-
+        defineOrDie preludeContext $
+            Text.unlines
+                [ "data Vec (n :: Nat) (a :: Type) :: Type where"
+                , "  VNil :: Vec Zero a"
+                , "  VCons :: {k :: Nat} -> a -> Vec k a -> Vec (Succ k) a"
+                , "data Fin :: Nat -> Type where"
+                , "  FZ :: {n :: Nat} -> Fin (Succ n)"
+                , "  FS :: {n :: Nat} -> Fin n -> Fin (Succ n)"
+                ]
 
     let checkSplit label code varName checkFn = do
             stmts <- orFail (label ++ " parse") (parseProgram code)
@@ -178,23 +203,27 @@ testHoleContextAndCaseSplit preludeContext = do
     checkSplit "split Id" "idH :: Id a x y -> a\nidH prf = ?h" "prf" $ \_ joined ->
         "Refl -> ?" `Text.isInfixOf` joined
 
-    badVecStmts <- orFail "badVec parse"
-        (parseProgram "badVec :: {a :: Type} -> (x :: Nat) -> (y :: Nat) -> Vec (addition x y) a -> Vec Zero a\nbadVec x y v = v")
+    badVecStmts <-
+        orFail
+            "badVec parse"
+            (parseProgram "badVec :: {a :: Type} -> (x :: Nat) -> (y :: Nat) -> Vec (addition x y) a -> Vec Zero a\nbadVec x y v = v")
     case checkStatements splitCtx badVecStmts of
         Left diag ->
             let rendered = renderTypeDiagnostic Nothing Nothing diag
              in do
-                 assert ("addition x y" `Text.isInfixOf` rendered) ("glued type mismatch keeps addition folded: " ++ Text.unpack rendered)
-                 assert (not ("case " `Text.isInfixOf` rendered)) ("glued type mismatch does not unfold addition into case: " ++ Text.unpack rendered)
+                    assert ("addition x y" `Text.isInfixOf` rendered) ("glued type mismatch keeps addition folded: " ++ Text.unpack rendered)
+                    assert (not ("case " `Text.isInfixOf` rendered)) ("glued type mismatch does not unfold addition into case: " ++ Text.unpack rendered)
         Right _ -> assert False "badVec should fail typechecking"
 
-    ioCtx <- defineOrDie preludeContext $ Text.unlines
-        [ "ioAction :: IO Int"
-        , "ioAction = do"
-        , "  let base = 40"
-        , "  n <- (pure 2 :: IO Int)"
-        , "  pure (base + n)"
-        ]
+    ioCtx <-
+        defineOrDie preludeContext $
+            Text.unlines
+                [ "ioAction :: IO Int"
+                , "ioAction = do"
+                , "  let base = 40"
+                , "  n <- (pure 2 :: IO Int)"
+                , "  pure (base + n)"
+                ]
     (elabIO, _, ioGoals) <- orFail "synthesize ioAction" (synthesize ioCtx (Variable (Identifier "ioAction")))
     assert (null ioGoals) "ioAction leaves no goals"
     ioResult <- executeIO (evaluate (contextRuntimeEnv ioCtx) elabIO)
@@ -204,9 +233,10 @@ testHoleContextAndCaseSplit preludeContext = do
 
 testBatch2Soundness :: Context -> IO ()
 testBatch2Soundness preludeContext = do
-    nestedEscapeStmts <- orFail "nestedEscape parse" $
-        parseProgram $
-            Text.unlines
+    nestedEscapeStmts <-
+        orFail "nestedEscape parse"
+            $ parseProgram
+            $ Text.unlines
                 [ "mkList :: {t :: Type} -> List t"
                 , "mkList = []"
                 , "withInner :: {m :: Type} -> ((a :: Type) -> a -> Pair m m) -> Unit"
@@ -218,9 +248,10 @@ testBatch2Soundness preludeContext = do
         Left _ -> pure ()
         Right _ -> assert False "nested meta scope escape should fail"
 
-    twoBranchEscapeStmts <- orFail "twoBranchEscape parse" $
-        parseProgram $
-            Text.unlines
+    twoBranchEscapeStmts <-
+        orFail "twoBranchEscape parse"
+            $ parseProgram
+            $ Text.unlines
                 [ "mkList :: {t :: Type} -> List t"
                 , "mkList = []"
                 , "withTwo :: {m :: Type} -> ((a :: Type) -> a -> m) -> ((b :: Type) -> b -> m) -> Unit"
@@ -237,8 +268,8 @@ testBatch2Soundness preludeContext = do
                 { contextAliases = Map.insert (Identifier "P.Pair") (Identifier "Pair") (contextAliases preludeContext)
                 , contextTypes = Map.insert (Identifier "P.Pair") (Map.findWithDefault VoidType (Identifier "Pair") (contextTypes preludeContext)) (contextTypes preludeContext)
                 , contextValues = Map.insert (Identifier "P.Pair") (Map.findWithDefault VoidType (Identifier "Pair") (contextValues preludeContext)) (contextValues preludeContext)
-                , contextEnv = Map.insert (Identifier "P.Pair") (Map.findWithDefault (VCon (Identifier "Unit") []) (Identifier "Pair") (contextEnv preludeContext)) (contextEnv preludeContext)
-                , contextRuntimeEnv = Map.insert (Identifier "P.Pair") (Map.findWithDefault (VCon (Identifier "Unit") []) (Identifier "Pair") (contextRuntimeEnv preludeContext)) (contextRuntimeEnv preludeContext)
+                , contextEnv = insertVar (Identifier "P.Pair") (maybe (VCon (Identifier "Unit") []) id (environmentLookup (Identifier "Pair") (contextEnv preludeContext))) (contextEnv preludeContext)
+                , contextRuntimeEnv = insertVar (Identifier "P.Pair") (maybe (VCon (Identifier "Unit") []) id (environmentLookup (Identifier "Pair") (contextRuntimeEnv preludeContext))) (contextRuntimeEnv preludeContext)
                 , contextHidden = Set.insert (Identifier "Pair") (contextHidden preludeContext)
                 }
     aliasedTyExpr <- parseOrDie "(P.Pair Nat Bool :: Type)"
@@ -246,9 +277,10 @@ testBatch2Soundness preludeContext = do
         Right _ -> pure ()
         Left diag -> assert False ("qualified constructor-named type resolves through alias: " ++ Text.unpack (renderTypeDiagnostic Nothing Nothing diag))
 
-    letInstStmts <- orFail "letInst parse" $
-        parseProgram $
-            Text.unlines
+    letInstStmts <-
+        orFail "letInst parse"
+            $ parseProgram
+            $ Text.unlines
                 [ "g :: {{Eq Int}} -> Int -> Int -> Bool"
                 , "g = let dummy = 1 in (==)"
                 ]

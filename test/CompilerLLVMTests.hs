@@ -1,20 +1,24 @@
 {-# LANGUAGE OverloadedStrings #-}
 
+-- author: Walter Linhares
+-- created: 2026-12-08
+-- modified: 2026-12-18
+
 module CompilerLLVMTests (testCompilerLLVM, testLLVMDriver, testLLVMHigherOrder, testLLVMFloats, testLLVMStrings, testLLVMIO, testLLVMArrays) where
 
 import AST (Identifier (..), Literal (..), PrimOp (..))
 import Compiler.Codegen.LLVM (LLVMError (..), mangleIdentifier, renderLLVM)
-import Compiler.LCNF
 import Compiler.Driver (CompileOptions (..), CompileSummary (..), EmitTarget (..), compileFile)
+import Compiler.LCNF
 import Compiler.LCNF.Calls (prepareCalls)
 import Compiler.LIR (LPrimOp (..))
 import Control.Exception (finally)
 import Control.Monad (when)
-import GHC.Float (castWord64ToDouble)
-import qualified Data.Map.Strict as Map
 import Data.List (nub)
+import qualified Data.Map.Strict as Map
 import qualified Data.Text as Text
 import qualified Data.Text.IO as TextIO
+import GHC.Float (castWord64ToDouble)
 import Support (assert)
 import System.Directory (doesFileExist, findExecutable, removeFile)
 import System.Environment (getEnvironment)
@@ -66,52 +70,79 @@ baselineDeclarations =
     , declaration "reuseCell" [param 0] (CLet (param 1) (LValReset (var 0) 2) (CLet (param 2) (LValReuse (var 1) pairTag [lit 1, lit 2]) (returning 2)))
     , declaration "borrowedPair" [Param (var 0) RBoxed True, Param (var 1) RBoxed True] (CLet (param 2) (prim IntAdd [local 0, local 1]) (returning 2))
     , declaration "counted" [param 0] (CInc (var 0) (CDec (var 0) (returning 0)))
-    , declaration "addmul" [param 0, param 1]
+    , declaration
+        "addmul"
+        [param 0, param 1]
         (CLet (param 2) (prim IntAdd [local 0, local 1]) (CLet (param 3) (prim IntMul [local 2, lit 3]) (returning 3)))
     , declaration "lessThan" [param 0, param 1] (CLet (param 2) (prim IntLt [local 0, local 1]) (returning 2))
     , declaration "mkPair" [param 0, param 1] (CLet (param 2) (LValCtor pairTag [local 0, local 1]) (returning 2))
     , declaration "fstOf" [param 0] (CCase (var 0) [AltCtor pairTag [var 1, var 2] (returning 1)])
-    , declaration "unwrapOr" [param 0, param 1]
+    , declaration
+        "unwrapOr"
+        [param 0, param 1]
         (CCase (var 0) [AltCtor nothingTag [] (returning 1), AltCtor justTag [var 2] (returning 2)])
     , declaration "caller" [param 0] (CLet (param 1) (LValDirect (ident "addmul") [local 0, lit 1]) (returning 1))
-    , declaration "fact" [param 0, param 1]
-        ( CCase (var 0)
+    , declaration
+        "fact"
+        [param 0, param 1]
+        ( CCase
+            (var 0)
             [ AltLit (LitInt 0) (returning 1)
             , AltDefault
-                ( CLet (param 2) (prim IntSub [local 0, lit 1])
-                    ( CLet (param 3) (prim IntMul [local 1, local 0])
+                ( CLet
+                    (param 2)
+                    (prim IntSub [local 0, lit 1])
+                    ( CLet
+                        (param 3)
+                        (prim IntMul [local 1, local 0])
                         (CLet (param 4) (LValDirect (ident "fact") [local 2, local 3]) (returning 4))
                     )
                 )
             ]
         )
-    , declaration "sumTo" [param 0, param 1]
-        ( CCase (var 0)
+    , declaration
+        "sumTo"
+        [param 0, param 1]
+        ( CCase
+            (var 0)
             [ AltLit (LitInt 0) (returning 1)
             , AltDefault
-                ( CLet (param 2) (prim IntSub [local 0, lit 1])
-                    ( CLet (param 3) (prim IntAdd [local 1, local 0])
+                ( CLet
+                    (param 2)
+                    (prim IntSub [local 0, lit 1])
+                    ( CLet
+                        (param 3)
+                        (prim IntAdd [local 1, local 0])
                         (CLet (param 4) (LValDirect (ident "sumTo") [local 2, local 3]) (returning 4))
                     )
                 )
             ]
         )
-    , declaration "mixed" [param 0]
-        ( CCase (var 0)
+    , declaration
+        "mixed"
+        [param 0]
+        ( CCase
+            (var 0)
             [ AltCtor nothingTag [] (CReturn (lit 100))
             , AltLit (LitInt 7) (CReturn (lit 200))
             , AltLit (LitChar 'a') (CReturn (lit 300))
             , AltDefault (CReturn (lit 400))
             ]
         )
-    , declaration "evenP" [param 0]
-        ( CCase (var 0)
+    , declaration
+        "evenP"
+        [param 0]
+        ( CCase
+            (var 0)
             [ AltLit (LitInt 0) (CLet (param 1) (LValCtor trueTag []) (returning 1))
             , AltDefault (CLet (param 2) (prim IntSub [local 0, lit 1]) (CLet (param 3) (LValDirect (ident "oddP") [local 2]) (returning 3)))
             ]
         )
-    , declaration "oddP" [param 0]
-        ( CCase (var 0)
+    , declaration
+        "oddP"
+        [param 0]
+        ( CCase
+            (var 0)
             [ AltLit (LitInt 0) (CLet (param 1) (LValCtor falseTag []) (returning 1))
             , AltDefault (CLet (param 2) (prim IntSub [local 0, lit 1]) (CLet (param 3) (LValDirect (ident "evenP") [local 2]) (returning 3)))
             ]
@@ -153,8 +184,24 @@ testCompilerLLVM = do
     assert (Text.length (fst (Text.breakOn "call void @amb_inc" countedBody)) < Text.length (fst (Text.breakOn "call void @amb_dec" countedBody))) "reference counts are emitted in source order"
     mapM_
         (\fragment -> assert (fragment `Text.isInfixOf` text) ("the IR contains " ++ Text.unpack fragment))
-        [ "call i64 @amb_reset(i64 %v0, i8 2)", "call i64 @amb_reuse(i64 %v1, i16 0, i8 2)", "call void @amb_inc(i64 %v0)", "call void @amb_dec(i64 %v0)", "phi i64", "musttail call fastcc", "define fastcc i64 @amb_addmul_fast", "define i64 @amb_addmul(", "call i64 @amb_alloc_con", "call void @amb_con_set"
-        , "call i64 @amb_con_get", "call zeroext i16 @amb_value_tag", "and i64", "or i1", "call i64 @amb_int_add", "icmp eq i64", "br i1", "unreachable"
+        [ "call i64 @amb_reset(i64 %v0, i8 2)"
+        , "call i64 @amb_reuse(i64 %v1, i16 0, i8 2)"
+        , "call void @amb_inc(i64 %v0)"
+        , "call void @amb_dec(i64 %v0)"
+        , "phi i64"
+        , "musttail call fastcc"
+        , "define fastcc i64 @amb_addmul_fast"
+        , "define i64 @amb_addmul("
+        , "call i64 @amb_alloc_con"
+        , "call void @amb_con_set"
+        , "call i64 @amb_con_get"
+        , "call zeroext i16 @amb_value_tag"
+        , "and i64"
+        , "or i1"
+        , "call i64 @amb_int_add"
+        , "icmp eq i64"
+        , "br i1"
+        , "unreachable"
         ]
 
     assert
@@ -172,7 +219,7 @@ testCompilerLLVM = do
                     && positions call ir < positions release ir
                     && positions release ir < positions "br i1 %t" ir
     assert (either (const False) (\ir -> comparesThenReleases ir "amb_string_eq" "ptrtoint (ptr @.amb.str.0 to i64)") (literalCase (LitString "s"))) "a string case compares and releases its static pattern"
-    assert (either (const False) (\ir -> comparesThenReleases ir "amb_float_eq" "ptrtoint (ptr @.amb.float.0 to i64)") (literalCase (LitFloat 1.5))) "a float case compares and releases its static pattern"
+    assert (either (const False) (\ir -> comparesThenReleases ir "amb_float_pattern_eq" "ptrtoint (ptr @.amb.float.0 to i64)") (literalCase (LitFloat 1.5))) "a float pattern compares and releases its static pattern"
     assert (either (const False) (not . (" = call i64 @amb_string_new" `Text.isInfixOf`)) (literalCase (LitString "s"))) "a static string pattern does not allocate"
     assert (either (const False) (not . (" = call i64 @amb_float_new" `Text.isInfixOf`)) (literalCase (LitFloat 1.5))) "a static float pattern does not allocate"
     assert (either (const False) (not . ("amb_dec(i64 %v0)" `Text.isInfixOf`)) (literalCase (LitFloat 1.5))) "the borrowed scrutinee is never released"
@@ -296,21 +343,21 @@ testCompilerLLVM = do
                     , "['A', 'B']"
                     ]
         ( do
-            TextIO.writeFile batch5Src batch5Program
-            llvmResult <- compileFile (CompileOptions batch5Src (Just batch5Ll) EmitLLVM)
-            assert (either (const False) (\summary -> summaryTarget summary == EmitLLVM) llvmResult) ("batch5 primitive program emits LLVM: " ++ show llvmResult)
-            irText <- TextIO.readFile batch5Ll
-            mapM_
-                (\helper -> assert (helper `Text.isInfixOf` irText) ("batch5 LLVM IR calls " ++ Text.unpack helper))
-                ["@amb_nat_to_int", "@amb_bool_eq", "@amb_char_eq", "@amb_char_to_int", "@amb_int_to_char"]
-            (vCode, vOut, vErr) <- readCreateProcessWithExitCode (proc optPath ["-passes=verify", "-disable-output", batch5Ll]) ""
-            assert (vCode == ExitSuccess) ("opt accepts batch5 LLVM IR: " ++ vOut ++ vErr)
-            nativeResult <- compileFile (CompileOptions batch5Src (Just batch5Bin) EmitNative)
-            assert (either (const False) (\summary -> summaryTarget summary == EmitNative) nativeResult) ("batch5 primitive program builds natively: " ++ show nativeResult)
-            (rCode, rOut, rErr) <- readCreateProcessWithExitCode (proc batch5Bin []) "abc\n"
-            assert (rCode == ExitSuccess) ("batch5 primitive program exits cleanly with no leaks: " ++ rErr)
-            assert (rOut == expectedOutput) ("batch5 primitive program prints expected output, got: " ++ show rOut)
-          )
+                TextIO.writeFile batch5Src batch5Program
+                llvmResult <- compileFile (CompileOptions batch5Src (Just batch5Ll) EmitLLVM)
+                assert (either (const False) (\summary -> summaryTarget summary == EmitLLVM) llvmResult) ("batch5 primitive program emits LLVM: " ++ show llvmResult)
+                irText <- TextIO.readFile batch5Ll
+                mapM_
+                    (\helper -> assert (helper `Text.isInfixOf` irText) ("batch5 LLVM IR calls " ++ Text.unpack helper))
+                    ["@amb_nat_to_int", "@amb_bool_eq", "@amb_char_eq", "@amb_char_to_int", "@amb_int_to_char"]
+                (vCode, vOut, vErr) <- readCreateProcessWithExitCode (proc optPath ["-passes=verify", "-disable-output", batch5Ll]) ""
+                assert (vCode == ExitSuccess) ("opt accepts batch5 LLVM IR: " ++ vOut ++ vErr)
+                nativeResult <- compileFile (CompileOptions batch5Src (Just batch5Bin) EmitNative)
+                assert (either (const False) (\summary -> summaryTarget summary == EmitNative) nativeResult) ("batch5 primitive program builds natively: " ++ show nativeResult)
+                (rCode, rOut, rErr) <- readCreateProcessWithExitCode (proc batch5Bin []) "abc\n"
+                assert (rCode == ExitSuccess) ("batch5 primitive program exits cleanly with no leaks: " ++ rErr)
+                assert (rOut == expectedOutput) ("batch5 primitive program prints expected output, got: " ++ show rOut)
+            )
             `finally` mapM_ removeIfPresent [batch5Src, batch5Ll, batch5Bin]
     testZeroJumpJoin optPath = do
         let deadJoinMod =
@@ -343,12 +390,12 @@ testCompilerLLVM = do
                 assert (vCode == ExitSuccess) ("opt accepts zero-jump CJoin IR: " ++ vOut ++ vErr)
             Left err -> assert False ("zero-jump CJoin failed to render: " ++ show err)
         ( do
-            TextIO.writeFile driverDeadSrc driverDeadProgram
-            built <- compileFile (CompileOptions driverDeadSrc (Just driverDeadBin) EmitNative)
-            assert (either (const False) (\summary -> summaryTarget summary == EmitNative) built) ("batch4 driver program builds natively: " ++ show built)
-            (rCode, rOut, rErr) <- readCreateProcessWithExitCode (proc driverDeadBin []) ""
-            assert (rCode == ExitSuccess && rOut == "2\n") ("batch4 driver program runs cleanly: " ++ show (rCode, rOut, rErr))
-          )
+                TextIO.writeFile driverDeadSrc driverDeadProgram
+                built <- compileFile (CompileOptions driverDeadSrc (Just driverDeadBin) EmitNative)
+                assert (either (const False) (\summary -> summaryTarget summary == EmitNative) built) ("batch4 driver program builds natively: " ++ show built)
+                (rCode, rOut, rErr) <- readCreateProcessWithExitCode (proc driverDeadBin []) ""
+                assert (rCode == ExitSuccess && rOut == "2\n") ("batch4 driver program runs cleanly: " ++ show (rCode, rOut, rErr))
+            )
             `finally` mapM_ removeIfPresent [driverDeadSrc, driverDeadBin]
     testPartialLoopOpt optPath clangPath = do
         let mainBodyOf output = fst (Text.breakOn "\n}" (snd (Text.breakOn "@amb_main_fast(" (Text.pack output))))
@@ -360,8 +407,12 @@ testCompilerLLVM = do
             loopModule =
                 moduleOf
                     [ declaration "loop" [] (CTailCall (ident "loop") [])
-                    , declaration "main" []
-                        ( CLet (param 0) (LValDirect (ident "loop") [])
+                    , declaration
+                        "main"
+                        []
+                        ( CLet
+                            (param 0)
+                            (LValDirect (ident "loop") [])
                             (CCase (var 0) [AltCtor trueTag [] (CReturn (lit 0)), AltCtor falseTag [] (CReturn (lit 1))])
                         )
                     ]
@@ -371,14 +422,14 @@ testCompilerLLVM = do
         assert ("define fastcc i64 @amb_loop_fast()" `Text.isInfixOf` loopIr && "define fastcc i64 @amb_main_fast()" `Text.isInfixOf` loopIr) "rendered IR defines loop and main"
         assert ("call fastcc i64 @amb_loop_fast()" `Text.isInfixOf` loopIr) "rendered main calls loop"
         ( do
-            TextIO.writeFile loopIrPath loopIr
-            (optCode, optOut, optErr) <- readCreateProcessWithExitCode (proc optPath ["-passes=default<O2>", "-S", loopIrPath]) ""
-            assert (optCode == ExitSuccess) ("opt -O2 accepts the partial loop IR: " ++ optErr)
-            (clangCode, clangOut, clangErr) <- readCreateProcessWithExitCode (proc clangPath ["-O2", "-S", "-emit-llvm", "-x", "ir", loopIrPath, "-o", "-"]) ""
-            assert (clangCode == ExitSuccess) ("clang -O2 accepts the partial loop IR: " ++ clangErr)
-            assert (preservesLoop (mainBodyOf optOut)) ("opt -O2 preserves diverging loop in main: " ++ optOut)
-            assert (preservesLoop (mainBodyOf clangOut)) ("clang -O2 preserves diverging loop in main: " ++ clangOut)
-          )
+                TextIO.writeFile loopIrPath loopIr
+                (optCode, optOut, optErr) <- readCreateProcessWithExitCode (proc optPath ["-passes=default<O2>", "-S", loopIrPath]) ""
+                assert (optCode == ExitSuccess) ("opt -O2 accepts the partial loop IR: " ++ optErr)
+                (clangCode, clangOut, clangErr) <- readCreateProcessWithExitCode (proc clangPath ["-O2", "-S", "-emit-llvm", "-x", "ir", loopIrPath, "-o", "-"]) ""
+                assert (clangCode == ExitSuccess) ("clang -O2 accepts the partial loop IR: " ++ clangErr)
+                assert (preservesLoop (mainBodyOf optOut)) ("opt -O2 preserves diverging loop in main: " ++ optOut)
+                assert (preservesLoop (mainBodyOf clangOut)) ("clang -O2 preserves diverging loop in main: " ++ clangOut)
+            )
             `finally` removeIfPresent loopIrPath
         let driverLoopSrcPath = "/tmp/ambiguos-llvm-partial-loop-driver.amb"
             driverLoopIrPath = "/tmp/ambiguos-llvm-partial-loop-driver.ll"
@@ -401,18 +452,18 @@ testCompilerLLVM = do
                     , "main = let x = loop in if x then 0 else 1"
                     ]
         ( do
-            TextIO.writeFile driverLoopSrcPath driverLoopProgram
-            compiled <- compileFile (CompileOptions driverLoopSrcPath (Just driverLoopIrPath) EmitLLVM)
-            assert (either (const False) (const True) compiled) ("driver partial loop compiles without error: " ++ show compiled)
-            driverLoopIr <- TextIO.readFile driverLoopIrPath
-            assert (not ("mustprogress" `Text.isInfixOf` driverLoopIr) && not ("willreturn" `Text.isInfixOf` driverLoopIr)) "driver partial loop IR has no mustprogress or willreturn"
-            (optCode, optOut, optErr) <- readCreateProcessWithExitCode (proc optPath ["-passes=default<O2>", "-S", driverLoopIrPath]) ""
-            assert (optCode == ExitSuccess) ("opt -O2 accepts the driver partial loop IR: " ++ optErr)
-            assert (preservesLoop (mainBodyOf optOut)) ("opt -O2 preserves diverging loop in driver main: " ++ optOut)
-          )
+                TextIO.writeFile driverLoopSrcPath driverLoopProgram
+                compiled <- compileFile (CompileOptions driverLoopSrcPath (Just driverLoopIrPath) EmitLLVM)
+                assert (either (const False) (const True) compiled) ("driver partial loop compiles without error: " ++ show compiled)
+                driverLoopIr <- TextIO.readFile driverLoopIrPath
+                assert (not ("mustprogress" `Text.isInfixOf` driverLoopIr) && not ("willreturn" `Text.isInfixOf` driverLoopIr)) "driver partial loop IR has no mustprogress or willreturn"
+                (optCode, optOut, optErr) <- readCreateProcessWithExitCode (proc optPath ["-passes=default<O2>", "-S", driverLoopIrPath]) ""
+                assert (optCode == ExitSuccess) ("opt -O2 accepts the driver partial loop IR: " ++ optErr)
+                assert (preservesLoop (mainBodyOf optOut)) ("opt -O2 preserves diverging loop in driver main: " ++ optOut)
+            )
             `finally` mapM_ removeIfPresent [driverLoopSrcPath, driverLoopIrPath]
 
--- | The driver path on a tiny prelude-free program, checked natively.
+-- | the driver path on a tiny prelude-free program, checked natively.
 testLLVMDriver :: IO ()
 testLLVMDriver = do
     let source = "/tmp/ambiguos-llvm-driver.amb"
@@ -432,8 +483,11 @@ testLLVMDriver = do
             assert
                 ( case (explicit, defaulted) of
                     (Right e, Right d) ->
-                        summaryOutput e == Just explicitOutput && summaryOutput d == Just defaultOutput
-                            && summaryTarget e == EmitLLVM && summaryDefinitionCount e == 3 && summaryDefinitionCount d == 3
+                        summaryOutput e == Just explicitOutput
+                            && summaryOutput d == Just defaultOutput
+                            && summaryTarget e == EmitLLVM
+                            && summaryDefinitionCount e == 3
+                            && summaryDefinitionCount d == 3
                     _ -> False
                 )
                 "the LLVM driver reports its output and its three retained definitions"
@@ -466,7 +520,9 @@ testLLVMDriver = do
 higherOrderDeclarations :: [FunDecl]
 higherOrderDeclarations =
     [ declaration "add2" [param 0, param 1] (CLet (param 2) (prim IntAdd [local 0, local 1]) (returning 2))
-    , declaration "add3" [param 0, param 1, param 2]
+    , declaration
+        "add3"
+        [param 0, param 1, param 2]
         (CLet (param 3) (prim IntAdd [local 0, local 1]) (CLet (param 4) (prim IntAdd [local 3, local 2]) (returning 4)))
     , declaration "mkAdd" [param 0] (CLet (param 1) (LValPap (ident "add2") [local 0]) (returning 1))
     , declaration "mkAdd3" [param 0] (CLet (param 1) (LValPap (ident "add3") []) (returning 1))
@@ -475,7 +531,7 @@ higherOrderDeclarations =
     , declaration "applyTwo" [param 0, param 1, param 2] (CLet (param 3) (LValApp (var 0) [local 1, local 2]) (returning 3))
     ]
 
--- | Partial applications and generic application, executed natively.
+-- | partial applications and generic application, executed natively.
 testLLVMHigherOrder :: IO ()
 testLLVMHigherOrder = do
     text <- case prepareCalls (moduleOf higherOrderDeclarations) >>= \prepared -> Right prepared of
@@ -483,10 +539,9 @@ testLLVMHigherOrder = do
         Left failure -> fail ("higher-order module fails call preparation: " ++ show failure)
     mapM_
         (\fragment -> assert (fragment `Text.isInfixOf` text) ("the higher-order IR contains " ++ Text.unpack fragment))
-        [ "@amb_add3_clos", "define i64 @amb_add2_clos(ptr %pap, i64 %arg)", "call i64 @amb_alloc_pap", "call i64 @amb_apply1", "call void @amb_dec", "entry:\n  %scratch", "alloca [1 x i64]", "call i64 @amb_pap_extend" ]
+        ["@amb_add3_clos", "define i64 @amb_add2_clos(ptr %pap, i64 %arg)", "call i64 @amb_alloc_pap", "call i64 @amb_apply1", "call void @amb_dec", "entry:\n  %scratch", "alloca [1 x i64]", "call i64 @amb_pap_extend"]
     assert
-        ( rejected [declaration "f" [param 0] (CLet (param 1) (LValApp (var 0) []) (returning 1))] (LLVMUnsupportedValue (ident "f") (LValApp (var 0) []))
-        )
+        (rejected [declaration "f" [param 0] (CLet (param 1) (LValApp (var 0) []) (returning 1))] (LLVMUnsupportedValue (ident "f") (LValApp (var 0) [])))
         "an empty generic application is rejected"
     assert
         ( case rendersTo [declaration "f" [param 0] (CLet (param 1) (LValPap (ident "add2") [local 0, local 0]) (returning 1)), declaration "add2" [param 0, param 1] (returning 0)] of
@@ -540,14 +595,24 @@ floatDeclarations =
     , declaration "fFromInt" [param 0] (CLet (param 1) (prim IntToFloat [local 0]) (returning 1))
     ]
 
--- | Boxed floats through LLVM, executed natively.
+-- | boxed floats through LLVM, executed natively.
 testLLVMFloats :: IO ()
 testLLVMFloats = do
     text <- either (\failure -> fail ("float module fails to render: " ++ show failure)) pure (rendersTo floatDeclarations)
     mapM_
         (\fragment -> assert (fragment `Text.isInfixOf` text) ("the float IR contains " ++ Text.unpack fragment))
-        [ floatObject 0 "0x0000000000000000", floatObject 1 "0x3FF8000000000000", floatObject 2 "0x7FF0000000000000", floatObject 3 "0x7FF8000000000000", floatObject 4 "0x8000000000000000"
-        , "call i64 @amb_float_add", "call i64 @amb_float_sqrt", "call i64 @amb_float_to_int", "call i64 @amb_float_truncate", "call i64 @amb_int_to_float", "call i64 @amb_float_lt", "call i64 @amb_float_eq(i64 %v0"
+        [ floatObject 0 "0x0000000000000000"
+        , floatObject 1 "0x3FF8000000000000"
+        , floatObject 2 "0x7FF0000000000000"
+        , floatObject 3 "0x7FF8000000000000"
+        , floatObject 4 "0x8000000000000000"
+        , "call i64 @amb_float_add"
+        , "call i64 @amb_float_sqrt"
+        , "call i64 @amb_float_to_int"
+        , "call i64 @amb_float_truncate"
+        , "call i64 @amb_int_to_float"
+        , "call i64 @amb_float_lt"
+        , "call i64 @amb_float_eq(i64 %v0"
         ]
     assert (functionBody "fLit" text == ["entry:", "  ret i64 ptrtoint (ptr @.amb.float.1 to i64)"]) "a float literal is a static operand"
     assert (functionBody "fNegZero" text == ["entry:", "  ret i64 ptrtoint (ptr @.amb.float.4 to i64)"]) "negative zero is its own static object"
@@ -608,7 +673,11 @@ testLLVMStrings = do
         , "@.amb.str.data.1 = private unnamed_addr constant [10 x i8] c\"\\68\\C3\\A9\\6C\\6C\\6F\\F0\\9F\\98\\80\""
         , "@.amb.str.0 = private constant { i32, i16, i8, i8, i64, i64, ptr, ptr } { i32 -1, i16 1, i8 4, i8 0, i64 5, i64 5, ptr @.amb.str.data.0, ptr null }, align 8"
         , "@.amb.str.1 = private constant { i32, i16, i8, i8, i64, i64, ptr, ptr } { i32 -1, i16 1, i8 4, i8 0, i64 10, i64 6, ptr @.amb.str.data.1, ptr null }, align 8"
-        , "call i64 @amb_string_append", "call i64 @amb_string_slice", "call i64 @amb_list_to_string", "call i64 @amb_char_to_string", "call i64 @amb_con_get"
+        , "call i64 @amb_string_append"
+        , "call i64 @amb_string_slice"
+        , "call i64 @amb_list_to_string"
+        , "call i64 @amb_char_to_string"
+        , "call i64 @amb_con_get"
         ]
     assert (not ("[0 x i8]" `Text.isInfixOf` text) && not ("call i64 @amb_string_new(ptr @.amb.str" `Text.isInfixOf` text)) "no empty string object and no string allocation for literals"
     assert (functionBody "sAscii" text == ["entry:", "  ret i64 ptrtoint (ptr @.amb.str.0 to i64)"]) "an ASCII literal is a static operand"
@@ -636,7 +705,7 @@ testLLVMStrings = do
                 `finally` mapM_ cleanup [irPath, binaryPath]
         _ -> pure ()
 
--- | Effects through the full pipeline: real programs, real stdin and stdout.
+-- | effects through the full pipeline: real programs, real stdin and stdout.
 testLLVMIO :: IO ()
 testLLVMIO = do
     verifier <- findExecutable "opt"
@@ -805,7 +874,7 @@ testLLVMIO = do
                 `finally` mapM_ cleanup files
         _ -> pure ()
 
--- | The instructions of a function's fast entry, without its block label noise.
+-- | the instructions of a function's fast entry, without its block label noise.
 functionBody :: String -> Text.Text -> [Text.Text]
 functionBody name text =
     takeWhile (/= "}") (drop 1 (dropWhile (not . Text.isPrefixOf ("define fastcc i64 @amb_" <> Text.pack name <> "_fast(")) (Text.lines text)))
@@ -813,8 +882,9 @@ functionBody name text =
 floatObject :: Int -> Text.Text -> Text.Text
 floatObject index bits = "@.amb.float." <> Text.pack (show index) <> " = private constant { i32, i16, i8, i8, double } { i32 -1, i16 0, i8 2, i8 0, double " <> bits <> " }, align 8"
 
--- | Arrays through LLVM: runtime helper calls and real native programs whose
--- shared and unique updates must leave no live objects.
+{- | arrays through LLVM: runtime helper calls and real native programs whose
+shared and unique updates must leave no live objects.
+-}
 testLLVMArrays :: IO ()
 testLLVMArrays = do
     let arrayModule =
@@ -827,8 +897,14 @@ testLLVMArrays = do
     text <- either (\failure -> fail ("array module fails to render: " ++ show failure)) pure (renderLLVM arrayModule)
     mapM_
         (\fragment -> assert (fragment `Text.isInfixOf` text) ("the array IR contains " ++ Text.unpack fragment))
-        [ "declare i64 @amb_array_new(i64, i64)", "declare i64 @amb_array_get(i64, i64)", "declare i64 @amb_array_length(i64)", "declare i64 @amb_array_set(i64, i64, i64)"
-        , "call i64 @amb_array_new(i64 7, i64 %v0)", "call i64 @amb_array_length(i64 %v0)", "call i64 @amb_array_get(i64 %v0, i64 3)", "call i64 @amb_array_set(i64 %v0, i64 3, i64 %v1)"
+        [ "declare i64 @amb_array_new(i64, i64)"
+        , "declare i64 @amb_array_get(i64, i64)"
+        , "declare i64 @amb_array_length(i64)"
+        , "declare i64 @amb_array_set(i64, i64, i64)"
+        , "call i64 @amb_array_new(i64 7, i64 %v0)"
+        , "call i64 @amb_array_length(i64 %v0)"
+        , "call i64 @amb_array_get(i64 %v0, i64 3)"
+        , "call i64 @amb_array_set(i64 %v0, i64 3, i64 %v1)"
         ]
     verifier <- findExecutable "opt"
     clang <- findExecutable "clang"

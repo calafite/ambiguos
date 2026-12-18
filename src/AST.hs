@@ -1,5 +1,19 @@
+{-# LANGUAGE PatternSynonyms #-}
+
+{-
+author: Walter Linhares
+created: 2026-10-31
+modified: 2026-12-18
+-}
+
 module AST (
-    Identifier (..),
+    Identifier (Identifier, identifierLocalId, unIdentifier),
+    BindingKey (..),
+    LocalId (..),
+    bindingKey,
+    identifierForBindingKey,
+    isSourceIdentifier,
+    localIdentifier,
     Visibility (..),
     Associativity (..),
     Fixity (..),
@@ -27,10 +41,76 @@ import Data.Text (Text)
 import qualified Data.Text as Text
 import Diagnostics (SourceSpan (..))
 
-newtype Identifier = Identifier
-    { unIdentifier :: Text
-    }
+newtype LocalId = LocalId Integer
     deriving (Eq, Ord, Show)
+
+data Identifier = IdentifierData
+    { unIdentifier :: !Text
+    , identifierLocalId :: !(Maybe LocalId)
+    }
+
+data BindingKey
+    = GlobalBinding !Text
+    | LocalBinding !LocalId !Text
+    deriving (Show)
+
+instance Eq BindingKey where
+    GlobalBinding left == GlobalBinding right = left == right
+    LocalBinding left _ == LocalBinding right _ = left == right
+    _ == _ = False
+
+instance Ord BindingKey where
+    compare (GlobalBinding left) (GlobalBinding right) = compare left right
+    compare (GlobalBinding _) (LocalBinding _ _) = LT
+    compare (LocalBinding _ _) (GlobalBinding _) = GT
+    compare (LocalBinding left _) (LocalBinding right _) = compare left right
+
+pattern Identifier :: Text -> Identifier
+pattern Identifier name <- IdentifierData name _
+  where
+    Identifier name = IdentifierData name Nothing
+
+{-# COMPLETE Identifier #-}
+
+instance Eq Identifier where
+    IdentifierData leftName Nothing == IdentifierData rightName Nothing = leftName == rightName
+    IdentifierData _ (Just leftId) == IdentifierData _ (Just rightId) = leftId == rightId
+    _ == _ = False
+
+instance Ord Identifier where
+    compare (IdentifierData leftName leftId) (IdentifierData rightName rightId) =
+        compare (leftId, identityValue leftName leftId) (rightId, identityValue rightName rightId)
+      where
+        identityValue name Nothing = Left name
+        identityValue _ (Just localId) = Right localId
+
+instance Show Identifier where
+    showsPrec precedence identifier =
+        case identifierLocalId identifier of
+            Nothing -> showParen (precedence > 10) (showString "Identifier " . shows (unIdentifier identifier))
+            Just localId -> showParen (precedence > 10) (showString "LocalIdentifier " . shows localId . showChar ' ' . shows (unIdentifier identifier))
+
+-- | creates a resolved local name while keeping its source spelling for display.
+localIdentifier :: LocalId -> Identifier -> Identifier
+localIdentifier localId identifier = IdentifierData (unIdentifier identifier) (Just localId)
+
+-- | extracts a typed key without using a local spelling as its identity.
+bindingKey :: Identifier -> BindingKey
+bindingKey identifier = case identifierLocalId identifier of
+    Just localId -> LocalBinding localId (unIdentifier identifier)
+    Nothing -> GlobalBinding (unIdentifier identifier)
+
+-- | restores the display name and identity carried by a typed key.
+identifierForBindingKey :: BindingKey -> Identifier
+identifierForBindingKey key = case key of
+    GlobalBinding name -> Identifier name
+    LocalBinding localId name -> localIdentifier localId (Identifier name)
+
+-- | identifies a source spelling that has not been resolved to a local binder.
+isSourceIdentifier :: Identifier -> Bool
+isSourceIdentifier identifier = case identifierLocalId identifier of
+    Nothing -> True
+    Just _ -> False
 
 data Visibility
     = Explicit
@@ -46,7 +126,7 @@ data Associativity
 
 data Fixity = Fixity
     { fixityAssoc :: !Associativity
-    , fixityPrec  :: !Int
+    , fixityPrec :: !Int
     }
     deriving (Eq, Ord, Show)
 
@@ -73,34 +153,80 @@ data PrimType
     deriving (Eq, Ord, Show)
 
 data PrimOp
-    = IntAdd | IntSub | IntMul | IntDiv | IntMod | IntPow | IntNeg
-    | IntEq | IntNeq | IntLt | IntLe | IntGt | IntGe | BoolEq
+    = IntAdd
+    | IntSub
+    | IntMul
+    | IntDiv
+    | IntMod
+    | IntPow
+    | IntNeg
+    | IntEq
+    | IntNeq
+    | IntLt
+    | IntLe
+    | IntGt
+    | IntGe
+    | BoolEq
     | IntFold
-    | FloatAdd | FloatSub | FloatMul | FloatDiv | FloatNeg
-    | FloatEq | FloatLt | FloatLe | FloatGt | FloatGe | FloatSqrt | FloatSin | FloatCos | FloatExp | FloatLog
-    | NatToInt | IntToFloat | FloatToInt | FloatTruncate
-    | CharEq | CharToInt | IntToChar
-    | StringAppend | StringLength | StringEq | StringIndex | StringSlice
-    | StringToList | ListToString
-    | ArrayNew | ArrayLength | ArrayGet | ArraySet
-    | IntToString | FloatToString | CharToString
-    | IOPure | IOBind | IOPutStr | IOPutStrLn | IOGetLine | IOReadFile | IOWriteFile
+    | FloatAdd
+    | FloatSub
+    | FloatMul
+    | FloatDiv
+    | FloatNeg
+    | FloatEq
+    | FloatLt
+    | FloatLe
+    | FloatGt
+    | FloatGe
+    | FloatSqrt
+    | FloatSin
+    | FloatCos
+    | FloatExp
+    | FloatLog
+    | NatToInt
+    | IntToFloat
+    | FloatToInt
+    | FloatTruncate
+    | CharEq
+    | CharToInt
+    | IntToChar
+    | StringAppend
+    | StringLength
+    | StringEq
+    | StringIndex
+    | StringSlice
+    | StringToList
+    | ListToString
+    | ArrayNew
+    | ArrayLength
+    | ArrayGet
+    | ArraySet
+    | IntToString
+    | FloatToString
+    | CharToString
+    | IOPure
+    | IOBind
+    | IOPutStr
+    | IOPutStrLn
+    | IOGetLine
+    | IOReadFile
+    | IOWriteFile
     deriving (Eq, Ord, Show)
 
--- | Guard for pattern matching: boolean condition or pattern guard.
+-- | guard for pattern matching: boolean condition or pattern guard.
 data Guard
     = BoolGuard !Expression
     | PatGuard !Pattern !Expression
     deriving (Eq, Show)
 
--- | A right-hand side with its guards.
+-- | a right-hand side with its guards.
 data GuardedRhs = GuardedRhs
     { guardedRhsGuards :: ![Guard]
-    , guardedRhsBody   :: !Expression
+    , guardedRhsBody :: !Expression
     }
     deriving (Eq, Show)
 
--- | Pattern: variables, constructors, literals, as-patterns, lists, tuples.
+-- | pattern: variables, constructors, literals, as-patterns, lists, tuples.
 data Pattern
     = PatVar !Identifier
     | PatWild
@@ -111,32 +237,32 @@ data Pattern
     | PatList ![Pattern]
     deriving (Eq, Show)
 
--- | A case branch with optional guards and where bindings.
+-- | a case branch with optional guards and where bindings.
 data CaseBranch = CaseBranch
     { branchPattern :: !Pattern
-    , branchRhss    :: ![GuardedRhs]
-    , branchWhere   :: ![Statement]
+    , branchRhss :: ![GuardedRhs]
+    , branchWhere :: ![Statement]
     }
     deriving (Eq, Show)
 
--- | Record field declaration.
+-- | record field declaration.
 data RecordField = RecordField
     { recordFieldName :: !Identifier
     , recordFieldType :: !Expression
     }
     deriving (Eq, Show)
 
--- | Record information stored in the context.
+-- | record information stored in the context.
 data RecordInfo = RecordInfo
-    { recordName      :: !Identifier
-    , recordParams    :: ![(Visibility, Identifier, Expression)]
-    , recordUniverse  :: !Expression
-    , recordFields    :: ![RecordField]
-    , recordConName   :: !Identifier
+    { recordName :: !Identifier
+    , recordParams :: ![(Visibility, Identifier, Expression)]
+    , recordUniverse :: !Expression
+    , recordFields :: ![RecordField]
+    , recordConName :: !Identifier
     }
     deriving (Eq, Show)
 
--- | Expressions in the core language.
+-- | expressions in the core language.
 data Expression
     = Variable Identifier
     | Universe UniverseLevel
@@ -163,21 +289,19 @@ data Expression
     | Tuple ![Expression]
     deriving (Eq, Show)
 
--- | The variable a record update binds the updated record to. The parser
--- reads @e { f = v }@ as @let record# = e in record# { f = v }@, so @e@ is
--- evaluated once and stays an ordinary subterm; the name cannot be written in
--- source code, so it never captures or shadows a user's variable.
+{- | creates an internal binder for record updates.
+the parser uses it to evaluate the updated value once without source capture.
+-}
 recordUpdateBinder :: Identifier
 recordUpdateBinder = Identifier (Text.pack "record#")
 
--- | The internal name of the field function of a record: @R#f@ for field
--- @f@ of record @R@. A projection @e.f@ elaborates to it, found through the
--- type of @e@ rather than the scope, so that a local variable named @f@ does
--- not capture the field. The name cannot be written in source code.
+{- | constructs an internal field-function name for a record projection.
+the record type selects the field function, so local spellings cannot capture it.
+-}
 fieldFunctionName :: Identifier -> Identifier -> Identifier
 fieldFunctionName (Identifier record) (Identifier field) = Identifier (record <> Text.pack "#" <> field)
 
--- | The field a 'fieldFunctionName' projects, if the name is one.
+-- | extracts a field label from an internal field-function name, if recognized.
 fieldOfFieldFunction :: Identifier -> Maybe Identifier
 fieldOfFieldFunction (Identifier name) =
     let (record, rest) = Text.breakOn (Text.pack "#") name
@@ -187,17 +311,16 @@ fieldOfFieldFunction (Identifier name) =
                     Just (Identifier field)
             _ -> Nothing
 
--- | Whether a name is internal to the implementation (such as
--- 'recordUpdateBinder' or a 'fieldFunctionName'): no source code can name it.
+-- | recognizes implementation-generated names unavailable to source code.
 isInternalName :: Identifier -> Bool
 isInternalName (Identifier name) = Text.isInfixOf (Text.pack "#") name
 
--- | A clause: name, patterns, guarded right-hand sides, optional where bindings.
+-- | a clause: name, patterns, guarded right-hand sides, optional where bindings.
 data Clause = Clause
-    { clauseName   :: !Identifier
-    , clausePats   :: ![Pattern]
-    , clauseRhss   :: ![GuardedRhs]
-    , clauseWhere  :: ![Statement]
+    { clauseName :: !Identifier
+    , clausePats :: ![Pattern]
+    , clauseRhss :: ![GuardedRhs]
+    , clauseWhere :: ![Statement]
     }
     deriving (Eq, Show)
 
@@ -206,8 +329,9 @@ data ImportSpec
     | ImportHiding ![Identifier]
     deriving (Eq, Show)
 
--- | Top-level statements. The trailing @[Identifier]@ of a data or record
--- declaration lists the classes of its @deriving@ clause.
+{- | represents top-level declarations and evaluation statements.
+data and record declarations retain the classes requested by deriving clauses.
+-}
 data Statement
     = TypeSignature !Identifier !Expression
     | Definition !Bool Identifier (Maybe Expression) Expression

@@ -1,0 +1,41 @@
+-- author: Walter Linhares
+-- created: 2026-12-18
+-- modified: 2026-12-18
+import prelude
+
+data ProofArg = ProofArg (Id Nat Zero Zero) Int
+
+-- partially applies the constructor while retaining its explicit proof slot.
+-- the proof payload is omitted, but the constructor call shape is not.
+partialProofArg :: Int -> ProofArg
+partialProofArg = ProofArg (Refl Nat Zero)
+
+-- reads the stored computational payload after constructor application.
+-- the proof field remains unavailable and the integer field stays stored.
+proofArgValue :: ProofArg -> Int
+proofArgValue (ProofArg _ value) = value
+
+data ProofAfter = ProofAfter Int (Id Nat Zero Zero)
+
+partialProofAfter :: Id Nat Zero Zero -> ProofAfter
+partialProofAfter = ProofAfter 8
+
+proofAfterValue :: ProofAfter -> Int
+proofAfterValue (ProofAfter value _) = value
+
+typeArg :: (a :: Type) -> a -> a
+typeArg a value = value
+
+typeArgCall :: Int
+typeArgCall = typeArg Int 3
+
+constructorPair :: Pair (Int -> ProofArg) Int
+constructorPair = Pair (ProofArg (Refl Nat Zero)) 9
+
+constructorPairCall :: ProofArg
+constructorPairCall = case constructorPair of { Pair constructor _ -> constructor 10 }
+
+-- runs the constructor application through the native entry point.
+-- success requires the partial constructor to accept its remaining integer slot.
+main :: IO Unit
+main = primIOPutStrLn (if proofArgValue (partialProofArg 7) == 7 && proofAfterValue (partialProofAfter (Refl Nat Zero)) == 8 && typeArgCall == 3 && proofArgValue constructorPairCall == 10 then "constructor-slot-ok" else "constructor-slot-failed")
