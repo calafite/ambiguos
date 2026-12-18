@@ -146,13 +146,23 @@ constructorArgumentLayout context expression = case unlocated (weakHeadNormalTyp
          in argument : constructorArgumentLayout (extendContextType binder domain context) codomain
     _ -> []
 
+{- | prepare one callable layout per registered constructor so repeated
+constructor references share the same telescope analysis.
+-}
+buildConstructorLayouts :: Context -> Map Identifier LConTag -> Either ConstructorTableError (Map Identifier [ConstructorArgument])
+buildConstructorLayouts context tags = Map.traverseWithKey layoutFor tags
+  where
+    layoutFor name _ = case Map.lookup name (contextTypes context) of
+        Just ty -> Right (constructorArgumentLayout context ty)
+        Nothing -> Left (MissingConstructorType name)
+
 {- | erase a constructor value using its callable telescope while keeping the
 runtime payload representation controlled by the constructor layout.
 -}
-eraseConstructorValue :: Context -> Identifier -> LConTag -> EraseM LExpr
-eraseConstructorValue context name tag = do
-    constructorType <- maybe (failWith (ConstructorTableFailure (MissingConstructorType name))) pure (Map.lookup name (contextTypes context))
-    let arguments = constructorArgumentLayout context constructorType
+eraseConstructorValue :: Identifier -> LConTag -> EraseM LExpr
+eraseConstructorValue name tag = do
+    environment <- ask
+    arguments <- maybe (failWith (ConstructorTableFailure (MissingConstructorType name))) pure (Map.lookup name (environmentConstructorLayouts environment))
     if any constructorArgumentHasSlot arguments
         then buildConstructorValue tag arguments []
         else pure (LGlobal name)
@@ -212,24 +222,33 @@ records whether the parameter is read at runtime.
 -}
 type RelevanceTable = Map Identifier [Bool]
 
-type EraseM = ReaderT RelevanceTable (StateT Int (Either EraseError))
+data EraseEnvironment = EraseEnvironment
+    { environmentRelevance :: !RelevanceTable
+    , environmentConstructors :: !(Map Identifier LConTag)
+    , environmentConstructorLayouts :: !(Map Identifier [ConstructorArgument])
+    }
+
+type EraseM = ReaderT EraseEnvironment (StateT Int (Either EraseError))
 
 data LocalBinding
     = RuntimeLocal !LVar
     | ErasedLocal
     | GhostLocal !GhostOrigin
 
-runEraseM :: RelevanceTable -> EraseM a -> Either EraseError a
-runEraseM table action = evalStateT (runReaderT action table) 0
+{- | runs an erasure action with shared constructor metadata and fresh local
+numbering. the action's first erasure failure is returned unchanged.
+-}
+runEraseM :: EraseEnvironment -> EraseM a -> Either EraseError a
+runEraseM environment action = evalStateT (runReaderT action environment) 0
 
 {- | run an action, keeping its failure as a value; the state is rolled back on
 failure.
 -}
 tryErase :: EraseM a -> EraseM (Either EraseError a)
 tryErase action = do
-    table <- ask
+    environment <- ask
     counter <- get
-    case runStateT (runReaderT action table) counter of
+    case runStateT (runReaderT action environment) counter of
         Left failure -> pure (Left failure)
         Right (result, counter') -> put counter' >> pure (Right result)
 
@@ -394,21 +413,32 @@ eraseExpression context expression = do
 re-elaborating quoted normal forms, which may retain solved type metas.
 -}
 eraseCheckedExpression :: Context -> Expression -> Expression -> Either EraseError LExpr
-eraseCheckedExpression context elaborated ty =
-    let table = inferRelevance context (reachableDefinitions context (Set.toList (freeVariables elaborated)))
-     in runEraseM table (eraseAgainst context Map.empty elaborated ty)
+eraseCheckedExpression context elaborated ty = do
+    constructors <- either (Left . ConstructorTableFailure) Right (buildConstructorTable context)
+    layouts <- either (Left . ConstructorTableFailure) Right (buildConstructorLayouts context constructors)
+    let initialEnvironment = EraseEnvironment Map.empty constructors layouts
+        relevance = inferRelevance context (reachableDefinitions context (Set.toList (freeVariables elaborated))) initialEnvironment
+        environment = initialEnvironment{environmentRelevance = relevance}
+    runEraseM environment (eraseAgainst context Map.empty elaborated ty)
 
+{- | erases the requested checked definitions after computing one shared
+constructor layout table and the relevance fixpoint. missing types and body
+failures are collected in the returned error list.
+-}
 eraseSelectedDefinitions :: Context -> [Identifier] -> Either [EraseError] LModule
 eraseSelectedDefinitions context names = do
     constructorTable <- either (Left . pure . ConstructorTableFailure) Right (buildConstructorTable context)
-    let table = inferRelevance context (reachableDefinitions context names)
-        results = map (eraseDefinition table constructorTable) (dedupe names)
+    layouts <- either (Left . pure . ConstructorTableFailure) Right (buildConstructorLayouts context constructorTable)
+    let initialEnvironment = EraseEnvironment Map.empty constructorTable layouts
+        relevance = inferRelevance context (reachableDefinitions context names) initialEnvironment
+        environment = initialEnvironment{environmentRelevance = relevance}
+        results = map (eraseDefinition environment constructorTable) (dedupe names)
     case lefts results of
         [] -> Right (LModule constructorTable (Map.fromList [(ldeclName d, d) | Right (Just d) <- results]))
         errors -> Left errors
   where
     dedupe = foldr (\name rest -> name : filter (/= name) rest) []
-    eraseDefinition table constructorTable name =
+    eraseDefinition environment constructorTable name =
         let canonical = resolveAlias context name
          in case (Map.lookup canonical (contextTypes context), Map.lookup canonical (contextValues context)) of
                 _ | Map.member name constructorTable || Map.member canonical constructorTable -> Right Nothing
@@ -416,10 +446,10 @@ eraseSelectedDefinitions context names = do
                 (_, Nothing) -> Left (MissingDefinitionValue canonical)
                 (Just ty, Just value)
                     | classifyType context ty /= Computational -> Right Nothing
-                    | otherwise -> case runEraseM table (eraseDefinitionBody context (Map.findWithDefault [] canonical table) canonical ty value) of
+                    | otherwise -> case runEraseM environment (eraseDefinitionBody context (Map.findWithDefault [] canonical (environmentRelevance environment)) canonical ty value) of
                         Left (GhostParameterRead global index) -> Left (UnavailableRuntimeArgument global (GhostParameter global index))
                         Left failure -> Left failure
-                        Right body -> Right (Just (LDecl canonical (dictionaryArity context (Map.findWithDefault [] canonical table) ty) body))
+                        Right body -> Right (Just (LDecl canonical (dictionaryArity context (Map.findWithDefault [] canonical (environmentRelevance environment)) ty) body))
 
 {- | which parameters of each reachable definition are read at runtime.
 implicit and instance parameters start irrelevant and become relevant when a
@@ -427,8 +457,8 @@ definition reads them; a definition whose value does not expose one lambda
 per function-type binder keeps every computational parameter relevant. the fixpoint only
 ever adds relevance, so it terminates within the number of binders.
 -}
-inferRelevance :: Context -> [Identifier] -> RelevanceTable
-inferRelevance context names = loop initial (sum (map length (Map.elems initial)) + 1)
+inferRelevance :: Context -> [Identifier] -> EraseEnvironment -> RelevanceTable
+inferRelevance context names initialEnvironment = loop initial (sum (map length (Map.elems initial)) + 1)
   where
     initial =
         Map.fromList
@@ -447,7 +477,9 @@ inferRelevance context names = loop initial (sum (map length (Map.elems initial)
         GhostParameterRead global index -> Map.adjust (\flags -> [flag || position == index | (position, flag) <- zip [0 ..] flags]) global table
         _ -> table
     attempt table name = case (Map.lookup name (contextTypes context), Map.lookup name (contextValues context)) of
-        (Just ty, Just value) -> runEraseM table (eraseDefinitionBody context (Map.findWithDefault [] name table) name ty value)
+        (Just ty, Just value) ->
+            let environment = initialEnvironment{environmentRelevance = table}
+             in runEraseM environment (eraseDefinitionBody context (Map.findWithDefault [] name table) name ty value)
         _ -> Left (MissingDefinitionValue name)
 
 {- | the leading runtime instance parameters of a definition. binders that are
@@ -635,9 +667,9 @@ eraseAgainst context locals expression expected
                  in case unlocated <$> Map.lookup canonical (contextValues context) of
                         Just (PrimOp operation) -> erasePrimitive context operation expected
                         _ -> do
-                            table <- either (failWith . ConstructorTableFailure) pure (buildConstructorTable context)
-                            case Map.lookup canonical table of
-                                Just tag -> eraseConstructorValue context canonical tag
+                            environment <- ask
+                            case Map.lookup canonical (environmentConstructors environment) of
+                                Just tag -> eraseConstructorValue canonical tag
                                 Nothing -> pure (LGlobal canonical)
         Literal literal -> pure (LLit literal)
         Annotation term _ -> eraseAgainst context locals term expected
@@ -713,13 +745,16 @@ erasePrimitive context operation expectedType = walk context expectedType []
                     let operands = if relevance == Computational then arguments ++ [LVarRef v] else arguments
                     LLam v <$> walk ctx' codomain operands
                 else walk ctx' codomain arguments
-        _ -> primitiveBody context operation arguments
+        _ -> primitiveBody operation arguments
 
-primitiveBody :: Context -> PrimOp -> [LExpr] -> EraseM LExpr
-primitiveBody context operation arguments = case operation of
+{- | lowers a primitive after collecting its runtime operands. the supplied
+operand count must match the operation's runtime arity.
+-}
+primitiveBody :: PrimOp -> [LExpr] -> EraseM LExpr
+primitiveBody operation arguments = case operation of
     IntFold -> case arguments of
         [limit, start, step] -> do
-            (trueTag, falseTag) <- booleanTags context
+            (trueTag, falseTag) <- booleanTags
             loop <- fresh
             index <- fresh
             accumulator <- fresh
@@ -763,9 +798,13 @@ primitiveBody context operation arguments = case operation of
         | length arguments == expected = withWorld (\world -> pure (LPrim (LPrimIO operation) (arguments ++ [LVarRef world])))
         | otherwise = arityError expected
 
-booleanTags :: Context -> EraseM (LConTag, LConTag)
-booleanTags context = do
-    table <- either (failWith . ConstructorTableFailure) pure (buildConstructorTable context)
+{- | looks up the cached boolean constructor tags required by primitive loops.
+missing built-in tags fail with a constructor-table error.
+-}
+booleanTags :: EraseM (LConTag, LConTag)
+booleanTags = do
+    environment <- ask
+    let table = environmentConstructors environment
     let tagNamed name = maybe (failWith (ConstructorTableFailure (MissingConstructorType name))) pure (Map.lookup name table)
     (,) <$> tagNamed (Identifier "True") <*> tagNamed (Identifier "False")
 
@@ -808,9 +847,13 @@ eraseFlatCase context locals expected target targetType motive branches
                 expected
     | otherwise = eraseSimpleCase context locals expected target targetType motive branches
 
+{- | lowers a flat constructor case after checking branch shape and ordering.
+unsupported patterns and missing constructor tags remain explicit failures.
+-}
 eraseSimpleCase :: Context -> Locals -> Expression -> Expression -> Expression -> Maybe (Identifier, Expression) -> [CaseBranch] -> EraseM LExpr
 eraseSimpleCase context locals outerExpected target targetType motive branches = do
-    table <- either (failWith . ConstructorTableFailure) pure (buildConstructorTable context)
+    environment <- ask
+    let table = environmentConstructors environment
     simple <- mapM (\branch -> (,) branch <$> simpleBranch branch) branches
     mapM_ (checkShape . snd) simple
     checkDefaultLast simple
@@ -1060,7 +1103,8 @@ type or proof. partial applications use generic lowering.
 -}
 eraseSaturatedConstructor :: Context -> Locals -> Expression -> Identifier -> [(Visibility, Expression)] -> EraseM (Maybe LExpr)
 eraseSaturatedConstructor context locals expression name arguments = do
-    table <- either (failWith . ConstructorTableFailure) pure (buildConstructorTable context)
+    environment <- ask
+    let table = environmentConstructors environment
     let canonical = resolveAlias context name
     case (Map.lookup canonical table, Map.lookup canonical (contextTypes context)) of
         (Just tag, Just fullType) -> do
@@ -1109,11 +1153,11 @@ eraseApplicationSpine context locals expression headExpression arguments expecte
         _ -> Identifier "<local>"
     calleePolicy :: Int -> EraseM (Maybe Bool)
     calleePolicy index = do
-        table <- ask
+        environment <- ask
         pure $ case unlocated headExpression of
             Variable name
                 | Map.notMember name locals ->
-                    Map.lookup (resolveAlias context name) table >>= \flags -> if index < length flags then Just (flags !! index) else Nothing
+                    Map.lookup (resolveAlias context name) (environmentRelevance environment) >>= \flags -> if index < length flags then Just (flags !! index) else Nothing
             _ -> Nothing
     -- an unavailable index may only reach a parameter proven irrelevant.
     retainedArgument index argument domain = do
