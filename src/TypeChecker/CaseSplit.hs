@@ -1,19 +1,30 @@
 {-# LANGUAGE OverloadedStrings #-}
 
-module TypeChecker.CaseSplit
-    ( caseSplitGoal
-    ) where
+{-
+author: Walter Linhares
+created: 2026-11-29
+modified: 2026-12-18
+-}
 
-import AST
-    ( Expression (..)
-    , Identifier (..)
-    , Pattern (..)
-    , PrimType (..)
-    , UniverseLevel (..)
-    , Visibility (..)
-    )
+module TypeChecker.CaseSplit (
+    caseSplitGoal,
+) where
+
+import AST (
+    BindingKey,
+    Expression (..),
+    Identifier (..),
+    Pattern (..),
+    PrimType (..),
+    UniverseLevel (..),
+    Visibility (..),
+    bindingKey,
+    identifierForBindingKey,
+    identifierLocalId,
+ )
 import Control.Monad (filterM)
 import Data.Char (isDigit)
+import Data.List (find)
 import qualified Data.Map.Strict as Map
 import Data.Set (Set)
 import qualified Data.Set as Set
@@ -24,30 +35,31 @@ import Substitution (freshIdentifier, substitute)
 import TypeChecker.Diagnostics (renderTypeDiagnostic)
 import TypeChecker.Meta (unfoldApp)
 import TypeChecker.PatternCheck (isConNonAbsurd, isIdentityReflPossible)
-import TypeChecker.Types
-    ( Context (..)
-    , DataInfo (..)
-    , Goal (..)
-    , extendContextDefinition
-    , extendContextType
-    , resolveAlias
-    , runElab
-    , weakHeadNormalType
-    )
+import TypeChecker.Types (
+    Context (..),
+    DataInfo (..),
+    Goal (..),
+    extendContextDefinition,
+    extendContextType,
+    resolveAlias,
+    runElab,
+    weakHeadNormalType,
+ )
 
--- | Generate pattern-match case-splitting suggestions for a local variable in a
--- goal's context, omitting absurd constructors.
+{- | builds pattern-match suggestions from one goal's local telescope.
+absurd constructors are omitted from the returned alternatives.
+-}
 caseSplitGoal :: Context -> Goal -> Identifier -> Either Text [Text]
 caseSplitGoal context goal targetVar = do
     rawVarType <-
-        case lookup targetVar (goalLocals goal) of
+        case lookupGoalLocalType targetVar (goalLocals goal) of
             Just ty -> pure ty
             Nothing ->
                 Left ("Variable '" <> prettyIdentifier targetVar <> "' is not in scope of this goal.")
     let goalCtx = buildGoalContext context goal
         varType = weakHeadNormalType goalCtx rawVarType
         (headExpr, typeArgs) = unfoldApp varType
-        usedNames = Set.fromList (map fst (goalLocals goal))
+        usedNames = Set.fromList (map (identifierForBindingKey . fst) (goalLocals goal))
     case headExpr of
         Identity
             | [_, (_, lhs), (_, rhs)] <- typeArgs ->
@@ -73,17 +85,31 @@ caseSplitGoal context goal targetVar = do
                     <> "'."
                 )
 
+{- | resolves a source name at the case-split boundary, then returns its type.
+resolved inputs use their typed key; source spellings select the nearest local.
+-}
+lookupGoalLocalType :: Identifier -> [(BindingKey, Expression)] -> Maybe Expression
+lookupGoalLocalType identifier locals = case identifierLocalId identifier of
+    Just _ -> lookup (bindingKey identifier) locals
+    Nothing ->
+        snd
+            <$> find
+                (\(key, _) -> unIdentifier (identifierForBindingKey key) == unIdentifier identifier)
+                locals
+
 buildGoalContext :: Context -> Goal -> Context
 buildGoalContext baseCtx goal =
     let withLocals =
             foldr
-                (\(v, ty) ctx -> extendContextType v ty ctx)
+                (\(key, ty) ctx -> extendContextType (identifierForBindingKey key) ty ctx)
                 baseCtx
                 (goalLocals goal)
      in foldl
-            (\ctx (v, val) ->
-                let vTy = Map.findWithDefault (Universe (UFixed (-1))) v (contextTypes ctx)
-                 in extendContextDefinition v vTy val ctx)
+            ( \ctx (key, val) ->
+                let v = identifierForBindingKey key
+                    vTy = Map.findWithDefault (Universe (UFixed (-1))) v (contextTypes ctx)
+                 in extendContextDefinition v vTy val ctx
+            )
             withLocals
             (goalRefinements goal)
 

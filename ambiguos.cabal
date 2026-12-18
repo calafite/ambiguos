@@ -1,4 +1,7 @@
 cabal-version:      3.4
+-- author: Walter Linhares
+-- created: 2026-10-31
+-- modified: 2026-12-18
 name:               ambiguos
 version:            0.1.0.0
 license:            MIT
@@ -81,6 +84,7 @@ library
                     , Substitution.AlphaEquivalence
                     , Layout
                     , Lexer
+                    , LiteralSemantics
                     , Parser
                     , Parser.Error
                     , Parser.Normalize
@@ -111,6 +115,7 @@ library
                     , Module
                     , PatternMatch
     other-modules:    Paths_ambiguos
+                    , SourceResolution
     autogen-modules:  Paths_ambiguos
     build-depends:    base ^>=4.20.2.0
                     , text
@@ -202,4 +207,15 @@ test-suite ambiguos-test
                     , mtl
                     , haskeline
                     , process
+    default-language: Haskell2010
+
+test-suite binding-identity-test
+    import:           warnings
+    ghc-options:      -rtsopts
+    type:             exitcode-stdio-1.0
+    main-is:          BindingIdentityTests.hs
+    hs-source-dirs:   test
+    build-depends:    ambiguos
+                    , base ^>=4.20.2.0
+                    , containers
     default-language: Haskell2010

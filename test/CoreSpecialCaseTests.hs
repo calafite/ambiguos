@@ -1,5 +1,8 @@
 {-# LANGUAGE OverloadedStrings #-}
 
+-- author: Walter Linhares
+-- created: 2026-12-08
+-- modified: 2026-12-18
 module CoreSpecialCaseTests (testCoreSpecialCase) where
 
 import AST (Identifier (..), Literal (..), PrimType (..), Visibility (..))
@@ -16,18 +19,22 @@ float = PrimitiveType PTFloat
 char = PrimitiveType PTChar
 stringType = Application Explicit (Global (DataRef (Identifier "List"))) char
 
+-- | converts an integer into its core literal form.
 lit :: Integer -> Term
 lit = Literal . LitInt
 
+-- | applies a core function to one explicit argument.
 apply :: Term -> Term -> Term
 apply = Application Explicit
 
+-- | builds an application of the core identity type.
 identityOf :: Term -> Term -> Term -> Term
 identityOf ty left right = apply (apply (apply Identity ty) left) right
 
 environment :: GlobalEnv
 environment = emptyGlobalEnv{globalDataDeclarations = Map.fromList [(Identifier "List", DataDecl (Pi Explicit typeSort typeSort) 1 Map.empty)]}
 
+-- | runs the core special-case regression tests.
 testCoreSpecialCase :: IO ()
 testCoreSpecialCase = do
     let infers = infer environment []
@@ -35,6 +42,21 @@ testCoreSpecialCase = do
         intMotive = Lambda Explicit int int
         caseInt scrutinee = Case scrutinee intMotive
         alternatives = [LiteralAlt (LitInt 0) (lit 10), DefaultAlt (lit 20)]
+        boxName = Identifier "Box"
+        boxConstructor = Identifier "MkBox"
+        boxReference = ConstructorRef boxName boxConstructor
+        boxValue = Global boxReference
+        boxType = Global (DataRef boxName)
+        boxEnvironment =
+            environment
+                { globalDataDeclarations =
+                    Map.insert
+                        boxName
+                        (DataDecl (Sort 0) 0 (Map.singleton boxConstructor boxType))
+                        (globalDataDeclarations environment)
+                }
+        boxMotive = Lambda Explicit boxType int
+        defaultOnlyCase = Case boxValue boxMotive [DefaultAlt (lit 7)]
 
     -- literals
     assert (infers (caseInt (lit 0) alternatives) == Right (apply intMotive (lit 0))) "a literal case has the motive applied to its scrutinee"
@@ -43,6 +65,48 @@ testCoreSpecialCase = do
     let stuck = caseInt (Bound 0) alternatives
     assert (either (const False) (\ty -> same ty (Pi Explicit int int)) (infers (Lambda Explicit int stuck))) "a case on a variable checks under a binder"
     assert (weakHeadNormalize environment stuck == Right stuck) "a literal case on a variable stays stuck"
+    assert (infer boxEnvironment [] defaultOnlyCase == Right (apply boxMotive boxValue)) "a default-only case has the motive at its scrutinee"
+    case weakHeadNormalize boxEnvironment defaultOnlyCase of
+        Right reduced -> do
+            assert (reduced == lit 7) "a default-only case reduces for a non-list constructor"
+            assert
+                ( case (infer boxEnvironment [] defaultOnlyCase, infer boxEnvironment [] reduced) of
+                    (Right expected, Right actual) -> convertible boxEnvironment expected actual == Right True
+                    _ -> False
+                )
+                "default-only reduction preserves the inferred type"
+        Left _ -> assert False "a default-only case normalizes"
+    let openIntMotive = Lambda Explicit int (identityOf int (Bound 0) (Bound 0))
+        openIntCase =
+            Case
+                (Bound 0)
+                openIntMotive
+                [LiteralAlt (LitInt 0) (apply (apply Reflexivity int) (lit 0)), DefaultAlt (apply (apply Reflexivity int) (Bound 0))]
+    assert
+        ( case infer environment [int] openIntCase of
+            Right _ -> True
+            Left _ -> False
+        )
+        "an exact integer pattern refines an open dependent branch"
+    let negativeZero = Literal (LitFloat (-0.0))
+        positiveZero = Literal (LitFloat 0.0)
+        floatMotive = Lambda Explicit float (identityOf float (Bound 0) (Bound 0))
+        signedZeroCase =
+            Case
+                negativeZero
+                floatMotive
+                [ LiteralAlt (LitFloat 0.0) (apply (apply Reflexivity float) positiveZero)
+                , DefaultAlt (apply (apply Reflexivity float) negativeZero)
+                ]
+        signedZeroType = identityOf float negativeZero negativeZero
+    assert
+        (case infers signedZeroCase of Right inferredType -> same inferredType signedZeroType; Left _ -> False)
+        "a signed-zero literal case has the motive at the scrutinee"
+    case weakHeadNormalize environment signedZeroCase of
+        Right reduced -> do
+            assert (reduced == apply (apply Reflexivity float) negativeZero) "negative zero does not match the positive-zero pattern"
+            assert (infer environment [] reduced == Right signedZeroType) "signed-zero reduction preserves the inferred type"
+        Left _ -> assert False "a signed-zero case normalizes"
     let failure = infers . caseInt (lit 0)
         floatCase scrutinee = Case scrutinee (Lambda Explicit float int)
         nan = castWord64ToDouble 0x7FF8000000000000
@@ -50,14 +114,12 @@ testCoreSpecialCase = do
     assert (failure [DefaultAlt (lit 1), DefaultAlt (lit 2)] == Left MultipleDefaultAlternatives) "two defaults are reported"
     assert (failure [LiteralAlt (LitInt 0) (lit 1), LiteralAlt (LitInt 0) (lit 2), DefaultAlt (lit 3)] == Left (DuplicateLiteralAlternative (LitInt 0))) "a duplicate literal is reported"
     assert
-        ( infers (floatCase (Literal (LitFloat 1)) [LiteralAlt (LitFloat 0) (lit 1), LiteralAlt (LitFloat (-0.0)) (lit 2), DefaultAlt (lit 3)])
-            == Left (DuplicateLiteralAlternative (LitFloat (-0.0)))
-        )
-        "the two zeros overlap"
+        (either (const False) (const True) (infers (floatCase (Literal (LitFloat 1)) [LiteralAlt (LitFloat 0) (lit 1), LiteralAlt (LitFloat (-0.0)) (lit 2), DefaultAlt (lit 3)])))
+        "signed-zero patterns do not overlap"
     let nanAlternatives = [LiteralAlt (LitFloat nan) (lit 1), LiteralAlt (LitFloat nan) (lit 2), DefaultAlt (lit 3)]
     assert (either (const False) (const True) (infers (floatCase (Literal (LitFloat 1)) nanAlternatives))) "NaN patterns never overlap"
     assert (same (floatCase (Literal (LitFloat nan)) nanAlternatives) (lit 3)) "a NaN scrutinee reaches the default"
-    assert (same (floatCase (Literal (LitFloat (-0.0))) [LiteralAlt (LitFloat 0) (lit 1), DefaultAlt (lit 2)]) (lit 1)) "negative zero matches zero"
+    assert (same (floatCase (Literal (LitFloat (-0.0))) [LiteralAlt (LitFloat 0) (lit 1), DefaultAlt (lit 2)]) (lit 2)) "negative zero does not match positive zero"
     assert (failure [LiteralAlt (LitChar 'a') (lit 1), DefaultAlt (lit 2)] == Left (LiteralAlternativeType (LitChar 'a') int char)) "a pattern of the wrong type is reported"
     assert (failure [DefaultAlt (lit 1), ConstructorAlt (ConstructorRef (Identifier "Nat") (Identifier "Zero")) 0 (lit 1)] == Left (CaseAlternativeForm (ConstructorAlt (ConstructorRef (Identifier "Nat") (Identifier "Zero")) 0 (lit 1)))) "a constructor alternative in a literal case is reported"
     assert (failure [DefaultAlt (lit 1), ReflAlt (lit 1)] == Left (CaseAlternativeForm (ReflAlt (lit 1)))) "a reflexivity alternative in a literal case is reported"
@@ -68,6 +130,22 @@ testCoreSpecialCase = do
     let stringCase scrutinee = Case scrutinee (Lambda Explicit stringType int) [LiteralAlt (LitString "hi") (lit 1), DefaultAlt (lit 2)]
     assert (same (stringCase (Literal (LitString "hi"))) (lit 1) && same (stringCase (Literal (LitString "no"))) (lit 2)) "a string literal case dispatches on literals"
     assert (either (const False) (const True) (infers (stringCase (Literal (LitString "hi"))))) "a string literal case checks despite the List Char type"
+    let openCharMotive = Lambda Explicit char (identityOf char (Bound 0) (Bound 0))
+        openCharCase =
+            Case
+                (Bound 0)
+                openCharMotive
+                [LiteralAlt (LitChar 'x') (apply (apply Reflexivity char) (Literal (LitChar 'x'))), DefaultAlt (apply (apply Reflexivity char) (Bound 0))]
+    assert (case infer environment [char] openCharCase of Right _ -> True; Left _ -> False) "an exact character pattern refines an open dependent branch"
+    let listNil = Application Implicit (Global (ConstructorRef (Identifier "List") (Identifier "[]"))) char
+        listCons character rest = apply (apply (Application Implicit (Global (ConstructorRef (Identifier "List") (Identifier ":"))) char) character) rest
+        tailAlias = Identifier "stringTail"
+        aliasEnvironment = environment{globalDefinitions = Map.singleton tailAlias listNil}
+        aliasedString = listCons (Literal (LitChar 'x')) (Global (DefinitionRef tailAlias))
+    assert (convertible aliasEnvironment aliasedString (Literal (LitString "x")) == Right True) "a reducible character list converts to its string literal"
+    assert
+        (weakHeadNormalize aliasEnvironment (Case aliasedString (Lambda Explicit stringType int) [LiteralAlt (LitString "x") (lit 1), DefaultAlt (lit 2)]) == Right (lit 1))
+        "a reducible character list selects its matching string branch"
 
     -- equality proofs
     let proof = apply (apply Reflexivity int) (lit 1)

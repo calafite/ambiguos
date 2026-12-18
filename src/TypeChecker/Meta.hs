@@ -1,58 +1,65 @@
 {-# LANGUAGE OverloadedStrings #-}
 
-module TypeChecker.Meta
-    ( freshMetaId
-    , freshMeta
-    , freshNamedMeta
-    , recordMeta
-    , collectUnsolvedGoals
-    , zonk
-    , unfoldApp
-    , stripLocated
-    , checkPatternSpine
-    , isLinear
-    , pruneMetas
-    , solvePattern
-    , generalizeInference
-    , generalizeRecursiveInference
-    , rewriteSelfReferences
-    , generalizedKind
-    , orderedMetaIds
-    ) where
+{-
+author: Walter Linhares
+created: 2026-11-16
+modified: 2026-12-18
+-}
 
-import AST
-    ( CaseBranch (..)
-    , Clause (..)
-    , Expression (..)
-    , Guard (..)
-    , GuardedRhs (..)
-    , Identifier (..)
-    , RecordField (..)
-    , Statement (..)
-    , UniverseLevel (..)
-    , Visibility (..)
-    )
+module TypeChecker.Meta (
+    freshMetaId,
+    freshMeta,
+    freshNamedMeta,
+    recordMeta,
+    collectUnsolvedGoals,
+    zonk,
+    unfoldApp,
+    stripLocated,
+    checkPatternSpine,
+    isLinear,
+    pruneMetas,
+    solvePattern,
+    generalizeInference,
+    generalizeRecursiveInference,
+    rewriteSelfReferences,
+    generalizedKind,
+    orderedMetaIds,
+) where
+
+import AST (
+    CaseBranch (..),
+    Clause (..),
+    Expression (..),
+    Guard (..),
+    GuardedRhs (..),
+    Identifier (..),
+    RecordField (..),
+    Statement (..),
+    UniverseLevel (..),
+    Visibility (..),
+    bindingKey,
+ )
 import Control.Monad (foldM)
 import Control.Monad.State.Strict (gets, modify)
 import qualified Data.List as List
 import qualified Data.Map.Strict as Map
 import qualified Data.Set as Set
 import qualified Data.Text as Text
-import Substitution (alphaEquivalent, freeVariables, freshIdentifier, patternBindings, statementBindings)
-import TypeChecker.Types
-    ( Context (..)
-    , DataInfo (..)
-    , Elab
-    , ElabState (..)
-    , Goal (..)
-    , MetaInfo (..)
-    , TypeError (..)
-    , UnivConstraint (..)
-    , throwError
-    , weakHeadNormalType
-    , zonkExpr
-    , zonkUnivInExpr
-    )
+import Substitution (alphaEquivalent, freeVariables, freshLocalIdentifier, patternBindings, statementBindings)
+import TypeChecker.Types (
+    Context (..),
+    DataInfo (..),
+    Elab,
+    ElabState (..),
+    Goal (..),
+    MetaInfo (..),
+    TypeError (..),
+    UnivConstraint (..),
+    throwError,
+    weakHeadNormalType,
+    zonkExpr,
+    zonkUnivInExpr,
+ )
 
 freshMetaId :: Elab Int
 freshMetaId = do
@@ -74,9 +81,10 @@ freshNamedMeta mName ctx expType = do
         | Text.isPrefixOf "_instance" name = Nothing
         | otherwise = Just ident
 
--- | The kind a generalised meta is bound at. A type variable whose universe
--- still floats, such as the binder type of an unannotated lambda, lives in
--- Type.
+{- | the kind a generalised meta is bound at. a type variable whose universe
+still floats, such as the binder type of an unannotated lambda, lives in
+Type.
+-}
 generalizedKind :: Expression -> Elab Expression
 generalizedKind kind = case kind of
     Universe level@(UVar _) -> do
@@ -87,9 +95,10 @@ generalizedKind kind = case kind of
 generalizeInference :: Context -> Expression -> Expression -> Elab (Expression, Expression)
 generalizeInference = generalizeWith Nothing
 
--- | Like 'generalizeInference' for a definition that refers to itself: every
--- free self reference in the body is applied to the generalized type and
--- dictionary binders it is being given, so recursion stays at the same type.
+{- | like 'generalizeInference' for a definition that refers to itself: every
+free self reference in the body is applied to the generalized type and
+dictionary binders it is being given, so recursion stays at the same type.
+-}
 generalizeRecursiveInference :: Context -> Identifier -> Expression -> Expression -> Elab (Expression, Expression)
 generalizeRecursiveInference context name = generalizeWith (Just name) context
 
@@ -126,12 +135,13 @@ generalizeWith recursiveName context body0 expressionType0 = do
         Left badConstraint -> throwError (NoInstanceFound badConstraint)
         Right valid -> pure valid
     modify (\s -> s{pendingInstances = []})
-    let allUsed = Set.unions
-            ( Set.fromList (Map.keys (contextTypes context))
-            : allIdentifiers expressionType
-            : allIdentifiers body
-            : [allIdentifiers c | (_, c) <- generalizablePending]
-            )
+    let allUsed =
+            Set.unions
+                ( Set.fromList (Map.keys (contextTypes context))
+                    : allIdentifiers expressionType
+                    : allIdentifiers body
+                    : [allIdentifiers c | (_, c) <- generalizablePending]
+                )
         typeNames = freshNames allUsed candidates
         usedAfterTypes = Set.union allUsed (Set.fromList typeNames)
         typeReplacements = Map.fromList (zip candidates typeNames)
@@ -146,7 +156,7 @@ generalizeWith recursiveName context body0 expressionType0 = do
                                 _ -> dictMap
                          in (acc, dictMap', usedSet)
                     Nothing ->
-                        let dictName = freshIdentifier (Identifier "_dict") usedSet
+                        let dictName = freshLocalIdentifier (Identifier "_dict") usedSet
                             dictMap' = case zMeta of
                                 MetaVar dId -> Map.insert dId dictName dictMap
                                 _ -> dictMap
@@ -159,18 +169,21 @@ generalizeWith recursiveName context body0 expressionType0 = do
             Just self ->
                 rewriteSelfReferences
                     self
-                    ( foldl (\fn (dictName, _) -> Application Instance fn (Variable dictName))
+                    ( foldl
+                        (\fn (dictName, _) -> Application Instance fn (Variable dictName))
                         (foldl (\fn typeName -> Application Implicit fn (Variable typeName)) (Variable self) typeNames)
                         uniqueConstraints
                     )
-    candidateKinds <- traverse
-        (\mId -> case Map.lookup mId registry of
-            Just info -> replaceMetas replacements <$> (zonk (metaInfoExpected info) >>= generalizedKind)
-            Nothing -> pure (Universe (UFixed (-1))))
-        candidates
+    candidateKinds <-
+        traverse
+            ( \mId -> case Map.lookup mId registry of
+                Just info -> replaceMetas replacements <$> (zonk (metaInfoExpected info) >>= generalizedKind)
+                Nothing -> pure (Universe (UFixed (-1)))
+            )
+            candidates
     let (constrainedType, constrainedBody) =
             foldr
-                (\(dictName, rawConstraint) (ty, term) ->
+                ( \(dictName, rawConstraint) (ty, term) ->
                     let constraint = replaceMetas replacements rawConstraint
                      in ( Pi Instance dictName constraint ty
                         , Lambda Instance dictName (Just constraint) term
@@ -180,7 +193,7 @@ generalizeWith recursiveName context body0 expressionType0 = do
                 uniqueConstraints
         (finalType, finalBody) =
             foldr
-                (\(name, kind) (ty, term) ->
+                ( \(name, kind) (ty, term) ->
                     ( Pi Implicit name kind ty
                     , Lambda Implicit name (Just kind) term
                     )
@@ -198,8 +211,8 @@ generalizeWith recursiveName context body0 expressionType0 = do
         Case target motive branches ->
             Set.unions
                 ( allIdentifiers target
-                : maybe Set.empty (\(mv, mt) -> Set.insert mv (allIdentifiers mt)) motive
-                : map branchIdents branches
+                    : maybe Set.empty (\(mv, mt) -> Set.insert mv (allIdentifiers mt)) motive
+                    : map branchIdents branches
                 )
           where
             branchIdents (CaseBranch _ rhss wheres) =
@@ -324,8 +337,8 @@ collectUnsolvedGoals = do
                 { goalId = mId
                 , goalName = metaInfoName info
                 , goalExpected = normExp
-                , goalLocals = bindingPairs
-                , goalRefinements = refinements
+                , goalLocals = [(bindingKey name, localType) | (name, localType) <- bindingPairs]
+                , goalRefinements = [(bindingKey name, value) | (name, value) <- refinements]
                 , goalConstraints = map snd constraintPairs
                 }
 
@@ -545,7 +558,7 @@ solvePattern ctx mId spine rhs = do
                             let solution = foldr (\(vis, param) body -> Lambda vis param Nothing body) reZonkedRhs spine
                             modify (\s -> s{metaSubst = Map.insert mId solution (metaSubst s)})
 
--- | Replaces every free occurrence of a name, respecting shadowing binders.
+-- | replaces every free occurrence of a name, respecting shadowing binders.
 rewriteSelfReferences :: Identifier -> Expression -> Expression -> Expression
 rewriteSelfReferences self replacement = go
   where
@@ -573,7 +586,7 @@ rewriteSelfReferences self replacement = go
     goBranch branch@(CaseBranch pat rhss wheres)
         | self `elem` (patternBindings pat ++ concatMap statementBindings wheres) = branch
         | otherwise = CaseBranch pat (map goRhs rhss) (map goStatement wheres)
-    -- Guards scope left to right: a pattern guard that binds the name hides
+    -- guards scope left to right: a pattern guard that binds the name hides
     -- it from the guards after it and from the body.
     goRhs (GuardedRhs guards body) = goGuards guards body
     goGuards guards body = case guards of
@@ -604,6 +617,6 @@ rewriteSelfReferences self replacement = go
             ClassDeclaration name (map go supers) [(visibility, parameter, fmap go ty) | (visibility, parameter, ty) <- params] (go kind) (map goField fields) (map goMethod methods)
         InstanceDeclaration name params instanceHead methods ->
             InstanceDeclaration name (map goTyped params) (go instanceHead) (map goMethod methods)
-        FixityDeclaration {} -> statement
+        FixityDeclaration{} -> statement
         ModuleHeader _ -> statement
-        ImportStmt {} -> statement
+        ImportStmt{} -> statement

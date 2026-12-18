@@ -1,3 +1,8 @@
+/*
+ * author: Walter Linhares
+ * created: 2026-12-08
+ * modified: 2026-12-18
+ */
 #include "amb_rts.h"
 
 #include <assert.h>
@@ -244,6 +249,9 @@ static void test_floats(void) {
     assert(amb_float_lt(not_a_number, one) == amb_bool(false) && amb_float_le(not_a_number, one) == amb_bool(false));
     assert(amb_float_gt(not_a_number, one) == amb_bool(false) && amb_float_ge(not_a_number, one) == amb_bool(false));
     assert(amb_float_eq(zero, negative_zero) == amb_bool(true));
+    assert(amb_float_pattern_eq(zero, zero) == amb_bool(true));
+    assert(amb_float_pattern_eq(zero, negative_zero) == amb_bool(false));
+    assert(amb_float_pattern_eq(not_a_number, not_a_number) == amb_bool(false));
     assert(amb_float_lt(one, two) == amb_bool(true) && amb_float_le(two, two) == amb_bool(true));
     assert(amb_float_gt(two, one) == amb_bool(true) && amb_float_ge(one, two) == amb_bool(false));
     AmbVal four = amb_float_new(4.0);
@@ -917,7 +925,7 @@ static void test_deep_stack_safe_free(void) {
     amb_dec(chain);
     assert(amb_live_objects() == live);
 
-    /* Force the free worklist past its 64-entry inline buffer via a wide array
+    /* force the free worklist past its 64-entry inline buffer via a wide array
      * of deep constructor chains. */
     AmbVal wide = amb_array_new(amb_fixnum(200), amb_nullary(0));
     for (int64_t slot = 0; slot < 200; slot++) {

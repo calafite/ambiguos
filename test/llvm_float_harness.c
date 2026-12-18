@@ -1,3 +1,8 @@
+/*
+ * author: Walter Linhares
+ * created: 2026-12-08
+ * modified: 2026-12-18
+ */
 #include "amb_rts.h"
 
 #include <assert.h>
@@ -19,12 +24,14 @@ extern uintptr_t amb_fToInt(uintptr_t);
 extern uintptr_t amb_fTrunc(uintptr_t);
 extern uintptr_t amb_fFromInt(uintptr_t);
 
+/* converts an owned runtime float to a c value and releases its box. */
 static double take(AmbVal value) {
     double number = amb_float_value(value);
     amb_dec(value);
     return number;
 }
 
+/* runs generated float code and checks the runtime ownership invariant. */
 int main(void) {
     uint64_t before_literals = amb_total_allocs();
     AmbVal first_literal = amb_fLit(AMB_ERASED_UNIT);
@@ -71,7 +78,8 @@ int main(void) {
     AmbVal other = amb_float_new(7.0);
     assert(amb_fCase(one_and_half) == amb_fixnum(1));
     AmbVal minus_zero = amb_float_new(-0.0);
-    assert(amb_fCase(positive_zero) == amb_fixnum(2) && amb_fCase(minus_zero) == amb_fixnum(2));
+    assert(amb_fCase(positive_zero) == amb_fixnum(2));
+    assert(amb_fCase(minus_zero) == amb_fixnum(4));
     amb_dec(minus_zero);
     AmbVal not_a_number = amb_fNan(AMB_ERASED_UNIT);
     assert(amb_fCase(not_a_number) == amb_fixnum(4) && amb_fCase(other) == amb_fixnum(4));

@@ -1,5 +1,11 @@
 {-# LANGUAGE OverloadedStrings #-}
 
+{-
+author: Walter Linhares
+created: 2026-12-08
+modified: 2026-12-18
+-}
+
 module CompilerSpecializeTests (testCompilerSpecialize) where
 
 import AST (Identifier (..), Literal (..), PrimOp (..))
@@ -58,7 +64,7 @@ returning = CReturn . local
 prim :: PrimOp -> [Arg] -> LetVal
 prim op = LValPrim (LPrimPure op)
 
--- | A dictionary is a constructor holding the equality method.
+-- | a dictionary is a constructor holding the equality method.
 eqIntMethod, instanceEqInt, instanceEqInt2, eqSel, equal :: FunDecl
 eqIntMethod = declaration "eqIntMethod" [param 0, param 1] (CLet (param 2) (prim IntEq [local 0, local 1]) (returning 2))
 instanceEqInt = declaration "instanceEqInt" [] (CLet (param 0) (LValPap (ident "eqIntMethod") []) (CLet (param 1) (LValCtor dictTag [local 0]) (returning 1)))
@@ -66,7 +72,9 @@ instanceEqInt2 = declaration "instanceEqInt2" [] (CLet (param 0) (LValPap (ident
 eqSel = declaration "eqSel" [param 0] (CLet (param 1) (LValProj 0 (var 0)) (returning 1))
 equal =
     withDictionaries 1 $
-        declaration "equal" [param 0, param 1, param 2]
+        declaration
+            "equal"
+            [param 0, param 1, param 2]
             (CLet (param 3) (LValDirect (ident "eqSel") [local 0]) (CLet (param 4) (LValApp (var 3) [local 1, local 2]) (returning 4)))
 
 base :: [FunDecl]
@@ -113,7 +121,7 @@ number = CValLit . LitInt
 boolean :: Bool -> CValue
 boolean flag = CValCon (if flag then trueTag else falseTag) []
 
--- | Inlining and simplification after specialization, as the compiler runs them.
+-- | inlining and simplification after specialization, as the compiler runs them.
 optimized :: CModule -> Maybe CModule
 optimized cmodule = do
     inlined <- fst <$> either (const Nothing) Just (inlineLCNF cmodule)
@@ -125,14 +133,16 @@ testCompilerSpecialize :: IO ()
 testCompilerSpecialize = do
     -- a constrained call at a known instance
     let caller =
-            declaration "caller" [param 0, param 1]
+            declaration
+                "caller"
+                [param 0, param 1]
                 (CLet (param 2) (LValDirect (ident "instanceEqInt") []) (CLet (param 3) (LValDirect (ident "equal") [local 2, local 0, local 1]) (returning 3)))
     case (prepared (caller : base), specialized (caller : base)) of
         (Just before, Just (after, counts)) -> do
             assert (counts == stats 1 1 1 0) "one clone, one call, one dead dictionary binding"
             assert (bodyOf after "caller" == Just (CTailCall (ident "equal$dict0") [local 0, local 1])) "the call drops the dictionary"
             assert
-                ( fmap (\d -> (funParams d, funDictArity d, funIsGlobal d)) (declOf after "equal$dict0") == Just ([param 1, param 2], 0, False))
+                (fmap (\d -> (funParams d, funDictArity d, funIsGlobal d)) (declOf after "equal$dict0") == Just ([param 1, param 2], 0, False))
                 "the clone keeps the ordinary parameters and no dictionary"
             let probes = [[number 1, number 1], [number 1, number 2]]
             assert (and [evalLCNF before (ident "caller") probe == evalLCNF after (ident "caller") probe | probe <- probes] && evalLCNF after (ident "caller") [number 1, number 1] == Right (boolean True)) "specialization keeps the meaning"
@@ -151,11 +161,16 @@ testRest = do
     -- recursion reaches the clone
     let recursive =
             withDictionaries 1 $
-                declaration "rec" [param 0, param 1]
-                    ( CCase (var 1)
+                declaration
+                    "rec"
+                    [param 0, param 1]
+                    ( CCase
+                        (var 1)
                         [ AltLit (LitInt 0) (returning 1)
                         , AltDefault
-                            ( CLet (param 2) (prim IntSub [local 1, lit 1])
+                            ( CLet
+                                (param 2)
+                                (prim IntSub [local 1, lit 1])
                                 (CLet (param 3) (LValDirect (ident "rec") [local 0, local 2]) (CLet (param 4) (prim IntAdd [local 3, lit 1]) (returning 4)))
                             )
                         ]
@@ -171,13 +186,21 @@ testRest = do
     -- two dictionaries, order preserved
     let pairEq =
             withDictionaries 2 $
-                declaration "pairEq" [param 0, param 1, param 2, param 3]
-                    ( CLet (param 4) (LValDirect (ident "eqSel") [local 0])
+                declaration
+                    "pairEq"
+                    [param 0, param 1, param 2, param 3]
+                    ( CLet
+                        (param 4)
+                        (LValDirect (ident "eqSel") [local 0])
                         (CLet (param 5) (LValDirect (ident "eqSel") [local 1]) (CLet (param 6) (LValApp (var 4) [local 2, local 3]) (CLet (param 7) (LValApp (var 5) [local 2, local 3]) (returning 6))))
                     )
         twoCaller =
-            declaration "twoCaller" [param 0, param 1]
-                ( CLet (param 2) (LValDirect (ident "instanceEqInt") [])
+            declaration
+                "twoCaller"
+                [param 0, param 1]
+                ( CLet
+                    (param 2)
+                    (LValDirect (ident "instanceEqInt") [])
                     (CLet (param 3) (LValDirect (ident "instanceEqInt2") []) (CLet (param 4) (LValDirect (ident "pairEq") [local 2, local 3, local 0, local 1]) (returning 4)))
                 )
     case specialized (twoCaller : pairEq : base) of
@@ -190,15 +213,23 @@ testRest = do
     -- nested recipes
     let listMethod =
             withDictionaries 1 $
-                declaration "listEqMethod" [param 0, param 1, param 2]
+                declaration
+                    "listEqMethod"
+                    [param 0, param 1, param 2]
                     (CLet (param 3) (LValDirect (ident "eqSel") [local 0]) (CLet (param 4) (LValApp (var 3) [local 1, local 2]) (returning 4)))
         instanceList =
             withDictionaries 1 $
-                declaration "instanceEqList" [param 0]
+                declaration
+                    "instanceEqList"
+                    [param 0]
                     (CLet (param 1) (LValPap (ident "listEqMethod") [local 0]) (CLet (param 2) (LValCtor dictTag [local 1]) (returning 2)))
         nestedCaller =
-            declaration "nestedCaller" [param 0, param 1]
-                ( CLet (param 2) (LValDirect (ident "instanceEqInt") [])
+            declaration
+                "nestedCaller"
+                [param 0, param 1]
+                ( CLet
+                    (param 2)
+                    (LValDirect (ident "instanceEqInt") [])
                     (CLet (param 3) (LValDirect (ident "instanceEqList") [local 2]) (CLet (param 4) (LValDirect (ident "equal") [local 3, local 0, local 1]) (returning 4)))
                 )
         nested = nestedCaller : listMethod : instanceList : base
@@ -212,12 +243,24 @@ testRest = do
 
     -- shared and distinct keys
     let sites =
-            declaration "sites" [param 0, param 1]
-                ( CLet (param 2) (LValDirect (ident "instanceEqInt") [])
-                    ( CLet (param 3) (LValDirect (ident "equal") [local 2, local 0, local 1])
-                        ( CLet (param 4) (LValDirect (ident "instanceEqInt") [])
-                            ( CLet (param 5) (LValDirect (ident "equal") [local 4, local 0, local 1])
-                                ( CLet (param 6) (LValDirect (ident "instanceEqInt2") [])
+            declaration
+                "sites"
+                [param 0, param 1]
+                ( CLet
+                    (param 2)
+                    (LValDirect (ident "instanceEqInt") [])
+                    ( CLet
+                        (param 3)
+                        (LValDirect (ident "equal") [local 2, local 0, local 1])
+                        ( CLet
+                            (param 4)
+                            (LValDirect (ident "instanceEqInt") [])
+                            ( CLet
+                                (param 5)
+                                (LValDirect (ident "equal") [local 4, local 0, local 1])
+                                ( CLet
+                                    (param 6)
+                                    (LValDirect (ident "instanceEqInt2") [])
                                     (CLet (param 7) (LValDirect (ident "equal") [local 6, local 0, local 1]) (CLet (param 8) (LValCtor tripleTag [local 3, local 5, local 7]) (returning 8)))
                                 )
                             )
@@ -254,13 +297,27 @@ testRest = do
     -- bounds
     let mk = declaration "mk" [param 0, param 1] (returning 0)
         depthCaller =
-            declaration "depthCaller" [param 0, param 1]
-                ( CLet (param 2) (LValDirect (ident "instanceEqInt") [])
-                    ( CLet (param 3) (LValDirect (ident "mk") [local 2, local 2])
-                        ( CLet (param 4) (LValDirect (ident "mk") [local 3, local 3])
-                            ( CLet (param 5) (LValDirect (ident "mk") [local 4, local 4])
-                                ( CLet (param 6) (LValDirect (ident "mk") [local 5, local 5])
-                                    ( CLet (param 7) (LValDirect (ident "equal") [local 5, local 0, local 1])
+            declaration
+                "depthCaller"
+                [param 0, param 1]
+                ( CLet
+                    (param 2)
+                    (LValDirect (ident "instanceEqInt") [])
+                    ( CLet
+                        (param 3)
+                        (LValDirect (ident "mk") [local 2, local 2])
+                        ( CLet
+                            (param 4)
+                            (LValDirect (ident "mk") [local 3, local 3])
+                            ( CLet
+                                (param 5)
+                                (LValDirect (ident "mk") [local 4, local 4])
+                                ( CLet
+                                    (param 6)
+                                    (LValDirect (ident "mk") [local 5, local 5])
+                                    ( CLet
+                                        (param 7)
+                                        (LValDirect (ident "equal") [local 5, local 0, local 1])
                                         (CLet (param 8) (LValDirect (ident "equal") [local 6, local 0, local 1]) (CLet (param 9) (LValCtor dictTag [local 7]) (CReturn (lit 0))))
                                     )
                                 )
@@ -273,7 +330,9 @@ testRest = do
         Nothing -> assert False "the depth module specializes"
     let instances count = [declaration ("inst" ++ show k) [] (CLet (param 0) (LValPap (ident "eqIntMethod") []) (CLet (param 1) (LValCtor dictTag [local 0]) (returning 1))) | k <- [0 .. count - 1 :: Int]]
         manyKeys =
-            declaration "manyKeys" [param 0, param 1]
+            declaration
+                "manyKeys"
+                [param 0, param 1]
                 ( foldr
                     (\k inner -> CLet (param (2 + 2 * k)) (LValDirect (ident ("inst" ++ show k)) []) (CLet (param (3 + 2 * k)) (LValDirect (ident "equal") [local (2 + 2 * k), local 0, local 1]) inner))
                     (CReturn (lit 0))
@@ -286,9 +345,11 @@ testRest = do
         Nothing -> assert False "the per-target module specializes"
     let copies = [equal{funName = ident ("equalCopy" ++ show t)} | t <- [0 .. 8 :: Int]]
         everywhere =
-            declaration "everywhere" [param 0, param 1]
+            declaration
+                "everywhere"
+                [param 0, param 1]
                 ( foldr
-                    (\(t, k) inner ->
+                    ( \(t, k) inner ->
                         CLet (param (100 + 20 * t + k)) (LValDirect (ident ("equalCopy" ++ show t)) [local (2 + k), local 0, local 1]) inner
                     )
                     (CReturn (lit 0))
@@ -310,7 +371,7 @@ testRest = do
     assert (specializeDictionaries (moduleOf [broken]) == Left (SpecializeInvalid [LCNFInvalidDictionaryArity (ident "broken") 2 1])) "a dictionary arity beyond the parameters is rejected"
     assert (specializeDictionaries (moduleOf [negative]) == Left (SpecializeInvalid [LCNFInvalidDictionaryArity (ident "negative") (-1) 1])) "a negative dictionary arity is rejected"
 
--- | Dictionaries assembled directly by constructors.
+-- | dictionaries assembled directly by constructors.
 testConstructorEvidence :: IO ()
 testConstructorEvidence = do
     let methodBuilder = declaration "methodBuilder" [] (CLet (param 0) (LValPap (ident "eqIntMethod") []) (returning 0))
@@ -319,7 +380,9 @@ testConstructorEvidence = do
         evidence builder start tag =
             \rest -> CLet (param start) (LValDirect (ident builder) []) (CLet (param (start + 1)) (LValCtor tag [local start]) rest)
         single =
-            declaration "single" [param 0, param 1]
+            declaration
+                "single"
+                [param 0, param 1]
                 (evidence "methodBuilder" 2 dictTag (CLet (param 4) (LValDirect (ident "equal") [local 3, local 0, local 1]) (returning 4)))
         probes = [[number 1, number 1], [number 1, number 2]]
         isCtor value = case value of
@@ -346,12 +409,27 @@ testConstructorEvidence = do
 
     -- sharing by shape: the same tag shares, another tag does not
     let shared =
-            declaration "shared" [param 0, param 1]
-                ( evidence "methodBuilder" 2 dictTag
-                    ( CLet (param 4) (LValDirect (ident "equal") [local 3, local 0, local 1])
-                        ( evidence "methodBuilder" 5 dictTag
-                            ( CLet (param 7) (LValDirect (ident "equal") [local 6, local 0, local 1])
-                                ( evidence "methodBuilder" 8 otherDictTag
+            declaration
+                "shared"
+                [param 0, param 1]
+                ( evidence
+                    "methodBuilder"
+                    2
+                    dictTag
+                    ( CLet
+                        (param 4)
+                        (LValDirect (ident "equal") [local 3, local 0, local 1])
+                        ( evidence
+                            "methodBuilder"
+                            5
+                            dictTag
+                            ( CLet
+                                (param 7)
+                                (LValDirect (ident "equal") [local 6, local 0, local 1])
+                                ( evidence
+                                    "methodBuilder"
+                                    8
+                                    otherDictTag
                                     (CLet (param 10) (LValDirect (ident "equal") [local 9, local 0, local 1]) (CLet (param 11) (LValCtor tripleTag [local 4, local 7, local 10]) (returning 11)))
                                 )
                             )
@@ -366,8 +444,12 @@ testConstructorEvidence = do
 
     -- nested constructors and the depth bound
     let chain count =
-            declaration "chain" [param 0, param 1]
-                ( CLet (param 2) (LValDirect (ident "methodBuilder") [])
+            declaration
+                "chain"
+                [param 0, param 1]
+                ( CLet
+                    (param 2)
+                    (LValDirect (ident "methodBuilder") [])
                     ( foldr
                         (\k inner -> CLet (param (3 + k)) (LValCtor dictTag [local (2 + k)]) inner)
                         (CLet (param (3 + count)) (LValDirect (ident "equal") [local (2 + count), local 0, local 1]) (returning (3 + count)))
@@ -397,8 +479,13 @@ testConstructorEvidence = do
 
     -- aliases of a constructor recipe
     let aliased =
-            declaration "aliased" [param 0, param 1]
-                ( evidence "methodBuilder" 2 dictTag
+            declaration
+                "aliased"
+                [param 0, param 1]
+                ( evidence
+                    "methodBuilder"
+                    2
+                    dictTag
                     (CLet (param 4) (LValArg (local 3)) (CLet (param 5) (LValDirect (ident "equal") [local 4, local 0, local 1]) (returning 5)))
                 )
     case specialized (aliased : helpers) of
@@ -425,7 +512,7 @@ testConstructorEvidence = do
         LValApp _ _ -> True
         _ -> False
 
--- | Dictionary evidence assembled by partial applications.
+-- | dictionary evidence assembled by partial applications.
 testPartialApplicationEvidence :: IO ()
 testPartialApplicationEvidence = do
     let failing = declaration "failing" [] CUnreachable
@@ -433,11 +520,16 @@ testPartialApplicationEvidence = do
         otherMethod = eqIntMethod{funName = ident "otherMethod"}
         recursive =
             withDictionaries 1 $
-                declaration "rec" [param 0, param 1]
-                    ( CCase (var 1)
+                declaration
+                    "rec"
+                    [param 0, param 1]
+                    ( CCase
+                        (var 1)
                         [ AltLit (LitInt 0) (returning 1)
                         , AltDefault
-                            ( CLet (param 2) (prim IntSub [local 1, lit 1])
+                            ( CLet
+                                (param 2)
+                                (prim IntSub [local 1, lit 1])
                                 (CLet (param 3) (LValDirect (ident "rec") [local 0, local 2]) (CLet (param 4) (prim IntAdd [local 3, lit 1]) (returning 4)))
                             )
                         ]
@@ -455,8 +547,12 @@ testPartialApplicationEvidence = do
             _ -> False
         -- x = 0, y = 1; a PAP of a method, then a dictionary around it, then the call
         direct =
-            declaration "direct" [param 0, param 1]
-                ( CLet (param 2) (LValPap (ident "eqIntMethod") [])
+            declaration
+                "direct"
+                [param 0, param 1]
+                ( CLet
+                    (param 2)
+                    (LValPap (ident "eqIntMethod") [])
                     (CLet (param 3) (LValCtor dictTag [local 2]) (CLet (param 4) (LValDirect (ident "equal") [local 3, local 0, local 1]) (returning 4)))
                 )
     case (prepared (direct : helpers), specialized (direct : helpers)) of
@@ -479,8 +575,12 @@ testPartialApplicationEvidence = do
 
     -- nested shapes: a captured recipe, and the depth bound
     let nested count =
-            declaration "nested" [param 0, param 1]
-                ( CLet (param 2) (LValPap (ident "eqIntMethod") [])
+            declaration
+                "nested"
+                [param 0, param 1]
+                ( CLet
+                    (param 2)
+                    (LValPap (ident "eqIntMethod") [])
                     ( foldr
                         (\k inner -> CLet (param (3 + k)) (if even k then LValPap (ident "capturing") [local (2 + k)] else LValCtor dictTag [local (2 + k)]) inner)
                         (CLet (param (3 + count)) (LValDirect (ident "equal") [local (2 + count), local 0, local 1]) (returning (3 + count)))
@@ -514,8 +614,12 @@ testPartialApplicationEvidence = do
 
     -- an unknown capture is not a recipe
     let unknown =
-            declaration "unknown" [param 0, param 1, param 2]
-                ( CLet (param 3) (LValPap (ident "capturing") [local 2])
+            declaration
+                "unknown"
+                [param 0, param 1, param 2]
+                ( CLet
+                    (param 3)
+                    (LValPap (ident "capturing") [local 2])
                     (CLet (param 4) (LValCtor dictTag [local 3]) (CLet (param 5) (LValDirect (ident "equal") [local 4, local 0, local 1]) (returning 5)))
                 )
     case (prepared (unknown : helpers), specialized (unknown : helpers)) of
@@ -524,8 +628,12 @@ testPartialApplicationEvidence = do
 
     -- aliases
     let aliased =
-            declaration "aliased" [param 0, param 1]
-                ( CLet (param 2) (LValPap (ident "eqIntMethod") [])
+            declaration
+                "aliased"
+                [param 0, param 1]
+                ( CLet
+                    (param 2)
+                    (LValPap (ident "eqIntMethod") [])
                     (CLet (param 3) (LValCtor dictTag [local 2]) (CLet (param 4) (LValArg (local 3)) (CLet (param 5) (LValDirect (ident "equal") [local 4, local 0, local 1]) (returning 5))))
                 )
     case specialized (aliased : helpers) of
@@ -534,8 +642,12 @@ testPartialApplicationEvidence = do
 
     -- a partial application of a dictionary consumer keeps its evidence, even a failing one
     let strict =
-            declaration "strict" []
-                ( CLet (param 0) (LValDirect (ident "failing") [])
+            declaration
+                "strict"
+                []
+                ( CLet
+                    (param 0)
+                    (LValDirect (ident "failing") [])
                     (CLet (param 1) (LValPap (ident "capturing") [local 0]) (CLet (param 2) (LValCtor dictTag [local 1]) (CLet (param 3) (LValPap (ident "equal") [local 2]) (returning 3))))
                 )
     case (prepared (strict : helpers), specialized (strict : helpers)) of
@@ -545,10 +657,44 @@ testPartialApplicationEvidence = do
             assert (evalLCNF before (ident "strict") [] == Left LCNFUnreachableReached && evalLCNF after (ident "strict") [] == Left LCNFUnreachableReached) "the failure still happens when the partial application is built"
         _ -> assert False "the strict partial-application module specializes"
 
+    -- a method projected from a known dictionary is a direct call right after call preparation
+    let projected =
+            declaration
+                "projected"
+                [param 0, param 1]
+                ( CLet
+                    (param 2)
+                    (LValPap (ident "eqIntMethod") [])
+                    ( CLet
+                        (param 3)
+                        (LValCtor dictTag [local 2])
+                        ( CLet
+                            (param 4)
+                            (LValProj 0 (var 3))
+                            ( CLet
+                                (param 5)
+                                (LValApp (var 4) [local 0, local 1])
+                                (CLet (param 6) (LValDirect (ident "equal") [local 3, local 0, local 1]) (CLet (param 7) (LValCtor tripleTag [local 5, local 6, local 6]) (returning 7)))
+                            )
+                        )
+                    )
+                )
+        unprepared = moduleOf (projected : helpers)
+    case (prepared (projected : helpers), specialized (projected : helpers)) of
+        (Just ready, Just (after, counts)) -> do
+            assert (maybe False (null . filter isApplication . values . funBody) (declOf ready "projected")) "the projected method call is direct right after preparation"
+            assert (and [evalLCNF unprepared (ident "projected") probe == evalLCNF ready (ident "projected") probe && evalLCNF ready (ident "projected") probe == evalLCNF after (ident "projected") probe | probe <- probes]) "preparation and specialization keep the meaning"
+            assert (createdDictionarySpecializations counts == 1 && rewrittenDictionaryCalls counts == 1) "constructor dictionary specialization still applies to the same dictionary"
+        _ -> assert False "the projected-method module prepares and specializes"
+
     -- recursion through a partial-application dictionary uses the cache
     let recCaller =
-            declaration "recCaller" []
-                ( CLet (param 0) (LValPap (ident "eqIntMethod") [])
+            declaration
+                "recCaller"
+                []
+                ( CLet
+                    (param 0)
+                    (LValPap (ident "eqIntMethod") [])
                     (CLet (param 1) (LValCtor dictTag [local 0]) (CLet (param 2) (LValDirect (ident "rec") [local 1, lit 3]) (returning 2)))
                 )
     case (prepared (recCaller : helpers), specialized (recCaller : helpers)) of

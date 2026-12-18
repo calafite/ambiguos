@@ -1,74 +1,86 @@
 {-# LANGUAGE OverloadedStrings #-}
 
-module TypeChecker.Types
-    ( Goal (..)
-    , MetaInfo (..)
-    , DataInfo (..)
-    , TypeError (..)
-    , UnivConstraint (..)
-    , TypeDiagnostic (..)
-    , Context (..)
-    , emptyContext
-    , typeConstructorContext
-    , weakHeadNormalType
-    , extendContextType
-    , extendContextDefinition
-    , extendContextLet
-    , extendContextPartialDefinition
-    , extendContextMutualDefinitions
-    , recordPartialWitness
-    , recordRunFact
-    , mergeRunFacts
-    , lookupContext
-    , lookupVisible
-    , resolveAlias
-    , ElabState (..)
-    , Elab
-    , runElab
-    , plainDiagnostic
-    , zonkExpr
-    , zonkUnivInExpr
-    , throwError
-    , liftEither
-    , localSpan
-    , localTrace
-    , catchElab
-    , tryElab
-    ) where
+{-
+author: Walter Linhares
+created: 2026-11-16
+modified: 2026-12-18
+-}
 
-import AST
-    ( CaseBranch (..)
-    , Clause (..)
-    , Expression (..)
-    , Fixity (..)
-    , Guard (..)
-    , GuardedRhs (..)
-    , Identifier (..)
-    , PrimOp (..)
-    , RecordInfo (..)
-    , Statement (..)
-    , UniverseLevel (..)
-    , Visibility (..)
-    , isInternalName
-    )
+module TypeChecker.Types (
+    Goal (..),
+    MetaInfo (..),
+    DataInfo (..),
+    TypeError (..),
+    UnivConstraint (..),
+    TypeDiagnostic (..),
+    Context (..),
+    emptyContext,
+    claimGlobalNames,
+    typeConstructorContext,
+    weakHeadNormalType,
+    extendContextType,
+    extendContextDefinition,
+    extendContextLet,
+    extendContextPartialDefinition,
+    extendContextMutualDefinitions,
+    recordPartialWitness,
+    recordRunFact,
+    mergeRunFacts,
+    lookupContext,
+    lookupVisible,
+    resolveAlias,
+    ElabState (..),
+    Elab,
+    runElab,
+    plainDiagnostic,
+    zonkExpr,
+    zonkUnivInExpr,
+    throwError,
+    liftEither,
+    localSpan,
+    localTrace,
+    catchElab,
+    tryElab,
+) where
+
+import AST (
+    BindingKey,
+    CaseBranch (..),
+    Clause (..),
+    Expression (..),
+    Fixity (..),
+    Guard (..),
+    GuardedRhs (..),
+    Identifier (..),
+    PrimOp (..),
+    RecordInfo (..),
+    Statement (..),
+    UniverseLevel (..),
+    Visibility (..),
+    isInternalName,
+ )
 import Control.Monad.State.Strict (StateT (..), evalStateT, gets, modify)
 import Control.Monad.Trans (lift)
 import Data.Map.Strict (Map)
-import qualified Data.Map.Lazy as LazyMap
+
 import qualified Data.Map.Strict as Map
 import qualified Data.Maybe as Maybe
 import Data.Set (Set)
 import qualified Data.Set as Set
 import Data.Text (Text)
 import Diagnostics (SourceSpan (..))
-import Evaluation
-    ( Environment
-    , Neutral (..)
-    , Value (..)
-    , emptyEnvironment
-    , evaluate
-    , evaluateWeakHeadNormalForm
-    )
+import Evaluation (
+    Environment,
+    Neutral (..),
+    Value (..),
+    deleteVar,
+    emptyEnvironment,
+    environmentFromList,
+    environmentNames,
+    evaluate,
+    evaluateWeakHeadNormalForm,
+    insertVar,
+ )
 import Parser (defaultFixityEnv)
 import TypeChecker.Primitives (primitiveTypes, primitiveValues)
 
@@ -76,8 +88,8 @@ data Goal = Goal
     { goalId :: !Int
     , goalName :: !(Maybe Identifier)
     , goalExpected :: !Expression
-    , goalLocals :: ![(Identifier, Expression)]
-    , goalRefinements :: ![(Identifier, Expression)]
+    , goalLocals :: ![(BindingKey, Expression)]
+    , goalRefinements :: ![(BindingKey, Expression)]
     , goalConstraints :: ![Expression]
     }
     deriving (Eq, Show)
@@ -137,8 +149,8 @@ data TypeError
     | DependentMutualPartial Identifier Identifier
     | UnsolvedMetavariable Int
     | UniverseInconsistency Text
-    | CannotDerive Identifier Identifier Text
-    -- ^ A class that cannot be derived for a type, and why.
+    | -- | a class that cannot be derived for a type, and why.
+      CannotDerive Identifier Identifier Text
     | ByRunNotClosed Expression [Identifier]
     | ByRunUnstratified Expression [Identifier]
     | ByRunImpure Expression PrimOp
@@ -147,18 +159,19 @@ data TypeError
     | ByRunEvaluationFailed Expression Text
     deriving (Eq, Show)
 
--- | Universe level constraints.
+-- | universe level constraints.
 data UnivConstraint
-    = ULeq UniverseLevel UniverseLevel  -- l1 <= l2
-    | ULt UniverseLevel UniverseLevel   -- l1 < l2  (i.e., l1 + 1 <= l2)
+    = ULeq UniverseLevel UniverseLevel -- l1 <= l2
+    | ULt UniverseLevel UniverseLevel -- l1 < l2  (i.e., l1 + 1 <= l2)
     deriving (Eq, Show)
 
 data TypeDiagnostic = TypeDiagnostic
-    { diagSpan      :: !(Maybe SourceSpan)
-    , diagTrace     :: ![Text]
-    , diagError     :: !TypeError
+    { diagSpan :: !(Maybe SourceSpan)
+    , diagTrace :: ![Text]
+    , diagError :: !TypeError
     , diagMetaNames :: !(Map Int Identifier)
-    } deriving (Eq, Show)
+    }
+    deriving (Eq, Show)
 
 plainDiagnostic :: TypeError -> TypeDiagnostic
 plainDiagnostic err = TypeDiagnostic Nothing [] err Map.empty
@@ -177,16 +190,14 @@ data Context = Context
     , contextClassDefaults :: Map Identifier [(Identifier, Expression)]
     , contextClassSuperclasses :: Map Identifier [Identifier]
     , contextAliases :: Map Identifier Identifier
-    -- ^ Qualified names brought in by imports (@R.Stack@), mapped to the
-    -- canonical, module-internal name of the entity they denote (@Stack@).
-    -- The qualified name's own entries are shared with the canonical
-    -- entity's; this map serves name-level lookups (patterns, records, data
-    -- type heads) that have no value to follow.
+    {- ^ maps qualified imports to their canonical global names.
+    qualified names share entries with their canonical entities when name-only
+    lookup is needed.
+    -}
     , contextHidden :: Set Identifier
-    -- ^ Canonical names that are present only to back imported entities
-    -- (qualified imports, names left out by selective or hiding imports):
-    -- imported types and qualified names may refer to them, source code
-    -- may not name them unqualified.
+    {- ^ records imported global names hidden from unqualified source lookup.
+    qualified references and imported types may still depend on those names.
+    -}
     , contextRunFacts :: [(Identifier, Expression, Int)]
     , contextActiveDefinitions :: Set Identifier
     }
@@ -206,14 +217,45 @@ builtinData =
             )
         ]
 
+{- | rejects global names already claimed by declarations or imports.
+visibility does not release an identity, and a qualified origin gets a clash diagnostic.
+-}
+claimGlobalNames :: [Identifier] -> Context -> Either TypeDiagnostic Context
+claimGlobalNames names context =
+    case filter (`Set.member` existingNames) names of
+        name : _
+            | name == Identifier "Void" -> Left (plainDiagnostic (ReservedDataTypeName name))
+            | otherwise -> case [alias | (alias, target) <- Map.toList (contextAliases context), target == name] of
+                [] -> Left (plainDiagnostic (CannotRedefineName name))
+                aliases -> Left (plainDiagnostic (QualifiedImportClash name aliases))
+        [] -> Right context
+  where
+    existingNames =
+        Set.unions
+            [ Map.keysSet (contextTypes context)
+            , Map.keysSet (contextValues context)
+            , Map.keysSet (contextPartialWitnesses context)
+            , environmentNames (contextEnv context)
+            , environmentNames (contextRuntimeEnv context)
+            , Map.keysSet (contextData context)
+            , Map.keysSet (contextRecords context)
+            , Map.keysSet (contextAliases context)
+            , contextHidden context
+            , Set.fromList
+                [ constructor
+                | info <- Map.elems (contextData context)
+                , (constructor, _) <- dataConstructors info
+                ]
+            ]
+
 emptyContext :: Context
 emptyContext =
     Context
         { contextTypes = primitiveTypes
         , contextValues = primitiveValues
         , contextPartialWitnesses = Map.empty
-        , contextEnv = Map.map (evaluate emptyEnvironment) primitiveValues
-        , contextRuntimeEnv = Map.map (evaluate emptyEnvironment) primitiveValues
+        , contextEnv = environmentFromList [(name, evaluate emptyEnvironment value) | (name, value) <- Map.toList primitiveValues]
+        , contextRuntimeEnv = environmentFromList [(name, evaluate emptyEnvironment value) | (name, value) <- Map.toList primitiveValues]
         , contextLocals = []
         , contextData = builtinData
         , contextFixities = defaultFixityEnv
@@ -246,18 +288,16 @@ typeConstructorContext context =
         typeConNames = Map.keys typeConTypes
      in context
             { contextTypes = Map.union typeConTypes (contextTypes context)
-            , contextEnv = foldr Map.delete (contextEnv context) typeConNames
-            , contextRuntimeEnv = foldr Map.delete (contextRuntimeEnv context) typeConNames
+            , contextEnv = foldr deleteVar (contextEnv context) typeConNames
+            , contextRuntimeEnv = foldr deleteVar (contextRuntimeEnv context) typeConNames
             }
 
--- | Weak-head normal form of a type. Data type names evaluate to neutral
--- type constructors, except a name that is also a constructor (@Unit@,
--- @Pair@): it keeps its constructor value, so that a function applied to a
--- constructor term inside a type (@field (Pair x y)@) computes. Both
--- readings quote back to the same expression.
+{- | computes a type's weak-head form without unfolding data type names as
+ordinary values. constructor values remain reducible in type expressions.
+-}
 weakHeadNormalType :: Context -> Expression -> Expression
 weakHeadNormalType context =
-    evaluateWeakHeadNormalForm (foldr Map.delete (contextEnv context) typeOnlyNames)
+    evaluateWeakHeadNormalForm (foldr deleteVar (contextEnv context) typeOnlyNames)
   where
     constructorNames = Set.fromList [constructor | info <- Map.elems (contextData context), (constructor, _) <- dataConstructors info]
     typeOnlyNames = filter (`Set.notMember` constructorNames) (Map.keys (contextData context))
@@ -268,8 +308,8 @@ extendContextType identifier expressionType context =
         { contextTypes = Map.insert identifier expressionType (contextTypes context)
         , contextValues = Map.delete identifier (contextValues context)
         , contextPartialWitnesses = Map.delete identifier (contextPartialWitnesses context)
-        , contextEnv = Map.delete identifier (contextEnv context)
-        , contextRuntimeEnv = Map.delete identifier (contextRuntimeEnv context)
+        , contextEnv = deleteVar identifier (contextEnv context)
+        , contextRuntimeEnv = deleteVar identifier (contextRuntimeEnv context)
         , contextLocals = identifier : contextLocals context
         , contextHidden = Set.delete identifier (contextHidden context)
         }
@@ -288,34 +328,35 @@ extendContextDefWith allowSelfRecursion identifier expressionType expressionValu
                 then evaluate recursiveEnv expressionValue
                 else evaluate oldEnv expressionValue
         gluedValue = VGlued (NVar identifier) unfoldedValue
-        recursiveEnv = Map.insert identifier gluedValue oldEnv
+        recursiveEnv = insertVar identifier gluedValue oldEnv
         oldRuntimeEnv = contextRuntimeEnv context
         runtimeValue =
             if allowSelfRecursion && isFunctionExpression expressionValue
                 then evaluate recursiveRuntimeEnv expressionValue
                 else evaluate oldRuntimeEnv expressionValue
-        recursiveRuntimeEnv = Map.insert identifier runtimeValue oldRuntimeEnv
+        recursiveRuntimeEnv = insertVar identifier runtimeValue oldRuntimeEnv
      in context
             { contextTypes = Map.insert identifier expressionType (contextTypes context)
             , contextValues = Map.insert identifier expressionValue (contextValues context)
             , contextPartialWitnesses = Map.delete identifier (contextPartialWitnesses context)
-            , contextEnv = Map.insert identifier gluedValue oldEnv
-            , contextRuntimeEnv = Map.insert identifier runtimeValue oldRuntimeEnv
+            , contextEnv = insertVar identifier gluedValue oldEnv
+            , contextRuntimeEnv = insertVar identifier runtimeValue oldRuntimeEnv
             , contextHidden = Set.delete identifier (contextHidden context)
             }
 
 extendContextPartialDefinition :: Identifier -> Expression -> Expression -> Context -> Context
 extendContextPartialDefinition identifier expressionType expressionValue context =
     let oldRuntimeEnv = contextRuntimeEnv context
-        runtimeValue = if isFunctionExpression expressionValue
-            then evaluate recursiveRuntimeEnv expressionValue
-            else evaluate oldRuntimeEnv expressionValue
-        recursiveRuntimeEnv = Map.insert identifier (evaluate recursiveRuntimeEnv expressionValue) oldRuntimeEnv
+        runtimeValue =
+            if isFunctionExpression expressionValue
+                then evaluate recursiveRuntimeEnv expressionValue
+                else evaluate oldRuntimeEnv expressionValue
+        recursiveRuntimeEnv = insertVar identifier (evaluate recursiveRuntimeEnv expressionValue) oldRuntimeEnv
      in context
             { contextTypes = Map.insert identifier expressionType (contextTypes context)
             , contextValues = Map.insert identifier expressionValue (contextValues context)
-            , contextEnv = Map.insert identifier (VNeutral (NVar identifier)) (contextEnv context)
-            , contextRuntimeEnv = Map.insert identifier runtimeValue oldRuntimeEnv
+            , contextEnv = insertVar identifier (VNeutral (NVar identifier)) (contextEnv context)
+            , contextRuntimeEnv = insertVar identifier runtimeValue oldRuntimeEnv
             , contextHidden = Set.delete identifier (contextHidden context)
             }
 
@@ -323,18 +364,20 @@ extendContextMutualDefinitions :: [(Bool, Identifier, Expression, Expression)] -
 extendContextMutualDefinitions defs context =
     let compileEnv' =
             foldr
-                (\(isPartial, name, _, body) acc ->
+                ( \(isPartial, name, _, body) acc ->
                     let val =
                             if isPartial
                                 then VNeutral (NVar name)
                                 else VGlued (NVar name) (evaluate compileEnv' body)
-                     in LazyMap.insert name val acc)
+                     in insertVar name val acc
+                )
                 (contextEnv context)
                 defs
         runtimeEnv' =
             foldr
-                (\(_, name, _, body) acc ->
-                    LazyMap.insert name (evaluate runtimeEnv' body) acc)
+                ( \(_, name, _, body) acc ->
+                    insertVar name (evaluate runtimeEnv' body) acc
+                )
                 (contextRuntimeEnv context)
                 defs
         types' =
@@ -349,7 +392,7 @@ extendContextMutualDefinitions defs context =
                 defs
         witnesses' =
             foldr
-                (\(isPartial, name, _, _) acc ->
+                ( \(isPartial, name, _, _) acc ->
                     if isPartial then acc else Map.delete name acc
                 )
                 (contextPartialWitnesses context)
@@ -367,10 +410,8 @@ recordPartialWitness :: Identifier -> Expression -> Context -> Context
 recordPartialWitness identifier witness context =
     context{contextPartialWitnesses = Map.insert identifier witness (contextPartialWitnesses context)}
 
--- Recursive definitions are represented by closures whose environment contains
--- their own binding.  Restricting this knot to lambdas is important: a bare
--- value redefinition such as `a = successor a` must read the old environment,
--- not recursively force itself.
+-- recursive definitions use closures whose environments contain their binding.
+-- only lambda definitions tie this knot so values read the existing environment.
 isFunctionExpression :: Expression -> Bool
 isFunctionExpression expression = case expression of
     Located _ inner -> isFunctionExpression inner
@@ -384,17 +425,17 @@ lookupContext identifier context =
         Just expressionType -> pure expressionType
         Nothing -> Left (UnboundVariable identifier)
 
--- | Looks up a name written in source: like 'lookupContext', but names kept
--- only to back imported entities ('contextHidden') are out of scope. Internal
--- names (field functions) stay in scope: source code cannot write them, but
--- elaborated terms, which are elaborated again, refer to them.
+{- | resolves a source-visible name while keeping hidden imports out of scope.
+internal generated names remain available to elaborated expressions.
+-}
 lookupVisible :: Identifier -> Context -> Either TypeError Expression
 lookupVisible identifier context
     | Set.member identifier (contextHidden context) && not (isInternalName identifier) = Left (UnboundVariable identifier)
     | otherwise = lookupContext identifier context
 
--- | The canonical name of a qualified import name; other names are their own
--- canonical name.
+{- | returns the canonical global name used by a qualified import.
+unqualified names retain their own identity.
+-}
 resolveAlias :: Context -> Identifier -> Identifier
 resolveAlias context identifier =
     Map.findWithDefault identifier identifier (contextAliases context)
@@ -404,7 +445,7 @@ data ElabState = ElabState
     , metaSubst :: !(Map Int Expression)
     , metaRegistry :: !(Map Int MetaInfo)
     , activeSpan :: !(Maybe SourceSpan)
-    , elabTrace  :: ![Text]
+    , elabTrace :: ![Text]
     , nextUnivVar :: !Int
     , univConstraints :: ![UnivConstraint]
     , univSubst :: !(Map Int Int)

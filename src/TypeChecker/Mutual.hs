@@ -1,33 +1,39 @@
 {-# LANGUAGE OverloadedStrings #-}
 
-module TypeChecker.Mutual
-    ( ElabOps (..)
-    , DefinitionItem
-    , checkMutualDefinitionsElab
-    , checkWhereBlockElab
-    , elaborateDeclaredTypeWith
-    , generalizeType
-    , freeTypeVariables
-    , finishElaborationWith
-    , finishElaborationStrictWith
-    , checkMetaUniversesWith
-    , groupMutualStatements
-    , StatementGroup (..)
-    , checkPartialWitness
-    ) where
+{-
+author: Walter Linhares
+created: 2026-11-29
+modified: 2026-12-18
+-}
 
-import AST
-    ( CaseBranch (..)
-    , Clause (..)
-    , Expression (..)
-    , Fixity (..)
-    , Guard (..)
-    , GuardedRhs (..)
-    , Identifier (..)
-    , Statement (..)
-    , UniverseLevel (..)
-    , Visibility (..)
-    )
+module TypeChecker.Mutual (
+    ElabOps (..),
+    DefinitionItem,
+    checkMutualDefinitionsElab,
+    checkWhereBlockElab,
+    elaborateDeclaredTypeWith,
+    generalizeType,
+    freeTypeVariables,
+    finishElaborationWith,
+    finishElaborationStrictWith,
+    checkMetaUniversesWith,
+    groupMutualStatements,
+    StatementGroup (..),
+    checkPartialWitness,
+) where
+
+import AST (
+    CaseBranch (..),
+    Clause (..),
+    Expression (..),
+    Fixity (..),
+    Guard (..),
+    GuardedRhs (..),
+    Identifier (..),
+    Statement (..),
+    UniverseLevel (..),
+    Visibility (..),
+ )
 import Control.Monad (foldM, forM_, unless, void, when)
 import Control.Monad.State.Strict (get, gets, modify, put)
 import Data.Char (isLower)
@@ -42,35 +48,39 @@ import Evaluation (areDefinitionallyEqual)
 import Parser.Decl (groupStatements)
 import PatternMatch (compileClauses)
 import Pretty (prettyExpression, prettyIdentifier)
-import Substitution (alphaEquivalent, freeVariables, freshIdentifier, patternBindings, statementBindings, substitute)
+import SourceResolution (resolveStatements)
+import Substitution (alphaEquivalent, freeVariables, freshLocalIdentifier, patternBindings, statementBindings, substitute)
 import Substitution.FreeVariables (freeVariablesStmt)
-import TypeChecker.Meta
-    ( freshMeta
-    , generalizedKind
-    , orderedMetaIds
-    , solvePattern
-    , zonk
-    )
+import TypeChecker.Meta (
+    freshMeta,
+    generalizedKind,
+    orderedMetaIds,
+    solvePattern,
+    zonk,
+ )
 import TypeChecker.Termination (checkMutualTerminationElab, checkTerminationElab)
-import TypeChecker.Types
-    ( Context (..)
-    , Elab
-    , ElabState (..)
-    , MetaInfo (..)
-    , TypeError (..)
-    , UnivConstraint (..)
-    , catchElab
-    , extendContextDefinition
-    , extendContextMutualDefinitions
-    , extendContextPartialDefinition
-    , extendContextType
-    , localTrace
-    , mergeRunFacts
-    , recordPartialWitness
-    , throwError
-    , typeConstructorContext
-    , weakHeadNormalType
-    )
+import TypeChecker.Types (
+    Context (..),
+    Elab,
+    ElabState (..),
+    MetaInfo (..),
+    TypeDiagnostic (..),
+    TypeError (..),
+    UnivConstraint (..),
+    catchElab,
+    claimGlobalNames,
+    extendContextDefinition,
+    extendContextMutualDefinitions,
+    extendContextPartialDefinition,
+    extendContextType,
+    liftEither,
+    localTrace,
+    mergeRunFacts,
+    recordPartialWitness,
+    throwError,
+    typeConstructorContext,
+    weakHeadNormalType,
+ )
 import TypeChecker.Unify (instanceReady, requireNoPendingInstances, resolveOrDeferInstance, solvePendingInstances, unify)
 import TypeChecker.Universe (addUnivConstraint, extractUniverseLevel, freshUnivVar, solveUnivConstraints, universeLevelToInt)
 
@@ -87,9 +97,9 @@ data StatementGroup
     | DefinitionGroup [DefinitionItem]
     | SingleStatement Statement
 
--- | Group consecutive data declarations and consecutive definitions into
--- dependency-connected strongly connected components, preserving sequential
--- scoping when names are shadowed or statements are interleaved.
+{- | groups consecutive data and definition declarations into dependency-connected
+components while preserving sequential scope across shadowing and interleaving.
+-}
 groupMutualStatements :: [Statement] -> [StatementGroup]
 groupMutualStatements = groupRuns . groupStatements
   where
@@ -112,9 +122,9 @@ groupMutualStatements = groupRuns . groupStatements
                 items = [item | Right item <- entries]
              in leftovers ++ map DefinitionGroup (sccDefRun items) ++ groupRuns remaining
       where
-        isDefOrSig (Definition {}) = True
-        isDefOrSig (FunctionDefinition {}) = True
-        isDefOrSig (FunctionClause {}) = True
+        isDefOrSig (Definition{}) = True
+        isDefOrSig (FunctionDefinition{}) = True
+        isDefOrSig (FunctionClause{}) = True
         isDefOrSig (TypeSignature _ _) = True
         isDefOrSig _ = False
 
@@ -177,7 +187,7 @@ groupMutualStatements = groupRuns . groupStatements
             defRefs mTy (Right clauses) =
                 Set.unions
                     ( maybe Set.empty freeVariables mTy
-                    : map (\c -> freeVariablesStmt (FunctionDefinition False (clauseName c) Nothing [c])) clauses
+                        : map (\c -> freeVariablesStmt (FunctionDefinition False (clauseName c) Nothing [c])) clauses
                     )
     groupRuns (stmt : rest) = SingleStatement stmt : groupRuns rest
 
@@ -257,14 +267,51 @@ checkDefGroupInWhere ops outerMetas context items = do
     (ctxWithDefs, checkedDefs) <- checkMutualCore ops False outerMetas context items
     pure (ctxWithDefs, checkedDefs)
 
+{- | checks a top-level mutual group after claiming every member name.
+the group shares one recursive context, and replacement fails before elaboration.
+-}
 checkMutualDefinitionsElab ::
     ElabOps ->
-    Bool ->
     Context ->
     [DefinitionItem] ->
     Elab (Context, [(Bool, Identifier, Expression, Expression)])
-checkMutualDefinitionsElab ops isTopLevel context items =
-    checkMutualCore ops isTopLevel Set.empty context items
+checkMutualDefinitionsElab ops context items = do
+    let names = [name | (_, name, _, _) <- items]
+    _ <- liftEither (either (Left . diagError) Right (claimGlobalNames names context))
+    resolvedItems <- liftEither (resolveMutualItems items)
+    checkMutualCore ops True Set.empty context resolvedItems
+
+{- | resolves source binders in a mutual definition group.
+all members share one allocator so signatures and bodies retain matching ids.
+-}
+resolveMutualItems :: [DefinitionItem] -> Either TypeError [DefinitionItem]
+resolveMutualItems items =
+    case traverse statementDefinitionItem (resolveStatements (map definitionItemStatement items)) of
+        Just resolvedItems -> Right resolvedItems
+        Nothing -> Left (CannotSynthesizeType (Variable fallbackName))
+  where
+    fallbackName = case items of
+        (_, name, _, _) : _ -> name
+        [] -> Identifier "_"
+
+{- | converts each definition item to syntax for the shared source resolver.
+function clauses and plain definitions keep their distinct declaration forms.
+-}
+definitionItemStatement :: DefinitionItem -> Statement
+definitionItemStatement (partial, name, maybeType, Left body) =
+    Definition partial name maybeType body
+definitionItemStatement (partial, name, maybeType, Right clauses) =
+    FunctionDefinition partial name maybeType clauses
+
+{- | restores definition items after source resolution.
+unexpected statement forms fail explicitly rather than dropping a group member.
+-}
+statementDefinitionItem :: Statement -> Maybe DefinitionItem
+statementDefinitionItem (Definition partial name maybeType body) =
+    Just (partial, name, maybeType, Left body)
+statementDefinitionItem (FunctionDefinition partial name maybeType clauses) =
+    Just (partial, name, maybeType, Right clauses)
+statementDefinitionItem _ = Nothing
 
 checkMutualCore ::
     ElabOps ->
@@ -274,7 +321,7 @@ checkMutualCore ::
     [DefinitionItem] ->
     Elab (Context, [(Bool, Identifier, Expression, Expression)])
 checkMutualCore ops isTopLevel excludedMetas context items = do
-    -- Validate arity of all FunctionDefinitions
+    -- validates the arity of all function definitions.
     forM_ items $ \(_, name, _, bodyOrClauses) -> case bodyOrClauses of
         Right [] -> throwError (CannotSynthesizeType (Variable name))
         Right (firstClause : restClauses) ->
@@ -287,7 +334,7 @@ checkMutualCore ops isTopLevel excludedMetas context items = do
     checkNoDependentMutualPartial
         [(isPartial, name, declTy) | (isPartial, name, Just declTy, _) <- items]
 
-    -- Prepare each definition's expected type and compiled body
+    -- prepares each definition's expected type and compiled body.
     prepared <- traverse prepareItem items
     let cliqueNames = Set.fromList [name | (_, name, _, _, _, _) <- prepared]
         sharedRecursiveContext =
@@ -296,9 +343,10 @@ checkMutualCore ops isTopLevel excludedMetas context items = do
                 context
                 prepared
             )
-                {contextActiveDefinitions = Set.union cliqueNames (contextActiveDefinitions context)}
+                { contextActiveDefinitions = Set.union cliqueNames (contextActiveDefinitions context)
+                }
 
-    -- Elaborate all bodies in the shared recursive context
+    -- elaborates all bodies in the shared recursive context.
     elaborated <- traverse (elaborateItem sharedRecursiveContext) prepared
 
     let anyUnannotated = any (\(_, _, mDecl, _, _, _) -> Maybe.isNothing mDecl) prepared
@@ -309,16 +357,17 @@ checkMutualCore ops isTopLevel excludedMetas context items = do
                 else finishElaborationStrictWith ops
         else solvePendingInstances
 
-    -- Zonk types and bodies
-    zonked <- traverse
-        (\(isPartial, name, mDecl, prepType, elabBody) -> do
-            zType <- zonk prepType
-            zBody <- zonk elabBody
-            pure (isPartial, name, mDecl, zType, zBody)
-        )
-        elaborated
+    -- zonks the resulting types and bodies.
+    zonked <-
+        traverse
+            ( \(isPartial, name, mDecl, prepType, elabBody) -> do
+                zType <- zonk prepType
+                zBody <- zonk elabBody
+                pure (isPartial, name, mDecl, zType, zBody)
+            )
+            elaborated
 
-    -- Termination check (single or mutual SCT)
+    -- checks termination for the complete recursive group.
     case zonked of
         [(isPartial, name, _, _, zBody)] ->
             unless isPartial (checkTerminationElab name zBody)
@@ -326,14 +375,15 @@ checkMutualCore ops isTopLevel excludedMetas context items = do
             checkMutualTerminationElab
                 [(isPartial, name, zBody) | (isPartial, name, _, _, zBody) <- zonked]
 
-    -- Re-zonk types after termination
-    reZonked <- traverse
-        (\(isPartial, name, mDecl, zType, zBody) -> do
-            zType' <- zonk zType
-            zBody' <- zonk zBody
-            pure (isPartial, name, mDecl, zType', zBody')
-        )
-        zonked
+    -- zonks types again after termination checking.
+    reZonked <-
+        traverse
+            ( \(isPartial, name, mDecl, zType, zBody) -> do
+                zType' <- zonk zType
+                zBody' <- zonk zBody
+                pure (isPartial, name, mDecl, zType', zBody')
+            )
+            zonked
 
     checkNoDependentMutualPartial
         [(isP, name, zType') | (isP, name, _, zType', _) <- reZonked]
@@ -358,7 +408,7 @@ checkMutualCore ops isTopLevel excludedMetas context items = do
             then
                 concat
                     <$> traverse
-                        (\(isPartial, name, finalType, _) ->
+                        ( \(isPartial, name, finalType, _) ->
                             if isPartial
                                 then do
                                     w <- checkPartialWitness ops context name finalType
@@ -372,7 +422,7 @@ checkMutualCore ops isTopLevel excludedMetas context items = do
             else
                 concat
                     <$> traverse
-                        (\(isPartial, name, finalType, _) ->
+                        ( \(isPartial, name, finalType, _) ->
                             if isPartial
                                 then do
                                     w <- checkPartialWitness ops context name finalType
@@ -476,7 +526,7 @@ checkPartialWitness ops baseContext name defType = do
                     baseName = if p == Identifier "_" then Identifier "x" else p
                     p' =
                         if p == Identifier "_" || Set.member baseName used
-                            then freshIdentifier baseName used
+                            then freshLocalIdentifier baseName used
                             else baseName
                     codom' = if p' == p then codom else substitute p (Variable p') codom
                     ctx' = extendContextType p' dom ctx
@@ -512,13 +562,14 @@ generalizeGroup isTopLevel excludedMetas context defs = do
                     Nothing -> pure []
                 (visited2, acc2) <- foldM (flip collectMeta) (visited1, acc) deps
                 pure (visited2, acc2 ++ [mId])
-    candsPerDef <- traverse
-        (\(_, _, mDecl, zType, _) ->
-            if Maybe.isJust mDecl
-                then pure []
-                else snd <$> foldM (flip collectMeta) (Set.empty, []) (orderedMetaIds zType)
-        )
-        defs
+    candsPerDef <-
+        traverse
+            ( \(_, _, mDecl, zType, _) ->
+                if Maybe.isJust mDecl
+                    then pure []
+                    else snd <$> foldM (flip collectMeta) (Set.empty, []) (orderedMetaIds zType)
+            )
+            defs
     let allCands = List.nub (concat candsPerDef)
         allCandSet = Set.fromList allCands
     zonkedPending <- traverse (\(meta, savedCtx, constraint) -> (,,) <$> zonk meta <*> pure savedCtx <*> zonk constraint) pending
@@ -529,9 +580,10 @@ generalizeGroup isTopLevel excludedMetas context defs = do
                     else Left (zMeta, savedCtx, zConstraint)
         (nonLocalPending, localPending) =
             foldr
-                (\p (bad, good) -> case partitionPending p of
+                ( \p (bad, good) -> case partitionPending p of
                     Left x -> (x : bad, good)
-                    Right x -> (bad, x : good))
+                    Right x -> (bad, x : good)
+                )
                 ([], [])
                 zonkedPending
     when (isTopLevel && not (null nonLocalPending)) $
@@ -550,7 +602,7 @@ generalizeGroup isTopLevel excludedMetas context defs = do
                             : [allIdentifiers zType | (_, _, _, zType, _) <- defs]
                             ++ [allIdentifiers zBody | (_, _, _, _, zBody) <- defs]
                             ++ [allIdentifiers c | (_, c) <- localPending]
-                typeNames = freshNames allUsed allCands
+                typeNames = freshGeneralizedNames allUsed allCands
                 usedAfterTypes = Set.union allUsed (Set.fromList typeNames)
                 typeReplacements = Map.fromList (zip allCands typeNames)
                 (uniqueConstraints, dictReplacements, _) =
@@ -564,7 +616,7 @@ generalizeGroup isTopLevel excludedMetas context defs = do
                                         _ -> dictMap
                                  in (acc, dictMap', usedSet)
                             Nothing ->
-                                let dictName = freshIdentifier (Identifier "_dict") usedSet
+                                let dictName = freshLocalIdentifier (Identifier "_dict") usedSet
                                     dictMap' = case zMeta of
                                         MetaVar dId -> Map.insert dId dictName dictMap
                                         _ -> dictMap
@@ -583,7 +635,7 @@ generalizeGroup isTopLevel excludedMetas context defs = do
                                 ]
                         ]
             traverse
-                (\((isPartial, name, mDecl, zType, zBody), cands) ->
+                ( \((isPartial, name, mDecl, zType, zBody), cands) ->
                     case mDecl of
                         Just _ ->
                             let rewrittenBody = rewriteSiblingCalls wrappersMap typeReplacements Set.empty Set.empty zBody
@@ -602,14 +654,16 @@ generalizeGroup isTopLevel excludedMetas context defs = do
                                 rewrittenBody = rewriteSiblingCalls wrappersMap typeReplacements candSet dictSet zBody
                                 genType = replaceMetas replacements zType
                                 genBody = replaceMetas replacements rewrittenBody
-                            candKinds <- traverse
-                                (\mId -> case Map.lookup mId registry of
-                                    Just info -> replaceMetas replacements <$> (zonk (metaInfoExpected info) >>= generalizedKind)
-                                    Nothing -> pure (Universe (UFixed (-1))))
-                                cands
+                            candKinds <-
+                                traverse
+                                    ( \mId -> case Map.lookup mId registry of
+                                        Just info -> replaceMetas replacements <$> (zonk (metaInfoExpected info) >>= generalizedKind)
+                                        Nothing -> pure (Universe (UFixed (-1)))
+                                    )
+                                    cands
                             let (constrainedType, constrainedBody) =
                                     foldr
-                                        (\(dictName, rawConstraint) (ty, term) ->
+                                        ( \(dictName, rawConstraint) (ty, term) ->
                                             let constraint = replaceMetas replacements rawConstraint
                                              in ( Pi Instance dictName constraint ty
                                                 , Lambda Instance dictName (Just constraint) term
@@ -619,13 +673,13 @@ generalizeGroup isTopLevel excludedMetas context defs = do
                                         insts
                                 (finalType, finalBody) =
                                     foldr
-                                        (\(tName, kind) (ty, term) ->
+                                        ( \(tName, kind) (ty, term) ->
                                             ( Pi Implicit tName kind ty
                                             , Lambda Implicit tName (Just kind) term
                                             )
                                         )
                                         (constrainedType, constrainedBody)
-                                        (zip [typeReplacements Map.! mId | mId <- cands] candKinds)
+                                        (zip [generalizedName typeReplacements mId | mId <- cands] candKinds)
                             pure (isPartial, name, finalType, finalBody)
                 )
                 (zip defs candsPerDef)
@@ -645,10 +699,10 @@ rewriteSiblingCalls wrappersMap typeReplacements callerCands callerDicts = go Se
             , Just (cands, insts) <- Map.lookup ident wrappersMap ->
                 let withImplicits =
                         foldl
-                            (\fn mId ->
+                            ( \fn mId ->
                                 let arg =
                                         if Set.member mId callerCands
-                                            then Variable (typeReplacements Map.! mId)
+                                            then Variable (generalizedName typeReplacements mId)
                                             else MetaVar mId
                                  in Application Implicit fn arg
                             )
@@ -656,7 +710,7 @@ rewriteSiblingCalls wrappersMap typeReplacements callerCands callerDicts = go Se
                             cands
                     withInstances =
                         foldl
-                            (\fn (dictName, _, _) ->
+                            ( \fn (dictName, _, _) ->
                                 if Set.member dictName callerDicts
                                     then Application Instance fn (Variable dictName)
                                     else fn
@@ -691,13 +745,39 @@ rewriteSiblingCalls wrappersMap typeReplacements callerCands callerDicts = go Se
         Tuple elems -> Tuple (map (go shadowed) elems)
         other -> other
 
-freshNames :: Set Identifier -> [Int] -> [Identifier]
-freshNames used ids =
-    take (length ids) [candidate | index <- [0 ..], let candidate = nameAt index, Set.notMember candidate used]
+{- | allocates stable local binders for generalized metavariables.
+display names avoid all names already in scope and identities advance past the used high-water mark.
+-}
+freshGeneralizedNames :: Set Identifier -> [Int] -> [Identifier]
+freshGeneralizedNames used metaIds = choose used (Set.map unIdentifier used) metaIds 0
   where
+    {- \| selects one unreserved display name and allocates its local identity.
+    each allocation becomes unavailable to later generalized binders.
+    -}
+    choose _ _ [] _ = []
+    choose usedIdentities usedDisplays identifiersWithHead@(_ : remaining) index =
+        let displayName = nameAt index
+         in if Set.member displayName usedDisplays
+                then choose usedIdentities usedDisplays identifiersWithHead (index + 1)
+                else
+                    let localName = freshLocalIdentifier (Identifier displayName) usedIdentities
+                     in localName : choose (Set.insert localName usedIdentities) (Set.insert displayName usedDisplays) remaining (index + 1)
+
+    {- \| maps an index to a readable generalized type-variable spelling.
+    single letters are preferred before numeric suffixes are introduced.
+    -}
     nameAt index
-        | index < 26 = Identifier (Text.singleton (toEnum (fromEnum 'a' + index)))
-        | otherwise = Identifier ("a" <> Text.pack (show index))
+        | index < 26 = Text.singleton (toEnum (fromEnum 'a' + index))
+        | otherwise = "a" <> Text.pack (show index)
+
+{- | looks up the generated binder associated with a generalized meta.
+missing mappings indicate an internal inconsistency and fail with the meta id.
+-}
+generalizedName :: Map.Map Int Identifier -> Int -> Identifier
+generalizedName names metaId =
+    case Map.lookup metaId names of
+        Just name -> name
+        Nothing -> error ("missing generalized binder for meta " ++ show metaId)
 
 allIdentifiers :: Expression -> Set Identifier
 allIdentifiers expr = case expr of
@@ -709,8 +789,8 @@ allIdentifiers expr = case expr of
     Case target motive branches ->
         Set.unions
             ( allIdentifiers target
-            : maybe Set.empty (\(mv, mt) -> Set.insert mv (allIdentifiers mt)) motive
-            : map branchIdents branches
+                : maybe Set.empty (\(mv, mt) -> Set.insert mv (allIdentifiers mt)) motive
+                : map branchIdents branches
             )
       where
         branchIdents (CaseBranch _ rhss _) = Set.unions (map rhsIdents rhss)
@@ -755,7 +835,7 @@ elaborateDeclaredTypeWith ops context declaredType = do
     let freeVars = freeTypeVariables context declaredType
     (wrappedPairs, _) <-
         foldM
-            (\(acc, ctx) ident -> do
+            ( \(acc, ctx) ident -> do
                 kMeta <- freshMeta ctx (Universe (UFixed 0))
                 pure (acc ++ [(ident, kMeta)], extendContextType ident kMeta ctx)
             )
@@ -787,7 +867,8 @@ elaborateDeclaredTypeWith ops context declaredType = do
 
 generalizeType :: Context -> Expression -> Expression
 generalizeType context signature =
-    foldr (\ident body -> Pi Implicit ident (Universe (UFixed (-1))) body)
+    foldr
+        (\ident body -> Pi Implicit ident (Universe (UFixed (-1))) body)
         signature
         (freeTypeVariables context signature)
 
@@ -841,14 +922,15 @@ checkMetaUniversesWith ops = do
                         Just actualLevel ->
                             if hasUniverseVariable actualLevel || hasUniverseVariable expectedLevel
                                 then addUnivConstraint (ULeq actualLevel expectedLevel)
-                                else when (universeLevelToInt actualLevel > universeLevelToInt expectedLevel) $
-                                    throwError
-                                        ( UniverseInconsistency
-                                            ( "inferred type '"
-                                                <> prettyExpression zonkedSolution
-                                                <> "' lives in a larger universe than the one it is used at"
+                                else
+                                    when (universeLevelToInt actualLevel > universeLevelToInt expectedLevel) $
+                                        throwError
+                                            ( UniverseInconsistency
+                                                ( "inferred type '"
+                                                    <> prettyExpression zonkedSolution
+                                                    <> "' lives in a larger universe than the one it is used at"
+                                                )
                                             )
-                                        )
                 _ -> pure ()
   where
     hasUniverseVariable level = case level of

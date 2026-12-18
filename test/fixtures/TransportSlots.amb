@@ -1,0 +1,43 @@
+-- author: Walter Linhares
+-- created: 2026-12-18
+-- modified: 2026-12-18
+import prelude
+
+data Holder :: Type -> Type where
+    HoldsProofFunction :: (Id Nat Zero Zero -> Int) -> Holder (Id Nat Zero Zero -> Int)
+
+proofValue :: Id Nat Zero Zero
+proofValue = Refl Nat Zero
+
+maybeFunction :: Maybe (Id Nat Zero Zero -> Int)
+maybeFunction = Just (\_ -> 21)
+
+maybeCall :: Int
+maybeCall = case maybeFunction of { Just function -> function proofValue; Nothing -> 0 }
+
+listFunctions :: [Id Nat Zero Zero -> Int]
+listFunctions = [\_ -> 22]
+
+listCall :: Int
+listCall = case listFunctions of { function : _ -> function proofValue; [] -> 0 }
+
+pairFunction :: Pair (Id Nat Zero Zero -> Int) Int
+pairFunction = Pair (\_ -> 23) 0
+
+pairCall :: Int
+pairCall = case pairFunction of { Pair function _ -> function proofValue }
+
+proofArray :: Array (Id Nat Zero Zero -> Int)
+proofArray = arrayNew 1 (\_ -> 24)
+
+arrayCall :: Int
+arrayCall = arrayGet proofArray 0 proofValue
+
+gadtHolder :: Holder (Id Nat Zero Zero -> Int)
+gadtHolder = HoldsProofFunction (\_ -> 25)
+
+gadtCall :: Int
+gadtCall = case gadtHolder of { HoldsProofFunction function -> function proofValue }
+
+main :: IO Unit
+main = primIOPutStrLn (if maybeCall == 21 && listCall == 22 && pairCall == 23 && arrayCall == 24 && gadtCall == 25 then "transport-slots-ok" else "transport-slots-failed")

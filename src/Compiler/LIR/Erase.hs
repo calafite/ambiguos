@@ -1,52 +1,56 @@
 {-# LANGUAGE OverloadedStrings #-}
 
--- | Erasure from elaborated expressions into 'Compiler.LIR': which types are
--- computationally irrelevant, the runtime shape of every constructor, and
--- lowering of case-free terms. Case, guards, @IOPure@/@IOBind@ and effectful
--- IO are explicit errors for now. This adapter is untrusted: it may call the
--- elaborator to recover types, and its output is meant to be linted.
-module Compiler.LIR.Erase
-    ( ErasureClass (..)
-    , ConstructorTableError (..)
-    , classifyType
-    , buildConstructorTable
-    , EraseError (..)
-    , GhostOrigin (..)
-    , eraseExpression
-    , eraseCheckedExpression
-    , eraseSelectedDefinitions
-    , eraseContext
-    , reachableDefinitions
-    ) where
+-- author: Walter Linhares
+-- created: 2026-12-07
+-- modified: 2026-12-18
+
+{- | erasure from checked expressions into the low-level intermediate form.
+this module decides runtime relevance and lowers supported terms; unsupported
+cases fail explicitly.
+-}
+module Compiler.LIR.Erase (
+    ErasureClass (..),
+    ConstructorTableError (..),
+    classifyType,
+    buildConstructorTable,
+    EraseError (..),
+    GhostOrigin (..),
+    eraseExpression,
+    eraseCheckedExpression,
+    eraseSelectedDefinitions,
+    eraseContext,
+    reachableDefinitions,
+) where
 
 import AST (CaseBranch (..), Expression (..), GuardedRhs (..), Identifier (..), Literal (..), Pattern (..), PrimOp (..), PrimType (..), Statement (..), UniverseLevel (..), Visibility (..))
 import Compiler.LIR (LAlt (..), LConTag (..), LDecl (..), LExpr (..), LModule (..), LPrimOp (..), LVar (..))
 import Compiler.LIR.DesugarCase (caseNeedsDesugaring, desugarCaseBranches)
 import Compiler.LIR.Lint (primRuntimeArity)
-import Control.Monad (foldM, replicateM)
+import Control.Monad (foldM)
 import Control.Monad.Reader (ReaderT, ask, runReaderT)
 import Control.Monad.State.Strict (StateT, evalStateT, get, lift, put, runStateT)
 import Data.Either (lefts)
 import Data.Graph (SCC (..), stronglyConnComp)
 import Data.List (sortOn, (\\))
+import Data.Map.Strict (Map)
+import qualified Data.Map.Strict as Map
 import Data.Maybe (catMaybes)
 import qualified Data.Set as Set
-import qualified Data.Map.Strict as Map
-import Data.Map.Strict (Map)
 import qualified Data.Text as Text
-import Substitution (freshIdentifier, freeVariables, substitute)
+import Substitution (freeVariables, freshLocalIdentifier, substitute)
 import TypeChecker (TypeDiagnostic, synthesize)
+import TypeChecker.Elaboration (builtinTypeSignature)
 import TypeChecker.Primitives (primitiveOpType)
-import TypeChecker.Types
-    ( Context (..)
-    , DataInfo (..)
-    , extendContextDefinition
-    , extendContextLet
-    , extendContextMutualDefinitions
-    , extendContextType
-    , resolveAlias
-    , weakHeadNormalType
-    )
+import TypeChecker.Types (
+    Context (..),
+    DataInfo (..),
+    extendContextDefinition,
+    extendContextLet,
+    extendContextMutualDefinitions,
+    extendContextType,
+    resolveAlias,
+    weakHeadNormalType,
+ )
 import TypeChecker.Universe (simplifyUMax)
 
 data ErasureClass
@@ -66,8 +70,10 @@ unlocated expression = case expression of
     Located _ inner -> unlocated inner
     _ -> expression
 
--- | Peel leading Pis, then classify the head of what remains. A neutral type
--- variable @a :: Type@ is computational: only its own type is a universe.
+{- | peel leading function types before classifying their final result.
+neutral type variables remain computational because only the universe
+itself is erased.
+-}
 classifyType :: Context -> Expression -> ErasureClass
 classifyType context expression = case unlocated (weakHeadNormalType context expression) of
     Pi _ binder domain codomain -> classifyType (extendContextType binder domain context) codomain
@@ -86,8 +92,17 @@ classifyType context expression = case unlocated (weakHeadNormalType context exp
         Application _ function argument -> applicationHead function (argument : arguments)
         other -> (other, arguments)
 
--- | Constructors in data-declaration order get their zero-based index; a field
--- is kept at runtime iff it is explicit and computational.
+{- | keep a function slot for computational inputs and explicit erased values.
+type arguments are omitted, while proof and empty inputs use the unit value.
+constructor payload storage follows a separate relevance rule.
+-}
+hasRuntimeFunctionSlot :: Visibility -> ErasureClass -> Bool
+hasRuntimeFunctionSlot visibility relevance =
+    relevance == Computational || (visibility == Explicit && relevance /= ErasedType)
+
+{- | constructors in data-declaration order get their zero-based index; a field
+is kept at runtime iff it is explicit and computational.
+-}
 buildConstructorTable :: Context -> Either ConstructorTableError (Map Identifier LConTag)
 buildConstructorTable context = foldM addData Map.empty (Map.toAscList (contextData context))
   where
@@ -109,6 +124,81 @@ retainedFields context expression = case unlocated (weakHeadNormalType context e
          in fromEnum kept + retainedFields (extendContextType binder domain context) codomain
     _ -> 0
 
+data ConstructorArgument = ConstructorArgument
+    { constructorArgumentHasSlot :: !Bool
+    , constructorArgumentStoresPayload :: !Bool
+    }
+    deriving (Eq, Show)
+
+{- | describe constructor call slots separately from stored fields. callable
+slots follow the function erasure policy; only explicit computational binders
+become constructor payloads.
+-}
+constructorArgumentLayout :: Context -> Expression -> [ConstructorArgument]
+constructorArgumentLayout context expression = case unlocated (weakHeadNormalType context expression) of
+    Pi visibility binder domain codomain ->
+        let relevance = classifyType context domain
+            argument =
+                ConstructorArgument
+                    { constructorArgumentHasSlot = hasRuntimeFunctionSlot visibility relevance
+                    , constructorArgumentStoresPayload = visibility == Explicit && relevance == Computational
+                    }
+         in argument : constructorArgumentLayout (extendContextType binder domain context) codomain
+    _ -> []
+
+{- | prepare one callable layout per registered constructor so repeated
+constructor references share the same telescope analysis.
+-}
+buildConstructorLayouts :: Context -> Map Identifier LConTag -> Either ConstructorTableError (Map Identifier [ConstructorArgument])
+buildConstructorLayouts context tags = Map.traverseWithKey layoutFor tags
+  where
+    layoutFor name _ = case Map.lookup name (contextTypes context) of
+        Just ty -> Right (constructorArgumentLayout context ty)
+        Nothing -> Left (MissingConstructorType name)
+
+type ConstructorMetadata = (Map Identifier LConTag, Map Identifier [ConstructorArgument])
+
+{- | builds constructor tags and callable layouts once for a context. the
+returned pair is shared by consumers, and table or layout failures are kept.
+-}
+buildConstructorMetadata :: Context -> Either ConstructorTableError ConstructorMetadata
+buildConstructorMetadata context = do
+    tags <- buildConstructorTable context
+    layouts <- buildConstructorLayouts context tags
+    pure (tags, layouts)
+
+{- | erase a constructor value using its callable telescope while keeping the
+runtime payload representation controlled by the constructor layout.
+-}
+eraseConstructorValue :: Identifier -> LConTag -> EraseM LExpr
+eraseConstructorValue name tag = do
+    (_, layouts) <- requireConstructorMetadata
+    arguments <- maybe (failWith (ConstructorTableFailure (MissingConstructorType name))) pure (Map.lookup name layouts)
+    if any constructorArgumentHasSlot arguments
+        then buildConstructorValue tag arguments []
+        else pure (LGlobal name)
+
+{- | build the constructor function in telescope order. runtime binders become
+lambdas, and only payload binders contribute fields to the final constructor.
+-}
+buildConstructorValue :: LConTag -> [ConstructorArgument] -> [LExpr] -> EraseM LExpr
+buildConstructorValue tag arguments storedFields = case arguments of
+    []
+        | length storedFields == conArity tag -> pure (LCon tag (reverse storedFields))
+        | otherwise -> failWith (InconsistentConstructorArity tag (length storedFields))
+    argument : remaining
+        | constructorArgumentStoresPayload argument && not (constructorArgumentHasSlot argument) ->
+            failWith (InconsistentConstructorArity tag (length storedFields + 1))
+        | constructorArgumentHasSlot argument -> do
+            variable <- fresh
+            let storedFields' =
+                    if constructorArgumentStoresPayload argument
+                        then LVarRef variable : storedFields
+                        else storedFields
+            body <- buildConstructorValue tag remaining storedFields'
+            pure (LLam variable body)
+        | otherwise -> buildConstructorValue tag remaining storedFields
+
 data EraseError
     = EraseElaborationError !TypeDiagnostic
     | MissingDefinitionType !Identifier
@@ -129,34 +219,54 @@ data EraseError
     | UnsupportedDependentBranchType !Expression
     deriving (Eq, Show)
 
--- | Where a value that does not exist at runtime comes from: an implicit
--- function parameter judged irrelevant, or an implicit constructor binder.
+{- | where a value that does not exist at runtime comes from: an implicit
+function parameter judged irrelevant, or an implicit constructor binder.
+-}
 data GhostOrigin
     = GhostParameter !Identifier !Int
     | GhostConstructor !Identifier
+    | GhostFunctionInput !Identifier
     deriving (Eq, Show)
 
--- | One entry per Pi binder of a global's type; 'True' marks a computational
--- binder whose value is read at runtime.
+{- | one entry per function-type binder in a definition's type. the boolean
+records whether the parameter is read at runtime.
+-}
 type RelevanceTable = Map Identifier [Bool]
 
-type EraseM = ReaderT RelevanceTable (StateT Int (Either EraseError))
+data EraseEnvironment = EraseEnvironment
+    { environmentRelevance :: !RelevanceTable
+    , environmentConstructorMetadata :: Either ConstructorTableError ConstructorMetadata
+    }
+
+type EraseM = ReaderT EraseEnvironment (StateT Int (Either EraseError))
 
 data LocalBinding
     = RuntimeLocal !LVar
     | ErasedLocal
     | GhostLocal !GhostOrigin
 
-runEraseM :: RelevanceTable -> EraseM a -> Either EraseError a
-runEraseM table action = evalStateT (runReaderT action table) 0
+{- | forces the shared metadata result on first use and returns it to later
+consumers. construction failures become the eraser's explicit failure type.
+-}
+requireConstructorMetadata :: EraseM ConstructorMetadata
+requireConstructorMetadata = do
+    environment <- ask
+    either (failWith . ConstructorTableFailure) pure (environmentConstructorMetadata environment)
 
--- | Run an action, keeping its failure as a value; the state is rolled back on
--- failure.
+{- | runs an erasure action with shared constructor metadata and fresh local
+numbering. the action's first erasure failure is returned unchanged.
+-}
+runEraseM :: EraseEnvironment -> EraseM a -> Either EraseError a
+runEraseM environment action = evalStateT (runReaderT action environment) 0
+
+{- | run an action, keeping its failure as a value; the state is rolled back on
+failure.
+-}
 tryErase :: EraseM a -> EraseM (Either EraseError a)
 tryErase action = do
-    table <- ask
+    environment <- ask
     counter <- get
-    case runStateT (runReaderT action table) counter of
+    case runStateT (runReaderT action environment) counter of
         Left failure -> pure (Left failure)
         Right (result, counter') -> put counter' >> pure (Right result)
 
@@ -177,10 +287,16 @@ synthesizeIn context expression =
         Left diagnostic -> failWith (EraseElaborationError diagnostic)
         Right (elaborated, ty, _) -> pure (elaborated, ty)
 
--- | Types of checked terms are computed structurally, so residual metas in
--- erased arguments are never re-elaborated; synthesis is only a fallback.
+{- | types of checked terms are computed structurally, so residual metas in
+erased arguments are never re-elaborated; synthesis is only a fallback.
+-}
 typeOf :: Context -> Expression -> EraseM Expression
-typeOf context expression = case unlocated expression of
+typeOf context expression = case builtinTypeSignature (unlocated expression) of
+    Just signature -> pure signature
+    Nothing -> typeOfStructural context expression
+
+typeOfStructural :: Context -> Expression -> EraseM Expression
+typeOfStructural context expression = case unlocated expression of
     Variable name
         | Just ty <- Map.lookup name (contextTypes context) -> pure ty
         | Just ty <- Map.lookup (resolveAlias context name) (contextTypes context) -> pure ty
@@ -197,30 +313,64 @@ typeOf context expression = case unlocated expression of
         UFixed n -> Universe (UFixed (n + 1))
         _ -> Universe (USucc level)
     VoidType -> pure (Universe (UFixed (-1)))
-    Identity -> pure $
-        Pi Explicit (Identifier "A") (Universe (UFixed (-1)))
-            (Pi Explicit (Identifier "_") (Variable (Identifier "A"))
-                (Pi Explicit (Identifier "_") (Variable (Identifier "A")) (Universe (UFixed (-1)))))
-    Reflexivity -> pure $
-        Pi Explicit (Identifier "A") (Universe (UFixed (-1)))
-            (Pi Explicit (Identifier "x") (Variable (Identifier "A"))
-                (Application Explicit (Application Explicit (Application Explicit Identity (Variable (Identifier "A"))) (Variable (Identifier "x"))) (Variable (Identifier "x"))))
-    J -> pure $
-        Pi Explicit (Identifier "A") (Universe (UFixed (-1)))
+    Identity ->
+        pure $
+            Pi
+                Explicit
+                (Identifier "A")
+                (Universe (UFixed (-1)))
+                ( Pi
+                    Explicit
+                    (Identifier "_")
+                    (Variable (Identifier "A"))
+                    (Pi Explicit (Identifier "_") (Variable (Identifier "A")) (Universe (UFixed (-1))))
+                )
+    Reflexivity ->
+        pure $
+            Pi
+                Explicit
+                (Identifier "A")
+                (Universe (UFixed (-1)))
+                ( Pi
+                    Explicit
+                    (Identifier "x")
+                    (Variable (Identifier "A"))
+                    (Application Explicit (Application Explicit (Application Explicit Identity (Variable (Identifier "A"))) (Variable (Identifier "x"))) (Variable (Identifier "x")))
+                )
+    J ->
+        pure
+            $ Pi Explicit (Identifier "A") (Universe (UFixed (-1)))
             $ Pi Explicit (Identifier "x") (Variable (Identifier "A"))
-            $ Pi Explicit (Identifier "P")
-                (Pi Explicit (Identifier "y") (Variable (Identifier "A"))
-                    (Pi Explicit (Identifier "_") (Application Explicit (Application Explicit (Application Explicit Identity (Variable (Identifier "A"))) (Variable (Identifier "x"))) (Variable (Identifier "y"))) (Universe (UFixed (-1)))))
-            $ Pi Explicit (Identifier "d")
-                (Application Explicit (Application Explicit (Variable (Identifier "P")) (Variable (Identifier "x")))
-                    (Application Explicit (Application Explicit Reflexivity (Variable (Identifier "A"))) (Variable (Identifier "x"))))
+            $ Pi
+                Explicit
+                (Identifier "P")
+                ( Pi
+                    Explicit
+                    (Identifier "y")
+                    (Variable (Identifier "A"))
+                    (Pi Explicit (Identifier "_") (Application Explicit (Application Explicit (Application Explicit Identity (Variable (Identifier "A"))) (Variable (Identifier "x"))) (Variable (Identifier "y"))) (Universe (UFixed (-1))))
+                )
+            $ Pi
+                Explicit
+                (Identifier "d")
+                ( Application
+                    Explicit
+                    (Application Explicit (Variable (Identifier "P")) (Variable (Identifier "x")))
+                    (Application Explicit (Application Explicit Reflexivity (Variable (Identifier "A"))) (Variable (Identifier "x")))
+                )
             $ Pi Explicit (Identifier "y") (Variable (Identifier "A"))
-            $ Pi Explicit (Identifier "p")
+            $ Pi
+                Explicit
+                (Identifier "p")
                 (Application Explicit (Application Explicit (Application Explicit Identity (Variable (Identifier "A"))) (Variable (Identifier "x"))) (Variable (Identifier "y")))
                 (Application Explicit (Application Explicit (Variable (Identifier "P")) (Variable (Identifier "y"))) (Variable (Identifier "p")))
-    Abort -> pure $
-        Pi Explicit (Identifier "A") (Universe (UFixed (-1)))
-            (Pi Explicit (Identifier "_") VoidType (Variable (Identifier "A")))
+    Abort ->
+        pure $
+            Pi
+                Explicit
+                (Identifier "A")
+                (Universe (UFixed (-1)))
+                (Pi Explicit (Identifier "_") VoidType (Variable (Identifier "A")))
     Annotation _ annotation -> pure annotation
     Lambda visibility name (Just domain) body -> do
         bodyType <- typeOf (extendContextType name domain context) body
@@ -277,24 +427,34 @@ eraseExpression context expression = do
     (elaborated, ty) <- either (Left . EraseElaborationError) (\(e, t, _) -> Right (e, t)) (synthesize context expression)
     eraseCheckedExpression context elaborated ty
 
--- | Erase an expression already checked against the supplied type. This avoids
--- re-elaborating quoted normal forms, which may retain solved type metas.
+{- | erase an expression already checked against the supplied type. this avoids
+re-elaborating quoted normal forms, which may retain solved type metas.
+-}
 eraseCheckedExpression :: Context -> Expression -> Expression -> Either EraseError LExpr
 eraseCheckedExpression context elaborated ty =
-    let table = inferRelevance context (reachableDefinitions context (Set.toList (freeVariables elaborated)))
-     in runEraseM table (eraseAgainst context Map.empty elaborated ty)
+    let initialEnvironment = EraseEnvironment Map.empty (buildConstructorMetadata context)
+        relevance = inferRelevance context (reachableDefinitions context (Set.toList (freeVariables elaborated))) initialEnvironment
+        environment = initialEnvironment{environmentRelevance = relevance}
+     in runEraseM environment (eraseAgainst context Map.empty elaborated ty)
 
+{- | erases the requested checked definitions after computing one shared
+constructor layout table and the relevance fixpoint. missing types and body
+failures are collected in the returned error list.
+-}
 eraseSelectedDefinitions :: Context -> [Identifier] -> Either [EraseError] LModule
 eraseSelectedDefinitions context names = do
-    constructorTable <- either (Left . pure . ConstructorTableFailure) Right (buildConstructorTable context)
-    let table = inferRelevance context (reachableDefinitions context names)
-        results = map (eraseDefinition table constructorTable) (dedupe names)
+    metadata <- either (Left . pure . ConstructorTableFailure) Right (buildConstructorMetadata context)
+    let (constructorTable, _) = metadata
+        initialEnvironment = EraseEnvironment Map.empty (Right metadata)
+        relevance = inferRelevance context (reachableDefinitions context names) initialEnvironment
+        environment = initialEnvironment{environmentRelevance = relevance}
+        results = map (eraseDefinition environment constructorTable) (dedupe names)
     case lefts results of
         [] -> Right (LModule constructorTable (Map.fromList [(ldeclName d, d) | Right (Just d) <- results]))
         errors -> Left errors
   where
     dedupe = foldr (\name rest -> name : filter (/= name) rest) []
-    eraseDefinition table constructorTable name =
+    eraseDefinition environment constructorTable name =
         let canonical = resolveAlias context name
          in case (Map.lookup canonical (contextTypes context), Map.lookup canonical (contextValues context)) of
                 _ | Map.member name constructorTable || Map.member canonical constructorTable -> Right Nothing
@@ -302,18 +462,19 @@ eraseSelectedDefinitions context names = do
                 (_, Nothing) -> Left (MissingDefinitionValue canonical)
                 (Just ty, Just value)
                     | classifyType context ty /= Computational -> Right Nothing
-                    | otherwise -> case runEraseM table (eraseDefinitionBody context (Map.findWithDefault [] canonical table) canonical ty value) of
+                    | otherwise -> case runEraseM environment (eraseDefinitionBody context (Map.findWithDefault [] canonical (environmentRelevance environment)) canonical ty value) of
                         Left (GhostParameterRead global index) -> Left (UnavailableRuntimeArgument global (GhostParameter global index))
                         Left failure -> Left failure
-                        Right body -> Right (Just (LDecl canonical (dictionaryArity context (Map.findWithDefault [] canonical table) ty) body))
+                        Right body -> Right (Just (LDecl canonical (dictionaryArity context (Map.findWithDefault [] canonical (environmentRelevance environment)) ty) body))
 
--- | Which parameters of each reachable definition are read at runtime.
--- Implicit and instance parameters start irrelevant and become relevant when a
--- definition reads them; a definition whose value does not expose one lambda
--- per Pi binder keeps every computational parameter relevant. The fixpoint only
--- ever adds relevance, so it terminates within the number of binders.
-inferRelevance :: Context -> [Identifier] -> RelevanceTable
-inferRelevance context names = loop initial (sum (map length (Map.elems initial)) + 1)
+{- | which parameters of each reachable definition are read at runtime.
+implicit and instance parameters start irrelevant and become relevant when a
+definition reads them; a definition whose value does not expose one lambda
+per function-type binder keeps every computational parameter relevant. the fixpoint only
+ever adds relevance, so it terminates within the number of binders.
+-}
+inferRelevance :: Context -> [Identifier] -> EraseEnvironment -> RelevanceTable
+inferRelevance context names initialEnvironment = loop initial (sum (map length (Map.elems initial)) + 1)
   where
     initial =
         Map.fromList
@@ -332,12 +493,15 @@ inferRelevance context names = loop initial (sum (map length (Map.elems initial)
         GhostParameterRead global index -> Map.adjust (\flags -> [flag || position == index | (position, flag) <- zip [0 ..] flags]) global table
         _ -> table
     attempt table name = case (Map.lookup name (contextTypes context), Map.lookup name (contextValues context)) of
-        (Just ty, Just value) -> runEraseM table (eraseDefinitionBody context (Map.findWithDefault [] name table) name ty value)
+        (Just ty, Just value) ->
+            let environment = initialEnvironment{environmentRelevance = table}
+             in runEraseM environment (eraseDefinitionBody context (Map.findWithDefault [] name table) name ty value)
         _ -> Left (MissingDefinitionValue name)
 
--- | The leading runtime instance parameters of a definition. Binders that are
--- erased or not read at runtime take no slot and do not end the count; the first
--- runtime binder that is not an instance does.
+{- | the leading runtime instance parameters of a definition. binders that are
+erased or not read at runtime take no slot and do not end the count; the first
+runtime binder that is not an instance does.
+-}
 dictionaryArity :: Context -> [Bool] -> Expression -> Int
 dictionaryArity context0 policy0 ty0 = go context0 policy0 ty0 0
   where
@@ -370,34 +534,40 @@ binderMask context ty = case unlocated (weakHeadNormalType context ty) of
         (visibility, classifyType context domain == Computational) : binderMask (extendContextType binder domain context) codomain
     _ -> []
 
--- | Walk the leading lambdas of a definition against its Pi telescope. Every
--- computational binder keeps its runtime slot; an irrelevant one is bound as a
--- ghost so any computational read is detected.
+{- | walk the leading lambdas of a definition against its function-type telescope. every
+computational binder keeps its runtime slot; an irrelevant one is bound as a
+ghost so any computational read is detected.
+-}
 eraseDefinitionBody :: Context -> [Bool] -> Identifier -> Expression -> Expression -> EraseM LExpr
 eraseDefinitionBody context0 policy0 name ty0 value0 = go context0 Map.empty (0 :: Int) policy0 ty0 value0
   where
     go context locals index policy ty value = case (unlocated value, unlocated (weakHeadNormalType context ty)) of
-        (Lambda _ lambdaName _ body, Pi _ binder domain codomain) -> do
+        (Lambda _ lambdaName _ body, Pi visibility binder domain codomain) -> do
             let codomain' = if binder == lambdaName then codomain else substitute binder (Variable lambdaName) codomain
                 context' = extendContextType lambdaName domain context
                 (relevant, policy') = case policy of
                     flag : rest -> (flag, rest)
                     [] -> (True, [])
-            if classifyType context domain /= Computational
+                relevance = classifyType context domain
+            if not (hasRuntimeFunctionSlot visibility relevance)
                 then go context' (Map.insert lambdaName ErasedLocal locals) (index + 1) policy' codomain' body
                 else do
                     v <- fresh
-                    let binding = if relevant then RuntimeLocal v else GhostLocal (GhostParameter name index)
+                    let binding =
+                            if relevance == Computational && relevant
+                                then RuntimeLocal v
+                                else GhostLocal (GhostParameter name index)
                     LLam v <$> go context' (Map.insert lambdaName binding locals) (index + 1) policy' codomain' body
         _ -> eraseAgainst context locals value ty
 
--- | Erase every definition of a checked context (constructors are skipped).
+-- | erase every definition of a checked context, except constructors.
 eraseContext :: Context -> Either [EraseError] LModule
 eraseContext context = eraseSelectedDefinitions context (Map.keys (contextValues context))
 
--- | The runtime definitions reachable from the roots through free variables,
--- in ascending order. Constructors and definitions with erased types are left
--- out; roots unknown to the context stay so selection reports them.
+{- | the runtime definitions reachable from the roots through free variables,
+in ascending order. constructors and definitions with erased types are left
+out; roots unknown to the context stay so selection reports them.
+-}
 reachableDefinitions :: Context -> [Identifier] -> [Identifier]
 reachableDefinitions context roots = Set.toAscList (visit (Set.fromList unknownRoots) roots)
   where
@@ -414,25 +584,39 @@ reachableDefinitions context roots = Set.toAscList (visit (Set.fromList unknownR
       where
         canonical = resolveAlias context name
 
+{- | compare closure layouts recursively while treating erased payloads as unit.
+inputs that retain one slot have the same arity across type instantiations.
+-}
 sameErasureShape :: Context -> Expression -> Expression -> Bool
 sameErasureShape context ty1 ty2
     | comp1 /= comp2 = False
     | not comp1 = True
     | otherwise = case (unlocated (weakHeadNormalType context ty1), unlocated (weakHeadNormalType context ty2)) of
-        (Pi _ b1 dom1 cod1, Pi _ b2 dom2 cod2) ->
-            let c1 = classifyType context dom1 == Computational
-                c2 = classifyType context dom2 == Computational
+        (Pi visibility1 b1 dom1 cod1, Pi visibility2 b2 dom2 cod2) ->
+            let relevance1 = classifyType context dom1
+                relevance2 = classifyType context dom2
+                slot1 = hasRuntimeFunctionSlot visibility1 relevance1
+                slot2 = hasRuntimeFunctionSlot visibility2 relevance2
                 used = Set.unions [Set.fromList (contextLocals context), freeVariables cod1, freeVariables cod2]
-                n = freshIdentifier (Identifier "_shape") used
+                n = freshLocalIdentifier (Identifier "_shape") used
                 ctx' = extendContextType n dom2 context
                 cod1' = substitute b1 (Variable n) cod1
                 cod2' = substitute b2 (Variable n) cod2
-             in c1 == c2 && (not c1 || sameErasureShape context dom1 dom2) && sameErasureShape ctx' cod1' cod2'
+                domainCompatible =
+                    relevance1 /= Computational
+                        || relevance2 /= Computational
+                        || sameErasureShape context dom1 dom2
+             in slot1 == slot2 && domainCompatible && sameErasureShape ctx' cod1' cod2'
         _ -> True
   where
     comp1 = classifyType context ty1 == Computational
     comp2 = classifyType context ty2 == Computational
 
+{- | adapt between erased values and their runtime representations. explicit
+function slots stay unchanged when the source and target have the same shape;
+wrappers are only needed for intentionally omitted type arguments or other
+actual ABI layout differences, including primitive IO boundaries.
+-}
 coerceErased :: Context -> Expression -> Expression -> LExpr -> EraseM LExpr
 coerceErased context fromType toType expr
     | not fromComp && not toComp = pure LUnitErased
@@ -454,13 +638,15 @@ coerceErased context fromType toType expr
             v <- fresh
             pure (LLet v expr LUnitErased)
     | otherwise = case (unlocated (weakHeadNormalType context fromType), unlocated (weakHeadNormalType context toType)) of
-        (Pi _ b1 dom1 cod1, Pi _ b2 dom2 cod2) -> do
-            let c1 = classifyType context dom1 == Computational
-                c2 = classifyType context dom2 == Computational
+        (Pi visibility1 b1 dom1 cod1, Pi visibility2 b2 dom2 cod2) -> do
+            let relevance1 = classifyType context dom1
+                relevance2 = classifyType context dom2
+                slot1 = hasRuntimeFunctionSlot visibility1 relevance1
+                slot2 = hasRuntimeFunctionSlot visibility2 relevance2
             n <- freshName
             let cod1' = substitute b1 (Variable n) cod1
                 cod2' = substitute b2 (Variable n) cod2
-            case (c1, c2) of
+            case (slot1, slot2) of
                 (False, False) ->
                     coerceErased (extendContextType n dom2 context) cod1' cod2' expr
                 (True, True)
@@ -480,6 +666,9 @@ coerceErased context fromType toType expr
     fromComp = classifyType context fromType == Computational
     toComp = classifyType context toType == Computational
 
+{- | lower a checked expression at its expected type using the shared slot rule.
+erased inputs remain unavailable as values, and unsupported terms fail.
+-}
 eraseAgainst :: Context -> Locals -> Expression -> Expression -> EraseM LExpr
 eraseAgainst context locals expression expected
     | classifyType context expected /= Computational = pure LUnitErased
@@ -494,29 +683,30 @@ eraseAgainst context locals expression expected
                  in case unlocated <$> Map.lookup canonical (contextValues context) of
                         Just (PrimOp operation) -> erasePrimitive context operation expected
                         _ -> do
-                            table <- either (failWith . ConstructorTableFailure) pure (buildConstructorTable context)
-                            case Map.lookup canonical table of
-                                Just tag
-                                    | conArity tag == 0 -> pure (LGlobal canonical)
-                                    | otherwise -> do
-                                        vars <- replicateM (conArity tag) fresh
-                                        pure (foldr LLam (LCon tag (map LVarRef vars)) vars)
+                            (constructors, _) <- requireConstructorMetadata
+                            case Map.lookup canonical constructors of
+                                Just tag -> eraseConstructorValue canonical tag
                                 Nothing -> pure (LGlobal canonical)
         Literal literal -> pure (LLit literal)
         Annotation term _ -> eraseAgainst context locals term expected
         PrimOp operation -> erasePrimitive context operation expected
-        Lambda _ name _ body -> do
+        Lambda visibility name _ body -> do
             (domain, codomain) <- case unlocated (weakHeadNormalType context expected) of
                 Pi _ binder dom cod
                     | binder == name -> pure (dom, cod)
                     | otherwise -> pure (dom, substitute binder (Variable name) cod)
                 _ -> failWith (ExpectedFunctionType expected)
-            let context' = extendContextType name domain context
-            if classifyType context domain /= Computational
+            let relevance = classifyType context domain
+                context' = extendContextType name domain context
+            if not (hasRuntimeFunctionSlot visibility relevance)
                 then eraseAgainst context' (Map.insert name ErasedLocal locals) body codomain
                 else do
                     v <- fresh
-                    LLam v <$> eraseAgainst context' (Map.insert name (RuntimeLocal v) locals) body codomain
+                    let binding =
+                            if relevance == Computational
+                                then RuntimeLocal v
+                                else GhostLocal (GhostFunctionInput name)
+                    LLam v <$> eraseAgainst context' (Map.insert name binding locals) body codomain
         Let name (Just annotation) value body -> do
             let context' = extendContextDefinition name annotation value context
             if classifyType context annotation /= Computational
@@ -528,7 +718,7 @@ eraseAgainst context locals expression expected
         Case target motive branches -> eraseCase context locals expression expected target motive branches
         ByRun _ -> pure LUnitErased
         MetaVar metaId -> failWith (UnavailableRuntimeMeta (Identifier "<value>") metaId)
-        application@(Application {}) ->
+        application@(Application{}) ->
             let generic = eraseApplicationSpine context locals expression headExpression arguments expected
                 (headExpression, arguments) = spine application []
                 overApplied count =
@@ -555,26 +745,32 @@ eraseAgainst context locals expression expected
         Application visibility function argument -> spine function ((visibility, argument) : arguments)
         other -> (other, arguments)
 
--- | A first-class primitive becomes a runtime lambda over its computational
--- operands; the body is built from those operands per operation.
+{- | a first-class primitive becomes a runtime lambda over its computational
+operands; the body is built from those operands per operation.
+-}
 erasePrimitive :: Context -> PrimOp -> Expression -> EraseM LExpr
 erasePrimitive context operation expectedType = walk context expectedType []
   where
     walk ctx ty arguments = case unlocated (weakHeadNormalType ctx ty) of
-        Pi _ binder domain codomain -> do
-            let ctx' = extendContextType binder domain ctx
-            if classifyType ctx domain /= Computational
-                then walk ctx' codomain arguments
-                else do
+        Pi visibility binder domain codomain -> do
+            let relevance = classifyType ctx domain
+                ctx' = extendContextType binder domain ctx
+            if hasRuntimeFunctionSlot visibility relevance
+                then do
                     v <- fresh
-                    LLam v <$> walk ctx' codomain (arguments ++ [LVarRef v])
-        _ -> primitiveBody context operation arguments
+                    let operands = if relevance == Computational then arguments ++ [LVarRef v] else arguments
+                    LLam v <$> walk ctx' codomain operands
+                else walk ctx' codomain arguments
+        _ -> primitiveBody operation arguments
 
-primitiveBody :: Context -> PrimOp -> [LExpr] -> EraseM LExpr
-primitiveBody context operation arguments = case operation of
+{- | lowers a primitive after collecting its runtime operands. the supplied
+operand count must match the operation's runtime arity.
+-}
+primitiveBody :: PrimOp -> [LExpr] -> EraseM LExpr
+primitiveBody operation arguments = case operation of
     IntFold -> case arguments of
         [limit, start, step] -> do
-            (trueTag, falseTag) <- booleanTags context
+            (trueTag, falseTag) <- booleanTags
             loop <- fresh
             index <- fresh
             accumulator <- fresh
@@ -610,7 +806,7 @@ primitiveBody context operation arguments = case operation of
         Nothing -> failWith (UnsupportedErasurePrimitive operation)
   where
     arityError expected = failWith (InconsistentPrimitiveArity operation expected (length arguments))
-    -- Every IO value is a closure over a bound world token.
+    -- every io value is a closure over a bound world token.
     withWorld build = do
         world <- fresh
         LLam world <$> build world
@@ -618,9 +814,12 @@ primitiveBody context operation arguments = case operation of
         | length arguments == expected = withWorld (\world -> pure (LPrim (LPrimIO operation) (arguments ++ [LVarRef world])))
         | otherwise = arityError expected
 
-booleanTags :: Context -> EraseM (LConTag, LConTag)
-booleanTags context = do
-    table <- either (failWith . ConstructorTableFailure) pure (buildConstructorTable context)
+{- | looks up the cached boolean constructor tags required by primitive loops.
+missing built-in tags fail with a constructor-table error.
+-}
+booleanTags :: EraseM (LConTag, LConTag)
+booleanTags = do
+    (table, _) <- requireConstructorMetadata
     let tagNamed name = maybe (failWith (ConstructorTableFailure (MissingConstructorType name))) pure (Map.lookup name table)
     (,) <$> tagNamed (Identifier "True") <*> tagNamed (Identifier "False")
 
@@ -629,8 +828,9 @@ freshName = do
     LVar index <- fresh
     pure (Identifier (Text.pack ("erase#" ++ show index)))
 
--- | The branch shape accepted for now: no where block and one unguarded
--- right-hand side.
+{- | the branch shape accepted for now: no where block and one unguarded
+right-hand side.
+-}
 simpleBranch :: CaseBranch -> EraseM (Pattern, [Statement], Expression)
 simpleBranch branch = case branch of
     CaseBranch pattern [GuardedRhs [] body] wheres -> pure (pattern, wheres, body)
@@ -662,9 +862,12 @@ eraseFlatCase context locals expected target targetType motive branches
                 expected
     | otherwise = eraseSimpleCase context locals expected target targetType motive branches
 
+{- | lowers a flat constructor case after checking branch shape and ordering.
+unsupported patterns and missing constructor tags remain explicit failures.
+-}
 eraseSimpleCase :: Context -> Locals -> Expression -> Expression -> Expression -> Maybe (Identifier, Expression) -> [CaseBranch] -> EraseM LExpr
 eraseSimpleCase context locals outerExpected target targetType motive branches = do
-    table <- either (failWith . ConstructorTableFailure) pure (buildConstructorTable context)
+    (table, _) <- requireConstructorMetadata
     simple <- mapM (\branch -> (,) branch <$> simpleBranch branch) branches
     mapM_ (checkShape . snd) simple
     checkDefaultLast simple
@@ -729,7 +932,7 @@ eraseSimpleCase context locals outerExpected target targetType motive branches =
                     LAltCon tag binders <$> coerceErased branchContext expected outerExpected erasedBody
         _ -> failWith (UnsupportedErasurePattern pattern)
 
-    -- The checker's motive for a branch: the index refinements, then the
+    -- the checker's motive for a branch: the index refinements, then the
     -- matched value for both the `as` binder and a variable scrutinee.
     branchExpected refinements matched = case motive of
         Nothing ->
@@ -750,7 +953,7 @@ eraseSimpleCase context locals outerExpected target targetType motive branches =
                 then failWith (UnsupportedDependentBranchType instantiated)
                 else pure instantiated
 
-    -- A type-level function that did not reduce hides whether the branch is a
+    -- a type-level function that did not reduce hides whether the branch is a
     -- value or a proof, so it cannot be classified.
     stuckTypeFunction ty = case applicationHead (unlocated (weakHeadNormalType context ty)) of
         Variable name -> Map.member name (contextValues context) && Map.notMember name (contextData context)
@@ -759,9 +962,10 @@ eraseSimpleCase context locals outerExpected target targetType motive branches =
         Application _ function _ -> applicationHead function
         other -> other
 
--- | Walk a constructor's Pi telescope against the source children. Binders
--- not named by the source get fresh names so they cannot capture or shadow
--- anything in the branch body.
+{- | walk a constructor's function-type telescope against the source children. binders
+not named by the source get fresh names so they cannot capture or shadow
+anything in the branch body.
+-}
 bindFields :: Pattern -> Expression -> Context -> Locals -> Expression -> [Pattern] -> EraseM ([LVar], Context, Locals, [(Visibility, Expression)], [(Identifier, Expression)])
 bindFields pattern targetType context0 locals0 ty0 children0 = do
     (binders, recorded, resultType, locals', neutralContext, applied) <- go [] [] [] initialUsed context0 locals0 ty0 children0
@@ -811,7 +1015,7 @@ bindFields pattern targetType context0 locals0 ty0 children0 = do
                             , length resArgs == length tgtArgs ->
                                 unifyTargetRefinements (zip resArgs tgtArgs ++ rest)
                         _ -> unifyTargetRefinements rest
-        -- Indices of the scrutinee's type that are variables are refined to
+        -- indices of the scrutinee's type that are variables are refined to
         -- the constructor's index expressions, as the checker does.
         refinements = unifyTargetRefinements [(instantiate resultArgument, targetArgument) | (resultArgument, targetArgument) <- paired]
         notBinder resultArgument binderNames = case resultArgument of
@@ -820,7 +1024,7 @@ bindFields pattern targetType context0 locals0 ty0 children0 = do
         instantiated = foldl (\ctx (n, domain) -> extendContextType n (instantiate domain) ctx) context0 recorded
     pure (binders, instantiated, locals', [(visibility, instantiate argument) | (visibility, argument) <- applied], refinements)
   where
-    -- The checker names a branch's implicit constructor binders freshly
+    -- the checker names a branch's implicit constructor binders freshly
     -- against the locals and the pattern variables; elaborated bodies refer to
     -- those names, so the same names are reproduced here.
     explicitNames = [case child of PatVar n -> n; _ -> Identifier (Text.pack ("_pat" ++ show index)) | (index, child) <- zip [0 :: Int ..] children0]
@@ -830,13 +1034,13 @@ bindFields pattern targetType context0 locals0 ty0 children0 = do
         collect expression arguments = case unlocated expression of
             Application _ function argument -> collect function (argument : arguments)
             other -> (other, arguments)
-    -- The neutral context decides runtime retention; the recorded neutral
+    -- the neutral context decides runtime retention; the recorded neutral
     -- domains are re-typed against the scrutinee's actual type arguments for
     -- the branch body.
     go binders recorded applied used ctx locals ty children = case unlocated (weakHeadNormalType ctx ty) of
         Pi visibility binder domain codomain
             | visibility /= Explicit -> do
-                let impVar = freshIdentifier binder used
+                let impVar = freshLocalIdentifier binder used
                     binding = if classifyType ctx domain == Computational then GhostLocal (GhostConstructor impVar) else ErasedLocal
                 go binders (recorded ++ [(impVar, domain)]) (applied ++ [(visibility, Variable impVar)]) (Set.insert impVar used) (extendContextType impVar domain ctx) (Map.insert impVar binding locals) (substitute binder (Variable impVar) codomain) children
             | otherwise -> case children of
@@ -906,13 +1110,14 @@ eraseIdentityCase context locals expected targetType branches = case branches of
         Identity | [a, l, r] <- arguments -> Just (a, l, r)
         _ -> Nothing
 
--- | A fully applied constructor keeps the runtime layout fixed by its neutral
--- type: a field is stored iff it is explicit and computational for a neutral
--- instantiation, even when this application instantiates it with an erased
--- type or proof. Partial applications are left to generic lowering.
+{- | a fully applied constructor keeps the runtime layout fixed by its neutral
+type: a field is stored iff it is explicit and computational for a neutral
+instantiation, even when this application instantiates it with an erased
+type or proof. partial applications use generic lowering.
+-}
 eraseSaturatedConstructor :: Context -> Locals -> Expression -> Identifier -> [(Visibility, Expression)] -> EraseM (Maybe LExpr)
 eraseSaturatedConstructor context locals expression name arguments = do
-    table <- either (failWith . ConstructorTableFailure) pure (buildConstructorTable context)
+    (table, _) <- requireConstructorMetadata
     let canonical = resolveAlias context name
     case (Map.lookup canonical table, Map.lookup canonical (contextTypes context)) of
         (Just tag, Just fullType) -> do
@@ -943,12 +1148,13 @@ eraseSaturatedConstructor context locals expression name arguments = do
                 | otherwise -> fmap ((domain, argument) :) <$> instantiate ctx (substitute binder argument codomain) rest
         _ -> pure (if null remaining then Just [] else Nothing)
 
--- | Runtime arguments follow the head's neutral telescope, so a polymorphic
--- parameter stays a runtime argument even when this call instantiates it with
--- an erased type or proof; the instantiated domain only decides whether that
--- argument is a value or the erased token. If the neutral telescope stops
--- being a Pi while the instantiated one continues, the instantiated domain
--- decides the remaining arguments.
+{- | runtime arguments follow the head's neutral telescope, so a polymorphic
+parameter stays a runtime argument even when this call instantiates it with
+an erased type or proof; the instantiated domain only decides whether that
+argument is a value or the erased token. if the neutral telescope stops
+being a function type while the instantiated one continues, the instantiated domain
+decides the remaining arguments.
+-}
 eraseApplicationSpine :: Context -> Locals -> Expression -> Expression -> [(Visibility, Expression)] -> Expression -> EraseM LExpr
 eraseApplicationSpine context locals expression headExpression arguments expected = do
     headType <- typeOf context headExpression
@@ -960,12 +1166,13 @@ eraseApplicationSpine context locals expression headExpression arguments expecte
         _ -> Identifier "<local>"
     calleePolicy :: Int -> EraseM (Maybe Bool)
     calleePolicy index = do
-        table <- ask
+        environment <- ask
         pure $ case unlocated headExpression of
-            Variable name | Map.notMember name locals ->
-                Map.lookup (resolveAlias context name) table >>= \flags -> if index < length flags then Just (flags !! index) else Nothing
+            Variable name
+                | Map.notMember name locals ->
+                    Map.lookup (resolveAlias context name) (environmentRelevance environment) >>= \flags -> if index < length flags then Just (flags !! index) else Nothing
             _ -> Nothing
-    -- An unavailable index may only reach a parameter proven irrelevant.
+    -- an unavailable index may only reach a parameter proven irrelevant.
     retainedArgument index argument domain = do
         attempted <- tryErase (eraseAgainst context locals argument domain)
         case attempted of
@@ -977,7 +1184,7 @@ eraseApplicationSpine context locals expression headExpression arguments expecte
     attribute failure = case failure of
         UnavailableRuntimeArgument _ origin -> Just (UnavailableRuntimeArgument calleeName origin)
         UnavailableRuntimeMeta _ metaId -> Just (UnavailableRuntimeMeta calleeName metaId)
-        GhostParameterRead {} -> Just failure
+        GhostParameterRead{} -> Just failure
         _ -> Nothing
     go accumulator _ neutral instantiatedType [] = case neutral of
         Just (neutralContext, neutralType) -> coerceErased neutralContext neutralType expected accumulator
@@ -994,12 +1201,12 @@ eraseApplicationSpine context locals expression headExpression arguments expecte
                                 | otherwise -> do
                                     name <- freshName
                                     pure
-                                        ( classifyType neutralContext neutralDomain == Computational
+                                        ( hasRuntimeFunctionSlot neutralVisibility (classifyType neutralContext neutralDomain)
                                         , Just (neutralContext, neutralDomain)
                                         , Just (extendContextType name neutralDomain neutralContext, substitute neutralBinder (Variable name) neutralCodomain)
                                         )
-                            _ -> pure (classifyType context domain == Computational, Nothing, Nothing)
-                        Nothing -> pure (classifyType context domain == Computational, Nothing, Nothing)
+                            _ -> pure (hasRuntimeFunctionSlot visibility (classifyType context domain), Nothing, Nothing)
+                        Nothing -> pure (hasRuntimeFunctionSlot visibility (classifyType context domain), Nothing, Nothing)
                     accumulator' <-
                         if retained
                             then do
@@ -1012,11 +1219,12 @@ eraseApplicationSpine context locals expression headExpression arguments expecte
                     go accumulator' (index + 1) neutral' (substitute binder argument codomain) rest
             _ -> failWith (ExpectedFunctionType instantiatedType)
 
--- | Lower a branch's checked where definitions. Runtime definitions are
--- grouped into strongly connected components over their free variables and
--- emitted dependencies outermost: acyclic ones as `LLet`, cyclic ones (including
--- self-recursion) as one `LLetRec` in source order. Erased definitions only
--- extend the typing context.
+{- | lower a branch's checked where definitions. runtime definitions are
+grouped into strongly connected components over their free variables and
+emitted dependencies outermost: acyclic definitions bind outside cyclic
+groups. erased definitions only
+extend the typing context.
+-}
 eraseWhereBlock :: Context -> Locals -> [Statement] -> Expression -> Expression -> EraseM LExpr
 eraseWhereBlock context locals statements body expected = do
     definitions <- catMaybes <$> mapM checkedDefinition statements
@@ -1038,7 +1246,7 @@ eraseWhereBlock context locals statements body expected = do
             pure (foldr (\wrap inner -> wrap inner) innerBody erasedComponents)
   where
     checkedDefinition statement = case statement of
-        FixityDeclaration {} -> pure Nothing
+        FixityDeclaration{} -> pure Nothing
         Definition partial name (Just ty) value -> pure (Just (partial, name, ty, value))
         _ -> failWith (UnsupportedErasureStatement statement)
     bind context' (_, name, ty, value)

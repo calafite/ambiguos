@@ -1,12 +1,18 @@
 {-# LANGUAGE OverloadedStrings #-}
 
-module Module
-    ( ModuleError (..)
-    , loadModule
-    , loadModuleWithContext
-    , loadModuleWithGoals
-    , parseModuleWithImports
-    ) where
+{-
+author: Walter Linhares
+created: 2026-11-14
+modified: 2026-12-18
+-}
+
+module Module (
+    ModuleError (..),
+    loadModule,
+    loadModuleWithContext,
+    loadModuleWithGoals,
+    parseModuleWithImports,
+) where
 
 import AST (Expression (..), Identifier (..), ImportSpec (..), RecordField (..), RecordInfo (..), Statement (..), Visibility (..))
 import Control.Monad (filterM, foldM)
@@ -16,11 +22,12 @@ import qualified Data.Set as Set
 import Data.Text (Text)
 import qualified Data.Text as Text
 import qualified Data.Text.IO as TextIO
-import Evaluation (Neutral (..), Value (..))
+import Evaluation (Environment, Neutral (..), Value (..))
+import Evaluation.Value (environmentEntries, environmentFromList, environmentLookup, environmentUnion, insertVar)
 import Parser (FixityEnv, ParseError, defaultFixityEnv, parseImportsWith, parseProgramWith)
 import Substitution (alphaEquivalent, freshIdentifier)
-import System.Directory (doesFileExist)
-import System.FilePath ((<.>), (</>), takeDirectory, takeExtension)
+import System.Directory (canonicalizePath, doesFileExist)
+import System.FilePath (takeDirectory, takeExtension, (<.>), (</>))
 import TypeChecker (Context (..), DataInfo (..), Goal, TypeDiagnostic, checkStatements, emptyContext, instancesOverlap)
 
 data ModuleError
@@ -32,13 +39,26 @@ data ModuleError
     | ModuleNameConflict FilePath Text
     deriving (Eq, Show)
 
-type ModuleCache = Map.Map FilePath Context
+data GlobalBindingId
+    = BootstrapBindingId Int
+    | InitialBindingId Int
+    | ModuleBindingId FilePath Int
+    deriving (Eq, Ord, Show)
 
-type ImportState = (Either ModuleError (Context, [Goal]), ModuleCache)
+data ModuleScope = ModuleScope
+    { scopeContext :: Context
+    , scopeBindings :: Map.Map Identifier GlobalBindingId
+    }
 
+type ModuleCache = Map.Map FilePath ModuleScope
+
+type ImportState = (Either ModuleError (ModuleScope, [Goal]), ModuleCache)
+
+-- | loads a module with the shared bootstrap context and returns its context.
 loadModule :: FilePath -> IO (Either ModuleError Context)
 loadModule = loadModuleWithContext emptyContext
 
+-- | loads a module using the supplied context and discards unresolved goals.
 loadModuleWithContext :: Context -> FilePath -> IO (Either ModuleError Context)
 loadModuleWithContext initialCtx entry = do
     result <- loadModuleWithGoals initialCtx entry
@@ -47,14 +67,16 @@ loadModuleWithContext initialCtx entry = do
         Right (_, goals) -> Left (ModuleUnsolvedGoals entry goals)
         Left err -> Left err
 
+-- | loads a module and preserves its unresolved goals for callers.
 loadModuleWithGoals :: Context -> FilePath -> IO (Either ModuleError (Context, [Goal]))
-loadModuleWithGoals initialCtx entry =
-    fst <$> loadFile initialCtx (searchPathsFor entry) [] Map.empty entry
+loadModuleWithGoals initialCtx entry = do
+    result <- fst <$> loadFile (scopeForContext initialCtx) (searchPathsFor entry) [] Map.empty entry
+    pure (fmap (\(scope, goals) -> (scopeContext scope, goals)) result)
 
--- | Parses a module with the operator fixities its imports bring into scope.
--- The imports are loaded and typechecked; the module itself is not. Returns
--- the fixity environment in effect before the module's own fixity
--- declarations, together with the parsed statements.
+{- | parses a module with the operator fixities its imports bring into scope.
+imports are loaded and typechecked, but the module itself is not. returns
+the effective fixities and parsed statements.
+-}
 parseModuleWithImports :: FilePath -> IO (Either ModuleError (FixityEnv, [Statement]))
 parseModuleWithImports entry = do
     let searchPaths = searchPathsFor entry
@@ -63,15 +85,15 @@ parseModuleWithImports entry = do
         Nothing -> pure (Left (ModuleNotFound [entry]))
         Just path -> do
             content <- TextIO.readFile path
-            (result, _) <- prepareModule searchPaths [path] Map.empty emptyContext path content
-            pure (fmap (\(base, _, statements) -> (contextFixities base, statements)) result)
+            (result, _) <- prepareModule searchPaths [path] Map.empty (scopeForContext emptyContext) path content
+            pure (fmap (\(scope, _, statements) -> (contextFixities (scopeContext scope), statements)) result)
 
+-- | builds the search directories for a requested entry path.
 searchPathsFor :: FilePath -> [FilePath]
 searchPathsFor entry = List.nub (takeDirectory entry : ["."])
 
--- | Loads a module and its imports. The start context only applies to the
--- entry module (empty stack); imported modules start from 'emptyContext'.
-loadFile :: Context -> [FilePath] -> [FilePath] -> ModuleCache -> FilePath -> IO ImportState
+-- | resolves, caches, and checks one module while tracking import identities.
+loadFile :: ModuleScope -> [FilePath] -> [FilePath] -> ModuleCache -> FilePath -> IO ImportState
 loadFile initialCtx searchPaths stack cache requested = do
     pathResult <- resolve searchPaths requested
     case pathResult of
@@ -81,60 +103,59 @@ loadFile initialCtx searchPaths stack cache requested = do
             | Just ctx <- Map.lookup path cache -> pure (Right (ctx, []), cache)
             | otherwise -> do
                 content <- TextIO.readFile path
-                let startCtx = if null stack then initialCtx else emptyContext
+                let startCtx = if null stack then initialCtx else scopeForContext emptyContext
                 prepared <- prepareModule searchPaths (path : stack) cache startCtx path content
                 case prepared of
                     (Left err, c) -> pure (Left err, c)
                     (Right (base, importGoals, statements), c) ->
-                        case checkStatements base statements of
+                        case checkStatements (scopeContext base) statements of
                             Left err -> pure (Left (ModuleTypeError path err), c)
-                            Right (ctx, _, localGoals) ->
-                                pure (Right (ctx, importGoals ++ localGoals), Map.insert path ctx c)
+                            Right (ctx, declaredNames, localGoals) ->
+                                let loaded = assignModuleBindings path base ctx declaredNames
+                                 in pure (Right (loaded, importGoals ++ localGoals), Map.insert path loaded c)
 
--- | Loads a module's imports, then parses the module with the fixities they
--- export. The source is parsed at most twice: once to find the imports
--- (import syntax does not depend on fixities) and once with the merged
--- fixity environment. Imports seen only by the second parse (possible when
--- the first stopped at a fixity-dependent syntax error) are still loaded,
--- but their fixities cannot affect the parse.
-prepareModule
-    :: [FilePath]
-    -> [FilePath]
-    -> ModuleCache
-    -> Context
-    -> FilePath
-    -> Text
-    -> IO (Either ModuleError (Context, [Goal], [Statement]), ModuleCache)
+-- | parses the module after loading imports and their fixities.
+prepareModule ::
+    [FilePath] ->
+    [FilePath] ->
+    ModuleCache ->
+    ModuleScope ->
+    FilePath ->
+    Text ->
+    IO (Either ModuleError (ModuleScope, [Goal], [Statement]), ModuleCache)
 prepareModule searchPaths stack cache startCtx path content = do
-    let leadingImports = parseImportsWith (contextFixities startCtx) content
+    let leadingImports = parseImportsWith (contextFixities (scopeContext startCtx)) content
     imported <- foldM (loadImport path searchPaths stack) (Right (startCtx, []), cache) leadingImports
     case imported of
         (Left err, c) -> pure (Left err, c)
         (Right (base, _), c) ->
-            case parseProgramWith (contextFixities base) content of
+            case parseProgramWith (contextFixities (scopeContext base)) content of
                 Left err -> pure (Left (ModuleParseError path err), c)
                 Right statements -> do
                     let lateImports = drop (length leadingImports) [stmt | stmt@ImportStmt{} <- statements]
                     completed <- foldM (loadImport path searchPaths stack) imported lateImports
                     pure $ case completed of
                         (Left err, c') -> (Left err, c')
-                        (Right (ctx, goals), c') -> (Right (ctx, goals, statements), c')
+                        (Right (scope, goals), c') -> (Right (scope, goals, statements), c')
 
+-- | adds one imported module while retaining its binding identities.
 loadImport :: FilePath -> [FilePath] -> [FilePath] -> ImportState -> Statement -> IO ImportState
 loadImport importerPath searchPaths stack (Right (base, accGoals), c) (ImportStmt isQualified path mSpec mAlias) = do
-    (result, c') <- loadFile emptyContext searchPaths stack c (modulePath path)
+    (result, c') <- loadFile (scopeForContext emptyContext) searchPaths stack c (modulePath path)
     case result of
         Left err -> pure (Left err, c')
-        Right (importedCtx, importGoals) ->
+        Right (importedScope, importGoals) ->
             let modPrefix = pathModuleIdentifier path mAlias
-                contribution = importContribution isQualified modPrefix mSpec importedCtx
+                contribution = importContribution isQualified modPrefix mSpec importedScope
              in case mergeContexts base contribution of
                     Left conflictMsg -> pure (Left (ModuleNameConflict importerPath conflictMsg), c')
                     Right merged -> pure (Right (merged, accGoals ++ importGoals), c')
   where
+    -- \| converts an import path to its file-system path.
     modulePath = foldl (</>) "" . map (Text.unpack . unIdentifier)
 loadImport _ _ _ state _ = pure state
 
+-- | chooses the visible prefix for qualified entities in an import.
 pathModuleIdentifier :: [Identifier] -> Maybe Identifier -> Text
 pathModuleIdentifier _ (Just alias) = unIdentifier alias
 pathModuleIdentifier path Nothing =
@@ -142,36 +163,24 @@ pathModuleIdentifier path Nothing =
         [] -> ""
         _ -> unIdentifier (last path)
 
--- | What an import adds to the importer's context.
---
--- Every entity of the imported module is kept under its canonical,
--- module-internal name, because that is how the module's own signatures,
--- constructor types and definitions (already evaluated) refer to it, and how
--- data types and constructors are identified during evaluation. Names the
--- import does not bring into scope unqualified (all of them for a qualified
--- import; the unlisted or hidden ones for a selective or hiding import) are
--- recorded in 'contextHidden': they back the imported entities but source
--- code cannot name them.
---
--- A qualified name @Prefix.name@ is a pointer to the canonical entity: it
--- shares the entity's type and value (a definition's own closure, a
--- constructor, or a neutral reference to the canonical data type), and
--- 'contextAliases' maps it to the canonical name for name-level lookups.
--- Operator fixities follow the scoping of the names: a qualified import
--- keys them by the qualified name only.
-importContribution :: Bool -> Text -> Maybe ImportSpec -> Context -> Context
-importContribution isQualified modPrefix mSpec imported =
-    imported
-        { contextTypes = withQualified (contextTypes imported) (const (`Map.lookup` contextTypes imported))
-        , contextValues = withQualified (contextValues imported) (const (`Map.lookup` contextValues imported))
-        , contextPartialWitnesses = withQualified (contextPartialWitnesses imported) (const (`Map.lookup` contextPartialWitnesses imported))
-        , contextEnv = withQualified (contextEnv imported) (pointerValue (contextEnv imported))
-        , contextRuntimeEnv = withQualified (contextRuntimeEnv imported) (pointerValue (contextRuntimeEnv imported))
-        , contextFixities = scopedFixities
-        , contextAliases = Map.union qualifiedAliases (contextAliases imported)
-        , contextHidden = Set.union (contextHidden imported) newlyHidden
-        }
+-- | builds the importer's qualified entries and carries stable binding ids.
+importContribution :: Bool -> Text -> Maybe ImportSpec -> ModuleScope -> ModuleScope
+importContribution isQualified modPrefix mSpec importedScope =
+    ModuleScope contributedContext contributedBindings
   where
+    imported = scopeContext importedScope
+    contributedContext =
+        imported
+            { contextTypes = withQualified (contextTypes imported) (const (`Map.lookup` contextTypes imported))
+            , contextValues = withQualified (contextValues imported) (const (`Map.lookup` contextValues imported))
+            , contextPartialWitnesses = withQualified (contextPartialWitnesses imported) (const (`Map.lookup` contextPartialWitnesses imported))
+            , contextEnv = withQualifiedEnvironment (contextEnv imported)
+            , contextRuntimeEnv = withQualifiedEnvironment (contextRuntimeEnv imported)
+            , contextFixities = scopedFixities
+            , contextAliases = Map.union qualifiedAliases (contextAliases imported)
+            , contextHidden = Set.union (contextHidden imported) newlyHidden
+            }
+    contributedBindings = Map.union qualifiedBindings (scopeBindings importedScope)
     exported = Set.difference (contextNames imported) (contextHidden imported)
     selected = Set.filter (importSpecAllows mSpec) exported
     unqualifiedNames
@@ -181,19 +190,33 @@ importContribution isQualified modPrefix mSpec imported =
     qualifiedNames
         | Text.null modPrefix = []
         | otherwise = [(qualify name, name) | name <- Set.toList selected]
+    -- \| prefixes one source name with the current import namespace.
     qualify (Identifier name) = Identifier (modPrefix <> "." <> name)
+    -- \| resolves an imported name to its canonical alias target.
     canonical name = Map.findWithDefault name name (contextAliases imported)
     qualifiedAliases = Map.fromList [(qualified, canonical name) | (qualified, name) <- qualifiedNames]
-    withQualified :: Map.Map Identifier v -> (Identifier -> Identifier -> Maybe v) -> Map.Map Identifier v
+    qualifiedBindings =
+        Map.fromList
+            [ (qualified, bindingId)
+            | (qualified, name) <- qualifiedNames
+            , Just bindingId <- [Map.lookup name (scopeBindings importedScope)]
+            ]
+    -- \| adds qualified keys while preserving existing entries.
+    withQualified :: Map.Map Identifier value -> (Identifier -> Identifier -> Maybe value) -> Map.Map Identifier value
     withQualified entries entryFor =
         Map.union entries (Map.fromList [(qualified, entry) | (qualified, name) <- qualifiedNames, Just entry <- [entryFor qualified name]])
-    -- Data types and postulates have no value of their own: their qualified
-    -- name evaluates to a neutral reference to the canonical name.
-    pointerValue env _ name = case Map.lookup name env of
-        Just value -> Just value
-        Nothing
-            | Map.member name (contextTypes imported) -> Just (VNeutral (NVar (canonical name)))
-            | otherwise -> Nothing
+    -- \| adds qualified value keys while retaining the original environment.
+    withQualifiedEnvironment environment =
+        foldl addQualified environment qualifiedNames
+      where
+        addQualified currentEnvironment (qualified, name) =
+            case environmentLookup name currentEnvironment of
+                Just value -> insertVar qualified value currentEnvironment
+                Nothing
+                    | Map.member name (contextTypes imported) ->
+                        insertVar qualified (VNeutral (NVar (canonical name))) currentEnvironment
+                    | otherwise -> currentEnvironment
+
     visibleFixities = Map.filterWithKey (\name _ -> Set.member name selected) (contextFixities imported)
     prefixedFixities
         | Text.null modPrefix = Map.empty
@@ -202,85 +225,152 @@ importContribution isQualified modPrefix mSpec imported =
         | isQualified && not (Text.null modPrefix) = prefixedFixities
         | otherwise = Map.union visibleFixities prefixedFixities
 
+-- | applies selective and hiding import specifications to one name.
 importSpecAllows :: Maybe ImportSpec -> Identifier -> Bool
 importSpecAllows Nothing _ = True
 importSpecAllows (Just (ImportSelective names)) name = name `elem` names
 importSpecAllows (Just (ImportHiding names)) name = name `notElem` names
 
--- | Every name a context defines: terms, data types and records.
-contextNames :: Context -> Set.Set Identifier
-contextNames ctx =
+-- | collects names that identify bindings in a context.
+allEntityNames :: Context -> Set.Set Identifier
+allEntityNames context =
     Set.unions
-        [ Map.keysSet (contextTypes ctx)
-        , Map.keysSet (contextData ctx)
-        , Map.keysSet (contextRecords ctx)
+        [ Map.keysSet (contextTypes context)
+        , Map.keysSet (contextValues context)
+        , Map.keysSet (contextPartialWitnesses context)
+        , Map.keysSet (contextData context)
+        , Map.keysSet (contextRecords context)
         ]
 
--- | Names merge first-binding-wins, except that a name in scope on either
--- side wins over a name that only backs imported entities, so a qualified
--- import never shadows a later unqualified one. Fixities an imported module
--- declared (those differing from the built-in defaults) take precedence over
--- the importer's current fixities, so that e.g. a library redeclaring a
--- default operator's fixity is honoured; built-in defaults never override
--- anything.
-mergeContexts :: Context -> Context -> Either Text Context
+-- | seeds one loaded context with shared bootstrap and caller-supplied ids.
+scopeForContext :: Context -> ModuleScope
+scopeForContext context =
+    ModuleScope context (Map.union aliasBindings ownedBindings)
+  where
+    builtins = allEntityNames emptyContext
+    bootstrapBindings = Map.fromList (zip (Set.toAscList builtins) (map BootstrapBindingId [0 ..]))
+    aliases = Map.keysSet (contextAliases context)
+    ownedNames = Set.difference (allEntityNames context) aliases
+    initialNames = Set.difference ownedNames builtins
+    initialBindings = Map.fromList (zip (Set.toAscList initialNames) (map InitialBindingId [0 ..]))
+    ownedBindings = Map.union bootstrapBindings initialBindings
+    aliasBindings =
+        Map.fromList
+            [ (alias, bindingId)
+            | (alias, target) <- Map.toList (contextAliases context)
+            , Just bindingId <- [Map.lookup target ownedBindings]
+            ]
+
+-- | assigns fresh module-owned ids to names added by one checked source file.
+assignModuleBindings :: FilePath -> ModuleScope -> Context -> [Identifier] -> ModuleScope
+assignModuleBindings canonicalPath base context declaredNames =
+    ModuleScope context bindingsWithAliases
+  where
+    priorBindings = scopeBindings base
+    aliasNames = Map.keysSet (contextAliases context)
+    availableNames = Set.difference (Set.difference (allEntityNames context) aliasNames) (Map.keysSet priorBindings)
+    declaredLocalNames = filter (`Set.member` availableNames) (List.nub declaredNames)
+    remainingNames = Set.toAscList (Set.difference availableNames (Set.fromList declaredLocalNames))
+    orderedNames = declaredLocalNames ++ remainingNames
+    newBindings =
+        Map.fromList
+            [ (name, ModuleBindingId canonicalPath slot)
+            | (slot, name) <- zip [0 ..] orderedNames
+            ]
+    ownedBindings = Map.union priorBindings newBindings
+    bindingsWithAliases =
+        Map.union
+            ( Map.fromList
+                [ (alias, bindingId)
+                | (alias, target) <- Map.toList (contextAliases context)
+                , Just bindingId <- [Map.lookup target ownedBindings]
+                ]
+            )
+            ownedBindings
+
+-- | every name a context defines, including its imported qualified keys.
+contextNames :: Context -> Set.Set Identifier
+contextNames context =
+    Set.unions
+        [ Map.keysSet (contextTypes context)
+        , Map.keysSet (contextData context)
+        , Map.keysSet (contextRecords context)
+        ]
+
+-- | merges module contexts only when every overlapping name has one origin.
+mergeContexts :: ModuleScope -> ModuleScope -> Either Text ModuleScope
 mergeContexts a b = do
     mapM_ checkNameConflict sharedNames
     mapM_ checkAliasConflict sharedAliases
-    let merged = Context
-            { contextTypes = mergeScoped contextTypes
-            , contextValues = mergeScoped contextValues
-            , contextPartialWitnesses = mergeScoped contextPartialWitnesses
-            , contextEnv = mergeScoped contextEnv
-            , contextRuntimeEnv = mergeScoped contextRuntimeEnv
-            , contextLocals = contextLocals a ++ contextLocals b
-            , contextData = mergeScoped contextData
-            , contextFixities = Map.unions [declaredFixities, contextFixities a, contextFixities b]
-            , contextRecords = mergeScoped contextRecords
-            , contextInstances = Map.unionWith (\xs ys -> List.nub (xs ++ ys)) (contextInstances a) (contextInstances b)
-            , contextClassDefaults = Map.union (contextClassDefaults a) (contextClassDefaults b)
-            , contextClassSuperclasses = Map.union (contextClassSuperclasses a) (contextClassSuperclasses b)
-            , contextAliases = Map.union (contextAliases a) (contextAliases b)
-            , contextHidden = Set.difference (Set.union (contextHidden a) (contextHidden b)) (Set.union (visible a) (visible b))
-            , contextRunFacts = mergeRunFactLists (contextRunFacts a) (contextRunFacts b)
-            , contextActiveDefinitions = Set.union (contextActiveDefinitions a) (contextActiveDefinitions b)
-            }
-    mapM_ (checkInstanceCoherence merged) sharedClasses
-    pure merged
+    let mergedContext =
+            Context
+                { contextTypes = mergeScoped contextTypes
+                , contextValues = mergeScoped contextValues
+                , contextPartialWitnesses = mergeScoped contextPartialWitnesses
+                , contextEnv = mergeEnvironment contextEnv
+                , contextRuntimeEnv = mergeEnvironment contextRuntimeEnv
+                , contextLocals = contextLocals contextA ++ contextLocals contextB
+                , contextData = mergeScoped contextData
+                , contextFixities = Map.unions [declaredFixities, contextFixities contextA, contextFixities contextB]
+                , contextRecords = mergeScoped contextRecords
+                , contextInstances = Map.unionWith (\xs ys -> List.nub (xs ++ ys)) (contextInstances contextA) (contextInstances contextB)
+                , contextClassDefaults = Map.union (contextClassDefaults contextA) (contextClassDefaults contextB)
+                , contextClassSuperclasses = Map.union (contextClassSuperclasses contextA) (contextClassSuperclasses contextB)
+                , contextAliases = Map.union (contextAliases contextA) (contextAliases contextB)
+                , contextHidden = Set.difference (Set.union (contextHidden contextA) (contextHidden contextB)) (Set.union (visible contextA) (visible contextB))
+                , contextRunFacts = mergeRunFactLists (contextRunFacts contextA) (contextRunFacts contextB)
+                , contextActiveDefinitions = Set.union (contextActiveDefinitions contextA) (contextActiveDefinitions contextB)
+                }
+        mergedScope = ModuleScope mergedContext (Map.union (scopeBindings a) (scopeBindings b))
+    mapM_ (checkInstanceCoherence mergedContext) sharedClasses
+    pure mergedScope
   where
-    allEntityNames ctx =
-        Set.unions
-            [ Map.keysSet (contextTypes ctx)
-            , Map.keysSet (contextValues ctx)
-            , Map.keysSet (contextPartialWitnesses ctx)
-            , Map.keysSet (contextData ctx)
-            , Map.keysSet (contextRecords ctx)
-            ]
-    sharedNames = Set.toList (Set.intersection (allEntityNames a) (allEntityNames b))
-    sharedAliases = Set.toList (Set.intersection (Map.keysSet (contextAliases a)) (Map.keysSet (contextAliases b)))
-    sharedClasses = Set.toList (Set.intersection (Map.keysSet (contextInstances a)) (Map.keysSet (contextInstances b)))
+    contextA = scopeContext a
+    contextB = scopeContext b
+    sharedNames = Set.toList (Set.intersection (allEntityNames contextA) (allEntityNames contextB))
+    sharedAliases = Set.toList (Set.intersection (Map.keysSet (contextAliases contextA)) (Map.keysSet (contextAliases contextB)))
+    sharedClasses = Set.toList (Set.intersection (Map.keysSet (contextInstances contextA)) (Map.keysSet (contextInstances contextB)))
 
-    checkNameConflict n =
-        if sameMaybe alphaEquivalent (Map.lookup n (contextTypes a)) (Map.lookup n (contextTypes b))
-            && sameMaybe alphaEquivalent (Map.lookup n (contextValues a)) (Map.lookup n (contextValues b))
-            && sameMaybe alphaEquivalent (Map.lookup n (contextPartialWitnesses a)) (Map.lookup n (contextPartialWitnesses b))
-            && sameMaybe dataInfoEquivalent (Map.lookup n (contextData a)) (Map.lookup n (contextData b))
-            && sameMaybe recordInfoEquivalent (Map.lookup n (contextRecords a)) (Map.lookup n (contextRecords b))
-            && sameMaybe (==) (Map.lookup n (contextAliases a)) (Map.lookup n (contextAliases b))
-            && sameMaybe (==) (Map.lookup n (contextClassSuperclasses a)) (Map.lookup n (contextClassSuperclasses b))
-            && sameMaybe (liftListEq (\(m1, e1) (m2, e2) -> m1 == m2 && alphaEquivalent e1 e2)) (Map.lookup n (contextClassDefaults a)) (Map.lookup n (contextClassDefaults b))
-            then Right ()
-            else Left ("Conflicting definitions for imported name '" <> unIdentifier n <> "'")
+    -- \| rejects missing, conflicting, or structurally inconsistent origins.
+    checkNameConflict name
+        | sameBinding && sameDefinition = Right ()
+        | distinctQualifiedBindings = Right ()
+        | otherwise = Left ("Conflicting definitions for imported name '" <> unIdentifier name <> "'")
+      where
+        identityA = Map.lookup name (scopeBindings a)
+        identityB = Map.lookup name (scopeBindings b)
+        sameBinding = case (identityA, identityB) of
+            (Just leftId, Just rightId) -> leftId == rightId
+            _ -> False
+        sameDefinition =
+            sameMaybe alphaEquivalent (Map.lookup name (contextTypes contextA)) (Map.lookup name (contextTypes contextB))
+                && sameMaybe alphaEquivalent (Map.lookup name (contextValues contextA)) (Map.lookup name (contextValues contextB))
+                && sameMaybe alphaEquivalent (Map.lookup name (contextPartialWitnesses contextA)) (Map.lookup name (contextPartialWitnesses contextB))
+                && sameMaybe dataInfoEquivalent (Map.lookup name (contextData contextA)) (Map.lookup name (contextData contextB))
+                && sameMaybe recordInfoEquivalent (Map.lookup name (contextRecords contextA)) (Map.lookup name (contextRecords contextB))
+                && sameMaybe (==) (Map.lookup name (contextAliases contextA)) (Map.lookup name (contextAliases contextB))
+                && sameMaybe (==) (Map.lookup name (contextClassSuperclasses contextA)) (Map.lookup name (contextClassSuperclasses contextB))
+                && sameMaybe (liftListEq (\(methodA, exprA) (methodB, exprB) -> methodA == methodB && alphaEquivalent exprA exprB)) (Map.lookup name (contextClassDefaults contextA)) (Map.lookup name (contextClassDefaults contextB))
+        distinctQualifiedBindings =
+            Set.member name (contextHidden contextA)
+                && Set.member name (contextHidden contextB)
+                && identityA /= identityB
+                && hasQualifiedBinding name identityA a
+                && hasQualifiedBinding name identityB b
 
-    checkAliasConflict n
-        | Map.lookup n (contextAliases a) == Map.lookup n (contextAliases b) = Right ()
-        | otherwise = Left ("Conflicting imported alias '" <> unIdentifier n <> "'")
+    -- \| rejects an alias reused for a different canonical binding.
+    checkAliasConflict name
+        | Map.lookup name (contextAliases contextA) == Map.lookup name (contextAliases contextB)
+            && sameMaybe (==) (Map.lookup name (scopeBindings a)) (Map.lookup name (scopeBindings b)) =
+            Right ()
+        | otherwise = Left ("Conflicting imported alias '" <> unIdentifier name <> "'")
 
+    -- \| checks whether instances from both imports overlap.
     checkInstanceCoherence merged clsName =
-        let instsA = Map.findWithDefault [] clsName (contextInstances a)
-            instsB = Map.findWithDefault [] clsName (contextInstances b)
+        let instsA = Map.findWithDefault [] clsName (contextInstances contextA)
+            instsB = Map.findWithDefault [] clsName (contextInstances contextB)
          in sequence_
-                [ case (Map.lookup instA (contextTypes a), Map.lookup instB (contextTypes b)) of
+                [ case (Map.lookup instA (contextTypes contextA), Map.lookup instB (contextTypes contextB)) of
                     (Just tyA, Just tyB)
                         | instancesOverlap merged tyA tyB ->
                             Left ("Conflicting or overlapping instances for class '" <> unIdentifier clsName <> "'")
@@ -290,63 +380,104 @@ mergeContexts a b = do
                 , instA /= instB
                 ]
 
+    -- \| compares optional entries while requiring matching presence.
     sameMaybe _ Nothing Nothing = True
     sameMaybe eq (Just x) (Just y) = eq x y
     sameMaybe _ _ _ = False
 
+    -- \| compares lists pairwise after checking their lengths.
     liftListEq eq xs ys = length xs == length ys && and (zipWith eq xs ys)
 
+    -- \| checks whether two data declarations have equivalent shapes.
     dataInfoEquivalent d1 d2 =
         length (dataParams d1) == length (dataParams d2)
-            && map (\(v, _, _) -> v) (dataParams d1) == map (\(v, _, _) -> v) (dataParams d2)
+            && map (\(visibility, _, _) -> visibility) (dataParams d1) == map (\(visibility, _, _) -> visibility) (dataParams d2)
             && length (dataIndices d1) == length (dataIndices d2)
-            && map (\(v, _, _) -> v) (dataIndices d1) == map (\(v, _, _) -> v) (dataIndices d2)
+            && map (\(visibility, _, _) -> visibility) (dataIndices d1) == map (\(visibility, _, _) -> visibility) (dataIndices d2)
             && alphaEquivalent (telescopeType (dataParams d1 ++ dataIndices d1) (dataUniverse d1)) (telescopeType (dataParams d2 ++ dataIndices d2) (dataUniverse d2))
             && length (dataConstructors d1) == length (dataConstructors d2)
             && and
-                [ c1 == c2 && alphaEquivalent (telescopeType (dataParams d1) t1) (telescopeType (dataParams d2) t2)
-                | ((c1, t1), (c2, t2)) <- zip (dataConstructors d1) (dataConstructors d2)
+                [ constructorA == constructorB && alphaEquivalent (telescopeType (dataParams d1) typeA) (telescopeType (dataParams d2) typeB)
+                | ((constructorA, typeA), (constructorB, typeB)) <- zip (dataConstructors d1) (dataConstructors d2)
                 ]
       where
-        telescopeType binders result = foldr (\(vis, param, dom) cod -> Pi vis param dom cod) result binders
+        -- \| rebuilds a type by wrapping its binders around the result.
+        telescopeType binders result = foldr (\(visibility, parameter, domain) codomain -> Pi visibility parameter domain codomain) result binders
 
+    -- \| checks whether two record declarations have equivalent shapes.
     recordInfoEquivalent r1 r2 =
         recordName r1 == recordName r2
             && recordConName r1 == recordConName r2
             && length (recordParams r1) == length (recordParams r2)
-            && map (\(v, _, _) -> v) (recordParams r1) == map (\(v, _, _) -> v) (recordParams r2)
+            && map (\(visibility, _, _) -> visibility) (recordParams r1) == map (\(visibility, _, _) -> visibility) (recordParams r2)
             && map recordFieldName (recordFields r1) == map recordFieldName (recordFields r2)
             && alphaEquivalent (recordShape r1) (recordShape r2)
       where
-        recordShape r =
+        -- \| rebuilds a record's full type from its parameters and fields.
+        recordShape record =
             foldr
-                (\(vis, param, dom) cod -> Pi vis param dom cod)
-                (foldr (\(RecordField fn ft) cod -> Pi Explicit fn ft cod) (recordUniverse r) (recordFields r))
-                (recordParams r)
+                (\(visibility, parameter, domain) codomain -> Pi visibility parameter domain codomain)
+                (foldr (\(RecordField fieldName fieldType) codomain -> Pi Explicit fieldName fieldType codomain) (recordUniverse record) (recordFields record))
+                (recordParams record)
 
+    -- \| combines run facts while assigning distinct diagnostic names.
     mergeRunFactLists baseFacts incomingFacts = foldl addFact baseFacts incomingFacts
       where
-        addFact acc (name, expr, steps)
-            | any (\(n, e, s) -> n == name && s == steps && alphaEquivalent e expr) acc = acc
+        -- \| adds one run fact unless an equivalent fact is already present.
+        addFact accumulated (name, expression, steps)
+            | any (\(existingName, existingExpression, existingSteps) -> existingName == name && existingSteps == steps && alphaEquivalent existingExpression expression) accumulated = accumulated
             | otherwise =
-                let used = Set.fromList [n | (n, _, _) <- acc]
+                let used = Set.fromList [existingName | (existingName, _, _) <- accumulated]
                     uniqueName = if Set.member name used then freshIdentifier name used else name
-                 in acc ++ [(uniqueName, expr, steps)]
-    visible ctx = Set.difference (contextNames ctx) (contextHidden ctx)
-    mergeScoped :: (Context -> Map.Map Identifier v) -> Map.Map Identifier v
+                 in accumulated ++ [(uniqueName, expression, steps)]
+
+    -- \| collects names that are visible to source code.
+    visible context = Set.difference (contextNames context) (contextHidden context)
+
+    -- \| merges each context map with visible entries taking precedence.
+    mergeScoped :: (Context -> Map.Map Identifier value) -> Map.Map Identifier value
     mergeScoped field =
-        let (hiddenA, visibleA) = Map.partitionWithKey (\name _ -> Set.member name (contextHidden a)) (field a)
-            (hiddenB, visibleB) = Map.partitionWithKey (\name _ -> Set.member name (contextHidden b)) (field b)
+        let (hiddenA, visibleA) = Map.partitionWithKey (\name _ -> Set.member name (contextHidden contextA)) (field contextA)
+            (hiddenB, visibleB) = Map.partitionWithKey (\name _ -> Set.member name (contextHidden contextB)) (field contextB)
          in Map.unions [visibleA, visibleB, hiddenA, hiddenB]
+
+    -- \| merges environment entries with visible names taking precedence.
+    mergeEnvironment :: (Context -> Environment) -> Environment
+    mergeEnvironment field =
+        let entriesA = environmentEntries (field contextA)
+            entriesB = environmentEntries (field contextB)
+            selectedEntries entries context =
+                [(name, value) | (name, value) <- entries, Set.notMember name (contextHidden context)]
+            hiddenEntries entries context =
+                [(name, value) | (name, value) <- entries, Set.member name (contextHidden context)]
+            visibleA = environmentFromList (selectedEntries entriesA contextA)
+            visibleB = environmentFromList (selectedEntries entriesB contextB)
+            hiddenA = environmentFromList (hiddenEntries entriesA contextA)
+            hiddenB = environmentFromList (hiddenEntries entriesB contextB)
+         in environmentUnion visibleA (environmentUnion visibleB (environmentUnion hiddenA hiddenB))
+
     declaredFixities =
         Map.differenceWith
             (\imported builtin -> if imported == builtin then Nothing else Just imported)
-            (contextFixities b)
+            (contextFixities contextB)
             defaultFixityEnv
 
+-- | checks whether one context carries a separate qualified key for an id.
+hasQualifiedBinding :: Identifier -> Maybe GlobalBindingId -> ModuleScope -> Bool
+hasQualifiedBinding name identity scope =
+    case identity of
+        Nothing -> False
+        Just bindingId ->
+            any
+                (\(alias, target) -> alias /= name && target == name && Map.lookup alias (scopeBindings scope) == Just bindingId)
+                (Map.toList (contextAliases (scopeContext scope)))
+
+-- | resolves a module request to its canonical filesystem path.
 resolve :: [FilePath] -> FilePath -> IO (Maybe FilePath)
 resolve searchPaths requested = do
     let relative = if takeExtension requested == ".amb" then requested else requested <.> "amb"
         candidates = [dir </> relative | dir <- searchPaths]
     existing <- filterM doesFileExist candidates
-    pure (case existing of x : _ -> Just x; [] -> Nothing)
+    case existing of
+        path : _ -> Just <$> canonicalizePath path
+        [] -> pure Nothing

@@ -1,31 +1,37 @@
 {-# LANGUAGE OverloadedStrings #-}
 
--- | A pure call-by-value reference evaluator for 'Compiler.LIR'. It is
--- independent of "Evaluation": primitives are implemented here with the same
--- total semantics. IO primitives are rejected; executing them is a later layer.
-module Compiler.LIR.Eval
-    ( LValue (..)
-    , EvalError (..)
-    , evalModule
-    , evalExpression
-    , applyPrimitive
-    ) where
+-- author: Walter Linhares
+-- created: 2026-12-07
+-- modified: 2026-12-18
+
+{- | a pure call-by-value reference evaluator for 'Compiler.LIR'. it is
+independent of "Evaluation" and shares total primitive semantics. io primitives
+are rejected because execution belongs to a later layer.
+-}
+module Compiler.LIR.Eval (
+    LValue (..),
+    EvalError (..),
+    evalModule,
+    evalExpression,
+    applyPrimitive,
+) where
 
 import AST (Identifier (..), Literal (..), PrimOp (..))
-import Compiler.LIR
-    ( LAlt (..)
-    , LConTag (..)
-    , LDecl (..)
-    , LExpr (..)
-    , LModule (..)
-    , LPrimOp (..)
-    , LVar (..)
-    )
+import Compiler.LIR (
+    LAlt (..),
+    LConTag (..),
+    LDecl (..),
+    LExpr (..),
+    LModule (..),
+    LPrimOp (..),
+    LVar (..),
+ )
 import Data.Char (chr)
 import qualified Data.Map.Lazy as Lazy
 import qualified Data.Map.Strict as Map
 import Data.Text (Text)
 import qualified Data.Text as Text
+import LiteralSemantics (literalPatternMatches)
 
 type Env = Lazy.Map LVar LValue
 
@@ -38,8 +44,9 @@ data LValue
     | LValArray ![LValue]
     | LValErased
 
--- | Closure environments may be cyclic, so closures are compared and shown
--- by parameter and body only.
+{- | closure environments may be cyclic, so closures are compared and shown
+by parameter and body only.
+-}
 instance Eq LValue where
     LValLit a == LValLit b = a == b
     LValCon t as == LValCon u bs = t == u && as == bs
@@ -83,7 +90,7 @@ evalModule lmodule name = case Lazy.lookup name (buildGlobals lmodule) of
 evalExpression :: LModule -> LExpr -> Either EvalError LValue
 evalExpression lmodule = eval lmodule (buildGlobals lmodule) Lazy.empty
 
--- | Declarations form a lazy recursive knot, so mutually recursive lambdas work.
+-- | declarations form a lazy recursive knot, so mutually recursive lambdas work.
 buildGlobals :: LModule -> Globals
 buildGlobals lmodule = globals
   where
@@ -129,7 +136,7 @@ eval lmodule globals = go
         LCase scrutinee alternatives -> do
             value <- go env scrutinee
             select env value alternatives
-    -- A string literal is a list of characters when matched by constructors.
+    -- a string literal is a list of characters when matched by constructors.
     stringAsList value = case value of
         LValLit (LitString text) -> case (Map.lookup (Identifier "[]") (lmoduleConstructors lmodule), Map.lookup (Identifier ":") (lmoduleConstructors lmodule)) of
             (Just nilTag, Just consTag) -> case Text.uncons text of
@@ -147,7 +154,7 @@ eval lmodule globals = go
                         else Left (MalformedConstructorAlternative tag (length binders))
             _ -> select env value rest
         LAltLit literal body : rest -> case value of
-            LValLit actual | actual == literal -> go env body
+            LValLit actual | literalPatternMatches actual literal -> go env body
             _ -> select env value rest
         LAltDefault body : _ -> go env body
 
@@ -169,9 +176,26 @@ applyPrimitive lmodule primitive values = case primitive of
         | operation `elem` unaryOperations = 1
         | otherwise = 2
     unaryOperations =
-        [ ArrayLength, NatToInt, IntNeg, FloatNeg, CharToInt, IntToChar, StringLength
-        , IntToFloat, FloatToInt, FloatTruncate, IntToString, FloatToString, CharToString
-        , StringToList, ListToString, FloatSqrt, FloatSin, FloatCos, FloatExp, FloatLog
+        [ ArrayLength
+        , NatToInt
+        , IntNeg
+        , FloatNeg
+        , CharToInt
+        , IntToChar
+        , StringLength
+        , IntToFloat
+        , FloatToInt
+        , FloatTruncate
+        , IntToString
+        , FloatToString
+        , CharToString
+        , StringToList
+        , ListToString
+        , FloatSqrt
+        , FloatSin
+        , FloatCos
+        , FloatExp
+        , FloatLog
         ]
 
     literal = Right . LValLit

@@ -1,28 +1,34 @@
--- | Structural invariants of 'Compiler.LIR': closed scope, registered and
--- saturated constructors, correctly classified and saturated primitives, and
--- flat, well-ordered case alternatives. Errors are collected, not short-circuited.
-module Compiler.LIR.Lint
-    ( LintError (..)
-    , lintModule
-    , primRuntimeArity
-    ) where
+-- author: Walter Linhares
+-- created: 2026-12-07
+-- modified: 2026-12-18
+
+{- | structural invariants of 'Compiler.LIR': closed scope, registered and
+saturated constructors, correctly classified and saturated primitives, and
+well-ordered case alternatives. errors are collected, not short-circuited.
+-}
+module Compiler.LIR.Lint (
+    LintError (..),
+    lintModule,
+    primRuntimeArity,
+) where
 
 import AST (Identifier, Literal (..), PrimOp (..))
-import Compiler.LIR
-    ( LAlt (..)
-    , LConTag (..)
-    , LDecl (..)
-    , LExpr (..)
-    , LModule (..)
-    , LPrimOp (..)
-    , LVar
-    )
+import Compiler.LIR (
+    LAlt (..),
+    LConTag (..),
+    LDecl (..),
+    LExpr (..),
+    LModule (..),
+    LPrimOp (..),
+    LVar,
+ )
 import Data.List (nub, (\\))
 import qualified Data.Map.Strict as Map
 import Data.Set (Set)
 import qualified Data.Set as Set
+import LiteralSemantics (literalPatternsOverlap)
 
--- | Each error names the declaration it occurs in.
+-- | each error names the declaration it occurs in.
 data LintError
     = LintUnboundLocal !Identifier !LVar
     | LintUnboundGlobal !Identifier !Identifier
@@ -51,8 +57,9 @@ validClassification primitive = case primitive of
     LPrimPure operation -> operation `notElem` (effectfulOperations ++ structuralOperations)
     LPrimIO operation -> operation `elem` effectfulOperations
 
--- | Saturated runtime arity after erasure; 'Nothing' for operations that
--- erasure must lower structurally or that are misclassified.
+{- | saturated runtime arity after erasure; 'Nothing' for operations that
+erasure must lower structurally or that are misclassified.
+-}
 primRuntimeArity :: LPrimOp -> Maybe Int
 primRuntimeArity primitive = case primitive of
     LPrimPure operation
@@ -71,9 +78,26 @@ primRuntimeArity primitive = case primitive of
         | operation `elem` unaryOperations = 1
         | otherwise = 2
     unaryOperations =
-        [ ArrayLength, NatToInt, IntNeg, FloatNeg, CharToInt, IntToChar, StringLength
-        , IntToFloat, FloatToInt, FloatTruncate, IntToString, FloatToString, CharToString
-        , StringToList, ListToString, FloatSqrt, FloatSin, FloatCos, FloatExp, FloatLog
+        [ ArrayLength
+        , NatToInt
+        , IntNeg
+        , FloatNeg
+        , CharToInt
+        , IntToChar
+        , StringLength
+        , IntToFloat
+        , FloatToInt
+        , FloatTruncate
+        , IntToString
+        , FloatToString
+        , CharToString
+        , StringToList
+        , ListToString
+        , FloatSqrt
+        , FloatSin
+        , FloatCos
+        , FloatExp
+        , FloatLog
         ]
 
 lintModule :: LModule -> Either [LintError] ()
@@ -162,12 +186,6 @@ lintModule lmodule = case concatMap lintDeclaration (Map.toAscList (lmoduleDecla
          in [LintMultipleDefaults decl | length defaults > 1]
                 ++ [LintDefaultNotLast decl | not (null defaults), not lastIsDefault]
 
--- | Whether two literal patterns can match the same value. IEEE equality is
--- what the runtime uses: +0 and -0 overlap and a NaN overlaps nothing.
-literalOverlaps :: Literal -> Literal -> Bool
-literalOverlaps (LitFloat a) (LitFloat b) = not (isNaN a || isNaN b) && a == b
-literalOverlaps a b = a == b
-
--- | Every literal that overlaps an earlier one, once per later occurrence.
+-- | every literal that overlaps an earlier one, once per later occurrence.
 overlappingLiterals :: [Literal] -> [Literal]
-overlappingLiterals literals = [literal | (index, literal) <- zip [0 :: Int ..] literals, any (literalOverlaps literal) (take index literals)]
+overlappingLiterals literals = [literal | (index, literal) <- zip [0 :: Int ..] literals, any (literalPatternsOverlap literal) (take index literals)]

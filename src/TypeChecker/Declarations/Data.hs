@@ -1,34 +1,44 @@
 {-# LANGUAGE OverloadedStrings #-}
 
-module TypeChecker.Declarations.Data
-    ( checkDataDeclaration
-    , checkMutualDataDeclarations
-    , checkMutualDataDeclarationsElab
-    ) where
+{-
+author: Walter Linhares
+created: 2026-11-29
+modified: 2026-12-18
+-}
+
+module TypeChecker.Declarations.Data (
+    checkDataDeclaration,
+    checkMutualDataDeclarations,
+    checkMutualDataDeclarationsElab,
+) where
 
 import AST
 import Control.Monad (foldM, when)
 import qualified Data.Map.Strict as Map
 import qualified Data.Set as Set
 import Evaluation (Value (..))
+import Evaluation.Value (insertVar)
 import Pretty (prettyIdentifier)
+import SourceResolution (resolveStatements)
 import Substitution (freeVariables)
 import TypeChecker.Elaboration (checkElab, checkIsType, synthesizeElab)
 import TypeChecker.Meta (unfoldApp, zonk)
 import TypeChecker.Mutual (ElabOps (..), elaborateDeclaredTypeWith, freeTypeVariables)
 import TypeChecker.Termination (checkPositiveGroup)
-import TypeChecker.Types
-    ( Context (..)
-    , DataInfo (..)
-    , Elab
-    , TypeDiagnostic
-    , TypeError (..)
-    , extendContextType
-    , localTrace
-    , runElab
-    , throwError
-    , weakHeadNormalType
-    )
+import TypeChecker.Types (
+    Context (..),
+    DataInfo (..),
+    Elab,
+    TypeDiagnostic (..),
+    TypeError (..),
+    claimGlobalNames,
+    extendContextType,
+    liftEither,
+    localTrace,
+    runElab,
+    throwError,
+    weakHeadNormalType,
+ )
 import TypeChecker.Universe (checkConstructorUniverse, peelIndexTelescope, solveUnivConstraints)
 
 type DataDeclSpec =
@@ -45,7 +55,13 @@ checkDataDeclaration context dataName params univ constructors =
     checkMutualDataDeclarations context [(dataName, params, univ, constructors)]
 
 checkMutualDataDeclarations :: Context -> [DataDeclSpec] -> Either TypeDiagnostic Context
-checkMutualDataDeclarations context decls =
+checkMutualDataDeclarations context decls = do
+    _ <-
+        claimGlobalNames
+            ( [name | (name, _, _, _) <- decls]
+                ++ concat [map fst constructors | (_, _, _, constructors) <- decls]
+            )
+            context
     runElab $ do
         finalContext <- checkMutualDataDeclarationsElab context decls
         solveUnivConstraints
@@ -73,13 +89,26 @@ checkMutualDataDeclarations context decls =
             let zInfo = DataInfo zParams zIndices zUniv zCons
             pure ctx{contextData = Map.insert name zInfo (contextData ctx)}
 
+{- | checks a mutual data group after claiming its types and constructors.
+the guard protects direct elaboration callers as well as the public wrapper.
+-}
 checkMutualDataDeclarationsElab :: Context -> [DataDeclSpec] -> Elab Context
 checkMutualDataDeclarationsElab context decls = do
+    let introducedNames =
+            [name | (name, _, _, _) <- decls]
+                ++ concat [map fst constructors | (_, _, _, constructors) <- decls]
+    _ <- liftEither (either (Left . diagError) Right (claimGlobalNames introducedNames context))
+    case resolveDataDeclarations decls of
+        Just resolvedDeclarations -> checkMutualDataDeclarationsResolved context resolvedDeclarations
+        Nothing -> throwError (CannotSynthesizeType (Universe (UFixed 0)))
+
+checkMutualDataDeclarationsResolved :: Context -> [DataDeclSpec] -> Elab Context
+checkMutualDataDeclarationsResolved context decls = do
     let groupNames = Set.fromList [dName | (dName, _, _, _) <- decls]
     prepared <- traverse prepareData decls
     let contextWithTypes =
             foldr
-                (\(dName, _, _, _, _, typeConType, _) ctx ->
+                ( \(dName, _, _, _, _, typeConType, _) ctx ->
                     let ctx' = extendContextType dName typeConType ctx
                      in ctx'{contextData = Map.delete dName (contextData ctx')}
                 )
@@ -115,7 +144,7 @@ checkMutualDataDeclarationsElab context decls = do
             (localConstructors, fullConstructors) <-
                 unzip
                     <$> traverse
-                        (\(cName, cType) ->
+                        ( \(cName, cType) ->
                             localTrace
                                 ("while checking constructor '" <> prettyIdentifier cName <> "'")
                                 (checkCon groupNames dataName elabParams indices paramContext lvl (cName, cType))
@@ -176,6 +205,20 @@ checkMutualDataDeclarationsElab context decls = do
         ctx
             { contextTypes = Map.insert cName cType (contextTypes ctx)
             , contextValues = Map.insert cName (Variable cName) (contextValues ctx)
-            , contextEnv = Map.insert cName (VCon cName []) (contextEnv ctx)
-            , contextRuntimeEnv = Map.insert cName (VCon cName []) (contextRuntimeEnv ctx)
+            , contextEnv = insertVar cName (VCon cName []) (contextEnv ctx)
+            , contextRuntimeEnv = insertVar cName (VCon cName []) (contextRuntimeEnv ctx)
             }
+
+{- | resolves all local binders in a mutual data group.
+the statement constructor is preserved, so an unexpected shape is rejected.
+-}
+resolveDataDeclarations :: [DataDeclSpec] -> Maybe [DataDeclSpec]
+resolveDataDeclarations declarations = traverse fromStatement resolvedStatements
+  where
+    sourceStatements =
+        [ DataDeclaration dataName params universe constructors []
+        | (dataName, params, universe, constructors) <- declarations
+        ]
+    resolvedStatements = resolveStatements sourceStatements
+    fromStatement (DataDeclaration dataName params universe constructors _) = Just (dataName, params, universe, constructors)
+    fromStatement _ = Nothing

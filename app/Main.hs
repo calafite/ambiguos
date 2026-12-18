@@ -1,28 +1,34 @@
 {-# LANGUAGE OverloadedStrings #-}
 {-# LANGUAGE ScopedTypeVariables #-}
 
+{-
+author: Walter Linhares
+created: 2026-10-31
+modified: 2026-12-18
+-}
+
 module Main (main) where
 
-import AST (Expression (..), Identifier (..), PrimType (..), Statement (..), Visibility (..))
+import AST (Expression (..), Identifier (..), PrimType (..), Statement (..), Visibility (..), identifierForBindingKey)
 import qualified Compiler.Driver as Compiler
 import qualified Control.Exception as Exception
 import Control.Monad (void)
 import Core.Lower (lowerCheckedContext)
 import Core.Validate (validateClosedGlobalEnv)
+import Data.IORef (IORef, newIORef)
 import qualified Data.List as List
 import qualified Data.Map.Strict as Map
-import Data.IORef (IORef, newIORef)
 import Data.Text (Text)
 import qualified Data.Text as Text
 import qualified Data.Text.IO as TextIO
 import Evaluation (evaluate, evaluateWeakHeadNormalForm, executeIO, normalize)
 import qualified Module
 import Parser (defaultFixityEnv, parseImportsWith)
-import Pretty
-    ( formatProgram
-    , prettyExpression
-    , prettyIdentifier
-    )
+import Pretty (
+    formatProgram,
+    prettyExpression,
+    prettyIdentifier,
+ )
 import Repl.Commands (CommandOutcome (..), ReplCommand (..), findCommand)
 import Repl.Completion (replCompletion)
 import Repl.Display (bold, dim, green, magenta, red)
@@ -30,25 +36,25 @@ import Repl.Input (readMultiLine)
 import Repl.Load (loadFileFrom, renderModuleErrorWithSource)
 import Repl.State (ReplState, emptyReplState, withLoadedFile)
 import Repl.Statement (processStatement)
-import System.Console.Haskeline
-    ( InputT
-    , Settings (..)
-    , getInputLine
-    , outputStrLn
-    , runInputT
-    )
+import System.Console.Haskeline (
+    InputT,
+    Settings (..),
+    getInputLine,
+    outputStrLn,
+    runInputT,
+ )
 import qualified System.Directory as Directory
 import System.Environment (getArgs)
 import System.Exit (exitFailure)
 import System.IO (hIsTerminalDevice, stdout)
-import TypeChecker
-    ( Context (..)
-    , Goal (..)
-    , emptyContext
-    , renderGoals
-    , renderTypeDiagnostic
-    , synthesize
-    )
+import TypeChecker (
+    Context (..),
+    Goal (..),
+    emptyContext,
+    renderGoals,
+    renderTypeDiagnostic,
+    synthesize,
+ )
 
 main :: IO ()
 main = do
@@ -289,11 +295,11 @@ renderPlainGoal filePath goal =
                         <> Text.intercalate
                             "\n"
                             [ "    "
-                                <> prettyIdentifier v
+                                <> prettyIdentifier (identifierForBindingKey key)
                                 <> " :: "
                                 <> prettyExpression t
-                                <> maybe "" (\val -> "  (= " <> prettyExpression val <> ")") (lookup v (goalRefinements goal))
-                            | (v, t) <- reverse (goalLocals goal)
+                                <> maybe "" (\val -> "  (= " <> prettyExpression val <> ")") (lookup key (goalRefinements goal))
+                            | (key, t) <- reverse (goalLocals goal)
                             ]
         constraints =
             if null (goalConstraints goal)

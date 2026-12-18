@@ -1,28 +1,33 @@
 {-# LANGUAGE DeriveFunctor #-}
 {-# LANGUAGE OverloadedStrings #-}
 
-module Evaluation.Eval
-    ( instantiateClosure
-    , evaluate
-    , insertWheres
-    , executeIO
-    ) where
+{-
+author: Walter Linhares
+created: 2026-11-29
+modified: 2026-12-18
+-}
+
+module Evaluation.Eval (
+    instantiateClosure,
+    evaluate,
+    insertWheres,
+    executeIO,
+) where
 
 import AST (CaseBranch (..), Clause (..), Expression (..), Guard (..), GuardedRhs (..), Identifier (..), Literal (..), Pattern (..), PrimOp (..), Statement (..), Visibility (..))
-import qualified Data.Map.Lazy as LazyMap
-import qualified Data.Map.Strict as Map
 import qualified Data.Text as Text
 import qualified Data.Text.IO as TextIO
 import Evaluation.Primitive (applyPrimOp, primitiveArity, valueToText)
-import Evaluation.Value (Closure (..), Environment, Neutral (..), Value (..), lookupVar, unwrapGlued)
+import Evaluation.Value (Closure (..), Environment, Neutral (..), Value (..), insertVar, lookupVar, unwrapGlued)
+import LiteralSemantics (literalPatternMatches)
 import PatternMatch (compileClauses)
 import System.IO (hFlush, stdout)
 
 instantiateClosure :: Closure -> Value -> Value
 instantiateClosure (Closure param body env) arg =
-    evaluate (Map.insert param arg env) body
+    evaluate (insertVar param arg env) body
 
--- | Evaluation into the semantic value domain.
+-- | evaluation into the semantic value domain.
 evaluate :: Environment -> Expression -> Value
 evaluate env expression = case expression of
     Variable ident ->
@@ -33,7 +38,7 @@ evaluate env expression = case expression of
         evaluate env term
     Let param _ defExpr body ->
         let defVal = evaluate env defExpr
-         in evaluate (Map.insert param defVal env) body
+         in evaluate (insertVar param defVal env) body
     Lambda vis param mType body ->
         VLambda vis param (fmap (evaluate env) mType) (Closure param body env)
     Pi vis param dom codom ->
@@ -110,15 +115,15 @@ insertWheres env statements = env'
   where
     env' = foldl insertOne env statements
     insertOne acc (Definition True name _ _) =
-        LazyMap.insert name (VNeutral (NVar name)) acc
+        insertVar name (VNeutral (NVar name)) acc
     insertOne acc (Definition False name _ defExpr) =
-        LazyMap.insert name (evaluate env' defExpr) acc
+        insertVar name (evaluate env' defExpr) acc
     insertOne acc (FunctionDefinition True name _ _) =
-        LazyMap.insert name (VNeutral (NVar name)) acc
+        insertVar name (VNeutral (NVar name)) acc
     insertOne acc (FunctionDefinition False name mType clauses) =
-        LazyMap.insert name (evaluate env' (compileClauses mType clauses)) acc
+        insertVar name (evaluate env' (compileClauses mType clauses)) acc
     insertOne acc (FunctionClause clause) =
-        LazyMap.insert (clauseName clause) (evaluate env' (compileClauses Nothing [clause])) acc
+        insertVar (clauseName clause) (evaluate env' (compileClauses Nothing [clause])) acc
     insertOne acc _ = acc
 
 evalGuards :: Environment -> [GuardedRhs] -> MatchResult Value
@@ -143,7 +148,9 @@ allGuardsTrue env (PatGuard pat expr : guards) =
         MatchStuck -> MatchStuck
 
 insertBindings :: Environment -> [(Identifier, Value)] -> Environment
-insertBindings env bindings = foldr (uncurry Map.insert) env bindings
+insertBindings env bindings = foldr insertOne env bindings
+  where
+    insertOne (name, value) currentEnvironment = insertVar name value currentEnvironment
 
 tryMatch :: Pattern -> Value -> MatchResult [(Identifier, Value)]
 tryMatch PatWild _ = Matched []
@@ -156,7 +163,7 @@ tryMatch (PatAs name pat) value =
 tryMatch (PatLit (LitString expectedText)) value = matchStringText expectedText value
 tryMatch (PatLit literal) value = case unwrapGlued value of
     VLit valueLiteral
-        | literal == valueLiteral -> Matched []
+        | literalPatternMatches literal valueLiteral -> Matched []
         | otherwise -> MatchFailed
     VNeutral _ -> MatchStuck
     _ -> MatchFailed
@@ -240,7 +247,7 @@ zipWithMatched function (first : remainingFirst) (second : remainingSecond) =
         MatchStuck -> MatchStuck
 zipWithMatched _ _ _ = MatchFailed
 
--- | Semantic function application.
+-- | semantic function application.
 vApp :: Visibility -> Value -> Value -> Value
 vApp visibility function argument = case function of
     VGlued neu unfolded ->
@@ -292,7 +299,7 @@ evalJ typeA x motiveP baseCaseD y proof =
         VRefl _ _ -> baseCaseD
         _ -> VNeutral (NJ typeA x motiveP baseCaseD y (stuckNeutral proof))
 
--- | Interpret a suspended semantic IO action in the host IO monad.
+-- | interprets a suspended semantic IO action in the host IO monad.
 executeIO :: Value -> IO Value
 executeIO val = case unwrapGlued val of
     VPrimOp IOPure [_, x] -> pure x

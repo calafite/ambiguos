@@ -1,30 +1,43 @@
--- | Call preparation passes over closed LCNF: statically known calls become
--- direct calls or larger partial applications, exact return-calls become tail
--- calls, and self tail calls become jumps to a recursive loop join.
-module Compiler.LCNF.Calls
-    ( CallPassError (..)
-    , rewriteKnownCalls
-    , materializeGlobalValues
-    , loopifyTailCalls
-    , prepareCalls
-    ) where
+{-
+author: Walter Linhares
+created: 2026-12-08
+modified: 2026-12-18
+-}
+
+{- | call preparation passes over closed LCNF: statically known calls become
+direct calls or larger partial applications, exact return-calls become tail
+calls, and self tail calls become jumps to a recursive loop join.
+-}
+module Compiler.LCNF.Calls (
+    CallPassError (..),
+    rewriteKnownCalls,
+    materializeGlobalValues,
+    loopifyTailCalls,
+    prepareCalls,
+) where
 
 import AST (Identifier)
 import Compiler.LCNF
 import Compiler.LCNF.ClosureConvert (freeVariablesCode)
 import Compiler.LCNF.Lint (LCNFLintError, lintClosedLCNF)
-import Data.Map.Strict (Map)
 import Control.Monad.State.Strict (State, evalState, get, put)
+import Data.Map.Strict (Map)
 import qualified Data.Map.Strict as Map
 import qualified Data.Set as Set
 
 newtype CallPassError = CallPassInvalid [LCNFLintError]
     deriving (Eq, Show)
 
--- | A variable known to hold a declaration applied to some captured arguments.
-data KnownCallee = KnownCallee Identifier [Arg]
+-- slow motion mistake, tumbling i call out your name
 
-type Known = Map VarId KnownCallee
+{- | what a variable is statically known to hold: a declaration applied to some
+captured arguments, or a constructor whose callable fields may be known.
+-}
+data KnownValue
+    = KnownCallee Identifier [Arg]
+    | KnownConstructor CtorTag [Maybe KnownValue]
+
+type Known = Map VarId KnownValue
 
 validate :: CModule -> Either CallPassError ()
 validate cmodule = either (Left . CallPassInvalid) Right (lintClosedLCNF cmodule)
@@ -42,9 +55,10 @@ rewriteKnownCalls cmodule = do
 forget :: [VarId] -> Known -> Known
 forget ids known = foldr Map.delete known ids
 
--- | Known calls become direct calls or partial applications. A known call with
--- more arguments than the declaration takes is split into the saturated direct
--- call and a dynamic application of its result to the rest.
+{- | known calls become direct calls or partial applications. a known call with
+more arguments than the declaration takes is split into the saturated direct
+call and a dynamic application of its result to the rest.
+-}
 rewriteCode :: CModule -> Known -> Code -> State Int Code
 rewriteCode cmodule = go
   where
@@ -103,16 +117,28 @@ rewriteCode cmodule = go
         LValArg (AGlobal target) | Map.member target declarations -> Map.insert (paramId param) (KnownCallee target []) known
         LValArg (AVar source) | Just callee <- Map.lookup source known -> Map.insert (paramId param) callee known
         LValPap target captured | Map.member target declarations -> Map.insert (paramId param) (KnownCallee target captured) known
+        LValCtor tag arguments -> Map.insert (paramId param) (KnownConstructor tag (map (fieldOf known) arguments)) known
+        LValProj index source
+            | Just (KnownConstructor _ fields) <- Map.lookup source known
+            , index >= 0 && index < length fields
+            , Just selected <- fields !! index ->
+                Map.insert (paramId param) selected known
         _ -> known
+    -- a constructor field is known when it is a known variable or a declaration.
+    fieldOf known argument = case argument of
+        AVar v -> Map.lookup v known
+        AGlobal target | Map.member target declarations -> Just (KnownCallee target [])
+        _ -> Nothing
 
 prepareCalls :: CModule -> Either CallPassError CModule
 prepareCalls cmodule = rewriteKnownCalls cmodule >>= materializeGlobalValues >>= loopifyTailCalls >>= eliminateDeadAliases
 
--- | Turns every declaration used as a value into a runtime value: a nullary
--- declaration is evaluated by a direct call and any other one becomes a
--- partial application with no captures. Constructor globals stay as they are.
--- Bindings introduced for nested arguments go immediately before the code that
--- uses them, in argument order.
+{- | turns every declaration used as a value into a runtime value: a nullary
+declaration is evaluated by a direct call and any other one becomes a
+partial application with no captures. constructor globals stay as they are.
+bindings introduced for nested arguments go immediately before the code that
+uses them, in argument order.
+-}
 materializeGlobalValues :: CModule -> Either CallPassError CModule
 materializeGlobalValues cmodule = do
     validate cmodule
@@ -128,7 +154,7 @@ materializeGlobalValues cmodule = do
     declarationValue target = case Map.lookup target declarations of
         Just declaration -> Just (if null (funParams declaration) then LValDirect target [] else LValPap target [])
         Nothing -> Nothing
-    -- Replaces declaration globals in an argument list, returning the bindings.
+    -- replaces declaration globals in an argument list, returning the bindings.
     hoist :: [Arg] -> State Int ([(Param, LetVal)], [Arg])
     hoist arguments = do
         results <- mapM hoistOne arguments
@@ -149,7 +175,7 @@ materializeGlobalValues cmodule = do
             (bindings, value') <- materializeValue value
             rest' <- materializeCode rest
             pure (wrap bindings (CLet param value' rest'))
-        -- Simultaneous bindings cannot take hoisted neighbours, so only direct
+        -- simultaneous bindings cannot take hoisted neighbours, so only direct
         -- global bindings and closure bodies change; closed output has no
         -- other shape.
         CLetRec bindings rest -> do
@@ -192,8 +218,9 @@ materializeGlobalValues cmodule = do
         (bindings, arguments') <- hoist arguments
         pure (bindings, build arguments')
 
--- | Drops @let x = arg@ and partial-application bindings whose variable is
--- never used. Every other right-hand side stays.
+{- | drops @let x = arg@ and partial-application bindings whose variable is
+never used. every other right-hand side stays.
+-}
 eliminateDeadAliases :: CModule -> Either CallPassError CModule
 eliminateDeadAliases cmodule = do
     validate cmodule
@@ -201,7 +228,7 @@ eliminateDeadAliases cmodule = do
     validate cleaned
     pure cleaned
 
--- | Aliases and partial applications are pure, so unused ones can go.
+-- | aliases and partial applications are pure, so unused ones can go.
 isAdministrative :: LetVal -> Bool
 isAdministrative value = case value of
     LValArg _ -> True
@@ -222,8 +249,9 @@ cleanAliases code = case code of
     CDec v rest -> CDec v (cleanAliases rest)
     _ -> code
 
--- | Removes identity joins, turns exact return-calls into tail calls, and
--- loops every declaration that tail-calls itself.
+{- | removes identity joins, turns exact return-calls into tail calls, and
+loops every declaration that tail-calls itself.
+-}
 loopifyTailCalls :: CModule -> Either CallPassError CModule
 loopifyTailCalls cmodule = do
     validate cmodule
@@ -269,8 +297,9 @@ mapValueCode f value = case value of
     LValClosure params body -> LValClosure params (f body)
     _ -> value
 
--- | Drops @join j(p) = return p@ by returning at each jump. Closures are
--- barriers, so jumps never cross them.
+{- | drops @join j(p) = return p@ by returning at each jump. closures are
+barriers, so jumps never cross them.
+-}
 eliminateIdentityJoins :: Code -> Code
 eliminateIdentityJoins code = case code of
     CJoin join [param] (CReturn (AVar returned)) body
@@ -309,8 +338,9 @@ tailCalls code = case code of
     CDec v rest -> CDec v (tailCalls rest)
     _ -> code
 
--- | Wraps the body in a recursive join over fresh copies of the parameters and
--- turns every self tail call into a jump to it.
+{- | wraps the body in a recursive join over fresh copies of the parameters and
+turns every self tail call into a jump to it.
+-}
 loopify :: FunDecl -> Code -> Code
 loopify declaration body =
     let originalParams = funParams declaration
@@ -354,8 +384,9 @@ selfCallsToJumps name loopJoin = go
         CDec v rest -> CDec v (go rest)
         _ -> code
 
--- | Replaces uses of the given variables; binders are untouched because SSA
--- identifiers are unique within a declaration.
+{- | replaces uses of the given variables; binders are untouched because SSA
+identifiers are unique within a declaration.
+-}
 renameCode :: Map VarId VarId -> Code -> Code
 renameCode renaming = go
   where

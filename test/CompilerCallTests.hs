@@ -1,5 +1,11 @@
 {-# LANGUAGE OverloadedStrings #-}
 
+{-
+author: Walter Linhares
+created: 2026-12-08
+modified: 2026-12-18
+-}
+
 module CompilerCallTests (testCompilerCalls) where
 
 import AST (Identifier (..), Literal (..), PrimOp (..))
@@ -9,6 +15,8 @@ import Compiler.LCNF.ClosureConvert (closureConvert)
 import Compiler.LCNF.Eval (CValue (..), evalLCNF)
 import Compiler.LCNF.Lint (LCNFLintError (..), lintClosedLCNF)
 import Compiler.LCNF.Lower (lowerLIR)
+import Compiler.LCNF.Ownership (insertReferenceCounts)
+import Compiler.LCNF.RC (lintRC)
 import Compiler.LIR (LPrimOp (..))
 import Compiler.LIR.Erase (eraseContext)
 import qualified Compiler.LIR.Eval as E
@@ -42,7 +50,7 @@ moduleOf declarations =
         , cmoduleDeclarations = Map.fromList [(funName d, d) | d <- declarations]
         }
 
--- | Callees of arity one, two and three that just return their first parameter.
+-- | callees of arity one, two and three that just return their first parameter.
 callees :: [FunDecl]
 callees = [declaration ("callee" ++ show n) [param i | i <- [100 .. 99 + n]] (CReturn (AVar (var 100))) | n <- [1 .. 3 :: Int]]
 
@@ -58,6 +66,7 @@ testCompilerCalls :: Context -> IO ()
 testCompilerCalls prelude = do
     testGlobalMaterialization
     testOverapplicationSplit
+    testProjectedCalls
     let rewrite = callerBody callees
         returning n = CReturn (AVar (var n))
         global name = AGlobal (ident name)
@@ -92,9 +101,15 @@ testCompilerCalls prelude = do
     assert (rewrite constructorAlias == Just constructorAlias) "constructor globals are not declarations"
     assert
         ( rewrite
-            ( CLet (param 1) (LValArg (global "callee1"))
-                ( CJoin (JoinId 0) [param 5] (returning 5)
-                    ( CCase (var 0)
+            ( CLet
+                (param 1)
+                (LValArg (global "callee1"))
+                ( CJoin
+                    (JoinId 0)
+                    [param 5]
+                    (returning 5)
+                    ( CCase
+                        (var 0)
                         [ AltCtor zeroTag [] (CLet (param 2) (LValApp (var 1) [lit 1]) (CJump (JoinId 0) [AVar (var 2)]))
                         , AltDefault (CLet (param 3) (LValApp (var 1) [lit 2]) (CJump (JoinId 0) [AVar (var 3)]))
                         ]
@@ -102,9 +117,15 @@ testCompilerCalls prelude = do
                 )
             )
             == Just
-                ( CLet (param 1) (LValArg (global "callee1"))
-                    ( CJoin (JoinId 0) [param 5] (returning 5)
-                        ( CCase (var 0)
+                ( CLet
+                    (param 1)
+                    (LValArg (global "callee1"))
+                    ( CJoin
+                        (JoinId 0)
+                        [param 5]
+                        (returning 5)
+                        ( CCase
+                            (var 0)
                             [ AltCtor zeroTag [] (CLet (param 2) (LValDirect (ident "callee1") [lit 1]) (CJump (JoinId 0) [AVar (var 2)]))
                             , AltDefault (CLet (param 3) (LValDirect (ident "callee1") [lit 2]) (CJump (JoinId 0) [AVar (var 3)]))
                             ]
@@ -114,8 +135,7 @@ testCompilerCalls prelude = do
         )
         "known calls are rewritten through joins and case branches"
     assert
-        ( rewrite (CLet (param 1) (LValApp (var 0) [lit 1]) (returning 1)) == Just (CLet (param 1) (LValApp (var 0) [lit 1]) (returning 1))
-        )
+        (rewrite (CLet (param 1) (LValApp (var 0) [lit 1]) (returning 1)) == Just (CLet (param 1) (LValApp (var 0) [lit 1]) (returning 1)))
         "a parameter call is unknown and stays indirect"
 
     let lintOf body = lintClosedLCNF (moduleOf (declaration "caller" [param 0] body : callees))
@@ -132,8 +152,7 @@ testCompilerCalls prelude = do
         )
         "a long direct call is rejected"
     assert
-        ( lintOf (CTailCall (ident "callee2") [lit 1]) == Left [LCNFDirectCallArity (ident "caller") (ident "callee2") 2 1]
-        )
+        (lintOf (CTailCall (ident "callee2") [lit 1]) == Left [LCNFDirectCallArity (ident "caller") (ident "callee2") 2 1])
         "a tail call needs the exact arity"
     assert
         ( lintOf (CLet (param 1) (LValPap (ident "callee2") [lit 1, lit 2]) (returning 1))
@@ -141,8 +160,7 @@ testCompilerCalls prelude = do
         )
         "a saturated partial application is rejected"
     assert
-        ( lintOf (CLet (param 1) (LValDirect (ident "Zero") []) (returning 1)) == Left [LCNFNotADeclaration (ident "caller") (ident "Zero")]
-        )
+        (lintOf (CLet (param 1) (LValDirect (ident "Zero") []) (returning 1)) == Left [LCNFNotADeclaration (ident "caller") (ident "Zero")])
         "unknown-target errors stay primary"
     assert
         ( case rewriteKnownCalls (moduleOf [declaration "bad" [param 0] (CReturn (AVar (var 9)))]) of
@@ -191,8 +209,9 @@ closureCount cmodule = sum [closures (funBody d) | d <- Map.elems (cmoduleDeclar
         AltLit _ body -> body
         AltDefault body -> body
 
--- | Self-tail-recursive loops: a declaration wrapped in a join that jumps to
--- itself with the original parameters.
+{- | self-tail-recursive loops: a declaration wrapped in a join that jumps to
+itself with the original parameters.
+-}
 loopCount :: CModule -> Int
 loopCount cmodule = length [() | d <- Map.elems (cmoduleDeclarations cmodule), isLoop d]
   where
@@ -210,19 +229,29 @@ testTailLoops prelude = do
         preparedBody extra name = prepared (moduleOfPrepared extra) >>= \after -> bodyOf after name
         ground = CValLit . LitInt
         countdown =
-            declaration "countdown" [param 0]
-                ( CCase (var 0)
+            declaration
+                "countdown"
+                [param 0]
+                ( CCase
+                    (var 0)
                     [ AltLit (LitInt 0) (CReturn (lit 0))
                     , AltDefault (subOne 2 0 (CLet (param 3) (LValDirect (ident "countdown") [AVar (var 2)]) (returning 3)))
                     ]
                 )
         factorial =
-            declaration "fact" [param 0, param 1]
-                ( CCase (var 0)
+            declaration
+                "fact"
+                [param 0, param 1]
+                ( CCase
+                    (var 0)
                     [ AltLit (LitInt 0) (returning 1)
                     , AltDefault
-                        ( subOne 2 0
-                            ( CLet (param 3) (LValPrim (LPrimPure IntMul) [AVar (var 1), AVar (var 0)])
+                        ( subOne
+                            2
+                            0
+                            ( CLet
+                                (param 3)
+                                (LValPrim (LPrimPure IntMul) [AVar (var 1), AVar (var 0)])
                                 (CLet (param 4) (LValDirect (ident "fact") [AVar (var 2), AVar (var 3)]) (returning 4))
                             )
                         )
@@ -230,8 +259,7 @@ testTailLoops prelude = do
                 )
 
     assert
-        ( preparedBody [declaration "f" [param 0] (CJoin (JoinId 0) [param 1] (returning 1) (CJump (JoinId 0) [AVar (var 0)]))] "f" == Just (returning 0)
-        )
+        (preparedBody [declaration "f" [param 0] (CJoin (JoinId 0) [param 1] (returning 1) (CJump (JoinId 0) [AVar (var 0)]))] "f" == Just (returning 0))
         "an identity join is removed"
     let nonIdentity = CJoin (JoinId 0) [param 1] (CLet (param 2) (LValPrim (LPrimPure IntSub) [AVar (var 1), lit 1]) (returning 2)) (CJump (JoinId 0) [AVar (var 0)])
     assert (preparedBody [declaration "f" [param 0] nonIdentity] "f" == Just nonIdentity) "a join that does work is kept"
@@ -270,11 +298,18 @@ testTailLoops prelude = do
         "loops run thousands of iterations and agree with the original"
 
     let lengthAcc =
-            declaration "lenAcc" [param 0, param 1]
-                ( CCase (var 0)
+            declaration
+                "lenAcc"
+                [param 0, param 1]
+                ( CCase
+                    (var 0)
                     [ AltCtor nilTag [] (returning 1)
-                    , AltCtor consTag [var 2, var 3]
-                        ( CLet (param 4) (LValPrim (LPrimPure IntAdd) [AVar (var 1), lit 1])
+                    , AltCtor
+                        consTag
+                        [var 2, var 3]
+                        ( CLet
+                            (param 4)
+                            (LValPrim (LPrimPure IntAdd) [AVar (var 1), lit 1])
                             (CLet (param 5) (LValDirect (ident "lenAcc") [AVar (var 3), AVar (var 4)]) (returning 5))
                         )
                     ]
@@ -289,8 +324,12 @@ testTailLoops prelude = do
 
     let higherOrder =
             [ declaration "addN" [param 100, param 101] (CLet (param 102) (LValPrim (LPrimPure IntAdd) [AVar (var 100), AVar (var 101)]) (CReturn (AVar (var 102))))
-            , declaration "main" [param 0]
-                ( CLet (param 1) (LValPap (ident "addN") [AVar (var 0)])
+            , declaration
+                "main"
+                [param 0]
+                ( CLet
+                    (param 1)
+                    (LValPap (ident "addN") [AVar (var 0)])
                     (CLet (param 2) (LValApp (var 1) [lit 1]) (CLet (param 3) (LValApp (var 1) [lit 10]) (CLet (param 4) (LValPrim (LPrimPure IntAdd) [AVar (var 2), AVar (var 3)]) (returning 4))))
                 )
             ]
@@ -362,13 +401,15 @@ testDeadAliases = do
         "a chain of dead aliases disappears"
     assert
         ( cleaned
-            ( CCase (var 0)
+            ( CCase
+                (var 0)
                 [ AltCtor zeroTag [] (CLet (param 1) (LValArg (lit 1)) (returning 0))
                 , AltDefault (CJoin (JoinId 0) [param 2] (CLet (param 3) (LValArg (lit 2)) (returning 2)) (CJump (JoinId 0) [lit 5]))
                 ]
             )
             == Just
-                ( CCase (var 0)
+                ( CCase
+                    (var 0)
                     [ AltCtor zeroTag [] (returning 0)
                     , AltDefault (CJoin (JoinId 0) [param 2] (returning 2) (CJump (JoinId 0) [lit 5]))
                     ]
@@ -380,15 +421,23 @@ testReferenceCountsInCalls :: IO ()
 testReferenceCountsInCalls = do
     let returning n = CReturn (AVar (var n))
         counted =
-            declaration "counted" [param 0]
+            declaration
+                "counted"
+                [param 0]
                 (CInc (var 0) (CLet (param 1) (LValDirect (ident "callee1") [AVar (var 0)]) (CDec (var 0) (returning 1))))
         countdown =
-            declaration "countdown" [param 0]
-                ( CCase (var 0)
+            declaration
+                "countdown"
+                [param 0]
+                ( CCase
+                    (var 0)
                     [ AltLit (LitInt 0) (CReturn (ALit (LitInt 0)))
                     , AltDefault
-                        ( CInc (var 0)
-                            ( CLet (param 2) (LValPrim (LPrimPure IntSub) [AVar (var 0), ALit (LitInt 1)])
+                        ( CInc
+                            (var 0)
+                            ( CLet
+                                (param 2)
+                                (LValPrim (LPrimPure IntSub) [AVar (var 0), ALit (LitInt 1)])
                                 (CDec (var 0) (CLet (param 3) (LValDirect (ident "countdown") [AVar (var 2)]) (returning 3)))
                             )
                         )
@@ -435,16 +484,30 @@ testGlobalMaterialization = do
     assert (materialized (valueGlobal : extras) "caller" == Just (CLet (param 1) (LValDirect (ident "nullary") []) (returning 1))) "a nullary declaration global is evaluated"
 
     let positions =
-            declaration "caller" [param 0]
-                ( CLet (param 1) (LValCtor consTag [global "callee1", global "Zero"])
-                    ( CJoin (JoinId 0) [param 2] (CTailCall (ident "callee2") [global "nullary", AVar (var 2)])
+            declaration
+                "caller"
+                [param 0]
+                ( CLet
+                    (param 1)
+                    (LValCtor consTag [global "callee1", global "Zero"])
+                    ( CJoin
+                        (JoinId 0)
+                        [param 2]
+                        (CTailCall (ident "callee2") [global "nullary", AVar (var 2)])
                         (CJump (JoinId 0) [global "callee1"])
                     )
                 )
         hoisted =
-            CLet (param 3) (LValPap (ident "callee1") [])
-                ( CLet (param 1) (LValCtor consTag [AVar (var 3), global "Zero"])
-                    ( CJoin (JoinId 0) [param 2] (CLet (param 4) (LValDirect (ident "nullary") []) (CTailCall (ident "callee2") [AVar (var 4), AVar (var 2)]))
+            CLet
+                (param 3)
+                (LValPap (ident "callee1") [])
+                ( CLet
+                    (param 1)
+                    (LValCtor consTag [AVar (var 3), global "Zero"])
+                    ( CJoin
+                        (JoinId 0)
+                        [param 2]
+                        (CLet (param 4) (LValDirect (ident "nullary") []) (CTailCall (ident "callee2") [AVar (var 4), AVar (var 2)]))
                         (CLet (param 5) (LValPap (ident "callee1") []) (CJump (JoinId 0) [AVar (var 5)]))
                     )
                 )
@@ -503,3 +566,121 @@ testOverapplicationSplit = do
                 (evalLCNF original (ident "caller") [CValLit (LitInt 0)] == evalLCNF after (ident "caller") [CValLit (LitInt 0)] && evalLCNF after (ident "caller") [CValLit (LitInt 0)] == Right (CValLit (LitInt 3)))
                 "splitting keeps the meaning"
         Left failure -> assert False ("the overapplication module rewrites: " ++ show failure)
+
+-- | applications of callables projected from statically known constructors.
+testProjectedCalls :: IO ()
+testProjectedCalls = do
+    let rewritten body = callerBody callees body
+        x = AVar (var 0)
+        returning n = CReturn (AVar (var n))
+        -- let m = pap <callee> [x]; let d = ctor [m, 5]; the rest
+        withDictionary callee rest =
+            CLet (param 1) (LValPap (ident callee) [x]) (CLet (param 2) (LValCtor consTag [AVar (var 1), lit 5]) rest)
+        prefix callee = \rest -> withDictionary callee rest
+    -- exact application through a projection
+    assert
+        ( rewritten (prefix "callee2" (CLet (param 3) (LValProj 0 (var 2)) (CLet (param 4) (LValApp (var 3) [lit 1]) (returning 4))))
+            == Just (prefix "callee2" (CLet (param 3) (LValProj 0 (var 2)) (CLet (param 4) (LValDirect (ident "callee2") [x, lit 1]) (returning 4))))
+        )
+        "a projected method applied exactly becomes a direct call and its bindings stay"
+    -- under- and over-application
+    assert
+        ( rewritten (prefix "callee3" (CLet (param 3) (LValProj 0 (var 2)) (CLet (param 4) (LValApp (var 3) [lit 1]) (returning 4))))
+            == Just (prefix "callee3" (CLet (param 3) (LValProj 0 (var 2)) (CLet (param 4) (LValPap (ident "callee3") [x, lit 1]) (returning 4))))
+        )
+        "a projected method applied partially becomes a larger partial application"
+    assert
+        ( rewritten (prefix "callee2" (CLet (param 3) (LValProj 0 (var 2)) (CLet (param 4) (LValApp (var 3) [lit 1, lit 2]) (returning 4))))
+            == Just (prefix "callee2" (CLet (param 3) (LValProj 0 (var 2)) (CLet (param 5) (LValDirect (ident "callee2") [x, lit 1]) (CLet (param 4) (LValApp (var 5) [lit 2]) (returning 4)))))
+        )
+        "a projected method applied to too many arguments is split with a fresh intermediate"
+    -- an unknown sibling does not block the known field
+    assert
+        ( rewritten
+            ( CLet
+                (param 1)
+                (LValPap (ident "callee2") [x])
+                ( CLet
+                    (param 2)
+                    (LValCtor consTag [AVar (var 1), x])
+                    (CLet (param 3) (LValProj 0 (var 2)) (CLet (param 4) (LValProj 1 (var 2)) (CLet (param 5) (LValApp (var 3) [lit 1]) (CLet (param 6) (LValApp (var 4) [lit 1]) (returning 6)))))
+                )
+            )
+            == Just
+                ( CLet
+                    (param 1)
+                    (LValPap (ident "callee2") [x])
+                    ( CLet
+                        (param 2)
+                        (LValCtor consTag [AVar (var 1), x])
+                        (CLet (param 3) (LValProj 0 (var 2)) (CLet (param 4) (LValProj 1 (var 2)) (CLet (param 5) (LValDirect (ident "callee2") [x, lit 1]) (CLet (param 6) (LValApp (var 4) [lit 1]) (returning 6)))))
+                    )
+                )
+        )
+        "the known field resolves while the unknown sibling stays dynamic"
+    -- nested constructors and two projections
+    assert
+        ( rewritten
+            ( CLet
+                (param 1)
+                (LValPap (ident "callee2") [x])
+                ( CLet
+                    (param 2)
+                    (LValCtor consTag [AVar (var 1), lit 5])
+                    ( CLet
+                        (param 3)
+                        (LValCtor consTag [AVar (var 2), lit 6])
+                        (CLet (param 4) (LValProj 0 (var 3)) (CLet (param 5) (LValProj 0 (var 4)) (CLet (param 6) (LValApp (var 5) [lit 1]) (returning 6))))
+                    )
+                )
+            )
+            == Just
+                ( CLet
+                    (param 1)
+                    (LValPap (ident "callee2") [x])
+                    ( CLet
+                        (param 2)
+                        (LValCtor consTag [AVar (var 1), lit 5])
+                        ( CLet
+                            (param 3)
+                            (LValCtor consTag [AVar (var 2), lit 6])
+                            (CLet (param 4) (LValProj 0 (var 3)) (CLet (param 5) (LValProj 0 (var 4)) (CLet (param 6) (LValDirect (ident "callee2") [x, lit 1]) (returning 6))))
+                        )
+                    )
+                )
+        )
+        "a nested projection resolves the inner partial application"
+    -- aliases of the constructor and of the projected method
+    assert
+        ( rewritten (prefix "callee2" (CLet (param 3) (LValArg (AVar (var 2))) (CLet (param 4) (LValProj 0 (var 3)) (CLet (param 5) (LValArg (AVar (var 4))) (CLet (param 6) (LValApp (var 5) [lit 1]) (returning 6))))))
+            == Just (prefix "callee2" (CLet (param 3) (LValArg (AVar (var 2))) (CLet (param 4) (LValProj 0 (var 3)) (CLet (param 5) (LValArg (AVar (var 4))) (CLet (param 6) (LValDirect (ident "callee2") [x, lit 1]) (returning 6))))))
+        )
+        "aliases keep the knowledge"
+    -- an unknown source and malformed input
+    let unknownSource = CLet (param 1) (LValProj 0 (var 0)) (CLet (param 2) (LValApp (var 1) [lit 1]) (returning 2))
+        unknownModule = moduleOf (declaration "caller" [param 0] unknownSource : callees)
+    assert (rewritten unknownSource == Just unknownSource) "a projection from an unknown value stays dynamic"
+    assert (case rewriteKnownCalls (moduleOf [declaration "caller" [param 0] (returning 9)]) of Left (CallPassInvalid (_ : _)) -> True; _ -> False) "malformed input is rejected"
+    assert (fmap (const ()) (rewriteKnownCalls unknownModule) == Right ()) "the unknown-source module is valid"
+    -- a join parameter is not known, even when a known constructor exists outside
+    let joined =
+            prefix
+                "callee2"
+                ( CJoin
+                    (JoinId 0)
+                    [param 10]
+                    (CLet (param 11) (LValProj 0 (var 10)) (CLet (param 12) (LValApp (var 11) [lit 1]) (returning 12)))
+                    (CJump (JoinId 0) [AVar (var 2)])
+                )
+    assert (rewritten joined == Just joined) "a join parameter does not inherit known values"
+    -- determinism, idempotence, meaning and reference counting
+    let whole = moduleOf (declaration "caller" [param 0] (prefix "callee2" (CLet (param 3) (LValProj 0 (var 2)) (CLet (param 4) (LValApp (var 3) [lit 1]) (returning 4)))) : callees)
+    case (rewriteKnownCalls whole, prepareCalls whole) of
+        (Right after, Right ready) -> do
+            assert (rewriteKnownCalls after == Right after && prepareCalls ready == Right ready) "preparation is idempotent"
+            assert (rewriteKnownCalls whole == Right after) "preparation is deterministic"
+            assert (evalLCNF whole (ident "caller") [CValLit (LitInt 3)] == evalLCNF ready (ident "caller") [CValLit (LitInt 3)]) "the meaning is kept"
+            case insertReferenceCounts ready of
+                Right counted -> assert (lintRC counted == Right ()) "the counted projected-call module passes the RC lint"
+                Left failure -> assert False (show failure)
+        _ -> assert False "the projected-call module prepares"

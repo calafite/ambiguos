@@ -1,52 +1,107 @@
 {-# LANGUAGE OverloadedStrings #-}
 
-module TypeChecker.Primitives
-    ( primitiveTypes
-    , primitiveValues
-    , primitiveOpType
-    , numericOperator
-    , numericKind
-    , numericPrimitive
-    , coerceNumeric
-    ) where
+{-
+author: Walter Linhares
+created: 2026-11-16
+modified: 2026-12-18
+-}
 
-import AST
-    ( Expression (..)
-    , Identifier (..)
-    , PrimOp (..)
-    , PrimType (..)
-    , UniverseLevel (..)
-    , Visibility (..)
-    )
+module TypeChecker.Primitives (
+    primitiveTypes,
+    primitiveValues,
+    primitiveTypeArity,
+    primitiveOpType,
+    numericOperator,
+    numericKind,
+    numericPrimitive,
+    coerceNumeric,
+) where
+
+import AST (
+    Expression (..),
+    Identifier (..),
+    PrimOp (..),
+    PrimType (..),
+    UniverseLevel (..),
+    Visibility (..),
+ )
 import Data.Map.Strict (Map)
 import qualified Data.Map.Strict as Map
+import SourceResolution (resolveExpression)
 
 primitiveBindings :: [(Identifier, PrimOp)]
 primitiveBindings =
     [ (Identifier "primNatToInt", NatToInt)
-    , (Identifier "primIntAdd", IntAdd), (Identifier "primIntSub", IntSub), (Identifier "primIntMul", IntMul), (Identifier "primIntPow", IntPow)
-    , (Identifier "primIntDiv", IntDiv), (Identifier "primIntMod", IntMod), (Identifier "primIntNeg", IntNeg)
-    , (Identifier "primIntEq", IntEq), (Identifier "primIntNeq", IntNeq), (Identifier "primIntLt", IntLt), (Identifier "primIntLe", IntLe), (Identifier "primIntGt", IntGt), (Identifier "primIntGe", IntGe), (Identifier "primBoolEq", BoolEq)
+    , (Identifier "primIntAdd", IntAdd)
+    , (Identifier "primIntSub", IntSub)
+    , (Identifier "primIntMul", IntMul)
+    , (Identifier "primIntPow", IntPow)
+    , (Identifier "primIntDiv", IntDiv)
+    , (Identifier "primIntMod", IntMod)
+    , (Identifier "primIntNeg", IntNeg)
+    , (Identifier "primIntEq", IntEq)
+    , (Identifier "primIntNeq", IntNeq)
+    , (Identifier "primIntLt", IntLt)
+    , (Identifier "primIntLe", IntLe)
+    , (Identifier "primIntGt", IntGt)
+    , (Identifier "primIntGe", IntGe)
+    , (Identifier "primBoolEq", BoolEq)
     , (Identifier "primIntFold", IntFold)
-    , (Identifier "primFloatAdd", FloatAdd), (Identifier "primFloatSub", FloatSub), (Identifier "primFloatMul", FloatMul), (Identifier "primFloatDiv", FloatDiv), (Identifier "primFloatNeg", FloatNeg)
-    , (Identifier "primFloatEq", FloatEq), (Identifier "primFloatLt", FloatLt), (Identifier "primFloatLe", FloatLe), (Identifier "primFloatGt", FloatGt), (Identifier "primFloatGe", FloatGe)
-    , (Identifier "primFloatTruncate", FloatTruncate), (Identifier "primFloatSqrt", FloatSqrt), (Identifier "primFloatSin", FloatSin), (Identifier "primFloatCos", FloatCos), (Identifier "primFloatExp", FloatExp), (Identifier "primFloatLog", FloatLog)
-    , (Identifier "primStringAppend", StringAppend), (Identifier "primStringEq", StringEq), (Identifier "primStringLength", StringLength), (Identifier "primStringIndex", StringIndex), (Identifier "primStringSlice", StringSlice)
-    , (Identifier "primStringToList", StringToList), (Identifier "primListToString", ListToString)
-    , (Identifier "primArrayNew", ArrayNew), (Identifier "primArrayLength", ArrayLength), (Identifier "primArrayGet", ArrayGet), (Identifier "primArraySet", ArraySet)
-    , (Identifier "primCharEq", CharEq), (Identifier "primCharToInt", CharToInt), (Identifier "primIntToChar", IntToChar)
-    , (Identifier "primIntToFloat", IntToFloat), (Identifier "primFloatToInt", FloatToInt)
-    , (Identifier "primIntToString", IntToString), (Identifier "primFloatToString", FloatToString), (Identifier "primCharToString", CharToString)
-    , (Identifier "primIOPure", IOPure), (Identifier "primIOBind", IOBind)
-    , (Identifier "primIOPutStr", IOPutStr), (Identifier "primIOPutStrLn", IOPutStrLn)
-    , (Identifier "primIOGetLine", IOGetLine), (Identifier "primIOReadFile", IOReadFile), (Identifier "primIOWriteFile", IOWriteFile)
+    , (Identifier "primFloatAdd", FloatAdd)
+    , (Identifier "primFloatSub", FloatSub)
+    , (Identifier "primFloatMul", FloatMul)
+    , (Identifier "primFloatDiv", FloatDiv)
+    , (Identifier "primFloatNeg", FloatNeg)
+    , (Identifier "primFloatEq", FloatEq)
+    , (Identifier "primFloatLt", FloatLt)
+    , (Identifier "primFloatLe", FloatLe)
+    , (Identifier "primFloatGt", FloatGt)
+    , (Identifier "primFloatGe", FloatGe)
+    , (Identifier "primFloatTruncate", FloatTruncate)
+    , (Identifier "primFloatSqrt", FloatSqrt)
+    , (Identifier "primFloatSin", FloatSin)
+    , (Identifier "primFloatCos", FloatCos)
+    , (Identifier "primFloatExp", FloatExp)
+    , (Identifier "primFloatLog", FloatLog)
+    , (Identifier "primStringAppend", StringAppend)
+    , (Identifier "primStringEq", StringEq)
+    , (Identifier "primStringLength", StringLength)
+    , (Identifier "primStringIndex", StringIndex)
+    , (Identifier "primStringSlice", StringSlice)
+    , (Identifier "primStringToList", StringToList)
+    , (Identifier "primListToString", ListToString)
+    , (Identifier "primArrayNew", ArrayNew)
+    , (Identifier "primArrayLength", ArrayLength)
+    , (Identifier "primArrayGet", ArrayGet)
+    , (Identifier "primArraySet", ArraySet)
+    , (Identifier "primCharEq", CharEq)
+    , (Identifier "primCharToInt", CharToInt)
+    , (Identifier "primIntToChar", IntToChar)
+    , (Identifier "primIntToFloat", IntToFloat)
+    , (Identifier "primFloatToInt", FloatToInt)
+    , (Identifier "primIntToString", IntToString)
+    , (Identifier "primFloatToString", FloatToString)
+    , (Identifier "primCharToString", CharToString)
+    , (Identifier "primIOPure", IOPure)
+    , (Identifier "primIOBind", IOBind)
+    , (Identifier "primIOPutStr", IOPutStr)
+    , (Identifier "primIOPutStrLn", IOPutStrLn)
+    , (Identifier "primIOGetLine", IOGetLine)
+    , (Identifier "primIOReadFile", IOReadFile)
+    , (Identifier "primIOWriteFile", IOWriteFile)
     ]
 
 primitiveTypes :: Map Identifier Expression
 primitiveTypes =
     Map.union
-        (Map.fromList [(Identifier name, Pi Explicit (Identifier "_") (Universe (UFixed (-1))) (Universe (UFixed (-1)))) | name <- ["IO", "Array"]])
+        (Map.fromList [(Identifier name, primitiveTypeArity) | name <- ["IO", "Array"]])
         (Map.fromList [(name, primitiveOpType operation) | (name, operation) <- primitiveBindings])
+
+{- | provides a typed parameter for primitive type constructors.
+the binder identity is fixed before any context stores this reusable signature.
+-}
+primitiveTypeArity :: Expression
+primitiveTypeArity = resolveExpression (Pi Explicit (Identifier "_") (Universe (UFixed (-1))) (Universe (UFixed (-1))))
 
 primitiveValues :: Map Identifier Expression
 primitiveValues =
@@ -54,8 +109,17 @@ primitiveValues =
         (Map.fromList [(Identifier "IO", PrimType PTIO), (Identifier "Array", PrimType PTArray)])
         (Map.fromList [(name, PrimOp operation) | (name, operation) <- primitiveBindings])
 
+{- | returns a primitive operation type with stable local telescope ids.
+the same operation always carries the same resolved binders for lookup.
+-}
 primitiveOpType :: PrimOp -> Expression
-primitiveOpType operation = case operation of
+primitiveOpType = resolveExpression . primitiveOpTypeRaw
+
+{- | constructs the source-shaped type for one primitive operation.
+the public wrapper resolves every binder before the type is used semantically.
+-}
+primitiveOpTypeRaw :: PrimOp -> Expression
+primitiveOpTypeRaw operation = case operation of
     NatToInt -> unary (Variable (Identifier "Nat")) (PrimType PTInt)
     IntNeg -> unary (PrimType PTInt) (PrimType PTInt)
     FloatNeg -> unary (PrimType PTFloat) (PrimType PTFloat)
@@ -108,14 +172,32 @@ primitiveOpType operation = case operation of
     ArraySet -> Pi Implicit (Identifier "a") (Universe (UFixed (-1))) (Pi Explicit (Identifier "_") (arrayOf (Variable (Identifier "a"))) (Pi Explicit (Identifier "_") (PrimType PTInt) (Pi Explicit (Identifier "_") (Variable (Identifier "a")) (arrayOf (Variable (Identifier "a"))))))
     IntFold -> Pi Implicit (Identifier "A") (Universe (UFixed (-1))) (Pi Explicit (Identifier "n") (PrimType PTInt) (Pi Explicit (Identifier "z") (Variable (Identifier "A")) (Pi Explicit (Identifier "step") (Pi Explicit (Identifier "_") (PrimType PTInt) (Pi Explicit (Identifier "_") (Variable (Identifier "A")) (Variable (Identifier "A")))) (Variable (Identifier "A")))))
     IOPure ->
-        Pi Implicit (Identifier "a") (Universe (UFixed (-1)))
+        Pi
+            Implicit
+            (Identifier "a")
+            (Universe (UFixed (-1)))
             (Pi Explicit (Identifier "_") (Variable (Identifier "a")) (ioOf (Variable (Identifier "a"))))
     IOBind ->
-        Pi Implicit (Identifier "a") (Universe (UFixed (-1)))
-            (Pi Implicit (Identifier "b") (Universe (UFixed (-1)))
-                (Pi Explicit (Identifier "_") (ioOf (Variable (Identifier "a")))
-                    (Pi Explicit (Identifier "_") (Pi Explicit (Identifier "_") (Variable (Identifier "a")) (ioOf (Variable (Identifier "b"))))
-                        (ioOf (Variable (Identifier "b"))))))
+        Pi
+            Implicit
+            (Identifier "a")
+            (Universe (UFixed (-1)))
+            ( Pi
+                Implicit
+                (Identifier "b")
+                (Universe (UFixed (-1)))
+                ( Pi
+                    Explicit
+                    (Identifier "_")
+                    (ioOf (Variable (Identifier "a")))
+                    ( Pi
+                        Explicit
+                        (Identifier "_")
+                        (Pi Explicit (Identifier "_") (Variable (Identifier "a")) (ioOf (Variable (Identifier "b"))))
+                        (ioOf (Variable (Identifier "b")))
+                    )
+                )
+            )
     IOPutStr -> unary charList (ioOf unitType)
     IOPutStrLn -> unary charList (ioOf unitType)
     IOGetLine -> ioOf charList
@@ -130,8 +212,9 @@ primitiveOpType operation = case operation of
     arrayOf = Application Explicit (PrimType PTArray)
 
 numericOperator :: Identifier -> Bool
-numericOperator name = name `elem`
-    map Identifier ["+", "-", "*", "/", "%", "^", "==", "/=", "<", "<=", ">", ">=", "++"]
+numericOperator name =
+    name
+        `elem` map Identifier ["+", "-", "*", "/", "%", "^", "==", "/=", "<", "<=", ">", ">=", "++"]
 
 numericKind :: Expression -> Maybe PrimType
 numericKind ty = case ty of

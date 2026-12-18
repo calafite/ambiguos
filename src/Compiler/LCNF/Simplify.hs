@@ -1,14 +1,19 @@
--- | Deterministic constant simplification of closed LCNF: pure primitives over
--- constants are folded with the LIR evaluator's own semantics, projections and
--- cases over known values are reduced, and pure bindings that nothing uses are
--- removed. Nothing is reordered and effects, calls and reference counts are
--- never dropped.
-module Compiler.LCNF.Simplify
-    ( SimplifyError (..)
-    , SimplifyStats (..)
-    , isTotalNonTrapping
-    , simplifyLCNF
-    ) where
+-- author: Walter Linhares
+-- created: 2026-12-08
+-- modified: 2026-12-18
+
+{- | deterministic constant simplification of closed lcnf: pure primitives over
+constants are folded with the lir evaluator's own semantics, projections and
+cases over known values are reduced, and pure bindings that nothing uses are
+removed. nothing is reordered and effects, calls and reference counts are
+never dropped.
+-}
+module Compiler.LCNF.Simplify (
+    SimplifyError (..),
+    SimplifyStats (..),
+    isTotalNonTrapping,
+    simplifyLCNF,
+) where
 
 import AST (Literal (..), PrimOp (..))
 import Compiler.LCNF
@@ -17,14 +22,15 @@ import Compiler.LCNF.Lint (LCNFLintError, lintClosedLCNF)
 import Compiler.LIR (LConTag (..), LModule (..), LPrimOp (..))
 import Compiler.LIR.Eval (LValue (LValCon, LValLit), applyPrimitive)
 import Control.Monad.State.Strict (State, modify', runState)
-import qualified Data.Map.Strict as Map
 import Data.Map.Strict (Map)
+import qualified Data.Map.Strict as Map
 import Data.Set (Set)
 import qualified Data.Set as Set
 import qualified Data.Text as Text
 import GHC.Num.Integer (integerLog2)
+import LiteralSemantics (literalPatternMatches)
 
--- | Wrapped lint errors from before and after the pass.
+-- | wrapped lint errors from before and after the pass.
 data SimplifyError
     = SimplifyInvalid ![LCNFLintError]
     | SimplifyInvalidOutput ![LCNFLintError]
@@ -72,7 +78,7 @@ count = modify'
 forget :: [VarId] -> Env -> Env
 forget vars env = foldr Map.delete env vars
 
--- | Follows aliases to a non-alias argument, stopping at a repeated variable.
+-- | follows aliases to a non-alias argument, stopping at a repeated variable.
 resolveArg :: Env -> Arg -> Arg
 resolveArg env = go Set.empty
   where
@@ -80,14 +86,15 @@ resolveArg env = go Set.empty
         AVar v | Set.notMember v seen, Just (KnownArg next) <- Map.lookup v env -> go (Set.insert v seen) next
         _ -> argument
 
--- | The variable an alias chain ends in; a variable-only position keeps its
--- own variable when the chain ends in a literal, global or erased value.
+{- | the variable an alias chain ends in; a variable-only position keeps its
+own variable when the chain ends in a literal, global or erased value.
+-}
 resolveVar :: Env -> VarId -> VarId
 resolveVar env v = case resolveArg env (AVar v) of
     AVar w -> w
     _ -> v
 
--- | The constructor a variable is known to hold.
+-- | the constructor a variable is known to hold.
 knownConstructor :: CModule -> Env -> Arg -> Maybe (CtorTag, [Arg])
 knownConstructor cmodule env argument = case resolveArg env argument of
     AVar v | Just (KnownCtor tag fields) <- Map.lookup v env -> Just (tag, fields)
@@ -198,22 +205,24 @@ simplifyCode cmodule = go
         CInc v rest -> CInc v <$> go env rest
         CDec v rest -> CDec v <$> go env rest
         CUnreachable -> pure CUnreachable
-        CCase original alternatives -> let scrutinee = resolveVar env original in case reduceCase env scrutinee alternatives of
-            Just selected -> do
-                count (\stats -> stats{reducedCases = reducedCases stats + 1})
-                case selected of
-                    Nothing -> pure CUnreachable
-                    Just (body, bindings) -> go env (foldr (\(binder, field) inner -> CLet (Param binder RBoxed False) (LValArg field) inner) body bindings)
-            Nothing -> CCase scrutinee <$> mapM (alternative env) alternatives
+        CCase original alternatives ->
+            let scrutinee = resolveVar env original
+             in case reduceCase env scrutinee alternatives of
+                    Just selected -> do
+                        count (\stats -> stats{reducedCases = reducedCases stats + 1})
+                        case selected of
+                            Nothing -> pure CUnreachable
+                            Just (body, bindings) -> go env (foldr (\(binder, field) inner -> CLet (Param binder RBoxed False) (LValArg field) inner) body bindings)
+                    Nothing -> CCase scrutinee <$> mapM (alternative env) alternatives
     alternative env alt = case alt of
         AltCtor tag binders body -> AltCtor tag binders <$> go (forget binders env) body
         AltLit literal body -> AltLit literal <$> go env body
         AltDefault body -> AltDefault <$> go env body
-    -- Just Nothing: provably no alternative matches. Just (Just ..): the
-    -- selected body and the field bindings it needs.
+    -- just nothing: no alternative is proven to match. just a selection keeps
+    -- the body and the bindings needed by its fields.
     reduceCase env scrutinee alternatives = case resolveArg env (AVar scrutinee) of
         ALit literal ->
-            Just (select [(body, []) | AltLit candidate body <- alternatives, candidate == literal] alternatives)
+            Just (select [(body, []) | AltLit candidate body <- alternatives, literalPatternMatches literal candidate] alternatives)
         _ -> case knownConstructor cmodule env (AVar scrutinee) of
             Just (tag, fields) ->
                 let matching = [(body, zip binders fields) | AltCtor candidate binders body <- alternatives, candidate == tag, length binders == length fields]
@@ -256,9 +265,11 @@ simplifyCode cmodule = go
             AltDefault body -> body
     fold env value = case value of
         LValProj index source -> case knownConstructor cmodule env (AVar source) of
-            Just (_, fields) | index >= 0, index < length fields -> do
-                count (\stats -> stats{reducedProjections = reducedProjections stats + 1})
-                pure (LValArg (resolveArg env (fields !! index)))
+            Just (_, fields)
+                | index >= 0
+                , index < length fields -> do
+                    count (\stats -> stats{reducedProjections = reducedProjections stats + 1})
+                    pure (LValArg (resolveArg env (fields !! index)))
             _ -> pure value
         LValPrim (LPrimPure operation) arguments -> case foldPrimitive cmodule env operation arguments of
             Just result -> do
@@ -267,13 +278,36 @@ simplifyCode cmodule = go
             Nothing -> pure value
         _ -> pure value
 
--- | Pure primitives with platform-independent semantics worth folding.
+-- | pure primitives with platform-independent semantics worth folding.
 foldable :: PrimOp -> Bool
 foldable operation =
     operation
-        `elem` [ IntNeg, IntAdd, IntSub, IntMul, IntDiv, IntMod, IntPow, IntEq, IntNeq, IntLt, IntLe, IntGt, IntGe
-               , BoolEq, CharEq, CharToInt, IntToChar, IntToString, StringLength, StringAppend, StringEq, StringIndex
-               , StringSlice, StringToList, ListToString, CharToString
+        `elem` [ IntNeg
+               , IntAdd
+               , IntSub
+               , IntMul
+               , IntDiv
+               , IntMod
+               , IntPow
+               , IntEq
+               , IntNeq
+               , IntLt
+               , IntLe
+               , IntGt
+               , IntGe
+               , BoolEq
+               , CharEq
+               , CharToInt
+               , IntToChar
+               , IntToString
+               , StringLength
+               , StringAppend
+               , StringEq
+               , StringIndex
+               , StringSlice
+               , StringToList
+               , ListToString
+               , CharToString
                ]
 
 maxBits :: Int

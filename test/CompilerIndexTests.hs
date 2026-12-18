@@ -1,16 +1,22 @@
 {-# LANGUAGE OverloadedStrings #-}
 
+{-
+author: Walter Linhares
+created: 2026-12-07
+modified: 2026-12-18
+-}
+
 module CompilerIndexTests (testCompilerIndex) where
 
-import AST (Expression (..), Identifier (..), Literal (..), PrimType (..), Visibility (..))
+import AST (Expression (..), Identifier (..), Literal (..), PrimType (..), Visibility (..), identifierLocalId, unIdentifier)
 import Compiler.LIR (LConTag (..), LDecl (..), LExpr (..), LModule (..))
-import Compiler.LIR.Erase
-    ( EraseError (..)
-    , GhostOrigin (..)
-    , eraseContext
-    , eraseExpression
-    , eraseSelectedDefinitions
-    )
+import Compiler.LIR.Erase (
+    EraseError (..),
+    GhostOrigin (..),
+    eraseContext,
+    eraseExpression,
+    eraseSelectedDefinitions,
+ )
 import Compiler.LIR.Eval (LValue (..), evalExpression)
 import Compiler.LIR.Lint (lintModule)
 import Data.List (isInfixOf)
@@ -66,6 +72,9 @@ lenIdxSource =
         , "badPass (VCons _ xs) = Succ (passIdx xs)"
         ]
 
+{- | checks indexed-family erasure and preserves constructor ghost identity.
+the rejected call must name the constructor index using its typed local id.
+-}
 testCompilerIndex :: Context -> IO ()
 testCompilerIndex prelude = do
     context <- defineOrDie prelude indexedSource
@@ -135,11 +144,14 @@ testCompilerIndex prelude = do
             Left _ -> False
         )
         "observed and propagated indices come from the call site"
+    let rejectedIndex = eraseSelectedDefinitions withRejected [Identifier "lenIdx"]
     assert
-        ( eraseSelectedDefinitions withRejected [Identifier "lenIdx"]
-            == Left [UnavailableRuntimeArgument (Identifier "idxOf") (GhostConstructor (Identifier "k"))]
+        ( case rejectedIndex of
+            Left [UnavailableRuntimeArgument (Identifier "idxOf") (GhostConstructor binder)] ->
+                identifierLocalId binder /= Nothing && unIdentifier binder == "k"
+            _ -> False
         )
-        "a constructor index passed to a reading parameter is rejected"
+        ("a constructor index passed to a reading parameter is rejected: " ++ show rejectedIndex)
     assert
         ( case eraseSelectedDefinitions withRejected [Identifier "badPass"] of
             Left [UnavailableRuntimeArgument (Identifier "passIdx") (GhostConstructor _)] -> True
@@ -163,8 +175,7 @@ testCompilerIndex prelude = do
                         (contextValues context)
                 }
     assert
-        ( eraseSelectedDefinitions metaContext [metaRelevant] == Left [UnavailableRuntimeMeta (Identifier "idxOf") 9001]
-        )
+        (eraseSelectedDefinitions metaContext [metaRelevant] == Left [UnavailableRuntimeMeta (Identifier "idxOf") 9001])
         "an unsolved meta reaching a reading parameter is rejected"
     assert
         ( case eraseSelectedDefinitions metaContext [Identifier "lenRec", metaIrrelevant] of

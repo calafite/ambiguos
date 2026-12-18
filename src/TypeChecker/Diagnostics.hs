@@ -1,21 +1,28 @@
 {-# LANGUAGE OverloadedStrings #-}
 
-module TypeChecker.Diagnostics
-    ( renderGoals
-    , renderGoalsWith
-    , renderGoalWith
-    , renderTypeDiagnostic
-    ) where
+{-
+author: Walter Linhares
+created: 2026-11-16
+modified: 2026-12-18
+-}
 
-import AST
-    ( CaseBranch (..)
-    , Expression (..)
-    , Guard (..)
-    , GuardedRhs (..)
-    , Identifier (..)
-    , Visibility (..)
-    , recordUpdateBinder
-    )
+module TypeChecker.Diagnostics (
+    renderGoals,
+    renderGoalsWith,
+    renderGoalWith,
+    renderTypeDiagnostic,
+) where
+
+import AST (
+    CaseBranch (..),
+    Expression (..),
+    Guard (..),
+    GuardedRhs (..),
+    Identifier (..),
+    Visibility (..),
+    identifierForBindingKey,
+    recordUpdateBinder,
+ )
 import Data.Map.Strict (Map)
 import qualified Data.Map.Strict as Map
 import Data.Set (Set)
@@ -23,17 +30,17 @@ import qualified Data.Set as Set
 import Data.Text (Text)
 import qualified Data.Text as Text
 import Diagnostics (formatSourceSnippet)
-import Pretty
-    ( PrettyConfig (..)
-    , defaultPrettyConfig
-    , prettyExpressionWith
-    , prettyIdentifier
-    )
-import TypeChecker.Types
-    ( Goal (..)
-    , TypeDiagnostic (..)
-    , TypeError (..)
-    )
+import Pretty (
+    PrettyConfig (..),
+    defaultPrettyConfig,
+    prettyExpressionWith,
+    prettyIdentifier,
+ )
+import TypeChecker.Types (
+    Goal (..),
+    TypeDiagnostic (..),
+    TypeError (..),
+ )
 
 renderGoals :: [Goal] -> Text
 renderGoals = renderGoalsWith defaultPrettyConfig
@@ -59,9 +66,10 @@ renderGoalWith cfg g =
                                 <> prettyIdentifier v
                                 <> " :: "
                                 <> prettyExpressionWith cfg t
-                                <> maybe "" (\val -> "  (= " <> prettyExpressionWith cfg val <> ")") (lookup v refMap)
+                                <> maybe "" (\val -> "  (= " <> prettyExpressionWith cfg val <> ")") (lookup key refMap)
                                 <> "\n"
-                            | (v, t) <- reverse (goalLocals g)
+                            | (key, t) <- reverse (goalLocals g)
+                            , let v = identifierForBindingKey key
                             ]
         constraints =
             if null (goalConstraints g)
@@ -175,9 +183,13 @@ renderTypeError rawMetaNames typeError =
             UnboundVariable (Identifier name) ->
                 "Unbound variable: '" <> name <> "'"
             QualifiedImportClash (Identifier name) qualifiedNames ->
-                "Definition of '" <> name <> "' clashes with the imported "
+                "Definition of '"
+                    <> name
+                    <> "' clashes with the imported "
                     <> Text.intercalate ", " ["'" <> qualified <> "'" | Identifier qualified <- qualifiedNames]
-                    <> ", whose module also calls it '" <> name <> "'; types and constructors are identified by"
+                    <> ", whose module also calls it '"
+                    <> name
+                    <> "'; types and constructors are identified by"
                     <> " their module-internal name, so rename the local definition"
             TypeMismatch expected actual ->
                 renderMismatch cfg expected actual
@@ -188,8 +200,13 @@ renderTypeError rawMetaNames typeError =
                 let (kind, syntax) = case visibility of
                         Instance -> ("instance", "{{...}}")
                         _ -> ("implicit", "{...}")
-                 in "Unexpected " <> kind <> " argument " <> syntax <> ": the function has no "
-                        <> kind <> " parameter here; its type is:\n  "
+                 in "Unexpected "
+                        <> kind
+                        <> " argument "
+                        <> syntax
+                        <> ": the function has no "
+                        <> kind
+                        <> " parameter here; its type is:\n  "
                         <> exprText actual
             ExpectedUniverse actual ->
                 "Expected a Type universe, but encountered:\n  "
@@ -209,7 +226,10 @@ renderTypeError rawMetaNames typeError =
             DuplicateField (Identifier field) (Identifier recName) ->
                 "Field '" <> field <> "' of record '" <> recName <> "' is given more than once"
             NestedFieldInLiteral (Identifier field) (Identifier recName) ->
-                "Field path '" <> field <> "' in a literal of record '" <> recName
+                "Field path '"
+                    <> field
+                    <> "' in a literal of record '"
+                    <> recName
                     <> "': nested field paths are only allowed in record updates"
             NotARecordValue subject term ->
                 let subjectText
@@ -217,8 +237,13 @@ renderTypeError rawMetaNames typeError =
                         | otherwise = "'" <> prettyIdentifier subject <> "'"
                  in "Record update syntax needs a record, but " <> subjectText <> " has type:\n  " <> exprText term
             RecordUpdateDependency (Identifier recName) (Identifier updated) (Identifier dependent) ->
-                "Cannot update field '" <> updated <> "' of record '" <> recName <> "' without also updating field '"
-                    <> dependent <> "', whose type depends on it"
+                "Cannot update field '"
+                    <> updated
+                    <> "' of record '"
+                    <> recName
+                    <> "' without also updating field '"
+                    <> dependent
+                    <> "', whose type depends on it"
             NoInstanceFound domain ->
                 "No instance found for " <> exprText domain
             AmbiguousInstance domain names ->
@@ -241,7 +266,9 @@ renderTypeError rawMetaNames typeError =
                         [Identifier "_"] ->
                             "Non-exhaustive pattern match on " <> typeDescription <> ". Missing a catch-all pattern."
                         _ ->
-                            "Non-exhaustive pattern match on " <> typeDescription <> ". Missing constructor(s):\n  "
+                            "Non-exhaustive pattern match on "
+                                <> typeDescription
+                                <> ". Missing constructor(s):\n  "
                                 <> Text.intercalate ", " (map prettyIdentifier missing)
             UnknownConstructor (Identifier dName) (Identifier cName) ->
                 "Constructor '" <> cName <> "' does not belong to data type '" <> dName <> "'"

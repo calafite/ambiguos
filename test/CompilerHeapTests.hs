@@ -1,5 +1,9 @@
 {-# LANGUAGE OverloadedStrings #-}
 
+-- author: Walter Linhares
+-- created: 2026-12-08
+-- modified: 2026-12-18
+
 module CompilerHeapTests (testCompilerHeap) where
 
 import AST (Identifier (..), Literal (..), PrimOp (..))
@@ -54,17 +58,29 @@ nil = CValCon nilTag []
 list :: [Integer] -> CValue
 list = foldr (\n rest -> CValCon consTag [CValLit (LitInt n), rest]) nil
 
--- | Cells are reset and rebuilt in place while each element is incremented.
+-- | cells are reset and rebuilt in place while each element is incremented.
 mapInc :: FunDecl
 mapInc =
-    declaration "mapInc" [param 0]
-        ( CCase (var 0)
+    declaration
+        "mapInc"
+        [param 0]
+        ( CCase
+            (var 0)
             [ AltCtor nilTag [] (CReturn (local 0))
-            , AltCtor consTag [var 1, var 2]
-                ( CLet (param 3) (LValReset (var 0) 2)
-                    ( CLet (param 4) (LValPrim (LPrimPure IntAdd) [local 1, lit 1])
-                        ( CDec (var 1)
-                            ( CLet (param 5) (LValDirect (ident "mapInc") [local 2])
+            , AltCtor
+                consTag
+                [var 1, var 2]
+                ( CLet
+                    (param 3)
+                    (LValReset (var 0) 2)
+                    ( CLet
+                        (param 4)
+                        (LValPrim (LPrimPure IntAdd) [local 1, lit 1])
+                        ( CDec
+                            (var 1)
+                            ( CLet
+                                (param 5)
+                                (LValDirect (ident "mapInc") [local 2])
                                 (CLet (param 6) (LValReuse (var 3) consTag [local 4, local 5]) (CReturn (local 6)))
                             )
                         )
@@ -102,12 +118,20 @@ testCompilerHeap = do
 
     -- a second reference makes the reset miss
     let sharedReset =
-            declaration "shared" [param 0]
-                ( CCase (var 0)
+            declaration
+                "shared"
+                [param 0]
+                ( CCase
+                    (var 0)
                     [ AltCtor nilTag [] (CReturn (local 0))
-                    , AltCtor consTag [var 1, var 2]
-                        ( CInc (var 0)
-                            ( CLet (param 3) (LValReset (var 0) 2)
+                    , AltCtor
+                        consTag
+                        [var 1, var 2]
+                        ( CInc
+                            (var 0)
+                            ( CLet
+                                (param 3)
+                                (LValReset (var 0) 2)
                                 (CLet (param 4) (LValReuse (var 3) consTag [local 1, local 2]) (CDec (var 0) (CReturn (local 4))))
                             )
                         )
@@ -123,7 +147,9 @@ testCompilerHeap = do
 
     -- a projection retains its field, so freeing the parent leaves it alive
     let child =
-            declaration "child" [param 0]
+            declaration
+                "child"
+                [param 0]
                 (CLet (param 1) (LValProj 0 (var 0)) (CDec (var 0) (CReturn (local 1))))
         childResult = simulate defaultHeapOptions [child] "child" [CValCon consTag [list [7], CValLit (LitInt 9)]]
     assert (fmap heapValue childResult == Right (list [7]) && balanced childResult) "a projected child outlives its freed parent"
@@ -131,11 +157,18 @@ testCompilerHeap = do
 
     -- reusing as a nullary constructor frees the token
     let dropCell =
-            declaration "dropCell" [param 0]
-                ( CCase (var 0)
+            declaration
+                "dropCell"
+                [param 0]
+                ( CCase
+                    (var 0)
                     [ AltCtor nilTag [] (CReturn (local 0))
-                    , AltCtor consTag [var 1, var 2]
-                        ( CLet (param 3) (LValReset (var 0) 2)
+                    , AltCtor
+                        consTag
+                        [var 1, var 2]
+                        ( CLet
+                            (param 3)
+                            (LValReset (var 0) 2)
                             (CLet (param 4) (LValReuse (var 3) nilTag []) (CDec (var 1) (CDec (var 2) (CReturn (local 4)))))
                         )
                     ]
@@ -146,10 +179,15 @@ testCompilerHeap = do
 
     -- a token that no branch reuses is released like any other reference
     let dropToken =
-            declaration "dropToken" [param 0]
-                ( CCase (var 0)
+            declaration
+                "dropToken"
+                [param 0]
+                ( CCase
+                    (var 0)
                     [ AltCtor nilTag [] (CReturn (local 0))
-                    , AltCtor consTag [var 1, var 2]
+                    , AltCtor
+                        consTag
+                        [var 1, var 2]
                         (CLet (param 3) (LValReset (var 0) 2) (CDec (var 3) (CDec (var 1) (CDec (var 2) (CReturn (lit 0))))))
                     ]
                 )
@@ -203,9 +241,15 @@ testCompilerHeap = do
         indexed = declaration "indexed" [] (CLet (param 0) (LValArg (ALit (LitString "ab"))) (CLet (param 1) (LValPrim (LPrimPure StringIndex) [local 0, lit 1]) (CDec (var 0) (returning 1))))
         fromList = declaration "fromList" [param 0] (CLet (param 1) (LValPrim (LPrimPure ListToString) [local 0]) (CDec (var 0) (returning 1)))
         floatCase name literal =
-            declaration name []
-                ( CLet (param 0) (LValArg (ALit literal))
-                    ( CLet (param 1) (LValPrim (LPrimPure FloatAdd) [local 0, local 0])
+            declaration
+                name
+                []
+                ( CLet
+                    (param 0)
+                    (LValArg (ALit literal))
+                    ( CLet
+                        (param 1)
+                        (LValPrim (LPrimPure FloatAdd) [local 0, local 0])
                         (CDec (var 0) (CCase (var 1) [AltLit (LitFloat 0.0) (CDec (var 1) (CReturn (lit 1))), AltDefault (CDec (var 1) (CReturn (lit 2)))]))
                     )
                 )
@@ -227,7 +271,7 @@ testCompilerHeap = do
     assert (boxed (run [toList] "toList" []) == Right (chars "ab", 2, 2)) "a string becomes freshly allocated cells"
     assert (boxed (run [indexed] "indexed" []) == Right (CValCon justTag [CValLit (LitChar 'b')], 1, 1)) "an index result allocates its constructor"
     assert (boxed (run [fromList] "fromList" [chars "hi"]) == Right (literalOf (LitString "hi"), 3, 3)) "a primitive reads an imported list recursively"
-    assert (boxed (run [negativeZero] "negativeZero" []) == Right (literalOf (LitInt 1), 1, 1)) "negative zero matches a zero pattern"
+    assert (boxed (run [negativeZero] "negativeZero" []) == Right (literalOf (LitInt 2), 1, 1)) "negative zero reaches the default pattern"
     assert (boxed (run [notANumber] "notANumber" []) == Right (literalOf (LitInt 2), 1, 1)) "a NaN never matches a literal pattern"
     assert (run [floatAdd] "floatAdd" [] == run [floatAdd] "floatAdd" []) "boxed results are deterministic"
 
@@ -238,20 +282,35 @@ testCompilerHeap = do
         arrayEmpty = declaration "arrayEmpty" [] (CLet (param 0) (newOf (lit 0) (lit 7)) (returning 0))
         arrayUnique = declaration "arrayUnique" [] (CLet (param 0) (newOf (lit 2) (lit 0)) (CLet (param 1) (setOf (local 0) (lit 1) (lit 9)) (returning 1)))
         arrayShared =
-            declaration "arrayShared" []
-                ( CLet (param 0) (newOf (lit 2) (lit 0))
-                    ( CInc (var 0)
-                        ( CLet (param 1) (setOf (local 0) (lit 0) (lit 5))
-                            ( CLet (param 2) (LValPrim (LPrimPure ArrayGet) [local 0, lit 0])
+            declaration
+                "arrayShared"
+                []
+                ( CLet
+                    (param 0)
+                    (newOf (lit 2) (lit 0))
+                    ( CInc
+                        (var 0)
+                        ( CLet
+                            (param 1)
+                            (setOf (local 0) (lit 0) (lit 5))
+                            ( CLet
+                                (param 2)
+                                (LValPrim (LPrimPure ArrayGet) [local 0, lit 0])
                                 (CDec (var 0) (CLet (param 3) (LValCtor consTag [local 2, local 1]) (returning 3)))
                             )
                         )
                     )
                 )
         arrayOfLists =
-            declaration "arrayOfLists" []
-                ( CLet (param 0) (LValCtor nilTag [])
-                    ( CLet (param 1) (LValCtor consTag [lit 1, local 0])
+            declaration
+                "arrayOfLists"
+                []
+                ( CLet
+                    (param 0)
+                    (LValCtor nilTag [])
+                    ( CLet
+                        (param 1)
+                        (LValCtor consTag [lit 1, local 0])
                         (CLet (param 2) (newOf (lit 2) (local 1)) (CDec (var 1) (returning 2)))
                     )
                 )

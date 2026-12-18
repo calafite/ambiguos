@@ -1,31 +1,38 @@
 {-# LANGUAGE OverloadedStrings #-}
 
-module TypeChecker.Elaboration
-    ( tupleValue
-    , checkIsType
-    , synthesizeElab
-    , checkElab
-    ) where
+{-
+author: Walter Linhares
+created: 2026-11-16
+modified: 2026-12-18
+-}
 
-import AST
-    ( CaseBranch (..)
-    , Clause (..)
-    , Expression (..)
-    , Guard (..)
-    , GuardedRhs (..)
-    , Identifier (..)
-    , Literal (..)
-    , Pattern (..)
-    , PrimOp (..)
-    , PrimType (..)
-    , RecordField (..)
-    , RecordInfo (..)
-    , Statement (..)
-    , UniverseLevel (..)
-    , Visibility (..)
-    , fieldFunctionName
-    , recordUpdateBinder
-    )
+module TypeChecker.Elaboration (
+    tupleValue,
+    checkIsType,
+    synthesizeElab,
+    checkElab,
+    builtinTypeSignature,
+) where
+
+import AST (
+    CaseBranch (..),
+    Clause (..),
+    Expression (..),
+    Guard (..),
+    GuardedRhs (..),
+    Identifier (..),
+    Literal (..),
+    Pattern (..),
+    PrimOp (..),
+    PrimType (..),
+    RecordField (..),
+    RecordInfo (..),
+    Statement (..),
+    UniverseLevel (..),
+    Visibility (..),
+    fieldFunctionName,
+    recordUpdateBinder,
+ )
 import Control.Applicative ((<|>))
 import Control.Monad.State.Strict (gets, modify)
 import Data.Char (isAlpha)
@@ -35,96 +42,101 @@ import qualified Data.Set as Set
 import qualified Data.Text as Text
 import Diagnostics (SourceSpan)
 import Evaluation.Primitive (isIOPrimOp)
-import Evaluation.Strict
-    ( StrictEvalError (..)
-    , StrictValue (..)
-    , defaultByRunStepLimit
-    , evalStrictClosed
-    , renderStrictError
-    , renderStrictValue
-    )
-import Substitution (freeVariables, freshIdentifier, substitute)
-import TypeChecker.Operators (numericBinary, numericNegation)
-import TypeChecker.Meta
-    ( freshMeta
-    , freshMetaId
-    , orderedMetaIds
-    , recordMeta
-    , solvePattern
-    , stripLocated
-    , unfoldApp
-    , zonk
-    )
+import Evaluation.Strict (
+    StrictEvalError (..),
+    StrictValue (..),
+    defaultByRunStepLimit,
+    evalStrictClosed,
+    renderStrictError,
+    renderStrictValue,
+ )
+import SourceResolution (resolveExpression)
+import Substitution (freeVariables, freshLocalIdentifier, substitute)
+import TypeChecker.Meta (
+    freshMeta,
+    freshMetaId,
+    orderedMetaIds,
+    recordMeta,
+    solvePattern,
+    stripLocated,
+    unfoldApp,
+    zonk,
+ )
 import TypeChecker.Mutual (ElabOps (..), checkWhereBlockElab)
+import TypeChecker.Operators (numericBinary, numericNegation)
 import TypeChecker.PatternCheck (checkCaseBranches)
-import TypeChecker.Primitives
-    ( numericOperator
-    , primitiveOpType
-    )
-import TypeChecker.Types
-    ( Context (..)
-    , DataInfo (..)
-    , Elab
-    , ElabState (..)
-    , MetaInfo (..)
-    , TypeError (..)
-    , UnivConstraint (..)
-    , extendContextLet
-    , extendContextType
-    , localSpan
-    , lookupVisible
-    , recordRunFact
-    , resolveAlias
-    , throwError
-    , typeConstructorContext
-    , weakHeadNormalType
-    )
+import TypeChecker.Primitives (
+    numericOperator,
+    primitiveOpType,
+    primitiveTypeArity,
+ )
+import TypeChecker.Types (
+    Context (..),
+    DataInfo (..),
+    Elab,
+    ElabState (..),
+    MetaInfo (..),
+    TypeError (..),
+    UnivConstraint (..),
+    extendContextLet,
+    extendContextType,
+    localSpan,
+    lookupVisible,
+    recordRunFact,
+    resolveAlias,
+    throwError,
+    typeConstructorContext,
+    weakHeadNormalType,
+ )
 
 import TypeChecker.Unify (instantiateLeadingImplicits, solvePendingInstances, unify, unifySubtype)
-import TypeChecker.Universe
-    ( addUnivConstraint
-    , extractUniverse
-    , extractUniverseLevel
-    , freshUnivVar
-    , simplifyUMax
-    )
+import TypeChecker.Universe (
+    addUnivConstraint,
+    extractUniverse,
+    extractUniverseLevel,
+    freshUnivVar,
+    simplifyUMax,
+ )
 
 listCharType :: Expression
 listCharType = Application Explicit (Variable (Identifier "List")) (PrimType PTChar)
 
 identityType, reflexivityType, jType, abortType :: Expression
 identityType =
-    Pi
-        Explicit
-        (Identifier "A")
-        (Universe (UFixed (-1)))
-        ( Pi
+    resolveExpression $
+        Pi
             Explicit
-            (Identifier "_")
-            (Variable (Identifier "A"))
-            (Pi Explicit (Identifier "_") (Variable (Identifier "A")) (Universe (UFixed (-1))))
-        )
-reflexivityType =
-    Pi
-        Explicit
-        (Identifier "A")
-        (Universe (UFixed (-1)))
-        ( Pi
-            Explicit
-            (Identifier "x")
-            (Variable (Identifier "A"))
-            ( Application
+            (Identifier "A")
+            (Universe (UFixed (-1)))
+            ( Pi
                 Explicit
+                (Identifier "_")
+                (Variable (Identifier "A"))
+                (Pi Explicit (Identifier "_") (Variable (Identifier "A")) (Universe (UFixed (-1))))
+            )
+reflexivityType =
+    resolveExpression $
+        Pi
+            Explicit
+            (Identifier "A")
+            (Universe (UFixed (-1)))
+            ( Pi
+                Explicit
+                (Identifier "x")
+                (Variable (Identifier "A"))
                 ( Application
                     Explicit
-                    (Application Explicit Identity (Variable (Identifier "A")))
+                    ( Application
+                        Explicit
+                        (Application Explicit Identity (Variable (Identifier "A")))
+                        (Variable (Identifier "x"))
+                    )
                     (Variable (Identifier "x"))
                 )
-                (Variable (Identifier "x"))
             )
-        )
 jType =
-    Pi Explicit (Identifier "A") (Universe (UFixed (-1)))
+    resolveExpression
+        $ Pi Explicit (Identifier "A") (Universe (UFixed (-1)))
         $ Pi Explicit (Identifier "x") (Variable (Identifier "A"))
         $ Pi Explicit (Identifier "P") motiveType
         $ Pi Explicit (Identifier "d") baseCaseType
@@ -152,11 +164,25 @@ jType =
     codomainType =
         Application Explicit (Application Explicit (Variable (Identifier "P")) (Variable (Identifier "y"))) (Variable (Identifier "p"))
 abortType =
-    Pi
-        Explicit
-        (Identifier "A")
-        (Universe (UFixed (-1)))
-        (Pi Explicit (Identifier "_") VoidType (Variable (Identifier "A")))
+    resolveExpression $
+        Pi
+            Explicit
+            (Identifier "A")
+            (Universe (UFixed (-1)))
+            (Pi Explicit (Identifier "_") VoidType (Variable (Identifier "A")))
+
+{- | returns the resolved signature for a core type-level builtin.
+compiler consumers share the binder identities established for elaboration.
+-}
+builtinTypeSignature :: Expression -> Maybe Expression
+builtinTypeSignature expression = case expression of
+    Identity -> Just identityType
+    Reflexivity -> Just reflexivityType
+    J -> Just jType
+    Abort -> Just abortType
+    PrimType PTIO -> Just primitiveTypeArity
+    PrimType PTArray -> Just primitiveTypeArity
+    _ -> Nothing
 
 tupleValue :: [Expression] -> Expression
 tupleValue [] = Variable (Identifier "unit")
@@ -178,13 +204,9 @@ checkIsType context expression =
                 levelR <- extractUniverse context rightUniverse
                 pure (Application Explicit (Application Explicit (Variable (Identifier "Pair")) left) right, Universe (simplifyUMax levelL levelR))
             _ -> do
-                -- Only the head of a type headed by a data name that is
-                -- also a constructor (@Pair a b@) needs the type reading of
-                -- that name. Everywhere else, the arguments of such a head
-                -- included, the expected type of each argument decides: in
-                -- @Id P2 (P2 x y) (P2 x y)@ the first @P2@ is checked against
-                -- Type and means the type, the others are terms of type @P2@
-                -- and mean the constructor.
+                -- only a type head shared with a constructor needs an explicit
+                -- type interpretation. elsewhere, each argument's expected
+                -- type determines whether a shared name denotes a type or term.
                 (elab, universe) <-
                     if headsConstructorNamedType context expression
                         then synthesizeConstructorNamedType context expression
@@ -209,8 +231,8 @@ synthesizeElab context expression = case expression of
     Literal (LitString _) -> pure (expression, listCharType)
     Tuple [] -> synthesizeElab context (Variable (Identifier "unit"))
     Tuple elements -> synthesizeTuple context elements
-    PrimType PTIO -> pure (PrimType PTIO, Pi Explicit (Identifier "_") (Universe (UFixed (-1))) (Universe (UFixed (-1))))
-    PrimType PTArray -> pure (PrimType PTArray, Pi Explicit (Identifier "_") (Universe (UFixed (-1))) (Universe (UFixed (-1))))
+    PrimType PTIO -> pure (PrimType PTIO, primitiveTypeArity)
+    PrimType PTArray -> pure (PrimType PTArray, primitiveTypeArity)
     PrimType primitiveType -> pure (PrimType primitiveType, Universe (UFixed (-1)))
     PrimOp operation -> pure (expression, primitiveOpType operation)
     MetaVar i -> synthesizeMetaVariable context i
@@ -239,8 +261,9 @@ synthesizeVariable context identifier =
             Just (record, field) -> synthesizeProjection context (Variable record) field
             Nothing -> throwError err
 
--- | The lexer reads @Name.field@ as one qualified name. When no import
--- provides it but @Name@ is in scope, it is a record projection instead.
+{- | resolves a qualified name as a record projection when no matching import
+exists and its head names a record value.
+-}
 qualifiedProjection :: Context -> Identifier -> Maybe (Identifier, Identifier)
 qualifiedProjection context (Identifier name) =
     let (qualifier, field) = Text.breakOnEnd "." name
@@ -251,11 +274,10 @@ qualifiedProjection context (Identifier name) =
                 Right _ -> Just (record, Identifier field)
                 Left _ -> Nothing
 
--- | Synthesize the head of an implicit or instance application without
--- inserting metas for its leading implicit parameters, so that `f {x}` binds
--- `x` to the first implicit parameter of `f` (Agda/Idris convention). This
--- also makes re-elaborating an already-elaborated spine such as `f {?p} x`
--- idempotent: the head is not instantiated a second time.
+{- | synthesizes an implicit or instance application head without inserting
+leading parameter metas, preserving named-argument alignment and making
+repeated elaboration idempotent.
+-}
 synthesizeApplicationHead :: Context -> Expression -> Elab (Expression, Expression)
 synthesizeApplicationHead context expression = case expression of
     Located sp inner -> localSpan sp (synthesizeApplicationHead context inner)
@@ -263,6 +285,7 @@ synthesizeApplicationHead context expression = case expression of
         | Right rawType <- lookupVisible identifier context ->
             pure (Variable identifier, rawType)
     _ -> synthesizeElab context expression
+
 synthesizeUniverse :: UniverseLevel -> Elab (Expression, Expression)
 synthesizeUniverse lvl = do
     case lvl of
@@ -349,7 +372,7 @@ synthesizeByRun context rawBool = do
             existingFacts <- gets elabRunFacts
             let usedFactNames = Set.fromList [n | (n, _, _) <- contextRunFacts context ++ existingFacts]
                 baseIdx = length (contextRunFacts context) + length existingFacts
-                factName = freshIdentifier (Identifier ("_byRun_" <> Text.pack (show baseIdx))) usedFactNames
+                factName = freshLocalIdentifier (Identifier ("_byRun_" <> Text.pack (show baseIdx))) usedFactNames
                 idBoolType =
                     Application
                         Explicit
@@ -498,11 +521,9 @@ synthesizeProjection context expr field = do
                     pure (Application visibility instantiated elabRecord, substitute parameter elabRecord codomain)
                 other -> throwError (ExpectedFunctionType other)
 
--- | The record type a projection @e.f@ projects from, found from the type of
--- @e@, never from the variables in scope: @f@ names a field of that record
--- (whatever a local @f@ may be). When the type of @e@ is not known yet (as
--- for an unannotated lambda parameter), it is the record type declaring a
--- field @f@, if exactly one does.
+{- | finds the record type for a projection from the receiver type, or from a
+unique declaring record when the receiver type is not yet known.
+-}
 projectedRecord :: Context -> Identifier -> Expression -> Elab RecordInfo
 projectedRecord context field exprType =
     case unfoldApp (weakHeadNormalType context exprType) of
@@ -520,10 +541,10 @@ projectedRecord context field exprType =
         _ -> throwError (ExpectedDataType exprType)
   where
     hasField recordInfo = any ((== field) . recordFieldName) (recordFields recordInfo)
--- | A record literal @R { f = e, ... }@ whose head names a record type builds
--- the record with its constructor. Any other head is the variable a record
--- update rebuilds (the parser binds every updated expression to
--- 'recordUpdateBinder' first, so it is evaluated once).
+
+{- | builds a record constructor application for a record type head, or updates
+the record value named by another head.
+-}
 synthesizeRecordLiteral :: Context -> Identifier -> [(Identifier, Expression)] -> Elab (Expression, Expression)
 synthesizeRecordLiteral context recName fieldValues =
     case Map.lookup (resolveAlias context recName) (contextRecords context) of
@@ -544,23 +565,21 @@ synthesizeRecordConstruction context recName recInfo fieldValues = do
         field : _ -> throwError (DuplicateField field recName)
         [] -> pure ()
     let valueMap = Map.fromList fieldValues
-    ordered <- traverse (\field ->
-        case Map.lookup field valueMap of
-            Just value -> pure value
-            Nothing -> throwError (MissingField field recName)) declaredFields
+    ordered <-
+        traverse
+            ( \field ->
+                case Map.lookup field valueMap of
+                    Just value -> pure value
+                    Nothing -> throwError (MissingField field recName)
+            )
+            declaredFields
     let constructor = Variable (recordConName recInfo)
         applied = foldl (Application Explicit) constructor ordered
     synthesizeElab context applied
 
--- | Functional update @r { f = e, g.h = e' }@ of the record bound to @r@.
--- It desugars to a match on the record's constructor that rebuilds it,
--- copying the fields left unchanged and updating nested paths recursively:
---
--- > case r of MkR f# g# k# -> MkR e (let record# = g# in record# { h = e' }) k#
---
--- The rebuilt record must have the type of @r@. A field whose type depends
--- on an updated field must be updated too, since its old value no longer
--- fits; such updates are rejected up front with a dedicated error.
+{- | rebuilds a record after updating one or more field paths, retaining
+unchanged fields and rejecting updates that leave dependent fields ill-typed.
+-}
 synthesizeRecordUpdate :: Context -> Identifier -> [(Identifier, Expression)] -> Elab (Expression, Expression)
 synthesizeRecordUpdate context subject updates = do
     (_, rawSubjectType) <- synthesizeElab context (Variable subject)
@@ -594,15 +613,17 @@ synthesizeRecordUpdate context subject updates = do
             Nothing -> Variable (copyName field)
             Just [([], value)] -> value
             Just nested ->
-                Let recordUpdateBinder Nothing (Variable (copyName field))
+                Let
+                    recordUpdateBinder
+                    Nothing
+                    (Variable (copyName field))
                     (RecordLiteral recordUpdateBinder [(joinFieldPath rest, value) | (rest, value) <- nested])
         rebuilt = foldl (Application Explicit) (Variable (recordConName recInfo)) (map newValue declaredFields)
         branch = CaseBranch (PatCon (recordConName recInfo) (map (PatVar . copyName) declaredFields)) [GuardedRhs [] rebuilt] []
     elaborated <- checkElab context (Case (Variable subject) Nothing [branch]) subjectType
     pure (elaborated, subjectType)
 
--- | The fields of a (possibly nested) field path @a.b.c@. Operator field
--- names such as @<.>@ are never paths.
+-- | extracts nested field names while excluding operator fields.
 fieldPath :: Identifier -> [Identifier]
 fieldPath (Identifier path) = case Text.uncons path of
     Just (first, _)
@@ -612,9 +633,10 @@ fieldPath (Identifier path) = case Text.uncons path of
 joinFieldPath :: [Identifier] -> Identifier
 joinFieldPath = Identifier . Text.intercalate "." . map unIdentifier
 
--- | The names given more than once, each reported once, in order.
+-- | returns duplicated names once each in their original order.
 duplicates :: [Identifier] -> [Identifier]
 duplicates names = nub [name | (index, name) <- zip [0 :: Int ..] names, name `elem` take index names]
+
 synthesizePi :: Context -> Visibility -> Identifier -> Expression -> Expression -> Elab (Expression, Expression)
 synthesizePi context vis parameter domain codomain = do
     (elabDomain, domainUniverse) <- checkIsType context domain
@@ -628,8 +650,9 @@ synthesizeApplication context function argument = do
     elaboratedFunction <- synthesizeElab context function
     applyExplicitArgument context elaboratedFunction argument
 
--- | Apply an elaborated function, with its type, to an explicit argument,
--- which is checked against the function's domain.
+{- | applies an elaborated function to an explicit argument checked against its
+domain.
+-}
 applyExplicitArgument :: Context -> (Expression, Expression) -> Expression -> Elab (Expression, Expression)
 applyExplicitArgument context (fnExpr, functionType) argument = do
     (instantiatedFn, fnType) <- instantiateLeadingImplicits context fnExpr functionType
@@ -637,28 +660,32 @@ applyExplicitArgument context (fnExpr, functionType) argument = do
     case weakHeadNormalType context zonkedType of
         Pi Explicit parameter domain codomain -> do
             elabArg <- checkElab context argument domain
-            -- The argument may have fixed the type an instance argument of
-            -- the function was waiting for (@decEq x y@ fixes the type of
-            -- @x@); resolving it now lets later arguments and the result
-            -- type compute through the method (@IsYes (decEq x y)@).
+            -- the argument can determine a deferred instance type, allowing
+            -- later arguments and the result type to be elaborated correctly.
             resolveReadyInstances
             zonkedArg <- zonk elabArg
             pure (Application Explicit instantiatedFn zonkedArg, substitute parameter zonkedArg codomain)
         MetaVar i -> do
             paramDomain <- freshMeta context (Universe (UFixed (-1)))
             codomainMeta <- freshMeta context (Universe (UFixed (-1)))
-            let assumedPi = Pi Explicit (Identifier "_") paramDomain codomainMeta
+            let placeholder =
+                    freshLocalIdentifier
+                        (Identifier "_")
+                        (Set.unions [Set.fromList (contextLocals context), freeVariables paramDomain, freeVariables codomainMeta])
+                assumedPi = Pi Explicit placeholder paramDomain codomainMeta
             solvePattern context i [] assumedPi
             elabArg <- checkElab context argument paramDomain
             zonkedArg <- zonk elabArg
-            pure (Application Explicit instantiatedFn zonkedArg, substitute (Identifier "_") zonkedArg codomainMeta)
+            pure (Application Explicit instantiatedFn zonkedArg, substitute placeholder zonkedArg codomainMeta)
         nonFunctionType ->
             throwError (ExpectedFunctionType nonFunctionType)
--- | Resolve the deferred instance arguments whose types are now known.
+
+-- | resolves deferred instance arguments whose types are now known.
 resolveReadyInstances :: Elab ()
 resolveReadyInstances = do
     pending <- gets pendingInstances
     if null pending then pure () else solvePendingInstances
+
 synthesizeImplicitApplication :: Context -> Expression -> Expression -> Elab (Expression, Expression)
 synthesizeImplicitApplication context = synthesizeNonExplicitApplication context Implicit
 synthesizeInstanceApplication :: Context -> Expression -> Expression -> Elab (Expression, Expression)
@@ -668,8 +695,9 @@ synthesizeNonExplicitApplication context visibility function argument = do
     elaboratedFunction <- synthesizeApplicationHead context function
     applyNonExplicitArgument context visibility elaboratedFunction argument
 
--- | Apply an elaborated function, with its type, to an implicit or instance
--- argument, which is checked against the function's domain.
+{- | applies an elaborated function to an implicit or instance argument checked
+against its domain.
+-}
 applyNonExplicitArgument :: Context -> Visibility -> (Expression, Expression) -> Expression -> Elab (Expression, Expression)
 applyNonExplicitArgument context visibility (fnExpr, functionType) argument = do
     zonkedType <- zonk functionType
@@ -681,6 +709,7 @@ applyNonExplicitArgument context visibility (fnExpr, functionType) argument = do
                 pure (Application visibility fnExpr zonkedArg, substitute parameter zonkedArg codomain)
         otherType ->
             throwError (UnexpectedNonExplicitArgument visibility otherType)
+
 synthesizeLambda :: Context -> Visibility -> Identifier -> Maybe Expression -> Expression -> Elab (Expression, Expression)
 synthesizeLambda context vis parameter (Just parameterType) body = do
     (elabParamType, _) <- checkIsType context parameterType
@@ -692,7 +721,7 @@ synthesizeLambda context vis parameter (Just parameterType) body = do
                 ]
         targetParameter =
             if parameter == Identifier "_" || Set.member parameter avoid
-                then freshIdentifier (if parameter == Identifier "_" then Identifier "_x" else parameter) avoid
+                then freshLocalIdentifier (if parameter == Identifier "_" then Identifier "_x" else parameter) avoid
                 else parameter
         body' =
             if targetParameter == parameter
@@ -703,8 +732,7 @@ synthesizeLambda context vis parameter (Just parameterType) body = do
     (bodyTypeExpr, _) <- checkIsType extendedContext bodyType
     pure (Lambda vis targetParameter (Just elabParamType) bodyExpr, Pi vis targetParameter elabParamType bodyTypeExpr)
 synthesizeLambda context vis parameter Nothing body = do
-    -- The binder's type floats in a fresh universe: it may itself be a
-    -- universe, as in @\a (x :: a) -> x@ applied to a type.
+    -- the binder type may itself be a universe, as with polymorphic type input.
     parameterUniverse <- freshUnivVar
     parameterType <- freshMeta context (Universe (UVar parameterUniverse))
     let avoid =
@@ -715,7 +743,7 @@ synthesizeLambda context vis parameter Nothing body = do
                 ]
         targetParameter =
             if parameter == Identifier "_" || Set.member parameter avoid
-                then freshIdentifier (if parameter == Identifier "_" then Identifier "_x" else parameter) avoid
+                then freshLocalIdentifier (if parameter == Identifier "_" then Identifier "_x" else parameter) avoid
                 else parameter
         body' =
             if targetParameter == parameter
@@ -739,10 +767,8 @@ checkElab context expression expected = do
 
 checkLocated :: Context -> SourceSpan -> Expression -> Expression -> Elab Expression
 checkLocated context spanInfo expression expected = do
-    -- Keep the term's source span installed until the complete check finishes.
-    -- In particular, this must cover the final unify in the fallback below;
-    -- synthesizeElab's own Located handler otherwise restores the enclosing
-    -- definition span before that unify can report an error.
+    -- retain the term span through the final consistency check so diagnostics
+    -- point to the expression that triggered the failure.
     previous <- gets activeSpan
     modify (\state -> state{activeSpan = Just spanInfo})
     result <- checkElab context expression expected
@@ -783,9 +809,8 @@ checkExpression context expression zonkedExpected whnfExpected = case (expressio
             zonkedA <- zonk typeA
             zonkedLhs <- zonk lhs
             pure (Application Explicit (Application Explicit Reflexivity zonkedA) zonkedLhs)
-    -- Where a type is expected, a data type sharing its name with a
-    -- constructor (Unit, Pair) denotes the type, as it does in a signature:
-    -- the constructor could only be a type error there.
+    -- in a type position, a name shared by a data type and constructor denotes
+    -- the data type, matching signature interpretation.
     (otherExpression, Universe _)
         | Just listType <- listTypeSugar otherExpression -> checkElab context listType zonkedExpected
     (otherExpression, Universe _)
@@ -795,8 +820,9 @@ checkExpression context expression zonkedExpected whnfExpected = case (expressio
             pure elaborated
     (otherExpression, _) -> checkFallback context otherExpression zonkedExpected
 
--- | A one-element list @[t]@ (parsed as @t : []@) where a type is expected is
--- the list type @List t@, as in Haskell. Elsewhere it is a list literal.
+{- | interprets a singleton list as a list type when checking a type, and as a
+list literal in term position.
+-}
 listTypeSugar :: Expression -> Maybe Expression
 listTypeSugar expression = case stripLocated expression of
     Application Explicit function rest
@@ -806,12 +832,9 @@ listTypeSugar expression = case stripLocated expression of
             Just (Application Explicit (Variable (Identifier "List")) element)
     _ -> Nothing
 
--- | Synthesize a type headed by a data name that is also a constructor
--- (@Pair a b@, @Wrap (P2 x y)@): the head is read as the type constructor,
--- and each argument is checked against its parameter's type in the ordinary
--- context, so an argument that is a term (@P2 x y@ for a parameter of type
--- @P2@) reads the name as the constructor, and one that is a type
--- (@Pair Nat Nat@ for a parameter of type @Type@) as the type.
+{- | synthesizes applications headed by a name shared by a data type and
+constructor, using each parameter type to disambiguate its arguments.
+-}
 synthesizeConstructorNamedType :: Context -> Expression -> Elab (Expression, Expression)
 synthesizeConstructorNamedType context expression = case expression of
     Located sp inner -> localSpan sp (synthesizeConstructorNamedType context inner)
@@ -828,7 +851,7 @@ synthesizeConstructorNamedType context expression = case expression of
   where
     isApplication candidate = case candidate of
         Located _ inner -> isApplication inner
-        Application {} -> True
+        Application{} -> True
         _ -> False
 
 headsConstructorNamedType :: Context -> Expression -> Bool
@@ -867,7 +890,7 @@ checkCase context target motive branches expected = do
             let avoid = Set.union (Map.keysSet (contextTypes context)) (Set.fromList (contextLocals context))
                 mv' =
                     if mv /= Identifier "_" && Set.member mv avoid
-                        then freshIdentifier mv avoid
+                        then freshLocalIdentifier mv avoid
                         else mv
                 mtype' =
                     if mv' == mv
@@ -920,7 +943,7 @@ checkLambda context visibility parameter maybeDeclaredType body binder domain co
                 ]
         targetParameter =
             if parameter == Identifier "_" || Set.member parameter avoid
-                then freshIdentifier (if parameter == Identifier "_" then Identifier "_x" else parameter) avoid
+                then freshLocalIdentifier (if parameter == Identifier "_" then Identifier "_x" else parameter) avoid
                 else parameter
         body' =
             if targetParameter == parameter
@@ -946,7 +969,7 @@ checkLambdaAgainstMeta context visibility parameter maybeDeclaredType body metaI
                 ]
         targetParameter =
             if parameter == Identifier "_" || Set.member parameter avoid
-                then freshIdentifier (if parameter == Identifier "_" then Identifier "_x" else parameter) avoid
+                then freshLocalIdentifier (if parameter == Identifier "_" then Identifier "_x" else parameter) avoid
                 else parameter
         body' =
             if targetParameter == parameter
@@ -966,7 +989,7 @@ checkInsertedLambda context visibility binder domain codomain expression = do
                 ]
         freshBinder =
             if binder == Identifier "_" || Set.member binder avoid
-                then freshIdentifier (if binder == Identifier "_" then Identifier "_x" else binder) avoid
+                then freshLocalIdentifier (if binder == Identifier "_" then Identifier "_x" else binder) avoid
                 else binder
         substitutedCodomain =
             if freshBinder == binder

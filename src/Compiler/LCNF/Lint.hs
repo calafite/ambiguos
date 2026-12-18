@@ -1,12 +1,17 @@
--- | Structural invariants of 'Compiler.LCNF': SSA identifiers, scope, global
--- and constructor registration, primitive arity, case shape, join-point
--- discipline and the representations allowed before the unboxing passes.
--- Errors are collected in declaration (ascending name) order.
-module Compiler.LCNF.Lint
-    ( LCNFLintError (..)
-    , lintLCNF
-    , lintClosedLCNF
-    ) where
+-- author: Walter Linhares
+-- created: 2026-12-07
+-- modified: 2026-12-18
+
+{- | structural invariants of 'Compiler.LCNF': ssa identifiers, scope, global
+and constructor registration, primitive arity, case shape, join-point
+discipline, and permitted representations. errors are collected in declaration
+order.
+-}
+module Compiler.LCNF.Lint (
+    LCNFLintError (..),
+    lintLCNF,
+    lintClosedLCNF,
+) where
 
 import AST (Identifier, Literal (..))
 import Compiler.LCNF
@@ -17,8 +22,9 @@ import Data.Map.Strict (Map)
 import qualified Data.Map.Strict as Map
 import Data.Set (Set)
 import qualified Data.Set as Set
+import LiteralSemantics (literalPatternsOverlap)
 
--- | Every error names the declaration it occurs in.
+-- | every error names the declaration it occurs in.
 data LCNFLintError
     = LCNFDuplicateVar !Identifier !VarId
     | LCNFDuplicateJoin !Identifier !JoinId
@@ -61,8 +67,9 @@ lintLCNF cmodule = case lintWith False cmodule of
     [] -> Right ()
     errors -> Left errors
 
--- | The structural checks; reset and reuse are errors unless the module has
--- been through the reuse stage.
+{- | the structural checks; reset and reuse are errors unless the module has
+been through the reuse stage.
+-}
 lintWith :: Bool -> CModule -> [LCNFLintError]
 lintWith perceus cmodule = concatMap lintDeclaration (Map.elems (cmoduleDeclarations cmodule))
   where
@@ -83,8 +90,9 @@ lintWith perceus cmodule = concatMap lintDeclaration (Map.elems (cmoduleDeclarat
                 ++ checkRep name (funRetRep declaration)
                 ++ lintCode env (funBody declaration)
 
--- | 'lintLCNF' plus the post-closure-conversion requirement that no local
--- closure remains anywhere. One error per remaining closure occurrence.
+{- | 'lintLCNF' plus the post-closure-conversion requirement that no local
+closure remains anywhere. one error per remaining closure occurrence.
+-}
 lintClosedLCNF :: CModule -> Either [LCNFLintError] ()
 lintClosedLCNF cmodule = case structural ++ unlifted of
     [] -> Right ()
@@ -97,7 +105,7 @@ lintClosedLCNF cmodule = case structural ++ unlifted of
         , _ <- closuresIn (funBody declaration)
         ]
 
--- | One entry per closure occurrence, including closures nested in closures.
+-- | one entry per closure occurrence, including nested closures.
 closuresIn :: Code -> [()]
 closuresIn code = case code of
     CLet _ value rest -> valueClosures value ++ closuresIn rest
@@ -116,7 +124,7 @@ closuresIn code = case code of
         AltLit _ body -> closuresIn body
         AltDefault body -> closuresIn body
 
-duplicates :: Eq a => [a] -> [a]
+duplicates :: (Eq a) => [a] -> [a]
 duplicates items = nub (items \\ nub items)
 
 ssaErrors :: Identifier -> FunDecl -> [LCNFLintError]
@@ -125,8 +133,9 @@ ssaErrors name declaration =
      in [LCNFDuplicateVar name v | v <- duplicates (map paramId (funParams declaration) ++ vars)]
             ++ [LCNFDuplicateJoin name j | j <- duplicates joins]
 
--- | Every variable and join identifier bound anywhere in the code, including
--- nested closures, in traversal order.
+{- | every variable and join identifier bound anywhere in the code, including
+nested closures, in traversal order.
+-}
 codeBinders :: Code -> ([VarId], [JoinId])
 codeBinders code = case code of
     CLet param value rest -> combine ([paramId param], []) (valueBinders value) (codeBinders rest)
@@ -263,7 +272,7 @@ argumentErrors env argument = case argument of
     ALit _ -> []
     AErased -> []
 
--- | Direct calls, partial applications and tail calls must name declarations.
+-- | direct calls, partial applications and tail calls must name declarations.
 declarationRef :: Env -> Identifier -> [LCNFLintError]
 declarationRef env target
     | Map.member target (cmoduleDeclarations (envModule env)) = []
@@ -273,13 +282,13 @@ declarationRef env target
 targetArity :: Env -> Identifier -> Maybe Int
 targetArity env target = length . funParams <$> Map.lookup target (cmoduleDeclarations (envModule env))
 
--- | A direct or tail call supplies exactly the declaration's parameters.
+-- | a direct or tail call supplies exactly the declaration's parameters.
 directArity :: Env -> Identifier -> [Arg] -> [LCNFLintError]
 directArity env target arguments = case targetArity env target of
     Just expected | expected /= length arguments -> [LCNFDirectCallArity (envDecl env) target expected (length arguments)]
     _ -> []
 
--- | A partial application supplies strictly fewer arguments than parameters.
+-- | a partial application supplies fewer arguments than parameters.
 papArity :: Env -> Identifier -> [Arg] -> [LCNFLintError]
 papArity env target arguments = case targetArity env target of
     Just expected | length arguments >= expected -> [LCNFPapArity (envDecl env) target expected (length arguments)]
@@ -294,12 +303,6 @@ constructorTag env tag = case Map.lookup (ctorName tag) (cmoduleConstructors (en
   where
     name = envDecl env
 
--- | Whether two literal patterns can match the same value. IEEE equality is
--- what the runtime uses: +0 and -0 overlap and a NaN overlaps nothing.
-literalOverlaps :: Literal -> Literal -> Bool
-literalOverlaps (LitFloat a) (LitFloat b) = not (isNaN a || isNaN b) && a == b
-literalOverlaps a b = a == b
-
--- | Every literal that overlaps an earlier one, once per later occurrence.
+-- | every literal that overlaps an earlier one, once per later occurrence.
 overlappingLiterals :: [Literal] -> [Literal]
-overlappingLiterals literals = [literal | (index, literal) <- zip [0 :: Int ..] literals, any (literalOverlaps literal) (take index literals)]
+overlappingLiterals literals = [literal | (index, literal) <- zip [0 :: Int ..] literals, any (literalPatternsOverlap literal) (take index literals)]

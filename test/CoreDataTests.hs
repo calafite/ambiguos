@@ -1,5 +1,8 @@
 {-# LANGUAGE OverloadedStrings #-}
 
+-- author: Walter Linhares
+-- created: 2026-12-08
+-- modified: 2026-12-18
 module CoreDataTests (testCoreData) where
 
 import AST (Identifier (..), Literal (..), PrimType (..), Visibility (..))
@@ -10,58 +13,83 @@ import qualified Data.Map.Strict as Map
 import qualified Data.Text as Text
 import Support (assert)
 
+-- | create an identifier from source text for core test fixtures.
 ident :: String -> Identifier
 ident = Identifier . Text.pack
 
+-- | represent the lowest universe used by test declarations.
 typeSort :: Term
 typeSort = Sort (-1)
 
+-- | denote the integer primitive type in core fixtures.
 int :: Term
 int = PrimitiveType PTInt
 
+-- | refer to a datatype by its unqualified test name.
 dataType :: String -> Term
 dataType = Global . DataRef . ident
 
+-- | refer to a constructor together with its owning datatype.
 constructor :: String -> String -> Term
 constructor owner name = Global (ConstructorRef (ident owner) (ident name))
 
+-- | apply a term with explicit visibility.
 apply :: Term -> Term -> Term
 apply = Application Explicit
 
+-- | construct a datatype declaration from its closed type and constructors.
 declaration :: Term -> Int -> [(String, Term)] -> DataDecl
 declaration ty parameters constructors = DataDecl ty parameters (Map.fromList [(ident name, constructorType) | (name, constructorType) <- constructors])
 
+-- | build an environment containing only the supplied data declarations.
 environment :: [(String, DataDecl)] -> GlobalEnv
 environment declarations = emptyGlobalEnv{globalDataDeclarations = Map.fromList [(ident name, decl) | (name, decl) <- declarations]}
 
+-- | provide canonical nat, list, and vector declarations for shared fixtures.
 nat, list, vec :: DataDecl
 nat = declaration typeSort 0 [("Zero", dataType "Nat"), ("Succ", Pi Explicit (dataType "Nat") (dataType "Nat"))]
 list =
-    declaration (Pi Explicit typeSort typeSort) 1
+    declaration
+        (Pi Explicit typeSort typeSort)
+        1
         [ ("Nil", Pi Explicit typeSort (apply (dataType "List") (Bound 0)))
         , ("Cons", Pi Explicit typeSort (Pi Explicit (Bound 0) (Pi Explicit (apply (dataType "List") (Bound 1)) (apply (dataType "List") (Bound 2)))))
         ]
 vec =
-    declaration (Pi Explicit typeSort (Pi Explicit (dataType "Nat") typeSort)) 1
+    declaration
+        (Pi Explicit typeSort (Pi Explicit (dataType "Nat") typeSort))
+        1
         [ ("VNil", Pi Explicit typeSort (apply (apply (dataType "Vec") (Bound 0)) (constructor "Nat" "Zero")))
-        , ( "VCons"
-          , Pi Explicit typeSort
-                ( Pi Explicit (dataType "Nat")
-                    ( Pi Explicit (Bound 1)
-                        ( Pi Explicit (apply (apply (dataType "Vec") (Bound 2)) (Bound 1))
+        ,
+            ( "VCons"
+            , Pi
+                Explicit
+                typeSort
+                ( Pi
+                    Explicit
+                    (dataType "Nat")
+                    ( Pi
+                        Explicit
+                        (Bound 1)
+                        ( Pi
+                            Explicit
+                            (apply (apply (dataType "Vec") (Bound 2)) (Bound 1))
                             (apply (apply (dataType "Vec") (Bound 3)) (apply (constructor "Nat" "Succ") (Bound 2)))
                         )
                     )
                 )
-          )
+            )
         ]
 
+-- | collect shared declarations used by positive and negative tests.
 base :: [(String, DataDecl)]
 base = [("Nat", nat), ("List", list), ("Vec", vec)]
 
+-- | validate the provided declarations in a fresh test environment.
 validated :: [(String, DataDecl)] -> Either ValidationError ()
 validated = validateGlobalEnv . environment
 
+-- | exercise core data validation, positivity, termination ordering, and namespace checks.
 testCoreData :: IO ()
 testCoreData = do
     assert (validated base == Right ()) "Nat, List and an indexed Vec validate"
@@ -156,21 +184,65 @@ testCoreData = do
     assert (validated (("Rose", rose) : base) == Left (NonStrictlyPositive (ident "Rose") (ident "RoseNode") (ident "Rose"))) "recursion through another type constructor is conservatively rejected"
     assert (validated (("Tree", tree) : base) == validated (("Tree", tree) : base)) "positivity results are deterministic"
 
+    let computedName = ident "computed"
+        computedType = Pi Explicit (dataType "Nat") typeSort
+        computedBody =
+            Lambda Explicit (dataType "Nat") $
+                Case
+                    (Bound 0)
+                    (Lambda Explicit (dataType "Nat") typeSort)
+                    [ ConstructorAlt (ConstructorRef (ident "Nat") (ident "Zero")) 0 (Pi Explicit (dataType "Bad") int)
+                    , ConstructorAlt
+                        (ConstructorRef (ident "Nat") (ident "Succ"))
+                        1
+                        (apply (Global (DefinitionRef computedName)) (Bound 0))
+                    ]
+        computedField = apply (Global (DefinitionRef computedName)) (apply (constructor "Nat" "Succ") (constructor "Nat" "Zero"))
+        computedBadEnv =
+            (environment (("Bad", declaration typeSort 0 [("MkBad", Pi Explicit (Pi Explicit computedField int) (dataType "Bad"))]) : base))
+                { globalTypes = Map.singleton computedName computedType
+                , globalDefinitions = Map.singleton computedName computedBody
+                }
+        positiveName = ident "positiveComputed"
+        positiveBody =
+            Lambda Explicit (dataType "Nat") $
+                Case
+                    (Bound 0)
+                    (Lambda Explicit (dataType "Nat") typeSort)
+                    [ ConstructorAlt (ConstructorRef (ident "Nat") (ident "Zero")) 0 int
+                    , ConstructorAlt
+                        (ConstructorRef (ident "Nat") (ident "Succ"))
+                        1
+                        (apply (Global (DefinitionRef positiveName)) (Bound 0))
+                    ]
+        positiveField = apply (Global (DefinitionRef positiveName)) (apply (constructor "Nat" "Succ") (constructor "Nat" "Zero"))
+        positiveComputedEnv =
+            (environment (("Good", declaration typeSort 0 [("MkGood", Pi Explicit (Pi Explicit positiveField int) (dataType "Good"))]) : base))
+                { globalTypes = Map.singleton positiveName computedType
+                , globalDefinitions = Map.singleton positiveName positiveBody
+                }
+    assert
+        (validateGlobalEnv computedBadEnv == Left (NonStrictlyPositive (ident "Bad") (ident "MkBad") (ident "Bad")))
+        ("a negative occurrence behind a terminating recursive computation is rejected: " ++ show (validateGlobalEnv computedBadEnv))
+    assert (validateGlobalEnv positiveComputedEnv == Right ()) "a terminating positive computation is accepted"
+
     -- qualified references: a datatype and its constructor may share a spelling
     let unit = declaration typeSort 0 [("Unit", dataType "Unit")]
         pair =
-            declaration (Pi Explicit typeSort (Pi Explicit typeSort typeSort)) 2
+            declaration
+                (Pi Explicit typeSort (Pi Explicit typeSort typeSort))
+                2
                 [("Pair", Pi Explicit typeSort (Pi Explicit typeSort (Pi Explicit (Bound 1) (Pi Explicit (Bound 1) (apply (apply (dataType "Pair") (Bound 3)) (Bound 2))))))]
         sameSpelling = [("Unit", unit), ("Pair", pair)]
         sameEnvironment = environment sameSpelling
     assert (validated sameSpelling == Right ()) "a datatype and its constructor may share a spelling"
     assert (infer sameEnvironment [] (dataType "Unit") == Right typeSort) "the datatype reference has the datatype's type"
     assert (infer sameEnvironment [] (constructor "Unit" "Unit") == Right (dataType "Unit")) "the constructor reference has the constructor's type"
-    assert (infer sameEnvironment [] (constructor "Pair" "Pair") == Right (Pi Explicit typeSort (Pi Explicit typeSort (Pi Explicit (Bound 1) (Pi Explicit (Bound 1) (apply (apply (dataType "Pair") (Bound 3)) (Bound 2)))))) ) "a parameterized same-spelled constructor infers"
+    assert (infer sameEnvironment [] (constructor "Pair" "Pair") == Right (Pi Explicit typeSort (Pi Explicit typeSort (Pi Explicit (Bound 1) (Pi Explicit (Bound 1) (apply (apply (dataType "Pair") (Bound 3)) (Bound 2))))))) "a parameterized same-spelled constructor infers"
     assert (infer sameEnvironment [] (constructor "Nat" "Unit") == Left (UnboundGlobal (ConstructorRef (ident "Nat") (ident "Unit")))) "a constructor does not resolve under another owner"
     assert (infer sameEnvironment [] (Global (DefinitionRef (ident "Unit"))) == Left (UnboundGlobal (DefinitionRef (ident "Unit")))) "a definition reference does not reach datatypes"
     assert
-        ( validateGlobalEnv (nameEnvironment [("Unit", typeSort)]) {globalDataDeclarations = Map.fromList [(ident "Unit", unit)]}
+        ( validateGlobalEnv (nameEnvironment [("Unit", typeSort)]){globalDataDeclarations = Map.fromList [(ident "Unit", unit)]}
             == Left (DuplicateGlobalName (ident "Unit") [OrdinaryType, DataType, DataConstructor])
         )
         "an ordinary global may not share a datatype and constructor spelling"
@@ -211,17 +283,17 @@ testCoreData = do
 
     let addType = Pi Explicit (dataType "Nat") (Pi Explicit (dataType "Nat") (dataType "Nat"))
         addDef =
-            Lambda Explicit (dataType "Nat") $
-                Lambda Explicit (dataType "Nat") $
-                    Case
-                        (Bound 1)
-                        (Lambda Explicit (dataType "Nat") (dataType "Nat"))
-                        [ ConstructorAlt (ConstructorRef (ident "Nat") (ident "Zero")) 0 (Bound 0)
-                        , ConstructorAlt
-                            (ConstructorRef (ident "Nat") (ident "Succ"))
-                            1
-                            (apply (constructor "Nat" "Succ") (apply (apply (Global (DefinitionRef (ident "add"))) (Bound 0)) (Bound 1)))
-                        ]
+            Lambda Explicit (dataType "Nat")
+                $ Lambda Explicit (dataType "Nat")
+                $ Case
+                    (Bound 1)
+                    (Lambda Explicit (dataType "Nat") (dataType "Nat"))
+                    [ ConstructorAlt (ConstructorRef (ident "Nat") (ident "Zero")) 0 (Bound 0)
+                    , ConstructorAlt
+                        (ConstructorRef (ident "Nat") (ident "Succ"))
+                        1
+                        (apply (constructor "Nat" "Succ") (apply (apply (Global (DefinitionRef (ident "add"))) (Bound 0)) (Bound 1)))
+                    ]
         addEnv =
             (environment base)
                 { globalTypes = Map.singleton (ident "add") addType
@@ -259,7 +331,9 @@ testCoreData = do
 
     let unitDecl = declaration typeSort 0 [("Unit", dataType "Unit")]
         pairDecl =
-            declaration (Pi Explicit typeSort (Pi Explicit typeSort typeSort)) 2
+            declaration
+                (Pi Explicit typeSort (Pi Explicit typeSort typeSort))
+                2
                 [("Pair", Pi Explicit typeSort (Pi Explicit typeSort (Pi Explicit (Bound 1) (Pi Explicit (Bound 1) (apply (apply (dataType "Pair") (Bound 3)) (Bound 2))))))]
         tupleNName = ident "TupleN"
         tupleNType = Pi Explicit (dataType "Nat") typeSort
@@ -275,7 +349,9 @@ testCoreData = do
                         (apply (apply (dataType "Pair") int) (apply (Global (DefinitionRef tupleNName)) (Bound 0)))
                     ]
         tupleVecDecl =
-            declaration (Pi Explicit (dataType "Nat") typeSort) 0
+            declaration
+                (Pi Explicit (dataType "Nat") typeSort)
+                0
                 [("MkTV", Pi Explicit (dataType "Nat") (Pi Explicit (apply (Global (DefinitionRef tupleNName)) (Bound 0)) (apply (dataType "TupleVec") (Bound 1))))]
         tupleNEnv =
             (environment (("Unit", unitDecl) : ("Pair", pairDecl) : ("TupleVec", tupleVecDecl) : base))

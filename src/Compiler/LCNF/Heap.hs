@@ -1,17 +1,20 @@
--- | A pure reference-counting heap simulator for counted, closed LCNF. It
--- executes the inserted @inc@, @dec@, @reset@ and @reuse@ operations against a
--- model of the runtime heap, independently of the C runtime, and reports the
--- allocation, free and reuse counts. Anything whose ownership is not modelled
--- (closures, effects) is rejected.
-module Compiler.LCNF.Heap
-    ( HeapOptions (..)
-    , defaultHeapOptions
-    , HeapStats (..)
-    , HeapResult (..)
-    , HeapError (..)
-    , HeapFeature (..)
-    , simulateHeap
-    ) where
+-- author: Walter Linhares
+-- created: 2026-12-08
+-- modified: 2026-12-18
+
+{- | a pure reference-counting heap simulator for counted, closed lcnf. it
+executes reference-count operations against an independent heap model and
+reports allocation, free, and reuse counts. unsupported ownership is rejected.
+-}
+module Compiler.LCNF.Heap (
+    HeapOptions (..),
+    defaultHeapOptions,
+    HeapStats (..),
+    HeapResult (..),
+    HeapError (..),
+    HeapFeature (..),
+    simulateHeap,
+) where
 
 import AST (Identifier, Literal (..), PrimOp (..))
 import Compiler.LCNF
@@ -21,9 +24,10 @@ import Compiler.LIR (LConTag (..), LModule (..), LPrimOp (..))
 import Compiler.LIR.Eval (EvalError, LValue (LValCon, LValErased, LValLit), applyPrimitive)
 import Control.Monad (replicateM_, unless, when)
 import Control.Monad.State.Strict (StateT, get, gets, lift, modify', put, runStateT)
-import qualified Data.Map.Strict as Map
 import Data.Map.Strict (Map)
+import qualified Data.Map.Strict as Map
 import qualified Data.Text as Text
+import LiteralSemantics (literalPatternMatches)
 
 data HeapOptions = HeapOptions
     { heapStepLimit :: !Int
@@ -50,7 +54,7 @@ data HeapResult = HeapResult
     }
     deriving (Eq, Show)
 
--- | Features whose ownership the simulator does not model.
+-- | features whose ownership the simulator does not model.
 data HeapFeature
     = FeatureLetRec
     | FeatureClosure
@@ -88,7 +92,7 @@ data HeapError
     | HeapLeak ![Int]
     deriving (Eq, Show)
 
--- | Runtime values: immediates, pointers to live constructors, and reset tokens.
+-- | runtime values: immediates, pointers to live constructors, and reset tokens.
 data HVal
     = HLit !Literal
     | HNullary !CtorTag
@@ -103,8 +107,9 @@ data Object = Object
     , objPayload :: !ObjectPayload
     }
 
--- | A constructor block (tag, capacity, fields, whether it is a reset token) or
--- a partial application (target, its arity, captured arguments).
+{- | a constructor block (tag, capacity, fields, whether it is a reset token) or
+a partial application (target, its arity, captured arguments).
+-}
 data ObjectPayload
     = ConstructorObject !CtorTag !Int ![HVal] !Bool
     | PapObject !Identifier !Int ![HVal]
@@ -116,7 +121,7 @@ isResetObject object = case objPayload object of
     ConstructorObject _ _ _ isReset -> isReset
     _ -> False
 
--- | The references an object holds.
+-- | the references an object holds.
 children :: Object -> [HVal]
 children object = case objPayload object of
     ConstructorObject _ _ fields _ -> fields
@@ -161,7 +166,7 @@ run cmodule entry arguments = do
     roots <- mapM (importValue cmodule) arguments
     result <- callWith cmodule declaration roots
     decoded <- exportValue result
-    -- The caller's references to borrowed arguments are released after the call.
+    -- the caller's references to borrowed arguments are released after the call.
     sequence_ [release root | (param, root) <- zip params roots, borrowedParam param]
     release result
     objects <- gets hsObjects
@@ -247,15 +252,17 @@ release value = case value of
 fixnumRange :: Integer -> Bool
 fixnumRange n = n >= -(2 ^ (62 :: Int)) && n <= 2 ^ (62 :: Int) - 1
 
--- | A literal written in the program: floats and strings are immortal statics,
--- so only an integer outside the fixnum range allocates.
+{- | a literal written in the program: floats and strings are immortal statics,
+so only an integer outside the fixnum range allocates.
+-}
 sourceLiteral :: Literal -> Sim HVal
 sourceLiteral literal = case literal of
     LitInt n | not (fixnumRange n) -> allocateObject (LiteralObject literal)
     _ -> pure (HLit literal)
 
--- | A literal the runtime creates (a caller's argument or a primitive's
--- result): every float, nonempty string and large integer is one object.
+{- | a literal the runtime creates (a caller's argument or a primitive's
+result): every float, nonempty string and large integer is one object.
+-}
 runtimeLiteral :: Literal -> Sim HVal
 runtimeLiteral literal = case literal of
     LitInt n | not (fixnumRange n) -> allocateObject (LiteralObject literal)
@@ -263,7 +270,7 @@ runtimeLiteral literal = case literal of
     LitString text | not (Text.null text) -> allocateObject (LiteralObject literal)
     _ -> pure (HLit literal)
 
--- | The literal a value holds, if it is one.
+-- | the literal a value holds, if it is one.
 literalValue :: HVal -> Sim (Maybe Literal)
 literalValue value = case value of
     HLit literal -> pure (Just literal)
@@ -273,12 +280,6 @@ literalValue value = case value of
             LiteralObject literal -> Just literal
             _ -> Nothing
     _ -> pure Nothing
-
--- | Pattern equality as the runtime compares it: NaN matches nothing and the
--- two zeros match.
-literalMatches :: Literal -> Literal -> Bool
-literalMatches (LitFloat actual) (LitFloat pattern) = not (isNaN actual || isNaN pattern) && actual == pattern
-literalMatches actual pattern = actual == pattern
 
 importValue :: CModule -> CValue -> Sim HVal
 importValue cmodule value = case value of
@@ -303,7 +304,7 @@ exportValue value = case value of
             ConstructorObject _ _ _ True -> failWith (HeapDeadObject identifier)
             LiteralObject literal -> pure (CValLit literal)
             ArrayObject elements -> CValArray <$> mapM exportValue elements
-            PapObject {} -> failWith (HeapUnsupported FeatureInput)
+            PapObject{} -> failWith (HeapUnsupported FeatureInput)
     _ -> failWith (HeapUnsupported FeatureInput)
 
 -- ---- execution ----
@@ -327,36 +328,37 @@ evalArg cmodule frame argument = case argument of
         _ -> failWith (HeapUnsupported (FeatureGlobalValue name))
 
 exec :: CModule -> Frame -> Code -> Sim HVal
-exec cmodule frame code = tick >> case code of
-    CLet param value rest -> do
-        result <- evalValue cmodule frame value
-        exec cmodule frame{frameEnv = Map.insert (paramId param) result (frameEnv frame)} rest
-    CLetRec _ _ -> failWith (HeapUnsupported FeatureLetRec)
-    CJoin join params rhs body ->
-        let joins = Map.insert join (JoinDef (frameEnv frame) params rhs joins) (frameJoins frame)
-         in exec cmodule frame{frameJoins = joins} body
-    CJump join arguments -> do
-        JoinDef definitionEnv params rhs joins <- maybe (failWith (HeapUnknownJoin join)) pure (Map.lookup join (frameJoins frame))
-        when (length params /= length arguments) (failWith (HeapJoinArityMismatch join (length params) (length arguments)))
-        values <- mapM (evalArg cmodule frame) arguments
-        exec cmodule (Frame (foldr (uncurry Map.insert) definitionEnv (zip (map paramId params) values)) joins) rhs
-    CCase scrutinee alternatives -> do
-        value <- lookupVar frame scrutinee
-        select cmodule frame value alternatives
-    CReturn argument -> evalArg cmodule frame argument
-    CTailCall target arguments -> do
-        declaration <- maybe (failWith (HeapUnknownDeclaration target)) pure (Map.lookup target (cmoduleDeclarations cmodule))
-        values <- mapM (evalArg cmodule frame) arguments
-        callWith cmodule declaration values
-    CInc v rest -> do
-        value <- lookupVar frame v
-        retain value
-        exec cmodule frame rest
-    CDec v rest -> do
-        value <- lookupVar frame v
-        release value
-        exec cmodule frame rest
-    CUnreachable -> failWith HeapUnreachable
+exec cmodule frame code =
+    tick >> case code of
+        CLet param value rest -> do
+            result <- evalValue cmodule frame value
+            exec cmodule frame{frameEnv = Map.insert (paramId param) result (frameEnv frame)} rest
+        CLetRec _ _ -> failWith (HeapUnsupported FeatureLetRec)
+        CJoin join params rhs body ->
+            let joins = Map.insert join (JoinDef (frameEnv frame) params rhs joins) (frameJoins frame)
+             in exec cmodule frame{frameJoins = joins} body
+        CJump join arguments -> do
+            JoinDef definitionEnv params rhs joins <- maybe (failWith (HeapUnknownJoin join)) pure (Map.lookup join (frameJoins frame))
+            when (length params /= length arguments) (failWith (HeapJoinArityMismatch join (length params) (length arguments)))
+            values <- mapM (evalArg cmodule frame) arguments
+            exec cmodule (Frame (foldr (uncurry Map.insert) definitionEnv (zip (map paramId params) values)) joins) rhs
+        CCase scrutinee alternatives -> do
+            value <- lookupVar frame scrutinee
+            select cmodule frame value alternatives
+        CReturn argument -> evalArg cmodule frame argument
+        CTailCall target arguments -> do
+            declaration <- maybe (failWith (HeapUnknownDeclaration target)) pure (Map.lookup target (cmoduleDeclarations cmodule))
+            values <- mapM (evalArg cmodule frame) arguments
+            callWith cmodule declaration values
+        CInc v rest -> do
+            value <- lookupVar frame v
+            retain value
+            exec cmodule frame rest
+        CDec v rest -> do
+            value <- lookupVar frame v
+            release value
+            exec cmodule frame rest
+        CUnreachable -> failWith HeapUnreachable
 
 select :: CModule -> Frame -> HVal -> [Alt] -> Sim HVal
 select cmodule frame value alternatives = case alternatives of
@@ -364,7 +366,7 @@ select cmodule frame value alternatives = case alternatives of
     AltDefault body : _ -> exec cmodule frame body
     AltLit literal body : rest -> do
         actual <- literalValue value
-        if maybe False (`literalMatches` literal) actual
+        if maybe False (`literalPatternMatches` literal) actual
             then exec cmodule frame body
             else select cmodule frame value rest
     AltCtor tag binders body : rest -> case value of
@@ -521,7 +523,7 @@ primitive cmodule frame operation arguments = case operation of
     unsupported = failWith (HeapUnsupported (FeatureHeapPrimitive operation))
     lirTag tag = LConTag (ctorIndex tag) (ctorName tag) (ctorArity tag)
     lirModule = LModule (Map.map lirTag (cmoduleConstructors cmodule)) Map.empty
-    -- Primitive inputs are borrowed: reading them leaves every count alone.
+    -- primitive inputs are borrowed: reading them leaves every count alone.
     toLir value = case value of
         HLit literal -> pure (LValLit literal)
         HErased -> pure LValErased
@@ -533,7 +535,7 @@ primitive cmodule frame operation arguments = case operation of
                 ConstructorObject tag _ fields False -> LValCon (lirTag tag) <$> mapM toLir fields
                 _ -> unsupported
         _ -> unsupported
-    -- Results are fresh values, allocated as the runtime allocates them.
+    -- results are fresh values, allocated as the runtime allocates them.
     fromLir result = case result of
         LValLit literal -> runtimeLiteral literal
         LValErased -> pure HErased
@@ -544,7 +546,7 @@ primitive cmodule frame operation arguments = case operation of
 maxArrayLength :: Integer
 maxArrayLength = 1000000
 
--- | The identifier and elements of a live array value.
+-- | the identifier and elements of a live array value.
 liveArray :: HVal -> Sim (Int, [HVal])
 liveArray value = case value of
     HPtr identifier -> do
@@ -554,16 +556,17 @@ liveArray value = case value of
             _ -> failWith (HeapExpectedArray value)
     _ -> failWith (HeapExpectedArray value)
 
--- | The element at a position, checked against the array's length.
+-- | the element at a position, checked against the array's length.
 arrayPosition :: [HVal] -> Integer -> Sim HVal
 arrayPosition elements position
     | position < 0 || position >= fromIntegral (length elements) = failWith (HeapArrayIndexOutOfBounds position (length elements))
     | otherwise = pure (elements !! fromInteger position)
 
--- | Applies a function value to arguments one at a time, as the runtime's
--- generic application does. The original function is borrowed, every argument
--- is consumed, and each intermediate partial application is released once the
--- next application has taken what it needs.
+{- | applies a function value to arguments one at a time, as the runtime's
+generic application does. the original function is borrowed, every argument
+is consumed, and each intermediate partial application is released once the
+next application has taken what it needs.
+-}
 applyMany :: CModule -> HVal -> [HVal] -> Sim HVal
 applyMany cmodule = go False
   where
@@ -585,11 +588,11 @@ applyOne cmodule current argument = case current of
                 when (length params /= arity) (failWith (HeapArityMismatch target (length params) arity))
                 case compare (length everything) arity of
                     LT -> do
-                        -- Extending takes a reference to every capture; the new argument moves in.
+                        -- extending takes a reference to every capture; the new argument moves in.
                         mapM_ retain captures
                         allocateObject (PapObject target arity everything)
                     EQ -> do
-                        -- Saturating hands the callee an owned reference for each owned capture.
+                        -- saturation hands the callee an owned reference for each owned capture.
                         sequence_ [retain capture | (param, capture) <- zip params captures, not (borrowedParam param)]
                         result <- callWith cmodule declaration everything
                         when (any borrowedParam (drop (length captures) params)) (release argument)
