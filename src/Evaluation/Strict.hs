@@ -84,7 +84,7 @@ defaultByRunStepLimit :: Int
 defaultByRunStepLimit = 1000000
 
 {- | evaluates a closed expression with a bounded step budget and global inputs.
-local bindings use typed keys, while global definitions keep source names.
+no caller-supplied run facts are accepted, so every nested proof claim is checked.
 returns the value and consumed steps or the first strict evaluation failure.
 -}
 evalStrictClosed ::
@@ -124,7 +124,8 @@ catchStrictUnbound primary fallback = ReaderT $ \cfg -> StateT $ \fuel ->
         other -> other
 
 {- | evaluates an expression to a strict value in its lexical environment.
-binder insertion always uses the resolved key rather than display spelling.
+reflexivity erases its type argument and checked run evidence stays canonical;
+erased values cannot decide case branches. failures retain strict error detail.
 -}
 evalStrict :: StrictEnv -> Expression -> StrictM StrictValue
 evalStrict env expression = case unfoldStrictApp expression of
@@ -134,6 +135,7 @@ evalStrict env expression = case unfoldStrictApp expression of
             let baseCase = snd (args !! 3)
             baseVal <- evalStrict env baseCase
             foldM (\fnVal (vis, arg) -> evalArgAndApply env vis fnVal arg) baseVal (drop 6 args)
+    (Reflexivity, (Explicit, _) : args) -> evalStrictReflexivity env args
     _ -> case expression of
         Located _ inner -> evalStrict env inner
         Annotation term _ -> evalStrict env term
@@ -143,7 +145,7 @@ evalStrict env expression = case unfoldStrictApp expression of
         Identity -> pure SValErased
         Reflexivity -> pure (SValPrimReflexivity [])
         VoidType -> pure SValErased
-        ByRun _ -> pure SValErased
+        ByRun boolExpr -> evalStrictByRun env boolExpr
         Abort -> pure SValErased
         J -> pure (SValJ [])
         Hole _ -> throwStrict (StrictRuntimeError "encountered unsolved hole during strict evaluation")
@@ -178,6 +180,34 @@ evalStrict env expression = case unfoldStrictApp expression of
             targetVal <- evalStrict env target
             tickStep
             evalStrictCase env targetVal branches
+
+{- | applies a reflexivity spine without evaluating its erased type argument.
+the endpoint and any later arguments still follow ordinary strict evaluation.
+the result is a partial primitive or canonical reflexivity value.
+-}
+evalStrictReflexivity :: StrictEnv -> [(Visibility, Expression)] -> StrictM StrictValue
+evalStrictReflexivity env args =
+    foldM
+        (\functionValue (visibility, argument) -> evalArgAndApply env visibility functionValue argument)
+        (SValPrimReflexivity [SValErased])
+        args
+
+{- | evaluates by-run evidence only from a recorded fact or a true result.
+recorded facts are already validated; all other bodies are checked on demand.
+false or non-boolean bodies fail instead of fabricating proof evidence.
+-}
+evalStrictByRun :: StrictEnv -> Expression -> StrictM StrictValue
+evalStrictByRun env boolExpr = do
+    boolValue <- evalStrict env boolExpr
+    case boolValue of
+        SValCon (Identifier "True") [] -> pure canonicalEvidence
+        other ->
+            throwStrict
+                ( StrictRuntimeError
+                    ("byRun body did not evaluate to True: " <> renderStrictValue other)
+                )
+  where
+    canonicalEvidence = SValRefl SValErased (SValCon (Identifier "True") [])
 
 {- | resolves a local binding before checking constructors and global definitions.
 local lookup is by typed identity; failures retain the source-facing name.
@@ -255,12 +285,14 @@ stripAnnLoc (Annotation inner _) = stripAnnLoc inner
 stripAnnLoc expr = expr
 
 {- | selects the first matching case branch and evaluates its guards and body.
-pattern bindings retain typed local identity in the extended environment.
+an absent value cannot select a branch; recursive data patterns reject erased
+fields before a later fallback can observe them as a mismatch.
 -}
 evalStrictCase :: StrictEnv -> StrictValue -> [CaseBranch] -> StrictM StrictValue
 evalStrictCase _ targetVal [] = throwStrict (StrictNonExhaustiveCase targetVal)
-evalStrictCase env targetVal (CaseBranch pat rhss wheres : rest) =
-    case tryMatchStrict pat targetVal of
+evalStrictCase env targetVal (CaseBranch pat rhss wheres : rest) = do
+    matchResult <- matchStrictPattern pat targetVal
+    case matchResult of
         Nothing -> evalStrictCase env targetVal rest
         Just bindings -> do
             let envWithBindings = foldr (uncurry insertStrictLocal) env bindings
@@ -316,7 +348,9 @@ bindStrictWheres env stmts = go env stmts
         _ -> Nothing
     asFunctionWhere _ = Nothing
 
--- | checks guarded right-hand sides in order and returns the first result.
+{- | checks guarded right-hand sides in order and returns the first result.
+pattern guards use the same fail-closed erased-value rules as case branches.
+-}
 evalStrictGuards :: StrictEnv -> [GuardedRhs] -> StrictM (Maybe StrictValue)
 evalStrictGuards _ [] = pure Nothing
 evalStrictGuards env (GuardedRhs guards body : rest) = do
@@ -334,66 +368,89 @@ evalStrictGuards env (GuardedRhs guards body : rest) = do
             _ -> throwStrict (StrictRuntimeError ("expected Bool in guard, got: " <> renderStrictValue condVal))
     evalGuards curEnv (PatGuard pat gExpr : gs) = do
         gVal <- evalStrict curEnv gExpr
-        case tryMatchStrict pat gVal of
+        matchResult <- matchStrictPattern pat gVal
+        case matchResult of
             Just bindings -> evalGuards (foldr (uncurry insertStrictLocal) curEnv bindings) gs
             Nothing -> pure Nothing
 
--- | matches a strict value and returns bindings with their resolved identities.
-tryMatchStrict :: Pattern -> StrictValue -> Maybe [(Identifier, StrictValue)]
+{- | rejects matching an absent top-level value and delegates known values to
+the recursive matcher. ignored erased fields remain legal inside real data.
+-}
+matchStrictPattern :: Pattern -> StrictValue -> StrictM (Maybe [(Identifier, StrictValue)])
+matchStrictPattern _ SValErased = throwStrict strictErasedMatchError
+matchStrictPattern pat value = either throwStrict pure (tryMatchStrict pat value)
+
+strictErasedMatchError :: StrictEvalError
+strictErasedMatchError = StrictRuntimeError "cannot inspect an erased value during strict evaluation"
+
+{- | matches a strict value and returns bindings with their resolved identities.
+constructor and literal checks on erased fields fail instead of enabling a
+later fallback branch to observe absence as a data mismatch.
+-}
+tryMatchStrict :: Pattern -> StrictValue -> Either StrictEvalError (Maybe [(Identifier, StrictValue)])
 tryMatchStrict pat value = case pat of
-    PatWild -> Just []
-    PatVar name -> Just [(name, value)]
-    PatAs name inner -> ((name, value) :) <$> tryMatchStrict inner value
-    PatLit (LitString expectedText) -> do
-        actualText <- strictValueToText value
-        if expectedText == actualText then Just [] else Nothing
+    PatWild -> pure (Just [])
+    PatVar name -> pure (Just [(name, value)])
+    PatAs name inner -> do
+        matchResult <- tryMatchStrict inner value
+        pure (((name, value) :) <$> matchResult)
+    PatLit (LitString expectedText) -> case value of
+        SValErased -> Left strictErasedMatchError
+        _ -> case strictValueToText value of
+            Just actualText | expectedText == actualText -> pure (Just [])
+            _ -> pure Nothing
     PatLit lit -> case value of
-        SValLit actualLit | literalPatternMatches lit actualLit -> Just []
-        _ -> Nothing
+        SValErased -> Left strictErasedMatchError
+        SValLit actualLit | literalPatternMatches lit actualLit -> pure (Just [])
+        _ -> pure Nothing
     PatCon con pats -> case (con, pats, value) of
+        (_, _, SValErased) -> Left strictErasedMatchError
         (Identifier "[]", [], SValLit (LitString s))
-            | Text.null s -> Just []
-            | otherwise -> Nothing
+            | Text.null s -> pure (Just [])
+            | otherwise -> pure Nothing
         (Identifier ":", [headPat, tailPat], SValLit (LitString s)) ->
             case Text.uncons s of
                 Just (c, rest) ->
                     zipMatchStrict [headPat, tailPat] [SValLit (LitChar c), SValLit (LitString rest)]
-                Nothing -> Nothing
+                Nothing -> pure Nothing
         (Identifier "Refl", _, SValRefl typeA x)
-            | null pats -> Just []
+            | null pats -> pure (Just [])
             | length pats == 2 -> zipMatchStrict pats [typeA, x]
-            | otherwise -> Nothing
-        (Identifier "Refl", _, SValErased)
-            | null pats -> Just []
-            | length pats == 2 -> zipMatchStrict pats [SValErased, SValErased]
-            | otherwise -> Nothing
+            | otherwise -> pure Nothing
         (_, _, SValCon actualCon args)
             | actualCon == con && length args == length pats -> zipMatchStrict pats args
-            | otherwise -> Nothing
-        _ -> Nothing
+            | otherwise -> pure Nothing
+        _ -> pure Nothing
     PatTuple [] -> case value of
-        SValCon (Identifier "Unit") [] -> Just []
-        _ -> Nothing
+        SValErased -> Left strictErasedMatchError
+        SValCon (Identifier "Unit") [] -> pure (Just [])
+        _ -> pure Nothing
     PatTuple [single] -> tryMatchStrict single value
     PatTuple (firstPat : restPats) ->
         let tailPat = case restPats of
                 [nextPat] -> nextPat
                 _ -> PatTuple restPats
          in case value of
-                SValCon (Identifier "Pair") [v1, v2] -> zipMatchStrict [firstPat, tailPat] [v1, v2]
-                _ -> Nothing
+                SValErased -> Left strictErasedMatchError
+                SValCon (Identifier "Pair") [firstValue, tailValue] -> zipMatchStrict [firstPat, tailPat] [firstValue, tailValue]
+                _ -> pure Nothing
     PatList [] -> tryMatchStrict (PatCon (Identifier "[]") []) value
     PatList (firstPat : restPats) ->
         tryMatchStrict (PatCon (Identifier ":") [firstPat, PatList restPats]) value
 
--- | matches parallel pattern and value lists when their lengths agree.
-zipMatchStrict :: [Pattern] -> [StrictValue] -> Maybe [(Identifier, StrictValue)]
-zipMatchStrict [] [] = Just []
-zipMatchStrict (p : ps) (v : vs) = do
-    b1 <- tryMatchStrict p v
-    b2 <- zipMatchStrict ps vs
-    pure (b1 ++ b2)
-zipMatchStrict _ _ = Nothing
+{- | matches parallel pattern and value lists when their lengths agree.
+recursive erased-field failures propagate without trying sibling branches.
+-}
+zipMatchStrict :: [Pattern] -> [StrictValue] -> Either StrictEvalError (Maybe [(Identifier, StrictValue)])
+zipMatchStrict [] [] = pure (Just [])
+zipMatchStrict (firstPattern : restPatterns) (firstValue : restValues) = do
+    firstResult <- tryMatchStrict firstPattern firstValue
+    case firstResult of
+        Nothing -> pure Nothing
+        Just firstBindings -> do
+            restResult <- zipMatchStrict restPatterns restValues
+            pure ((firstBindings ++) <$> restResult)
+zipMatchStrict _ _ = pure Nothing
 
 -- | executes a saturated primitive operation or rejects unsupported input.
 applyStrictPrimOp :: PrimOp -> [StrictValue] -> StrictM StrictValue
