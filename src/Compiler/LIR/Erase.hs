@@ -1013,9 +1013,9 @@ bindFields pattern targetType context0 locals0 ty0 children0 = do
         instantiation = unifyIndexPatterns paired
         instantiate term = foldl (\ty (n, actual) -> substitute n actual ty) term instantiation
         constructorNames = Set.fromList [c | info <- Map.elems (contextData context0), (c, _) <- dataConstructors info]
-        isInjectiveHead name =
-            let canon = resolveAlias context0 name
-             in Map.member canon (contextData context0) || Set.member canon constructorNames
+        {- | only the constructors of data are injective; a type former never gives
+        the equality of its arguments, as in the checker. -}
+        isInjectiveHead name = Set.member (resolveAlias context0 name) constructorNames
         unifyTargetRefinements :: [(Expression, Expression)] -> [(Identifier, Expression)]
         unifyTargetRefinements [] = []
         unifyTargetRefinements ((resultArgument, targetArgument) : rest) = case unlocated targetArgument of
