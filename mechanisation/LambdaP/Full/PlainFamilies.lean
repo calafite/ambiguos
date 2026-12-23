@@ -456,7 +456,7 @@ theorem PlainArgs.read (ext : Extends U S)
 
 /-- the first step of a first order path in a plain signature is a literal or a bare plain
 member, with empty parameters and indices. -/
-theorem FirstOrder.plain (h : FirstOrder U Γ A) (sig : Ordered U) (wf : Formed U Γ)
+theorem FirstOrderWith.plain {allFields : Bool} (h : FirstOrderWith U allFields Γ A) (sig : Ordered U) (wf : Formed U Γ)
     (plain : ∀ f F, U.families f = some F → F.Plain) :
     Judg U Γ (.equal A .litTy (.sort 0)) ∨
     ∃ f F j, U.families f = some F ∧ F.Plain ∧ (∃ M, F.members[j]? = some M) ∧
