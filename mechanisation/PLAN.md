@@ -1,0 +1,40 @@
+# Mechanising the paper in its own terms
+
+Target: every definition and theorem of `metatheory.tex` as stated there. The
+files in `LambdaP/Pure/` are a finished warm-up (untyped conversion, five fixed
+type formers) and are superseded by `LambdaP/Full/`.
+
+## Decisions
+
+- Conversion is the paper's typed judgemental equality, one inductive over a
+  judgement-form index so each metatheorem is one induction.
+- Canonicity is proved by a partial equivalence relation on closed terms,
+  indexed by deterministic weak head reduction. Equal interpretations of
+  convertible types come from the fundamental lemma, so no injectivity or
+  initiality is needed. The paper's statement is kept; its proof differs.
+- Declarations of inductive families are data (closed telescopes), terms carry
+  argument spines, and a constructor's telescopes are instantiated by
+  simultaneous substitution.
+- Marks on products, abstractions, applications, lets and constructor fields.
+- Erasure targets `Basic.Expr`, so `Simulation.lean` is reused as it is.
+- Partial constants, run facts and total definitions are entries of one ordered
+  signature; translations substitute constants.
+
+## Order
+
+1. Full/Syntax: terms, spines, renaming, substitution.
+2. Full/Signature: families, definitions, primitives, literals.
+3. Full/Judgement: contexts, typing, typed conversion, spines.
+4. Full/Metatheory: renaming and substitution lemmas (lem:substitution).
+5. Full/Reduction: weak head reduction and determinism.
+6. Full/Model, Full/Fundamental: thm:pure (consistency, disjoint constructors,
+   canonicity, adequacy at observation types through quote).
+7. Full/Erasure: erasability, erased bodies, runtime environment.
+8. Full/Calculus: stratified signatures, T-ByRun, stages.
+9. lem:witness, lem:typing, thm:adequacy, thm:conservativity, cor:iff.
+10. prop:tight, prop:cycle, thm:omega (all with the real judgements).
+11. thm:interp, thm:converse, thm:unroll. These speak of Lean's theory
+    (Carneiro). Mechanise over an explicit formalisation and say which rules it
+    covers.
+
+Not mechanisable: adequacy for Lean's compiler (the paper does not claim it).
