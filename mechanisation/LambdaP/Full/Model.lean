@@ -89,10 +89,12 @@ inductive DataMode where
   | fields (args : List Arg) (left right : Sub) (s s' : Tm)
 
 /-- the relation which interprets the members of a family at fixed
-parameters. -/
+parameters. both heads carry parameters equal to those of the type. -/
 inductive DataRel (Φ : Tm → Sem) (f : Nat) (F : Family) (p : Tm) : DataMode → Prop where
   | value {j ix a b c C M p₁ a₁ p₂ a₂} : F.members[j]? = some M →
       M.ctors[c]? = some C →
+      Judg Sg [] (.fieldsEqual p p₁ (bound F.params) blank) →
+      Judg Sg [] (.fieldsEqual p p₂ (bound F.params) blank) →
       Reduces Sg a (.con f j c p₁ a₁) (.data f j p ix) →
       Reduces Sg b (.con f j c p₂ a₂) (.data f j p ix) →
       DataRel Φ f F p (.fields C.args (p.spineSub blank) (p.spineSub blank) a₁ a₂) →

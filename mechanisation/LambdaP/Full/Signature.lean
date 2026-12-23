@@ -43,12 +43,32 @@ structure Family where
   level : Nat
   members : List Member
 
+/-- the part of canonical syntax used to select a primitive equation.
+a constructor retains its three names and fields. -/
+inductive Skeleton where
+  | lit (n : Nat)
+  | con (f j c : Nat) (fields : Skeleton)
+  | nil
+  | cons (head tail : Skeleton)
+
+/-- read a tree or tuple without inspecting uniform parameters. -/
+def Tm.skeleton : Tm → Option Skeleton
+  | .lit n => some (.lit n)
+  | .con f j c _ a => a.skeleton.map (.con f j c)
+  | .nil => some .nil
+  | .cons h t => do return .cons (← h.skeleton) (← t.skeleton)
+  | _ => none
+
 /-- an atomic primitive: a closed telescope of arguments, a result type and a
 table on spines of canonical trees. -/
 structure Primitive where
   args : List Tm
   result : Tm
-  table : Tm → Option Tm
+  table : Skeleton → Option Tm
+
+/-- kernel equations and reduction consult the same tree. -/
+def Primitive.lookup (p : Primitive) (a : Tm) : Option Tm :=
+  a.skeleton.bind p.table
 
 /-- the pure signature. a definition has a type and a kernel body. -/
 structure Signature where

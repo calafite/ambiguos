@@ -38,7 +38,7 @@ inductive Red : Mode → Tm → Tm → Prop where
   | litFallback {P bs d v} : bs.find v = none → Red .step (.litCase P bs d (.lit v)) d
   | litScrutinee {P bs d s s'} : Red .step s s' →
       Red .step (.litCase P bs d s) (.litCase P bs d s')
-  | prim {o a p a' out} : Sg.primitives o = some p → Red .deep a a' → p.table a' = some out →
+  | prim {o a p a' out} : Sg.primitives o = some p → Red .deep a a' → p.lookup a' = some out →
       Red .step (.prim o a) out
   | unfold {g A body} : Sg.definitions g = some (A, body) → Red .step (.const g) body
   | iota {f F j M c C p ms hs ix p' a method} : Sg.families f = some F →

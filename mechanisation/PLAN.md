@@ -4,9 +4,9 @@ Target: every definition and theorem of `metatheory.tex` as stated there. The
 files in `LambdaP/Pure/` are a finished warm-up (untyped conversion, five fixed
 type formers) and are superseded by `LambdaP/Full/`.
 
-**Current status, 2026-12-23.** Presupposition is complete. The proposed
-fundamental lemma for the current model is false. See the checked
-counterexample in Full/PrimitiveAlias and the blocker below.
+**Current status, 2026-12-23.** Presupposition and the repair to primitive
+tables are complete. The earlier counterexample now computes. The
+fundamental lemma is in progress.
 
 ## Decisions
 
@@ -137,39 +137,28 @@ included).
   substitutions related to it. This separates the syntactic part of El.
   PrimitiveAlias.alias_env and alias_lookup exercise a nonidentity pair.
 
-## Blocker for the proposed fundamental lemma, 2026-12-23
+## Primitive trees, 2026-12-23
 
-Full/PrimitiveAlias proves counterexample and empty_instance. Even a closed
-erasable term of literal type in a checked pure program with a valid runtime
-need not be related to itself in the current model.
-
-1. Declare a singleton with a uniform literal parameter and no fields.
-   The operation takes the singleton at zero and returns seven at every
-   canonical typed input in its prefix. PrimitiveAlias.checked proves the
-   complete table condition. The table is defined by classical membership
-   in the required domain.
-2. Declare a transparent alias for zero after the operation. Apply the
-   operation to the constructor with the alias as its parameter. The
-   parameter converts to zero. The argument is canonical and typed in the
-   new signature (later_input). Every table checked in the old prefix
-   must omit this raw input (prefix_omits), since the alias is unavailable
-   there. The old totality check does not persist (not_total).
-3. Red.deepCon normalises fields but keeps parameters verbatim. Red.prim
-   therefore consults a missing entry. The closed term cannot step (stuck)
-   or satisfy litSem (unrelated), despite its typing (typed).
-4. The same term converts to seven by congruence and the original equation
-   (converts). Its erasure returns seven at cost one (execution). This
-   refutes the proposed reduction-based proof obligation. It gives no
-   counterexample to the paper's thm:pure, which asks for conversion.
-
-No typing rule, signature check, reduction rule or interpretation was
-changed to exclude the example. The failed proof obligation must be
-resolved before resuming the induction over Judg. A future proof needs
-a justification of how the single table on canonical trees in the paper
-is accessed when two representations differ in omitted parameters. A
-table on arbitrary raw terms with totality only in its prefix does not
-supply reduction at the later syntax. Keep the example as a regression
-test for the distinction between conversion and reduction.
+- The earlier failure of reduction in Full/PrimitiveAlias was an encoding
+  error. The paper uses a table on trees. A key that included uniform
+  parameters could distinguish an alias from its expansion.
+- Full/Signature defines Skeleton, Tm.skeleton and Primitive.lookup.
+  Judg.primCompute and Red.prim use that lookup. Parameters remain in
+  terms and deep reduction preserves them. No premise was added.
+- Full/Declarations checks totality on typed canonical arguments and
+  asks for a typed canonical representative and a typed canonical output
+  in the declaring prefix at every defined key. Runtime restrictions use
+  the same lookup. Full/Trees proves Skeleton.value_inj, Canonical.lookup,
+  Primitive.Restriction.agrees, Primitive.Checked.representative and
+  Primitive.Checked.transport. The last theorem takes typed equality of
+  arguments and uses functionality for the dependent result.
+- Full/Tables checks the literal successor again. Full/PrimitiveAlias
+  retains the unavailable prefix name and proves later_entry, converts,
+  computes, related, realised, execution and empty_instance. The table
+  uses classical membership of a key in the typed domain.
+- The remaining primitive case needs to obtain a table entry and
+  equality with its prefix representative for general witnessed inputs.
+  The prefix typing cannot simply be applied to later spellings.
 
 ## Verification, 2026-12-23
 
@@ -183,3 +172,63 @@ Quot.sound. No typing premises were added.
 The fundamental lemma, realisation of erasure, observation types and
 decoding, thm:pure and the later calculus and Lean theorems remain open.
 The order above lists the intended scope.
+
+## Constructor parameters, 2026-12-23
+
+Full/Model now records equality of each reduced constructor's parameter
+spine with the parameters of the interpreted family in DataRel.value.
+Full/Laws and Full/DataLaws preserve these witnesses under change of
+interpretation, reindexing, symmetry, transitivity and expansion. All
+previous model laws and both table examples build with this change.
+
+## Open judgements and binders, 2026-12-23
+
+Full/Instances defines Interpreted, Linked and SpineAt. A common
+substitution supplies the type and two related substitutions supply
+the endpoints. Linked.compute handles a typed computation equation
+when the right side is interpreted. Full/Products and Full/Binders
+prove formation, congruence, abstraction, application, substitution,
+beta and local definition for both marks. Full/Identity and Full/JElim
+prove identity congruence, reflexivity and elimination, including
+Related.proof and Related.jEquation. Full/Literals proves Linked.litCase
+and Linked.selection for the infinitary default premise.
+
+## Induction on derivations and prefixes, 2026-12-23
+
+- Full/Operations and Full/Interpret prove Judg.interpret by induction
+  over all four forms and every constructor of Judg. It takes Operations
+  for the declaring prefix in a fixed ambient signature. In particular
+  computation by iota, primitive lookup, unfolding and both literal
+  branch rules use the interpreted right hand side. Tm.deep_of_key
+  suffices for the primitive computation rule.
+- Full/TelescopeModel, Full/PrimitiveModel and Full/Fundamental prove
+  Ordered.operations by induction on declarations. Two obligations
+  remain for the full theorem. Family.Model asks for interpretation of
+  formation, construction and elimination including their congruences.
+  Primitive.Reads asks for deep evaluation with a common tree having a
+  typed prefix representative, and comparison with each such spelling.
+  Primitive.Checked.model derives the entire dependent primitive case
+  from Reads and interpretation of the prefix.
+- Ordered.literalModel discharges both obligations when there are no
+  inductive families. This covers arbitrary ordered definitions and
+  dependent primitive tables with argument types convertible to literals.
+  Interprets.consistent and Interprets.canonicity give consistency and
+  literal canonicity in any interpreted signature. Full/FundamentalExamples
+  checks the open successor body, application, a transparent reference
+  and an entry omitted by the runtime. This fragment is a milestone,
+  not the general fundamental lemma or the erasure theorem.
+
+## Family formation and constructors, 2026-12-23
+
+- Full/FamilyInstance and Full/ChildTypes obtain Presentation from a
+  checked family and interpretation of its prefix. Presentation.children
+  checks all recursive domain tuples, Presentation.meaning interprets
+  members at witnessed parameters and indices.
+- Full/ChangeBase, ParameterChange, MoveRelation and MoveReal transport
+  the underlying telescopes, indices and the two family relations under
+  related parameter substitutions. Full/FamilyForm proves Presentation.same
+  and Presentation.form for arbitrary mutual indexed declarations.
+- Full/NodeFields proves Presentation.subtree for functional children
+  and Presentation.fields for a complete argument tuple. Full/Node proves
+  Presentation.nodeAt and Presentation.node including congruence. These
+  discharge the first two fields of Family.Model. Elimination remains.

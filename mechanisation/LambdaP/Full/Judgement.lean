@@ -228,7 +228,7 @@ inductive Judg : Ctx → Form → Prop where
   | litCaseFallback {Γ P bs d v T} : bs.IsBranches → Judg Γ (.typed (.litCase P bs d (.lit v)) T) →
       bs.find v = none → Judg Γ (.typed d T) →
       Judg Γ (.equal (.litCase P bs d (.lit v)) d T)
-  | primCompute {Γ o p a out i} : Sg.primitives o = some p → p.table a = some out →
+  | primCompute {Γ o p a out i} : Sg.primitives o = some p → p.lookup a = some out →
       a.Scoped 0 → out.Scoped 0 → a.IsSpine →
       Judg Γ (.fields a (bound p.args) blank) →
       Judg p.args.reverse (.typed p.result (.sort i)) →

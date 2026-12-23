@@ -4,7 +4,7 @@ created: 2026-12-23
 modified: 2026-12-23
 -/
 
-import LambdaP.Full.Environment
+import LambdaP.Full.Trees
 import LambdaP.Full.RegularExamples
 
 /-!
@@ -73,14 +73,20 @@ theorem first_order : FirstOrder base [] carrier := by
 def Input (a : Tm) : Prop :=
   (∃ v, Canonical base true a v) ∧ Judg base [] (.fields a (bound [carrier]) blank)
 
+/-- the domain contains one key for each tree with a typed representative. -/
+def Domain (key : Skeleton) : Prop := ∃ a, Input a ∧ a.skeleton = some key
+
 /-- a constant answer on the whole required domain. -/
 noncomputable def op : Primitive := by
   classical
-  exact ⟨[carrier], .litTy, fun a => if Input a then some (.lit 7) else none⟩
+  exact ⟨[carrier], .litTy, fun key => if Domain key then some (.lit 7) else none⟩
 
 /-- the kernel equation at every required input. -/
-theorem entry {a} (h : Input a) : op.table a = some (.lit 7) := by
-  simp [op, h]
+theorem entry {a} (h : Input a) : op.lookup a = some (.lit 7) := by
+  obtain ⟨v, tree⟩ := h.1
+  obtain ⟨key, e, _⟩ := tree.key
+  have mem : Domain key := ⟨a, h, e⟩
+  simp [Primitive.lookup, op, e, mem]
 
 /-- totality, typing and agreement with the constant runtime answer. -/
 theorem checked : op.Checked base where
@@ -91,13 +97,13 @@ theorem checked : op.Checked base where
   result := ⟨⟨0, .litTy⟩, Tables.literal _ _⟩
   total := fun _ _ tree typed => ⟨_, entry ⟨⟨_, tree⟩, typed⟩⟩
   entries := by
-    refine ⟨fun _ => .lit 7, ?_⟩
-    intro a out e
-    by_cases h : Input a
-    · rw [entry h] at e
-      cases e
-      exact ⟨h.1, h.2, .lit, fun _ _ => .lit⟩
-    · simp [op, h] at e
+    intro key out e
+    by_cases mem : Domain key
+    · simp [op, mem] at e
+      subst out
+      obtain ⟨a, ⟨⟨v, tree⟩, d⟩, eq⟩ := mem
+      exact ⟨a, v, _, eq, tree, d, .lit, .lit⟩
+    · simp [op, mem] at e
 
 /-- the alias is defined after the primitive. -/
 noncomputable def program : Program :=
@@ -135,21 +141,9 @@ theorem missing_node {Γ A} : ¬ Judg base Γ (.typed (node (.const 0)) A) := by
     | cons d _ => exact missing_name d
   case conv => solve_by_elim
 
-/-- every table checked in the earlier signature must omit this input,
-since each entry must be typed there. -/
-theorem prefix_omits {p : Primitive} (h : p.Checked base) :
-    p.table (one (node (.const 0))) = none := by
-  cases e : p.table (one (node (.const 0))) with
-  | none => rfl
-  | some out =>
-      obtain ⟨_, entries⟩ := h.entries
-      have args := (entries _ _ e).2.1
-      generalize eq : bound _ = es at args
-      cases args with
-      | cons d _ => exact (missing_node d).elim
-
-/-- there is no table entry at this raw syntax. -/
-theorem missing_entry : op.table (one (node (.const 0))) = none := prefix_omits checked
+/-- the new spelling selects the original entry. -/
+theorem later_entry : op.lookup (one (node (.const 0))) = some (.lit 7) :=
+  entry (a := one (node (.lit 0))) original
 
 /-- the primitive call with an aliased parameter. -/
 abbrev call : Tm := .prim 0 (one (node (.const 0)))
@@ -171,43 +165,23 @@ theorem later_input :
     (by simp) ⟨trivial, trivial⟩ trivial .nil) .nil,
     .cons (node_eq.endpoints pure_program.ordered .nil).2.1 .nil⟩
 
-/-- the original table fails totality in the extension. -/
-theorem not_total : ¬ op.Checked program.sig := by
-  intro h
-  obtain ⟨_, e⟩ := h.total _ _ later_input.1 later_input.2
-  rw [missing_entry] at e
-  cases e
-
-/-- this call is typed and converts to the kernel answer. -/
-theorem converts : Equal program.sig call (.lit 7) .litTy := by
-  have congr : Equal program.sig (.prim 0 (one (node (.lit 0)))) call .litTy :=
-    .primCong (p := op) rfl (.consEq node_eq .nilEq) .litTy
-  exact .trans (.symm congr) (.primCompute (p := op) rfl (entry original)
-    ⟨⟨⟨trivial, trivial⟩, trivial⟩, trivial⟩ trivial trivial
-    (.cons (node_eq.endpoints pure_program.ordered .nil).1 .nil) .litTy .lit)
+/-- the primitive equation applies directly at the new spelling. -/
+theorem converts : Equal program.sig call (.lit 7) .litTy :=
+  .primCompute (p := op) rfl later_entry later_input.1.closed.1 trivial trivial
+    later_input.2 .litTy .lit
 
 /-- the typing judgement uses only the existing kernel rules. -/
 theorem typed : Typed program.sig call .litTy :=
   (converts.endpoints pure_program.ordered .nil).1
 
-/-- deep reduction leaves the parameter unchanged. -/
-theorem stuck {t} : ¬ Red program.sig .step call t := by
-  intro step
-  cases step with
-  | prim found deep lookup =>
-      have opFound : program.sig.primitives 0 = some op := rfl
-      rw [opFound] at found
-      cases found
-      have eq := deep.deterministic program.sig (.deepCons (.deepCon .deepNil) .deepNil)
-      rw [eq, missing_entry] at lookup
-      cases lookup
+/-- deep reduction keeps the parameter and the operation still computes. -/
+theorem computes : Red program.sig .step call (.lit 7) :=
+  .prim (p := op) rfl later_input.1.deep later_entry
 
-/-- the semantic literal test fails even for self relation. -/
-theorem unrelated (R : Runtime) : ¬ Related program.sig R .litTy call call := by
-  intro h
-  obtain ⟨n, red, _⟩ := (h.atMeaning (lit_meaning _ _)).2.2.2
-  cases red.1 with
-  | step step _ => exact stuck step
+/-- the call and its answer have the same literal witness. -/
+theorem related (R : Runtime) : Related program.sig R .litTy call (.lit 7) :=
+  (CheckedPair.ofEq pure_program.ordered converts).related (lit_meaning _ _)
+    ⟨7, ⟨.step computes (.refl _), .lit, converts⟩, .refl .lit⟩
 
 /-- the runtime table sees the tag and the empty field list. -/
 def delta : Nat → Val → Option Val
@@ -241,23 +215,17 @@ theorem execution : ∃ e, erase program.sig call = some e ∧ Eval runtime .nil
   ⟨_, erasure, .prim (s := 0) (u := 0) (.pair (.con .nil) .nil)
     (.pair (.con .nil) .nil) rfl⟩
 
-/-- even the closed literal instance of the proposed fundamental lemma
-fails for the current interpretation of literals. -/
-theorem counterexample :
-    ¬ (∀ (P : Program) (R : Runtime), Pure P → P.Runs R →
-      ∀ t, Typed P.sig t .litTy → Erasable P.sig t →
-        ∃ i T, Meaning P.sig R i .litTy T ∧ El P.sig T .litTy t t) := by
-  intro all
-  exact unrelated runtime
-    (all program runtime pure_program runs call typed (by simp [Erasable]))
+/-- the runtime answer realises the call. -/
+theorem realised : (litSem program.sig).real call (.lit 7) :=
+  ⟨7, ⟨.step computes (.refl _), .lit, converts⟩, rfl⟩
 
-/-- the same failure under the empty closing substitution. -/
+/-- the previous counterexample now satisfies the empty substitution instance. -/
 theorem empty_instance :
     Env program.sig runtime [] Tm.var Tm.var ∧
     Typed program.sig call .litTy ∧
-    ¬ Related program.sig runtime (Tm.litTy.subst Tm.var)
+    Related program.sig runtime (Tm.litTy.subst Tm.var)
       (call.subst Tm.var) (call.subst Tm.var) :=
-  ⟨.nil, typed, by rw [Tm.subst_var, Tm.subst_var]; exact unrelated runtime⟩
+  ⟨.nil, typed, by rw [Tm.subst_var, Tm.subst_var]; exact (related runtime).left⟩
 
 /-- the alias itself has a literal witness. -/
 theorem alias_related : Related program.sig runtime .litTy (.const 0) (.lit 0) := by

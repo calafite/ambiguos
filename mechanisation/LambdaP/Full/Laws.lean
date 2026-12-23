@@ -301,12 +301,12 @@ theorem DataRel.agree {f F p} {Φ Ψ : Tm → Sem}
         Φ (t.subst c) = Ψ (t.subst c))
     {m} (d : DataRel Sg Φ f F p m) : m.Invariant Sg Φ F p → DataRel Sg Ψ f F p m := by
   induction d with
-  | @value j ix a b c C M p₁ a₁ p₂ a₂ member ctor ra rb _ left right ih =>
+  | @value j ix a b c C M p₁ a₁ p₂ a₂ member ctor ea eb ra rb _ left right ih =>
       intro _
       have inM := List.mem_of_getElem? member
       have inC := List.mem_of_getElem? ctor
       have covered : Covered F M.indices := fun before t after split => .index inM split
-      exact .value member ctor ra rb
+      exact .value member ctor ea eb ra rb
         (ih ⟨M, inM, C, inC, [], rfl, _, _, .nil⟩)
         (left.imp fun _ h => h.imp fun _ t => (Tele.swap agree covered _ _ _ _).1 t)
         (right.imp fun _ h => h.imp fun _ t => (Tele.swap agree covered _ _ _ _).1 t)

@@ -134,15 +134,15 @@ structure Primitive.Checked (S : Signature) (p : Primitive) : Prop where
   result : (∃ i, Judg S p.args.reverse (.typed p.result (.sort i))) ∧
     FirstOrder S p.args.reverse p.result
   total : ∀ a v, Canonical S true a v → Judg S [] (.fields a (bound p.args) blank) →
-    ∃ out, p.table a = some out
-  entries : ∃ δ : Val → Val, ∀ a out, p.table a = some out →
-    (∃ v, Canonical S true a v) ∧ Judg S [] (.fields a (bound p.args) blank) ∧
-    Judg S [] (.typed out (p.result.instSpine a)) ∧
-    ∀ v, Canonical S true a v → Canonical S false out (δ v)
+    ∃ out, p.lookup a = some out
+  entries : ∀ key out, p.table key = some out →
+    ∃ (a : Tm) (v w : Val), a.skeleton = some key ∧ Canonical S true a v ∧
+      Judg S [] (.fields a (bound p.args) blank) ∧
+      Judg S [] (.typed out (p.result.instSpine a)) ∧ Canonical S false out w
 
 /-- a runtime table can omit entries and must agree on each entry it keeps. -/
 def Primitive.Restriction (S : Signature) (p : Primitive) (δ : Val → Option Val) : Prop :=
-  ∀ v w, δ v = some w → ∃ a out, Canonical S true a v ∧ p.table a = some out ∧
+  ∀ v w, δ v = some w → ∃ a out, Canonical S true a v ∧ p.lookup a = some out ∧
     Canonical S false out w
 
 /-- a closed kernel definition checked before its name is available. -/

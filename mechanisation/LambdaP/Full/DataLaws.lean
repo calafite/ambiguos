@@ -80,11 +80,11 @@ theorem DataRel.reindex (law : Lawful Sg Φ f F p) {j : Nat} {M : Member} {ix ix
     (eq : Equal Sg (.data f j p ix) (.data f j p ix') (.sort F.level)) :
     DataRel Sg Φ f F p (.value j ix' a b) := by
   cases h with
-  | value member' ctor ra rb fields one two =>
+  | value member' ctor ea eb ra rb fields one two =>
       rw [member] at member'
       cases member'
       have covered := covered_indices member
-      exact .value member ctor (ra.convert eq) (rb.convert eq) fields
+      exact .value member ctor ea eb (ra.convert eq) (rb.convert eq) fields
         (one.chain law.coherent covered spines) (two.chain law.coherent covered spines)
 
 /-- the invariant of the children of a recursive field, at either side. -/
@@ -132,8 +132,8 @@ theorem Reached.recursive {base : Sub} {k tele j ix rest l r}
 theorem DataRel.flip (law : Lawful Sg Φ f F p) {m} (h : DataRel Sg Φ f F p m) :
     m.Flip Sg Φ f F p := by
   induction h with
-  | @value j ix a b c C M p₁ a₁ p₂ a₂ member ctor ra rb _ one two ih =>
-      exact .value member ctor rb ra
+  | @value j ix a b c C M p₁ a₁ p₂ a₂ member ctor ea eb ra rb _ one two ih =>
+      exact .value member ctor eb ea rb ra
         (ih ⟨M, List.mem_of_getElem? member, C, List.mem_of_getElem? ctor, [], rfl, _, _, .nil⟩)
         two one
   | done => exact fun _ => .done
@@ -204,10 +204,10 @@ def DataMode.Chain (Sg : Signature) (Φ : Tm → Sem) (f : Nat) (F : Family) (p 
 theorem DataRel.chain (law : Lawful Sg Φ f F p) {m} (h : DataRel Sg Φ f F p m) :
     m.Chain Sg Φ f F p := by
   induction h with
-  | @value j ix a b c C M p₁ a₁ p₂ a₂ member ctor ra rb _ one _ ih =>
+  | @value j ix a b c C M p₁ a₁ p₂ a₂ member ctor ea eb ra rb _ one _ ih =>
       intro d second
       cases second with
-      | value member' ctor' rb' rd fields _ two =>
+      | value member' ctor' _ ed rb' rd fields _ two =>
           rw [member] at member'
           cases member'
           have same := Reduces.unique rb rb' trivial trivial
@@ -217,7 +217,7 @@ theorem DataRel.chain (law : Lawful Sg Φ f F p) {m} (h : DataRel Sg Φ f F p m)
           cases ctor'
           have inside : Inside F [] C.args :=
             ⟨M, List.mem_of_getElem? member, C, List.mem_of_getElem? ctor, rfl⟩
-          exact .value member ctor ra rd (ih [] _ _ inside .root .root fields) one two
+          exact .value member ctor ea ed ra rd (ih [] _ _ inside .root .root fields) one two
   | done =>
       intro _ _ _ _ _ _ second
       cases second
@@ -290,7 +290,7 @@ theorem DataReal.carry (law : Lawful Sg Φ f F p) {m} (h : DataReal Sg run Φ f 
   | @value j ix a c C M p₁ a₁ v member ctor red _ ih =>
       intro b related
       cases related with
-      | value member' ctor' ra rb fields _ _ =>
+      | value member' ctor' _ _ ra rb fields _ _ =>
           rw [member] at member'
           cases member'
           have same := Reduces.unique red ra trivial trivial
@@ -394,8 +394,8 @@ theorem data_per (law : Lawful Sg Φ f F p) (j : Nat) (ix : Tm) :
   expand := by
     intro x y z typed red h
     cases h with
-    | value member ctor ra rb fields one two =>
-        exact .value member ctor (red.trans ra) rb fields one two
+    | value member ctor ea eb ra rb fields one two =>
+        exact .value member ctor ea eb (red.trans ra) rb fields one two
   real := by
     intro x y v h w
     exact DataReal.carry law w _ h

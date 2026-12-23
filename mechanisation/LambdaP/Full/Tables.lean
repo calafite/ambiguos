@@ -44,17 +44,12 @@ theorem checked : next.Checked .empty where
         | lit => exact ⟨_, rfl⟩
         | con family => cases family
   entries := by
-    refine ⟨fun v => match v with
-      | .pair (.lit n) .nil => .lit (n + 1)
-      | _ => .nil, ?_⟩
     intro a out entry
     simp only [next] at entry
     split at entry
-    · cases entry
-      refine ⟨⟨_, .cons .lit .nil⟩, .cons .lit .nil, .lit, ?_⟩
-      intro v h
-      cases h with
-      | cons head tail => cases head; cases tail; exact .lit
+    · rename_i n
+      cases entry
+      exact ⟨.cons (.lit n) .nil, _, _, rfl, .cons .lit .nil, .cons .lit .nil, .lit, .lit⟩
     · cases entry
 
 /-- the primitive and a transparent use of it. -/
