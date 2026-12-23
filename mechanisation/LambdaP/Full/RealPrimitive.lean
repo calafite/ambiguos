@@ -58,8 +58,24 @@ theorem PlainWorld.primitive (world : PlainWorld P.sig R) (runs : P.Runs R)
   exact (real.convert world.model (.symm conv)).equal world.model
     (.symm (.trans (.primCong found read res) (.convEq eq (.symm conv))))
 
+/-- a successful table lookup at realised arguments realises the primitive application. this is
+the only property of atomic tables which the realisation of erasure needs. -/
+def PrimitiveReads (P : Program) (R : Runtime) : Prop :=
+  ∀ {o p a v w}, P.sig.primitives o = some p → Values P.sig R (bound p.args) blank a v →
+    R.delta o v = some w → Real P.sig R (p.result.instSpine a) (.prim o a) w
+
+/-- the kernel and model facts, and the reading of tables, for a program whose families are
+direct. -/
+structure RealWorld (P : Program) (R : Runtime) : Prop extends DirectWorld P.sig R where
+  /-- a runtime which runs the program reads each table at realised arguments. -/
+  prims : P.Runs R → PrimitiveReads P R
+
+/-- plain programs read their tables through the canonical trees of plain data. -/
+theorem PlainWorld.reads (world : PlainWorld P.sig R) (runs : P.Runs R) : PrimitiveReads P R :=
+  fun found args entry => world.primitive runs found args entry
+
 /-- runtime primitive application is sound on every retained entry. -/
-theorem RealTerm.prim (world : PlainWorld P.sig R) (runs : P.Runs R)
+theorem RealTerm.prim (reads : PrimitiveReads P R)
     (found : P.sig.primitives o = some p) (shape : a.IsSpine)
     (args : RealFields U P.sig R Γ a (bound p.args) blank) :
     RealTerm U P.sig R Γ (.prim o a) (p.result.instSpine a) := by
@@ -69,6 +85,6 @@ theorem RealTerm.prim (world : PlainWorld P.sig R) (runs : P.Runs R)
   cases run with
   | prim input _ hit =>
     rw [instSpine_subst _ _ _ shape]
-    exact world.primitive runs found (args.tuple sub supply code input) hit
+    exact reads found (args.tuple sub supply code input) hit
 
 end LambdaP.Full

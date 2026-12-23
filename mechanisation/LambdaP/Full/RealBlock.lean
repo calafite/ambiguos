@@ -30,7 +30,7 @@ theorem Block.kernel_plain (empty : M.indices = []) :
 /-- the major premise of a structural block is realised by the case on
 its runtime value. the induction on that value covers recursive calls. -/
 theorem Block.Loaded.major (loaded : B.Loaded U R F)
-    (world : PlainWorld P.sig R) (runs : P.Runs R) (ext : Extends U P.sig)
+    (world : RealWorld P R) (runs : P.Runs R) (ext : Extends U P.sig)
     (globals : Globals U P.sig R) (decl : U.families B.family = some F)
     (mem : F.members[j]? = some M)
     (code : R.globals (B.names j) = some (abstractions (B.arity+1) (B.dispatch j bs))) :
@@ -40,7 +40,7 @@ theorem Block.Loaded.major (loaded : B.Loaded U R F)
   unfold Block.last at d ⊢
   obtain ⟨i, n, E, dom, cod, term, path⟩ := d.lambdaView ext sub
   have found := ext.families decl
-  have empty := (world.plain B.family F found).1
+  have empty := (world.direct B.family F found).1
   have fn := Interprets.term world.model (((Judg.lam (k := true) dom cod term).extend ext).subst sub)
   apply path.real world.model
   apply Real.closure fn
@@ -64,8 +64,8 @@ theorem Block.Loaded.major (loaded : B.Loaded U R F)
     ⟨by rw [empty]; exact .nil, Interprets.fields world.model dms, Interprets.fields world.model dhs⟩
   rw [ep] at input
   have data := (world.data found mem).mp input
-  have works := data.calls world found h
-    (loaded.branches world runs ext globals found len more (supply.drop x _) dm.isSpine dh) rfl
+  have works := data.calls world.toDirectWorld found h
+    (loaded.branches world runs ext globals len more (supply.drop x _) dm.isSpine dh) rfl
   have r : RunsTo R (pushAll .nil (fixed ++ [w])) (B.dispatch j bs) v := by
     rw [pushAll, List.foldl_append]
     exact ⟨_, _, run⟩
@@ -80,12 +80,12 @@ theorem Block.Loaded.major (loaded : B.Loaded U R F)
 
 /-- a runtime entry of a checked block realises its declared kernel term. -/
 theorem Block.Loaded.member (loaded : B.Loaded U R F)
-    (world : PlainWorld P.sig R) (runs : P.Runs R) (ext : Extends U P.sig)
+    (world : RealWorld P R) (runs : P.Runs R) (ext : Extends U P.sig)
     (globals : Globals U P.sig R) (decl : U.families B.family = some F)
     (mem : F.members[j]? = some M) (d : Typed U (B.kernel j M) T) (env : Val) :
     Realises R env (.glob (B.names j)) (Real P.sig R T (B.kernel j M)) := by
   obtain ⟨bs, code, _⟩ := loaded.table mem
-  have empty := ((world.plain B.family F (ext.families decl)).2 M (List.mem_of_getElem? mem)).1
+  have empty := ((world.direct B.family F (ext.families decl)).2 M (List.mem_of_getElem? mem)).1
   rw [Block.kernel_plain empty] at d ⊢
   have after : AfterFixed U P.sig R (B.last j) (.lam (B.dispatch j bs)) B.outer B.arity :=
     loaded.major world runs ext globals decl mem code

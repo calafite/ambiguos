@@ -98,8 +98,8 @@ theorem Supplies.later {ρ env n tail} (h : Supplies S R Γ σ ρ env) (ext : Ex
 /-- realisation of the compiled branches at one closing substitution.
 the code uses the unshifted methods, checked under the extra major binder. -/
 theorem Block.Loaded.branches (loaded : B.Loaded U R F)
-    (world : PlainWorld P.sig R) (runs : P.Runs R) (ext : Extends U P.sig)
-    (globals : Globals U P.sig R) (found : P.sig.families B.family = some F)
+    (world : RealWorld P R) (runs : P.Runs R) (ext : Extends U P.sig)
+    (globals : Globals U P.sig R)
     (len : fixed.length = B.arity)
     (sub : SubTyped P.sig σ Γ [])
     (supply : Supplies P.sig R Γ σ (B.outer.push false) (pushAll .nil fixed))
@@ -116,15 +116,13 @@ theorem Block.Loaded.branches (loaded : B.Loaded U R F)
   have run := app.branch sel
   obtain ⟨m, g, code⟩ := bindCode code
   obtain ⟨b, strip, er⟩ := bindCode code
-  have all := (((world.plain B.family F found).2 M (List.mem_of_getElem? mem)).2 C
-    (List.mem_of_getElem? ctor)).2
-  rw [plain_marks all B.names B.arity] at strip
+  rw [slot_marks C.args B.names B.arity] at strip
   let ρ : Layout := fun i n => B.outer i (n + retained C.args + 1)
   let τ : Layout := fun i n => B.outer.push false i (n + (1 + xs.length))
   have along : ρ.Along τ Nat.succ := by
     intro i n
     change B.outer i (n + (1 + xs.length)) = B.outer i (n + retained C.args + 1)
-    rw [retained_plain all, size, show n + (1 + C.args.length) = n + C.args.length + 1 by omega]
+    rw [size, show n + (1 + retained C.args) = n + retained C.args + 1 by omega]
   obtain ⟨b', strip', er'⟩ := along.strip (S := U) (e := e) strip er
   have g' : B.methods.shift.get (F.methodIndex j c) = some m.shift := by
     rw [Tm.shift, Tm.shift, rename_eq_subst, rename_eq_subst m]

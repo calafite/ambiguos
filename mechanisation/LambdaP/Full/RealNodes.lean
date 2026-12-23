@@ -7,7 +7,11 @@ modified: 2026-12-23
 import LambdaP.Full.RealSpines
 
 /-!
-# constructor realisation for plain declarations
+# constructor realisation for direct declarations
+
+a direct family has no parameters and no indices. its fields have closed types, and its recursive
+fields have no binders. any field may be omitted: an omitted field is typed and contributes
+nothing to the runtime tuple.
 -/
 
 namespace LambdaP.Full
@@ -15,13 +19,13 @@ namespace LambdaP.Full
 variable {U S : Signature} {R : Runtime} {F : Family} {M : Member} {C : Ctor}
   {f j c k : Nat} {p a : Tm} {v : Val} {σ : Sub} {Γ : Ctx}
 
-/-- the chosen meaning of a plain member tests runtime trees at empty parameters. -/
-theorem PlainWorld.data (h : PlainWorld S R) (found : S.families f = some F)
+/-- the chosen meaning of a direct member tests runtime trees at empty parameters. -/
+theorem DirectWorld.data (h : DirectWorld S R) (found : S.families f = some F)
     (mem : F.members[j]? = some M) :
     Real S R (.data f j .nil .nil) a v ↔
       DataReal S R (meaningOf S R) f F .nil (.value j .nil a v) := by
   obtain ⟨d⟩ := h.presentation found
-  obtain ⟨params, members⟩ := h.plain f F found
+  obtain ⟨params, members⟩ := h.direct f F found
   have ps : Parameters S R F .nil := by unfold Parameters; rw [params]; exact .nil
   have ix : SpineAt S R (bound M.indices) (Tm.nil.spineSub blank) .nil .nil .nil := by
     rw [(members M (List.mem_of_getElem? mem)).1]; exact .nil
@@ -29,38 +33,50 @@ theorem PlainWorld.data (h : PlainWorld S R) (found : S.families f = some F)
   rw [(d.meaning mem ps ix).chosen]
   rfl
 
-/-- every entry of a plain field telescope supplies its part of the node test. -/
-theorem Values.nodeFields {args : List Arg} (world : PlainWorld S R)
-    (found : S.families f = some F) (all : ∀ x ∈ args, x.Plain)
+/-- every entry of a direct field telescope supplies its part of the node test. -/
+theorem Fielded.nodeFields {args : List Arg} (world : DirectWorld S R)
+    (found : S.families f = some F) (all : ∀ x ∈ args, x.Direct)
     (target : ∀ m, (∃ b ds ix, Arg.recursive b ds m ix ∈ args) → ∃ N, F.members[m]? = some N)
-    (h : Values S R (entries f 0 k args) σ a v) :
+    (h : Fielded S R (entries f 0 k args) σ a v) :
     DataReal S R (meaningOf S R) f F .nil (.fields args σ a v) := by
   induction args generalizing σ a v k with
   | nil => cases h; exact .done
   | cons x xs ih =>
-    have plain := all x (by simp)
+    have direct := all x (by simp)
     have rest := fun y hy => all y (List.mem_cons_of_mem _ hy)
     have targets : ∀ m, (∃ b ds ix, Arg.recursive b ds m ix ∈ xs) → ∃ N, F.members[m]? = some N := by
       rintro m ⟨b, ds, ix, mem⟩
       exact target m ⟨b, ds, ix, List.mem_cons_of_mem _ mem⟩
-    cases h with
-    | cons ty real tail =>
-      have later := ih rest targets tail
-      cases x with
-      | ordinary b t =>
-        obtain ⟨rfl, _⟩ := plain
-        exact .kept (Interprets.term world.model ty).chosen real later
-      | recursive b ds m ix =>
-        obtain ⟨rfl, rfl, rfl⟩ := plain
-        obtain ⟨_, mem⟩ := target m ⟨_, _, _, List.mem_cons_self ..⟩
-        exact .keptRec (.child ((world.data found mem).mp real)) later
+    cases x with
+    | ordinary b t =>
+      cases h with
+      | kept hk ty real tail =>
+        have kb : b = true := hk
+        subst kb
+        exact .kept (Interprets.term world.model ty).chosen real (ih rest targets tail)
+      | dropped hk ty tail =>
+        have kb : b = false := hk
+        subst kb
+        exact .dropped (Interprets.term world.model ty).chosen (ih rest targets tail)
+    | recursive b ds m ix =>
+      obtain ⟨rfl, rfl⟩ := direct
+      obtain ⟨_, mem⟩ := target m ⟨_, _, _, List.mem_cons_self ..⟩
+      cases h with
+      | kept hk ty real tail =>
+        have kb : b = true := hk
+        subst kb
+        exact .keptRec (.child ((world.data found mem).mp real)) (ih rest targets tail)
+      | dropped hk ty tail =>
+        have kb : b = false := hk
+        subst kb
+        exact .droppedRec (ih rest targets tail)
 
 /-- introduce a constructor from a realised field tuple. -/
-theorem PlainWorld.node (h : PlainWorld S R) (found : S.families f = some F)
+theorem DirectWorld.node (h : DirectWorld S R) (found : S.families f = some F)
     (mem : F.members[j]? = some M) (ctor : M.ctors[c]? = some C)
-    (args : Values S R (entries f F.params.length 0 C.args) blank a v) :
+    (args : Fielded S R (entries f F.params.length 0 C.args) blank a v) :
     Real S R (.data f j .nil .nil) (.con f j c .nil a) (.con (tag f j c) v) := by
-  obtain ⟨params, members⟩ := h.plain f F found
+  obtain ⟨params, members⟩ := h.direct f F found
   have m := List.mem_of_getElem? mem
   have t := List.mem_of_getElem? ctor
   obtain ⟨indices, methods⟩ := members M m
@@ -79,13 +95,13 @@ theorem PlainWorld.node (h : PlainWorld S R) (found : S.families f = some F)
   | intro valid _ _ _ _ => exact ⟨_, List.getElem?_eq_getElem (valid M m C t b ds n ix slot)⟩
 
 /-- realisation of an open constructor with arbitrary well typed field expressions. -/
-theorem RealTerm.con (world : PlainWorld S R) (ext : Extends U S)
+theorem RealTerm.con (world : DirectWorld S R) (ext : Extends U S)
     (found : U.families f = some F) (mem : F.members[j]? = some M) (ctor : M.ctors[c]? = some C)
     (params : Judg U Γ (.fields p (bound F.params) blank))
     (ih : RealFields U S R Γ a (entries f F.params.length 0 C.args) (p.spineSub blank)) :
     RealTerm U S R Γ (.con f j c p a) (.data f j p (resultIndices f F C p a)) := by
   have decl := ext.families found
-  obtain ⟨empty, members⟩ := world.plain f F decl
+  obtain ⟨empty, members⟩ := world.direct f F decl
   obtain ⟨result, all⟩ := (members M (List.mem_of_getElem? mem)).2 C (List.mem_of_getElem? ctor)
   rw [empty] at params
   have ep := params.fields_nil
@@ -105,11 +121,8 @@ theorem RealTerm.con (world : PlainWorld S R) (ext : Extends U S)
   cases eq
   cases run with
   | con ev =>
-    have fields := ih.allKept (by rw [List.length_map, entries_length]) (by
-      intro mark h
-      obtain ⟨x, hx, rfl⟩ := List.mem_map.mp h
-      exact (all x hx).kept) code
+    have fields := ih.fielded sub supply (by rw [entries_kept]; exact code) ev
     rw [resultIndices, result]
-    exact world.node decl mem ctor (ih.tuple sub supply fields ev)
+    exact world.node decl mem ctor fields
 
 end LambdaP.Full

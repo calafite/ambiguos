@@ -51,7 +51,7 @@ theorem Globals.name (h : Globals U S R) (ext : Extends U S) (model : Interprets
     (.symm (.unfold (ext.definitions found) ca cb (ty.extend ext) (term.extend ext)))
 
 /-- realisation by induction on typing in a declaration prefix. -/
-theorem Judg.erased (d : Judg U Γ J) (world : PlainWorld P.sig R) (runs : P.Runs R)
+theorem Judg.erased (d : Judg U Γ J) (world : RealWorld P R) (runs : P.Runs R)
     (ext : Extends U P.sig) (names : Globals U P.sig R) (recs : Recursors U P.sig R) :
     Erased U P.sig R Γ J := by
   induction d <;> simp only [Erased] at * <;> try trivial
@@ -85,10 +85,10 @@ theorem Judg.erased (d : Judg U Γ J) (world : PlainWorld P.sig R) (runs : P.Run
     exact RealTerm.jElim world.sig world.model (A.extend ext) (q.extend ext)
       (m.extend ext) (d.extend ext) base
   case prim found args _ a _ =>
-    exact RealTerm.prim world runs (ext.primitives found) args.isSpine a
+    exact RealTerm.prim (world.prims runs) (ext.primitives found) args.isSpine a
   case const g ca cb A d _ _ => exact Globals.name names ext world.model g ⟨ca, cb, ⟨_, A⟩, d⟩
   case con found mem ctor params _ _ _ args _ =>
-    exact RealTerm.con world ext found mem ctor params args
+    exact RealTerm.con world.toDirectWorld ext found mem ctor params args
   case elim f m g p ms hs ix s _ _ methods _ major =>
     exact recs f m g p ms hs ix s methods major
   case conv _ eq term _ =>
@@ -99,7 +99,7 @@ theorem Judg.erased (d : Judg U Γ J) (world : PlainWorld P.sig R) (runs : P.Run
       (fun v t e => (b v t e).extend ext) (fun v e => (d v e).extend ext) br df scr
 
 /-- the empty layout instance supplies the closed realisation statement. -/
-theorem PlainWorld.closed (world : PlainWorld P.sig R)
+theorem RealWorld.closed (world : RealWorld P R)
     (names : P.Runs R → Globals P.sig P.sig R)
     (recs : P.Runs R → Recursors P.sig P.sig R) : Realisation P R := by
   intro runs A u e steps unfoldings v ty _ er ev

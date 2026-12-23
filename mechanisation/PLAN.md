@@ -648,3 +648,48 @@ Where the paper's text should change.
 - Thm. pure and App. pure: the proof of the kernel claims uses no tables on indexed data.
   State the tables as ranging over literals and unindexed algebraic data, or add the
   conservativity of the later declarations over the indices of the prefix.
+
+## Realisation beyond plain families, step 1: erased fields (seventh pass, 2026-12-23)
+
+Standard axioms only (propext, Classical.choice, Quot.sound). No typing, declaration, reduction,
+erasure or evaluation rule changed, and no model definition changed.
+
+Proved.
+
+- Full/PlainFamilies: `Arg.Direct`, `Family.Direct`. A direct family has no parameters, no indices,
+  empty constructor results, ordinary fields with closed types (`Scoped 0`, any mark, any type
+  including function types) and recursive fields without binders and with empty indices.
+  `Family.Plain.direct`.
+- Full/RealSpines: `DirectWorld S R` (ordered signature, model, every family direct) replaces
+  `PlainWorld` in all lemmas which do not read data; `PlainWorld.toDirect`. `Fielded` is a realised
+  field tuple in which an omitted entry is only typed; `RealFields.fielded` reads it from the
+  erasure in `.fields marks` mode.
+- Full/RealNodes: `DirectWorld.data`, `Fielded.nodeFields`, `DirectWorld.node`, `RealTerm.con` for
+  direct families (omitted ordinary fields, omitted direct children).
+- Full/RealFeed: `Feed` has a second step `skip` for an erased product. `keptSlots`, `reqSlots`
+  replace the plain slot lists; `fieldSlots_keptSlots`, `calls_reqSlots`, `keptSlots_zero`.
+- Full/RealArguments: `Prepared` has `erased` and `erasedChild`; `Prepared.fields` and
+  `Prepared.hyps` separate the kernel position of a field from its position in the runtime tuple
+  (`pos`, `rs`, `n`). Full/RealMethod, RealRecursors: `DataReal.calls` now needs the typing of the
+  field spine, because an omitted recursive field carries no typing in `DataReal`
+  (`Judg.fields_cons_inv`, `CasesAt.elimTyped`). Full/RealStrip, RealRenaming, RealBlockBranch,
+  RealBlock: `Feed.strip` and `slot_marks` use the marks of the slots, so omitted method binders are
+  stripped as erased abstractions.
+- Full/RealPrimitive: `PrimitiveReads` and `RealWorld` (a `DirectWorld` with a reading of the tables).
+  `PlainWorld.reads` (tables over plain data, as before) and Full/RealLiteral `Literal.reads`
+  (tables whose arguments are literals, any result which is a canonical tree of a direct family).
+  `Judg.realTree` realises canonical trees of direct families.
+- Full/Realisation: `Pure.realisation_of_world`; `Pure.realisation` is now its corollary.
+- Full/DirectPure: `Pure.direct_realisation` and `Pure.direct_pure`: for every pure program whose
+  families are direct and whose tables take literals, `Realisation P R` and `PureTheorem P R`, with
+  no other hypothesis (the model is `Ordered.literalTablesModel`). `Pure.direct_pure_noPrimitives`.
+- Full/DirectExamples: a record with an omitted literal and a retained literal, a projection by
+  elimination, its erased code run to the retained literal, `projection : Reduces program.sig body
+  (.lit 5) .litTy` obtained from `Pure.direct_realisation`, and `sound : PureTheorem`.
+
+Differences from the paper. None in statements. The class covered is direct families, with tables
+over literals or no tables; tables over data still need `PlainWorld` (all families plain) and are
+not covered for families with erased fields.
+
+Not proved at this step: parameters, dependent field types, indices, functional children, and tables
+over data in the presence of such families.

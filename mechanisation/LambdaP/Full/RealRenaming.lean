@@ -61,9 +61,9 @@ theorem Layout.Along.erase (h : ρ.Along τ r) (S : Signature) (t : Tm) (mode : 
 
 /-- a translated method body can be checked under the additional kernel binder. -/
 theorem Layout.Along.strip {slots : List Slot} {m b : Tm} (h : ρ.Along τ r)
-    (strip : methodBody (slots.map fun _ => true) m = some b)
+    (strip : methodBody (slots.map Slot.mark) m = some b)
     (er : eraseWith S totalName (ρ.assign slots) .term b = some e) :
-    ∃ b', methodBody (slots.map fun _ => true) (m.rename r) = some b' ∧
+    ∃ b', methodBody (slots.map Slot.mark) (m.rename r) = some b' ∧
       eraseWith S totalName (τ.assign slots) .term b' = some e := by
   induction slots generalizing r ρ τ m with
   | nil =>
@@ -73,32 +73,19 @@ theorem Layout.Along.strip {slots : List Slot} {m b : Tm} (h : ρ.Along τ r)
     obtain ⟨D, body, rfl, next⟩ := methodBody_step strip
     rw [Layout.assign_cons] at er ⊢
     obtain ⟨x, eq, code⟩ := ih (h.put slot) next er
-    exact ⟨x, eq, code⟩
+    refine ⟨x, ?_, code⟩
+    simpa [Tm.rename, methodBody] using eq
 
-/-- all the slots used by a plain method are retained. -/
-theorem plain_marks {args : List Arg} (all : ∀ a ∈ args, a.Plain)
-    (names : Nat → Name) (fixed : Nat) :
+/-- the marks of the method binders are the marks of the field slots and the call slots. -/
+theorem slot_marks (args : List Arg) (names : Nat → Name) (fixed : Nat) :
     args.map Arg.kept ++ (recursives [] 0 args).map (fun r => r.2.2.1) =
-      (fieldSlots args ++ calls names fixed args).map (fun _ => true) := by
-  have keys : args.map Arg.kept = args.map fun _ => true :=
-    List.map_congr_left (fun a g => (all a g).kept)
-  have recs : ∀ start flags,
-      (recursives flags start args).map (fun r => r.2.2.1) =
-      (recursives flags start args).map (fun _ => true) := by
-    clear keys
-    induction args with
-    | nil => intro _ _; rfl
-    | cons a args ih =>
-      intro start flags
-      have tail := ih (fun x g => all x (List.mem_cons_of_mem _ g)) (start+1) (a.isOrdinary :: flags)
-      have plain := all _ (List.mem_cons_self ..)
-      cases a with
-      | ordinary => exact tail
-      | recursive =>
-        obtain ⟨rfl, _, _⟩ := plain
-        exact congrArg (List.cons true) tail
-  rw [keys, recs, List.map_append]
-  simp [fieldSlots, calls, Function.comp_def]
-  apply List.ext_getElem <;> simp
+      (fieldSlots args ++ calls names fixed args).map Slot.mark := by
+  rw [List.map_append, fieldSlots_keptSlots, keptSlots_marks]
+  congr 1
+  unfold calls
+  rw [List.map_map]
+  apply List.map_congr_left
+  rintro ⟨pos, flags, k, tele, j, ix⟩ _
+  cases k <;> rfl
 
 end LambdaP.Full

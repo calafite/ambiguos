@@ -16,7 +16,7 @@ variable {S : Signature} {R : Runtime} {F : Family} {M : Member} {C : Ctor}
   {f j c l : Nat} {ms hs a t s : Tm} {names : Nat → Name} {fixed xs : List Val}
 
 /-- a telescope application at the precise type and reduct of the iota rule. -/
-theorem Prepared.method (world : PlainWorld S R) (found : S.families f = some F)
+theorem Prepared.method (world : DirectWorld S R) (found : S.families f = some F)
     (h : CasesAt S R f F l .nil ms hs .nil ms hs)
     (mem : F.members[j]? = some M) (ctor : M.ctors[c]? = some C)
     (args : Judg S [] (.fields a (entries f F.params.length 0 C.args) blank))
@@ -27,7 +27,7 @@ theorem Prepared.method (world : PlainWorld S R) (found : S.families f = some F)
       (resultAt ms j .nil (.con f j c .nil a)) (elimReduct f F C .nil ms hs a t) := by
   have inM := List.mem_of_getElem? mem
   have inC := List.mem_of_getElem? ctor
-  obtain ⟨empty, members⟩ := world.plain f F found
+  obtain ⟨empty, members⟩ := world.direct f F found
   obtain ⟨result, all⟩ := (members M inM).2 C inC
   obtain ⟨size, asp, alen⟩ := ready.lengths
   have msp := h.motives.first.1.isSpine
@@ -61,22 +61,23 @@ theorem Prepared.method (world : PlainWorld S R) (found : S.families f = some F)
   rw [methodInner_eq] at first
   have last := ready.hyps (label := tag f j c) (T := methodResult f F j c C)
     (t := apps t (C.args.map Arg.kept) a) (mot := F.members.length)
-    (xs := xs) (start := 0) (done := 0) (b := blank) (β := a.spineSub (ms.spineSub blank))
+    (xs := xs) (pos := 0) (rs := 0) (done := 0) (n := C.args.length) (b := blank)
+    (β := a.spineSub (ms.spineSub blank))
     (flags := []) (by omega) (by intro i w g; rwa [Nat.zero_add])
     (by
       intro k u g
       have key := Tm.spine_get msp g blank
       rw [mlen] at key
-      rw [show 0 + xs.length + (F.members.length - 1 - k) =
+      rw [show 0 + C.args.length + (F.members.length - 1 - k) =
         (F.members.length - 1 - k) + a.length by omega, Tm.spine_tail asp]
       exact key)
     (by
       intro i x g
-      rw [Nat.zero_add, Nat.zero_add, size, ← alen]
+      rw [Nat.zero_add, Nat.zero_add, ← alen]
       exact Tm.spine_get asp g _)
   rw [size] at last
   rw [final] at last
-  rw [methodType_eq, fieldSlots_plain all, calls_plain all]
+  rw [methodType_eq, fieldSlots_keptSlots, calls_reqSlots all]
   unfold elimReduct
   change Feed _ _ _ _ _ _ _ (apps _ _ (hypotheses f .nil ms hs blank a _ _))
   rw [reidx]
@@ -86,7 +87,7 @@ theorem Prepared.method (world : PlainWorld S R) (found : S.families f = some F)
 def Branches (S : Signature) (R : Runtime) (f : Nat) (F : Family) (ms hs : Tm)
     (names : Nat → Name) (fixed : List Val) : Prop :=
   ∀ {j M c C a} {xs : List Val} {t env v}, F.members[j]? = some M → M.ctors[c]? = some C →
-    xs.length = C.args.length → hs.get (F.methodIndex j c) = some t →
+    xs.length = retained C.args → hs.get (F.methodIndex j c) = some t →
     Feed S R (branchEnv fixed (tag f j c) (pack xs))
       ((methodType f F j c C).subst (ms.spineSub blank)) t
       (fieldSlots C.args ++ calls names fixed.length C.args)
@@ -95,7 +96,7 @@ def Branches (S : Signature) (R : Runtime) (f : Nat) (F : Family) (ms hs : Tm)
     Real S R (resultAt ms j .nil (.con f j c .nil a)) (elimReduct f F C .nil ms hs a t) v
 
 /-- the node agrees with the scrutinee and the method with the elimination. -/
-theorem Prepared.node (world : PlainWorld S R) (found : S.families f = some F)
+theorem Prepared.node (world : DirectWorld S R) (found : S.families f = some F)
     (h : CasesAt S R f F l .nil ms hs .nil ms hs)
     (mem : F.members[j]? = some M) (ctor : M.ctors[c]? = some C)
     (red : Reduces S s (.con f j c .nil a) (.data f j .nil .nil))
@@ -106,7 +107,7 @@ theorem Prepared.node (world : PlainWorld S R) (found : S.families f = some F)
   obtain ⟨t, _, get, _, method⟩ := h.methods.method mem ctor
   have feed := ready.method world found h mem ctor args t
   have inds : SpineAt S R (bound M.indices) (Tm.nil.spineSub blank) .nil .nil .nil := by
-    rw [((world.plain f F found).2 M (List.mem_of_getElem? mem)).1]; exact .nil
+    rw [((world.direct f F found).2 M (List.mem_of_getElem? mem)).1]; exact .nil
   have eq := h.equal found mem inds red.2.2
   obtain ⟨left, right, _⟩ := eq.endpoints world.sig .nil
   have major := Interprets.equality world.model red.2.2

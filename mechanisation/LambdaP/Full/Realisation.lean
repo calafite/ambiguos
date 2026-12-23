@@ -16,7 +16,7 @@ variable {P Q : Program} {R : Runtime}
 
 /-- every previously declared name realises its kernel body in the final
 runtime. a block uses only the induction hypothesis for its strict prefix. -/
-theorem Pure.globals (pure : Pure Q) (world : PlainWorld P.sig R) (runs : P.Runs R)
+theorem Pure.globals (pure : Pure Q) (world : RealWorld P R) (runs : P.Runs R)
     (ext : Extends Q.sig P.sig) (matchR : Q.Matches R) : Globals Q.sig P.sig R := by
   induction pure with
   | empty => intro _ _ _ g; cases g
@@ -66,15 +66,22 @@ theorem Pure.globals (pure : Pure Q) (world : PlainWorld P.sig R) (runs : P.Runs
       rw [prior.1] at found
       exact names found env
 
+/-- **realisation of erasure** for a pure program with a world of direct families and a reading
+of its tables: a successful evaluation of a closed erased term realises that term at its chosen
+meaning. -/
+theorem Pure.realisation_of_world (pure : Pure P) (world : RealWorld P R) : Realisation P R :=
+  world.closed
+    (fun runs => pure.globals world runs (.refl _) (fun {g _} _ => runs.definitions g))
+    (fun runs => world.toDirectWorld.recursors runs (.refl _))
+
 /-- **realisation of erasure for plain programs.** a successful evaluation
 of a closed erased term realises that term at its chosen meaning. -/
 theorem Pure.realisation (pure : Pure P)
     (plain : ∀ f F, P.sig.families f = some F → F.Plain) (R : Runtime) :
-    Realisation P R := by
-  have world : PlainWorld P.sig R := ⟨pure.ordered, plain⟩
-  exact world.closed
-    (fun runs => pure.globals world runs (.refl _) (fun {g _} _ => runs.definitions g))
-    (fun runs => world.recursors runs (.refl _))
+    Realisation P R :=
+  pure.realisation_of_world
+    ⟨(⟨pure.ordered, plain⟩ : PlainWorld P.sig R).toDirect,
+      fun runs => PlainWorld.reads ⟨pure.ordered, plain⟩ runs⟩
 
 /-- **the pure theorem for plain programs.** consistency, disjointness,
 canonicity and adequacy of erasure, including structural definitions. -/

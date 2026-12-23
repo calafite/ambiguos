@@ -27,6 +27,9 @@ inductive Feed (S : Signature) (R : Runtime) (env : Val) :
       (slot 0).isSome = true →
       Feed S R env (B.inst x) (.app true t x) slots T y →
       Feed S R env (.pi true A B) t (slot :: slots) T y
+  | skip {A B t x slot slots T y} : (∀ n, slot n = none) → Typed S x A →
+      Feed S R env (B.inst x) (.app false t x) slots T y →
+      Feed S R env (.pi false A B) t (slot :: slots) T y
 
 variable {S : Signature} {R : Runtime} {env v : Val} {A t B u C z : Tm}
   {slots more : List Slot} {e : Expr}
@@ -36,6 +39,7 @@ theorem Feed.typed (h : Feed S R env A t slots B u) (ty : Typed S t A) : Typed S
   induction h with
   | done => exact ty
   | step arg _ _ _ ih => exact ih (.app ty arg)
+  | skip _ arg _ ih => exact ih (.app ty arg)
 
 /-- concatenate the field applications and the hypothesis applications. -/
 theorem Feed.append (h : Feed S R env A t slots B u) (rest : Feed S R env B u more C z) :
@@ -43,6 +47,7 @@ theorem Feed.append (h : Feed S R env A t slots B u) (rest : Feed S R env B u mo
   induction h with
   | done => exact rest
   | step arg slot code _ ih => exact .step arg slot code (ih rest)
+  | skip none arg _ ih => exact .skip none arg (ih rest)
 
 /-- evaluating an ordinary method call uses the supplied slots at depth zero. -/
 theorem Feed.run (h : Feed S R env A t slots B u) (model : Interprets S S R)
@@ -59,89 +64,127 @@ theorem Feed.run (h : Feed S R env A t slots B u) (model : Interprets S S R)
     | app df da db =>
       exact (fn _ _ _ df).apply (Interprets.term model ty) (Interprets.term model arg)
         (offer .nil g _ _ _ da) _ _ _ db
+  | @skip A B t x slot slots T y none arg tail ih =>
+    rw [List.filterMap_cons, none 0] at run
+    exact ih (.app ty arg) (fun _ _ _ ev =>
+      (fn _ _ _ ev).skip (Interprets.term model ty) (Interprets.term model arg)) run
 
-/-- the direct slots for a consecutive sequence of retained fields. -/
-def positions (start : Nat) : Nat → List Slot
-  | 0 => []
-  | n+1 => (fun depth => some (.var (start + depth))) :: positions (start+1) n
+/-- whether a slot supplies code at depth zero. an omitted binder has no code. -/
+def Slot.mark (slot : Slot) : Bool := (slot 0).isSome
 
-/-- slots for recursive calls in a list of plain fields. -/
-def requests (names : Nat → Name) (fixed fields start : Nat) : List Arg → List Slot
+/-- the slots of the field binders of a method, in constructor order: a retained field is read
+at its position in the runtime tuple, an omitted field has no code. -/
+def keptSlots (start : Nat) : List Arg → List Slot
   | [] => []
-  | .ordinary _ _ :: rest => requests names fixed fields (start+1) rest
-  | .recursive _ _ j _ :: rest =>
-    (fun n => some (childCall names fixed fields start j 0 n)) ::
-      requests names fixed fields (start+1) rest
+  | a :: rest =>
+    cond a.kept (fun depth => some (Expr.var (start + depth))) (fun _ => none) ::
+      keptSlots (cond a.kept (start + 1) start) rest
+
+/-- the slots of the recursion hypotheses of a direct constructor. `start` is the position of
+the next retained field in the runtime tuple. -/
+def reqSlots (names : Nat → Name) (fixed fields : Nat) : Nat → List Arg → List Slot
+  | _, [] => []
+  | start, .ordinary k _ :: rest => reqSlots names fixed fields (cond k (start + 1) start) rest
+  | start, .recursive k _ j _ :: rest =>
+    cond k (fun depth => some (childCall names fixed fields start j 0 depth)) (fun _ => none) ::
+      reqSlots names fixed fields (cond k (start + 1) start) rest
 
 variable {args : List Arg} {names : Nat → Name} {fixed fields : Nat}
 
-/-- all the fields of a plain constructor survive erasure. -/
-theorem retained_plain (all : ∀ a ∈ args, a.Plain) : retained args = args.length := by
+/-- the retained fields of a constructor with one more argument. -/
+theorem retained_snoc (pre : List Arg) (a : Arg) :
+    retained (pre ++ [a]) = retained pre + if a.kept then 1 else 0 := by
   unfold retained
-  rw [List.filter_eq_self.mpr (fun a h => (all a h).kept)]
+  rw [List.filter_append]
+  cases h : a.kept <;> simp [h]
 
-/-- the number of retained fields before any position in the constructor. -/
-theorem retained_take (all : ∀ a ∈ args, a.Plain) (i : Nat) (hi : i ≤ args.length) :
-    retained (args.take i) = i := by
-  rw [retained_plain (fun a h => all a (List.mem_of_mem_take h)), List.length_take,
-    Nat.min_eq_left hi]
+/-- the retained fields of a constructor with a leading argument. -/
+theorem retained_cons (a : Arg) (rest : List Arg) :
+    retained (a :: rest) = (if a.kept then 1 else 0) + retained rest := by
+  unfold retained
+  cases h : a.kept <;> simp [h, Nat.add_comm]
 
-/-- generated calls for a plain constructor are direct recursive calls. -/
-theorem calls_plain (all : ∀ a ∈ args, a.Plain) :
-    calls names fixed args = requests names fixed args.length 0 args := by
+/-- field slots of any constructor are the slots of the retained fields in tuple order. -/
+theorem fieldSlots_keptSlots (args : List Arg) : fieldSlots args = keptSlots 0 args := by
+  suffices ∀ pre rest : List Arg,
+      ((rest.zipIdx pre.length).map fun (a, i) n =>
+        if a.kept then some (Expr.var (retained ((pre ++ rest).take i) + n)) else none) =
+        keptSlots (retained pre) rest by simpa [fieldSlots, retained] using this [] args
+  intro pre rest
+  induction rest generalizing pre with
+  | nil => rfl
+  | cons a rest ih =>
+    have take : (pre ++ a :: rest).take pre.length = pre := by simp
+    have next := ih (pre ++ [a])
+    rw [List.length_append, List.length_singleton, List.append_assoc, List.singleton_append,
+      retained_snoc] at next
+    simp only [List.zipIdx_cons, List.map_cons, take, keptSlots]
+    rw [next]
+    cases h : a.kept <;> simp
+
+/-- slots of the retained fields read the variables in order. -/
+theorem keptSlots_zero (start : Nat) (args : List Arg) :
+    (keptSlots start args).filterMap (· 0) = (List.range' start (retained args)).map Expr.var := by
+  induction args generalizing start with
+  | nil => rfl
+  | cons a rest ih =>
+    rw [retained_cons]
+    cases h : a.kept
+    · simp only [keptSlots, h, Bool.cond_false, List.filterMap_cons, Nat.zero_add, Bool.false_eq_true,
+        ↓reduceIte]
+      exact ih start
+    · simp only [keptSlots, h, Bool.cond_true, List.filterMap_cons, Nat.add_comm 1, Nat.add_zero,
+        List.range'_succ, List.map_cons, ↓reduceIte]
+      rw [ih]
+
+/-- the marks of the field slots are the marks of the arguments. -/
+theorem keptSlots_marks (start : Nat) (args : List Arg) :
+    (keptSlots start args).map Slot.mark = args.map Arg.kept := by
+  induction args generalizing start with
+  | nil => rfl
+  | cons a rest ih =>
+    cases h : a.kept <;> simp [keptSlots, Slot.mark, h, ih]
+
+/-- generated calls for a direct constructor read the runtime position of each retained child. -/
+theorem calls_reqSlots (all : ∀ a ∈ args, a.Direct) :
+    calls names fixed args = reqSlots names fixed (retained args) 0 args := by
   unfold calls
-  rw [retained_plain all]
-  suffices ∀ (rest : List Arg) (start : Nat) (flags : List Bool),
-      (∀ a ∈ rest, a.Plain) → start + rest.length ≤ args.length →
-      (recursives flags start rest).map (fun (pos, _, k, ds, j, _) depth =>
-        if k then some (childCall names fixed args.length (retained (args.take pos)) j
-          (ds.filter Prod.fst).length depth) else none) =
-        requests names fixed args.length start rest from this args 0 [] all (by simp)
-  intro rest
-  induction rest with
-  | nil => intro _ _ _ _; rfl
+  suffices ∀ (pre rest : List Arg) (flags : List Bool), (∀ a ∈ rest, a.Direct) →
+      (recursives flags pre.length rest).map (fun (pos, _, k, ds, j, _) depth =>
+        if k then some (childCall names fixed (retained (pre ++ rest)) (retained ((pre ++ rest).take pos))
+          j (ds.filter Prod.fst).length depth) else none) =
+        reqSlots names fixed (retained (pre ++ rest)) (retained pre) rest by
+    exact this [] args [] all
+  intro pre rest
+  induction rest generalizing pre with
+  | nil => intro _ _; rfl
   | cons a rest ih =>
-    intro start flags h len
-    rw [List.length_cons] at len
-    have plain := h a (by simp)
-    have next := ih (start+1) (a.isOrdinary :: flags)
-      (fun x hx => h x (List.mem_cons_of_mem _ hx)) (by omega)
+    intro flags h
+    have direct := h a (by simp)
+    have next := ih (pre ++ [a]) (a.isOrdinary :: flags)
+      (fun x hx => h x (List.mem_cons_of_mem _ hx))
+    rw [List.length_append, List.length_singleton, List.append_assoc, List.singleton_append,
+      retained_snoc] at next
     cases a with
-    | ordinary => exact next
+    | ordinary k t =>
+      cases k <;> simpa [reqSlots, recursives, Arg.kept, Arg.isOrdinary] using next
     | recursive k ds j ix =>
-      obtain ⟨rfl, rfl, rfl⟩ := plain
-      rw [recursives, List.map_cons, requests]
-      simp only [retained_take all start (by omega)]
-      exact congrArg (List.cons _) next
+      obtain ⟨rfl, rfl⟩ := direct
+      have take : (pre ++ Arg.recursive k [] j Tm.nil :: rest).take pre.length = pre := by simp
+      simp only [Arg.isOrdinary, Arg.kept] at next
+      simp only [recursives, List.map_cons, take, reqSlots, List.filter_nil, List.length_nil]
+      cases k <;> simp_all
 
-/-- field slots of a plain constructor follow tuple order. -/
-theorem fieldSlots_plain (all : ∀ a ∈ args, a.Plain) :
-    fieldSlots args = positions 0 args.length := by
-  suffices ∀ (rest : List Arg) (start : Nat), (∀ a ∈ rest, a.Plain) →
-      start + rest.length ≤ args.length →
-      (rest.zipIdx start).map (fun (a, i) n =>
-        if a.kept then some (Expr.var (retained (args.take i) + n)) else none) =
-        positions start rest.length from this args 0 all (by simp)
-  intro rest
-  induction rest with
-  | nil => intro _ _ _; rfl
+/-- the marks of the hypothesis slots are the marks of the recursive fields. -/
+theorem reqSlots_marks (start : Nat) (args : List Arg) :
+    (reqSlots names fixed fields start args).map Slot.mark =
+      (recursives flags pos args).map (fun r => r.2.2.1) := by
+  induction args generalizing start flags pos with
+  | nil => rfl
   | cons a rest ih =>
-    intro start h len
-    rw [List.length_cons] at len
-    simp only [List.zipIdx_cons, List.map_cons, List.length_cons, positions,
-      (h a (by simp)).kept, retained_take all start (by omega), ↓reduceIte]
-    rw [ih (start+1) (fun x hx => h x (List.mem_cons_of_mem _ hx)) (by omega)]
-
-/-- reading all field slots at the branch root gives the generated variables. -/
-theorem positions_zero (n : Nat) :
-    (positions 0 n).filterMap (· 0) = (List.range n).map Expr.var := by
-  suffices ∀ start, (positions start n).filterMap (· 0) =
-      (List.range' start n).map Expr.var by simpa only [List.range_eq_range'] using this 0
-  induction n with
-  | zero => intro _; rfl
-  | succ n ih =>
-    intro start
-    simp only [positions, List.filterMap_cons, List.range'_succ, List.map_cons, Nat.add_zero]
-    rw [ih]
+    cases a with
+    | ordinary k t => simpa [reqSlots, recursives] using ih _
+    | recursive k ds j ix =>
+      cases k <;> simp [reqSlots, recursives, Slot.mark] <;> exact ih _
 
 end LambdaP.Full

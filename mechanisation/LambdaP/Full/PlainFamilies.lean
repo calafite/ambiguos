@@ -33,6 +33,32 @@ def Family.Plain (F : Family) : Prop :=
   F.params = [] ∧ ∀ M ∈ F.members, M.indices = [] ∧
     ∀ C ∈ M.ctors, C.result = .nil ∧ ∀ a ∈ C.args, a.Plain
 
+/-- an argument of a direct family: a closed type under any mark, or a recursive field without
+binders and with empty indices. -/
+def Arg.Direct : Arg → Prop
+  | .ordinary _ t => t.Scoped 0
+  | .recursive _ tele _ indices => tele = [] ∧ indices = .nil
+
+/-- a family without parameters or indices, whose fields have closed types or are direct
+recursive occurrences. any field may be omitted. -/
+def Family.Direct (F : Family) : Prop :=
+  F.params = [] ∧ ∀ M ∈ F.members, M.indices = [] ∧
+    ∀ C ∈ M.ctors, C.result = .nil ∧ ∀ a ∈ C.args, a.Direct
+
+/-- a plain argument is direct. -/
+theorem Arg.Plain.direct {a : Arg} (h : a.Plain) : a.Direct := by
+  cases a with
+  | ordinary k t =>
+    obtain ⟨_, rfl | ⟨g, j, rfl⟩⟩ := h
+    · trivial
+    · exact ⟨trivial, trivial⟩
+  | recursive k tele j ix => exact h.2
+
+/-- a plain family is direct. -/
+theorem Family.Plain.direct {F : Family} (h : F.Plain) : F.Direct :=
+  ⟨h.1, fun M m => ⟨(h.2 M m).1, fun C c => ⟨((h.2 M m).2 C c).1,
+    fun a g => (((h.2 M m).2 C c).2 a g).direct⟩⟩⟩
+
 /-- a canonical tree of a prefix is canonical in every extension. -/
 theorem Canonical.extend {k a v} (h : Canonical U k a v) (ext : Extends U S) : Canonical S k a v := by
   induction h with
