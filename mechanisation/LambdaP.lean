@@ -86,3 +86,4 @@ import LambdaP.Full.PlainFamilies
 import LambdaP.Full.PlainModel
 import LambdaP.Full.PureKernel
 import LambdaP.Full.PlainExamples
+import LambdaP.Full.Shapes

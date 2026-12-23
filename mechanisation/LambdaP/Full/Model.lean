@@ -25,10 +25,22 @@ abbrev Typed (a A : Tm) : Prop := Judg Sg [] (.typed a A)
 /-- closed typed equality. -/
 abbrev Equal (a b A : Tm) : Prop := Judg Sg [] (.equal a b A)
 
+/-- the head form of a type which a semantic type interprets. two types interpreted by one semantic
+type have the same head form, so a product is never convertible to a family member. -/
+inductive Shape where
+  | universe
+  | void
+  | lit
+  | id
+  | pi
+  | data
+  | other
+
 /-- a semantic type. -/
 structure Sem where
   rel : Tm → Tm → Prop
   real : Tm → Val → Prop
+  shape : Shape := .other
 
 /-- semantically related terms of a type. -/
 def El (S : Sem) (A a b : Tm) : Prop :=
@@ -109,7 +121,7 @@ inductive DataRel (Φ : Tm → Sem) (f : Nat) (F : Family) (p : Tm) : DataMode �
       (∀ z z' c c', Tele Sg Φ (tele.map Prod.snd) l r z z' c c' →
         DataRel Φ f F p (.value j (indices.subst c)
           (apps x (tele.map Prod.fst) z) (apps y (tele.map Prod.fst) z'))) →
-      El Sg ⟨fun _ _ => True, fun _ _ => True⟩
+      El Sg { rel := fun _ _ => True, real := fun _ _ => True }
         (childType f p tele j indices l) x y →
       DataRel Φ f F p (.fields rest l r s s') →
       DataRel Φ f F p (.fields (.recursive k tele j indices :: rest) l r (.cons x s) (.cons y s'))
@@ -157,16 +169,18 @@ inductive DataReal (Φ : Tm → Sem) (f : Nat) (F : Family) (p : Tm) : RealMode 
 /-! ## the semantic types of the formers -/
 
 /-- the empty type. -/
-def voidSem : Sem := ⟨fun _ _ => False, fun _ _ => False⟩
+def voidSem : Sem := { rel := fun _ _ => False, real := fun _ _ => False, shape := .void }
 
 /-- literals. -/
 def litSem : Sem where
+  shape := .lit
   rel a b := ∃ v, Reduces Sg a (.lit v) .litTy ∧ Reduces Sg b (.lit v) .litTy
   real a v := ∃ n, Reduces Sg a (.lit n) .litTy ∧ v = .lit n
 
 /-- identity: the endpoints are related and both proofs reduce to
 reflexivity. -/
 def idSem (C : Tm) (SC : Sem) (x y : Tm) : Sem where
+  shape := .id
   rel p q := El Sg SC C x y ∧
     Equal Sg p (.refl C x) (.id C x y) ∧ Equal Sg q (.refl C x) (.id C x y) ∧
     (∃ C' x', Reduces Sg p (.refl C' x') (.id C x y)) ∧
@@ -175,6 +189,7 @@ def idSem (C : Tm) (SC : Sem) (x y : Tm) : Sem where
 
 /-- dependent functions. -/
 def piSem (kept : Bool) (B C : Tm) (SB : Sem) (F : Tm → Sem) : Sem where
+  shape := .pi
   rel f g := ∀ a b, El Sg SB B a b → El Sg (F a) (C.inst a) (.app kept f a) (.app kept g b)
   real f v :=
     match kept with
@@ -186,7 +201,7 @@ def piSem (kept : Bool) (B C : Tm) (SB : Sem) (F : Tm → Sem) : Sem where
 /-- a member of a family at parameters and indices. -/
 def dataSem (Φ : Tm → Sem) (f : Nat) (F : Family) (p : Tm) (j : Nat) (ix : Tm) : Sem :=
   ⟨fun a b => DataRel Sg Φ f F p (.value j ix a b),
-    fun a v => DataReal Sg run Φ f F p (.value j ix a v)⟩
+    fun a v => DataReal Sg run Φ f F p (.value j ix a v), .data⟩
 
 /-! ## the interpretation of types -/
 
@@ -225,7 +240,7 @@ def universeSem (j : Nat) : Sem :=
   ⟨fun X Y => ∃ S,
       Interp Sg run (fun k => if _ : k < j then universeSem k else voidSem) j X S ∧
       Interp Sg run (fun k => if _ : k < j then universeSem k else voidSem) j Y S,
-    fun _ _ => True⟩
+    fun _ _ => True, .universe⟩
 termination_by j
 
 /-- the interpretation of types. -/

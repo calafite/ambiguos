@@ -41,7 +41,7 @@ theorem Presentation.same (d : Presentation S R f F) (mem : F.members[j]? = some
   have e := d.environment pars
   have other := (inds.reverse types e.left).change types e
   have eq := d.dataEqual mem pars inds
-  simp only [dataSem, Sem.mk.injEq]
+  simp only [dataSem, Sem.mk.injEq, and_true]
   constructor
   · funext a b
     exact propext ⟨fun h => DataRel.move h d pars mem inds,

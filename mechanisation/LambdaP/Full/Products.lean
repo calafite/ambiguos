@@ -25,7 +25,7 @@ theorem Reduces.fixed (r : Reduces S x y A) (w : x.IsValue) : x = y := by
 theorem piSem.convert {F : Tm → Sem} (dom : Equal S A A' (.sort i))
     (cod : ∀ a b, El S T A a b → Equal S (B.inst a) (B'.inst a) (.sort j)) :
     piSem S R k A B T F = piSem S R k A' B' T F := by
-  simp only [piSem, Sem.mk.injEq]
+  simp only [piSem, Sem.mk.injEq, and_true]
   constructor
   · funext f g
     apply propext

@@ -465,7 +465,7 @@ theorem Interp.unique {univ m A S} (first : Interp Sg run univ m A S) :
           cases ihB dom'
           have same : ∀ a b, El Sg SB B a b → F a = F' a :=
             fun a b e => ihF a b e (fam' a b e)
-          simp only [piSem, Sem.mk.injEq]
+          simp only [piSem, Sem.mk.injEq, and_true]
           constructor
           · funext g h
             exact propext
@@ -498,7 +498,7 @@ theorem Interp.unique {univ m A S} (first : Interp Sg run univ m A S) :
               Tele Sg Ψ Γ (p.spineSub blank) (p.spineSub blank) s s' c c' →
                 Ψ (t.subst c) = Φ (t.subst c) := fun Γ t s s' c c' d h =>
             (agree Γ t s s' c c' d ((Tele.swap agree d.covered _ _ _ _).2 h)).symm
-          simp only [dataSem, Sem.mk.injEq]
+          simp only [dataSem, Sem.mk.injEq, and_true]
           constructor
           · funext a b
             exact propext ⟨fun h => h.agree agree trivial, fun h => h.agree back trivial⟩

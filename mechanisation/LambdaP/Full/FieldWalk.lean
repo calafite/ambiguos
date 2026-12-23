@@ -97,7 +97,7 @@ theorem Presentation.child {k ds ix} (d : Presentation S R f F) (sig : Ordered S
     (loc : Locals S R F p p (before.filterMap Arg.ordinary?) l r) {i T}
     (m : Meaning S R i ((Arg.recursive k ds j ix).type f F.params.length (ordinals before)
       |>.subst l) T)
-    (typed : El S ⟨fun _ _ => True, fun _ _ => True⟩ (childType f p ds j ix l) x y)
+    (typed : El S { rel := fun _ _ => True, real := fun _ _ => True } (childType f p ds j ix l) x y)
     (rel : ∀ z z' c c', Tele S (meaningOf S R) (ds.map Prod.snd) l r z z' c c' →
       DataRel S (meaningOf S R) f F p
         (.value j (ix.subst c) (LambdaP.Full.apps x (ds.map Prod.fst) z)
