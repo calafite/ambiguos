@@ -76,3 +76,5 @@ import LambdaP.Full.HypothesisTerm
 import LambdaP.Full.Reindex
 import LambdaP.Full.Recursion
 import LambdaP.Full.Finitary
+import LambdaP.Full.LamsCongruence
+import LambdaP.Full.HypothesisEqual

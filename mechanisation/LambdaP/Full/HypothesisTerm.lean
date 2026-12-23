@@ -75,31 +75,24 @@ theorem renameTele_id (ds : List (Bool × Tm)) (t : Nat) :
     obtain ⟨k, A⟩ := head
     simp only [renameTele, Ren.upN_id, Tm.rename_id, ih]
 
-/-- **the recursion hypothesis of a recursive field is typed** at the product
-over its closed domains, given a closed field of the instantiated type. -/
-theorem Presentation.hypTyped (d : Presentation S R f F) {before after k ds j' ix N}
+/-- the closed pieces of a recursion hypothesis: its domains are valid, its index
+spine is typed and the field applied to the domain variables is a member. -/
+theorem Presentation.hypPieces (d : Presentation S R f F) {before after k ds j' ix N}
     (inM : M ∈ F.members) (inC : C ∈ M.ctors)
     (shape : C.args = before ++ .recursive k ds j' ix :: after)
-    (mj : F.members[j']? = some N) {τ : Sub} {motive}
+    (mj : F.members[j']? = some N) {τ : Sub}
     (hp : Judg S [] (.fields p (bound F.params) blank))
-    (hm : Judg S [] (.fields ms (motiveTele f F l 0 F.members) (p.spineSub blank)))
-    (hh : Judg S [] (.fields hs (methodTele f F) (ms.spineSub (p.spineSub blank))))
-    (get : ms.get j' = some motive)
     (loc : Locals S R F p p' (before.filterMap Arg.ordinary?) σ τ)
     (hx : Typed S x (childType f p ds j' ix σ)) :
-    Typed S (hypLam f p ms hs σ ds j' ix x)
-      (pis (substTele σ 0 ds)
-        (.app true (apps motive [] (ix.subst (Sub.upN ds.length σ)))
-          (apps (x.rename (· + ds.length)) (ds.map Prod.fst) (varSpine ds.length 0)))) := by
+    Valid S [] (bound ((substTele σ 0 ds).map Prod.snd)) ∧
+    Judg S (bindCtx (substTele σ 0 ds) [])
+      (.fields (ix.subst (Sub.upN ds.length σ)) (bound N.indices) (p.spineSub blank)) ∧
+    Judg S (bindCtx (substTele σ 0 ds) [])
+      (.typed (apps (x.rename (· + ds.length)) (ds.map Prod.fst) (varSpine ds.length 0))
+        (.data f j' p (ix.subst (Sub.upN ds.length σ)))) := by
   have cp : p.Scoped 0 := hp.fields_scoped
-  have cm : ms.Scoped 0 := hm.fields_scoped
-  have ch : hs.Scoped 0 := hh.fields_scoped
   have valid : Valid S [] (bound ((substTele σ 0 ds).map Prod.snd)) :=
     Valid.substTele 0 (d.check.domains inM inC shape) loc.env.typed
-  have hp' : Judg S (bindCtx (substTele σ 0 ds) []) (.fields p (bound F.params) blank) :=
-    hp.inContextFields
-  have hm' := hm.inContextFields (Γ := bindCtx (substTele σ 0 ds) [])
-  have hh' := hh.inContextFields (Γ := bindCtx (substTele σ 0 ds) [])
   have idx : Judg S (bindCtx (substTele σ 0 ds) [])
       (.fields (ix.subst (Sub.upN ds.length σ)) (bound N.indices) (p.spineSub blank)) := by
     cases d.check with
@@ -128,6 +121,32 @@ theorem Presentation.hypTyped (d : Presentation S R f F) {before after k ds j' i
     have out := apply_domains (r := fun i => i) valid (fun _ _ h => by cases h) typed
     rw [substTele_length, substTele_fst, renameTele_id, Ren.upN_id, Tm.rename_id] at out
     exact out
+  exact ⟨valid, idx, major⟩
+
+/-- **the recursion hypothesis of a recursive field is typed** at the product
+over its closed domains, given a closed field of the instantiated type. -/
+theorem Presentation.hypTyped (d : Presentation S R f F) {before after k ds j' ix N}
+    (inM : M ∈ F.members) (inC : C ∈ M.ctors)
+    (shape : C.args = before ++ .recursive k ds j' ix :: after)
+    (mj : F.members[j']? = some N) {τ : Sub} {motive}
+    (hp : Judg S [] (.fields p (bound F.params) blank))
+    (hm : Judg S [] (.fields ms (motiveTele f F l 0 F.members) (p.spineSub blank)))
+    (hh : Judg S [] (.fields hs (methodTele f F) (ms.spineSub (p.spineSub blank))))
+    (get : ms.get j' = some motive)
+    (loc : Locals S R F p p' (before.filterMap Arg.ordinary?) σ τ)
+    (hx : Typed S x (childType f p ds j' ix σ)) :
+    Typed S (hypLam f p ms hs σ ds j' ix x)
+      (pis (substTele σ 0 ds)
+        (.app true (apps motive [] (ix.subst (Sub.upN ds.length σ)))
+          (apps (x.rename (· + ds.length)) (ds.map Prod.fst) (varSpine ds.length 0)))) := by
+  have cp : p.Scoped 0 := hp.fields_scoped
+  have cm : ms.Scoped 0 := hm.fields_scoped
+  have ch : hs.Scoped 0 := hh.fields_scoped
+  obtain ⟨valid, idx, major⟩ := d.hypPieces inM inC shape mj hp loc hx
+  have hp' : Judg S (bindCtx (substTele σ 0 ds) []) (.fields p (bound F.params) blank) :=
+    hp.inContextFields
+  have hm' := hm.inContextFields (Γ := bindCtx (substTele σ 0 ds) [])
+  have hh' := hh.inContextFields (Γ := bindCtx (substTele σ 0 ds) [])
   have body := Judg.elim d.found mj get hp' hm' hh' idx major
   have ty := Judg.motive_result mj get hp' hm' idx major
   unfold hypLam
