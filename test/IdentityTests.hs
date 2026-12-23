@@ -93,6 +93,8 @@ acceptedProbes =
 elaboratorOnlyProbes :: [(String, Text)]
 elaboratorOnlyProbes =
     [ ("a match on an identity between constructors of data is empty", "noConfusion :: Id Bool True False -> Void\nnoConfusion p = case p of {}\n")
+    , ("a clause pattern that repeats a parameter name shadows it as a case does", "shadowCase :: Nat -> Nat -> Id Nat (Succ Zero) (Succ Zero) -> Nat\nshadowCase a b h = case h of { Refl _ a -> a }\n\nshadowClause :: Nat -> Nat -> Id Nat (Succ Zero) (Succ Zero) -> Nat\nshadowClause a b (Refl _ a) = a\n\ncaseValue :: Id Nat (shadowCase (Succ (Succ Zero)) Zero (Refl Nat (Succ Zero))) (Succ Zero)\ncaseValue = Refl Nat (Succ Zero)\n\nclauseValue :: Id Nat (shadowClause (Succ (Succ Zero)) Zero (Refl Nat (Succ Zero))) (Succ Zero)\nclauseValue = Refl Nat (Succ Zero)\n")
+    , ("a case pattern that repeats a name binds the last occurrence", "lastBinding :: Nat -> Nat -> Nat\nlastBinding a b = case Pair a b of { Pair x x -> x }\n\nlastValue :: Id Nat (lastBinding Zero (Succ Zero)) (Succ Zero)\nlastValue = Refl Nat (Succ Zero)\n")
     , ("a match on equal wrapped proofs of one proposition", "wrappedEnds :: Id (Wrap Choice) (MkWrap LeftChoice) (MkWrap RightChoice) -> Nat\nwrappedEnds h = case h of { Refl -> Zero }\n")
     , ("a match on wrapped proofs whose fields differ", "wrappedFields :: Id (Wrap Fields) (MkWrap (MkFields Zero)) (MkWrap (MkFields (Succ Zero))) -> Nat\nwrappedFields h = case h of { Refl -> Zero }\n")
     , ("a match on a family indexed by a proof of another proof", "useIndex :: Idx RightChoice -> Nat\nuseIndex IdxLeft = Zero\n")

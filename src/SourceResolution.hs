@@ -3,7 +3,7 @@
 {-
 author: Walter Linhares
 created: 2026-12-18
-modified: 2026-12-18
+modified: 2026-12-23
 -}
 
 module SourceResolution (
@@ -36,8 +36,6 @@ import Control.Monad.State.Strict (State, evalState, get, put)
 import Data.Map.Strict (Map)
 import qualified Data.Map.Strict as Map
 import Data.Maybe (maybeToList)
-import Data.Set (Set)
-import qualified Data.Set as Set
 import Data.Text (Text)
 
 {- | resolves expression binders to local identities without changing spelling.
@@ -175,7 +173,7 @@ each branch starts from the same outer scope and receives fresh local ids.
 -}
 resolveBranch :: Scope -> CaseBranch -> Resolver CaseBranch
 resolveBranch scope (CaseBranch pattern rhss statements) = do
-    (resolvedPattern, patternScope, _) <- resolvePattern scope Set.empty pattern
+    (resolvedPattern, patternScope) <- resolvePattern scope pattern
     (resolvedStatements, statementScope) <- resolveLocalStatements patternScope statements
     resolvedRhss <- traverse (resolveRhs statementScope) rhss
     pure (CaseBranch resolvedPattern resolvedRhss resolvedStatements)
@@ -197,55 +195,49 @@ resolveGuards scope (guard : remaining) = case guard of
         pure (BoolGuard resolvedCondition : resolvedRemaining, finalScope)
     PatGuard pattern condition -> do
         resolvedCondition <- resolveIn scope condition
-        (resolvedPattern, patternScope, _) <- resolvePattern scope Set.empty pattern
+        (resolvedPattern, patternScope) <- resolvePattern scope pattern
         (resolvedRemaining, finalScope) <- resolveGuards patternScope remaining
         pure (PatGuard resolvedPattern resolvedCondition : resolvedRemaining, finalScope)
 
-{- | resolves pattern variables while retaining repeated names in one pattern.
-repeated source names reuse the first id so linearity checks still detect them.
+{- | resolves pattern variables from left to right, each one shadowing any
+earlier variable of the same spelling, in the patterns of one clause or branch.
+a name that repeats gets its own id, so the body reads the last occurrence, as a
+case branch does for a name that an outer scope already has. a repeated name
+therefore never decides which argument a clause reads.
 -}
-resolvePattern :: Scope -> Set Text -> Pattern -> Resolver (Pattern, Scope, Set Text)
-resolvePattern scope boundNames pattern = case pattern of
+resolvePattern :: Scope -> Pattern -> Resolver (Pattern, Scope)
+resolvePattern scope pattern = case pattern of
     PatVar name -> do
-        (resolvedName, extendedScope, extendedNames) <- bindPatternName scope boundNames name
-        pure (PatVar resolvedName, extendedScope, extendedNames)
+        (resolvedName, extendedScope) <- bindPatternName scope name
+        pure (PatVar resolvedName, extendedScope)
     PatAs name inner -> do
-        (resolvedName, nameScope, extendedNames) <- bindPatternName scope boundNames name
-        (resolvedInner, innerScope, finalNames) <- resolvePattern nameScope extendedNames inner
-        pure (PatAs resolvedName resolvedInner, innerScope, finalNames)
+        (resolvedName, nameScope) <- bindPatternName scope name
+        (resolvedInner, innerScope) <- resolvePattern nameScope inner
+        pure (PatAs resolvedName resolvedInner, innerScope)
     PatCon constructor arguments -> do
-        (resolvedArguments, extendedScope, extendedNames) <- resolvePatterns scope boundNames arguments
-        pure (PatCon constructor resolvedArguments, extendedScope, extendedNames)
+        (resolvedArguments, extendedScope) <- resolvePatterns scope arguments
+        pure (PatCon constructor resolvedArguments, extendedScope)
     PatTuple elements -> do
-        (resolvedElements, extendedScope, extendedNames) <- resolvePatterns scope boundNames elements
-        pure (PatTuple resolvedElements, extendedScope, extendedNames)
+        (resolvedElements, extendedScope) <- resolvePatterns scope elements
+        pure (PatTuple resolvedElements, extendedScope)
     PatList elements -> do
-        (resolvedElements, extendedScope, extendedNames) <- resolvePatterns scope boundNames elements
-        pure (PatList resolvedElements, extendedScope, extendedNames)
-    _ -> pure (pattern, scope, boundNames)
+        (resolvedElements, extendedScope) <- resolvePatterns scope elements
+        pure (PatList resolvedElements, extendedScope)
+    _ -> pure (pattern, scope)
 
 -- | resolves pattern elements from left to right under accumulated bindings.
-resolvePatterns :: Scope -> Set Text -> [Pattern] -> Resolver ([Pattern], Scope, Set Text)
-resolvePatterns scope boundNames [] = pure ([], scope, boundNames)
-resolvePatterns scope boundNames (pattern : remaining) = do
-    (resolvedPattern, patternScope, extendedNames) <- resolvePattern scope boundNames pattern
-    (resolvedRemaining, finalScope, finalNames) <- resolvePatterns patternScope extendedNames remaining
-    pure (resolvedPattern : resolvedRemaining, finalScope, finalNames)
+resolvePatterns :: Scope -> [Pattern] -> Resolver ([Pattern], Scope)
+resolvePatterns scope [] = pure ([], scope)
+resolvePatterns scope (pattern : remaining) = do
+    (resolvedPattern, patternScope) <- resolvePattern scope pattern
+    (resolvedRemaining, finalScope) <- resolvePatterns patternScope remaining
+    pure (resolvedPattern : resolvedRemaining, finalScope)
 
--- | gives each new pattern variable a distinct id unless it repeats locally.
-bindPatternName :: Scope -> Set Text -> Identifier -> Resolver (Identifier, Scope, Set Text)
-bindPatternName scope boundNames name = case identifierLocalId name of
-    Just _ ->
-        pure (name, Map.insert (unIdentifier name) name scope, Set.insert (unIdentifier name) boundNames)
-    Nothing
-        | Set.member spelling boundNames ->
-            let resolvedName = Map.findWithDefault name spelling scope
-             in pure (resolvedName, scope, boundNames)
-        | otherwise -> do
-            (resolvedName, extendedScope) <- resolveBinder scope name
-            pure (resolvedName, extendedScope, Set.insert spelling boundNames)
-  where
-    spelling = unIdentifier name
+-- | gives each pattern variable a distinct id unless it already has one.
+bindPatternName :: Scope -> Identifier -> Resolver (Identifier, Scope)
+bindPatternName scope name = case identifierLocalId name of
+    Just _ -> pure (name, Map.insert (unIdentifier name) name scope)
+    Nothing -> resolveBinder scope name
 
 {- | resolves mutually visible local declarations before their use sites.
 all names are allocated first so recursive definitions share stable ids.
@@ -306,7 +298,7 @@ resolveGlobalClause = resolveClauseWith False
 -- | resolves a clause while choosing whether its function name is local.
 resolveClauseWith :: Bool -> Scope -> Clause -> Resolver Clause
 resolveClauseWith resolveNameLocally scope (Clause name patterns rhss statements) = do
-    (resolvedPatterns, patternScope, _) <- resolvePatterns scope Set.empty patterns
+    (resolvedPatterns, patternScope) <- resolvePatterns scope patterns
     (resolvedStatements, statementScope) <- resolveLocalStatements patternScope statements
     resolvedRhss <- traverse (resolveRhs statementScope) rhss
     let resolvedName = if resolveNameLocally then resolveName scope name else name
