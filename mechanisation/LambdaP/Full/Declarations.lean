@@ -121,6 +121,37 @@ theorem FirstOrderWith.step {S allFields Γ A} (h : FirstOrderWith S allFields �
     obtain ⟨all, kept⟩ := fields C hC before a after e
     exact ⟨all, fun k => ⟨P, closed, kept k⟩⟩
 
+/-- the earlier encoding of the first order condition: each path of at most this length sees only
+data and literal types up to conversion, the family chosen anew at each depth. it is weaker than
+`FirstOrderWith` unless the head of a type is determined by conversion. kept to state the
+comparison. -/
+def DataPaths (S : Signature) (allFields : Bool) : Nat → Ctx → Tm → Prop
+  | 0, _, _ => True
+  | n + 1, Γ, A =>
+    Judg S Γ (.equal A .litTy (.sort 0)) ∨
+    ∃ f F j M p ix, S.families f = some F ∧ F.members[j]? = some M ∧
+      Judg S Γ (.equal A (.data f j p ix) (.sort F.level)) ∧
+      ∀ C ∈ M.ctors, ∀ before a after, C.args = before ++ a :: after →
+        (allFields = true → a.kept = true) ∧
+        (a.kept = true → DataPaths S allFields n (ordinaryContext p before ++ Γ)
+          ((a.type f F.params.length (ordinals before)).subst
+            (Sub.upN (ordinals before) (p.spineSub blank))))
+
+/-- the largest family closed under the step satisfies the condition at every depth, so every
+signature accepted by `FirstOrderWith` was accepted by the earlier encoding. -/
+theorem FirstOrderWith.paths {S allFields Γ A} (h : FirstOrderWith S allFields Γ A) :
+    ∀ n, DataPaths S allFields n Γ A := by
+  obtain ⟨P, closed, mem⟩ := h
+  intro n
+  induction n generalizing Γ A with
+  | zero => trivial
+  | succ n ih =>
+    rcases closed _ _ mem with eq | ⟨f, F, j, M, p, ix, found, member, eq, fields⟩
+    · exact .inl eq
+    · refine .inr ⟨f, F, j, M, p, ix, found, member, eq, fun C hC before a after e => ?_⟩
+      obtain ⟨all, kept⟩ := fields C hC before a after e
+      exact ⟨all, fun k => ih (kept k)⟩
+
 /-- the literal type is first order, in any context. -/
 theorem FirstOrderWith.literal (S : Signature) (allFields : Bool) (Γ : Ctx) :
     FirstOrderWith S allFields Γ .litTy :=

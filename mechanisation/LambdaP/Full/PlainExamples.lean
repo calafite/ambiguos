@@ -110,8 +110,9 @@ def toLit : Primitive :=
 theorem bool_typed (Γ : Ctx) : Judg signature Γ (.typed boolType (.sort 0)) :=
   (bool_checked _).form rfl rfl .nil .nil
 
-/-- the booleans are first order. -/
-theorem bool_first_order (Γ : Ctx) : FirstOrder signature Γ boolType := by
+/-- the booleans are first order, whether or not every field is required to be retained. -/
+theorem bool_first_order_with (allFields : Bool) (Γ : Ctx) :
+    FirstOrderWith signature allFields Γ boolType := by
   refine ⟨fun _ A => A = boolType, ?_, rfl⟩
   intro Γ' A h
   subst h
@@ -120,6 +121,10 @@ theorem bool_first_order (Γ : Ctx) : FirstOrder signature Γ boolType := by
   intro C hC before a after e
   simp at hC
   rcases hC with rfl | rfl <;> exact Examples.no_split e
+
+/-- the booleans are first order. -/
+theorem bool_first_order (Γ : Ctx) : FirstOrder signature Γ boolType :=
+  bool_first_order_with true Γ
 
 /-- a constructor of the booleans is typed. -/
 theorem con_typed (c : Nat) (ctor : c < 2) :

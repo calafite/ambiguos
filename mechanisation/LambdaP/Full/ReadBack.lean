@@ -23,8 +23,8 @@ variable {S U : Signature} {R : Runtime} {f j c : Nat} {F : Family} {M : Member}
 the term. -/
 def BackAt (S : Signature) (R : Runtime) (g j : Nat) : Prop :=
   ∀ y v, Typed S y (.data g j .nil .nil) → (meaningOf S R (.data g j .nil .nil)).real y v →
-    ∃ T, Typed S T (.data g j .nil .nil) ∧ Equal S y T (.data g j .nil .nil) ∧
-      retainedTree S T = some v
+    ∃ T, CtorTree S none T ∧ Typed S T (.data g j .nil .nil) ∧
+      Equal S y T (.data g j .nil .nil) ∧ retainedTree S T = some v
 
 /-- a field whose nested plain type can be read back. -/
 def Arg.Backs (S : Signature) (R : Runtime) : Arg → Prop
@@ -33,16 +33,17 @@ def Arg.Backs (S : Signature) (R : Runtime) : Arg → Prop
 
 /-- what the readback proves at each mode of the realisation relation. -/
 def BackClaim (S : Signature) (R : Runtime) (f : Nat) (F : Family) : RealMode → Prop
-  | .value j ix a v => ix = .nil → ∃ T, Typed S T (.data f j .nil .nil) ∧
+  | .value j ix a v => ix = .nil → ∃ T, CtorTree S none T ∧ Typed S T (.data f j .nil .nil) ∧
       Equal S a T (.data f j .nil .nil) ∧ retainedTree S T = some v
   | .fields args _ s v => (∀ a ∈ args, a.Plain ∧ a.Backs S R) → ∀ k, ∃ us,
+      CtorTree S (some (args.map Arg.kept)) us ∧
       (∀ base, Judg S [] (.fields us (entries f F.params.length k args) base)) ∧
       (∀ base, Judg S [] (.fieldsEqual s us (entries f F.params.length k args) base)) ∧
       ∃ e, eraseWith S totalName Layout.openVars (.fields (args.map Arg.kept)) us = some e ∧
         e.toVal = some v
   | .function tele _ j indices x v => tele = [] → indices = .nil →
-      ∃ T, Typed S T (.data f j .nil .nil) ∧ Equal S x T (.data f j .nil .nil) ∧
-        retainedTree S T = some v
+      ∃ T, CtorTree S none T ∧ Typed S T (.data f j .nil .nil) ∧
+        Equal S x T (.data f j .nil .nil) ∧ retainedTree S T = some v
 
 /-- the erasure of a constructor tree is the constructor applied to the erased fields. -/
 theorem erase_con {p us e} (foundS : S.families f = some F) (member : F.members[j]? = some M)
@@ -86,7 +87,7 @@ theorem DataReal.back (ext : Extends U S) (foundU : U.families f = some F) (chk 
     rw [hp] at dp
     have hp₁ : p₁ = .nil := dp.fields_nil
     subst hp₁
-    obtain ⟨us, tU, eS, e, he, hv⟩ :=
+    obtain ⟨us, cs, tU, eS, e, he, hv⟩ :=
       ihf (fun a ha => ⟨hC.2 a ha, nested M (List.mem_of_getElem? member) C
         (List.mem_of_getElem? ctor) a ha⟩) 0
     have nilS : Judg S [] (.fields .nil (bound F.params) blank) := by rw [hp]; exact .nil
@@ -105,26 +106,26 @@ theorem DataReal.back (ext : Extends U S) (foundU : U.families f = some F) (chk 
         rw [hri]; exact (chk.extend ext).form foundS member nilS noIx
       have d := Judg.conCong foundS member ctor nilEq (eS _) form
       rwa [hri] at d
-    refine ⟨.con f j c' .nil us, typedT, .trans red.2.2 eqNode, ?_⟩
+    refine ⟨.con f j c' .nil us, .con foundS member ctor cs, typedT, .trans red.2.2 eqNode, ?_⟩
     simp only [retainedTree, erase_con foundS member ctor he, Option.bind_some, Expr.toVal, hv,
       Option.map_some]
   | done =>
     intro _ k
-    exact ⟨.nil, fun _ => .nil, fun _ => .nilEq, .nil, by simp [eraseWith], rfl⟩
+    exact ⟨.nil, .nil, fun _ => .nil, fun _ => .nilEq, .nil, by simp [eraseWith], rfl⟩
   | @kept t rest b x s w v el real tail ih =>
     intro plain k'
     obtain ⟨⟨-, shape⟩, backs⟩ := plain _ (List.mem_cons_self ..)
-    obtain ⟨us, tU, eS, e, he, hv⟩ := ih (fun a ha => plain a (List.mem_cons_of_mem _ ha)) (k' + 1)
+    obtain ⟨us, cs, tU, eS, e, he, hv⟩ := ih (fun a ha => plain a (List.mem_cons_of_mem _ ha)) (k' + 1)
     rcases shape with rfl | ⟨g, j', rfl⟩
     · have r : (meaningOf S R .litTy).real x w := real
       rw [Interp.chosen (lit_meaning S R)] at r
       obtain ⟨n, rx, rfl⟩ := r
-      refine ⟨.cons (.lit n) us, fun _ => .cons .lit (tU _), fun _ => .consEq rx.2.2 (eS _),
+      refine ⟨.cons (.lit n) us, .keep .lit cs, fun _ => .cons .lit (tU _), fun _ => .consEq rx.2.2 (eS _),
         .pair (.lit n) e, erase_fields_cons rfl he, by simp [Expr.toVal, hv]⟩
     · have r : (meaningOf S R (.data g j' .nil .nil)).real x w := real
-      obtain ⟨T, tT, eT, rT⟩ := backs g j' rfl x w el.1 r
+      obtain ⟨T, cT, tT, eT, rT⟩ := backs g j' rfl x w el.1 r
       obtain ⟨eT', hT, hw⟩ := retainedTree_eq rT
-      refine ⟨.cons T us, fun _ => .cons tT (tU _), fun _ => .consEq eT (eS _),
+      refine ⟨.cons T us, .keep cT cs, fun _ => .cons tT (tU _), fun _ => .consEq eT (eS _),
         .pair eT' e, erase_fields_cons hT he, by simp [Expr.toVal, hw, hv]⟩
   | dropped =>
     intro plain _
@@ -133,14 +134,14 @@ theorem DataReal.back (ext : Extends U S) (foundU : U.families f = some F) (chk 
   | @keptRec tele j indices rest b x s w v fn tail ihfn ihtail =>
     intro plain k'
     obtain ⟨⟨-, rfl, rfl⟩, -⟩ := plain _ (List.mem_cons_self ..)
-    obtain ⟨T, tT, eT, rT⟩ := ihfn rfl rfl
-    obtain ⟨us, tU, eS, e, he, hv⟩ := ihtail (fun a ha => plain a (List.mem_cons_of_mem _ ha)) k'
+    obtain ⟨T, cT, tT, eT, rT⟩ := ihfn rfl rfl
+    obtain ⟨us, cs, tU, eS, e, he, hv⟩ := ihtail (fun a ha => plain a (List.mem_cons_of_mem _ ha)) k'
     obtain ⟨eT', hT, hw⟩ := retainedTree_eq rT
     have ety : ∀ base, ((Arg.recursive true [] j Tm.nil).type f F.params.length k').subst base =
         .data f j .nil .nil := by
       intro base
       simp [Arg.type, pis, hl, varSpine, Tm.subst]
-    refine ⟨.cons T us, fun _ => .cons (by rw [ety]; exact tT) (tU _),
+    refine ⟨.cons T us, .keep cT cs, fun _ => .cons (by rw [ety]; exact tT) (tU _),
       fun _ => .consEq (by rw [ety]; exact eT) (eS _), .pair eT' e, erase_fields_cons hT he,
       by simp [Expr.toVal, hw, hv]⟩
   | droppedRec =>
@@ -232,18 +233,18 @@ theorem Ordered.plain_adequate (sig : Ordered S)
     have tC : Typed S (.lit n) A := .conv .lit (.symm eq)
     have eqC : Equal S u (.lit n) A := .convEq ru.2.2 (.symm eq)
     have tree : retainedTree S (.lit n) = some (.lit n) := rfl
-    exact .trans eqC (.symm (dec (.lit n) (.lit n) tC tree))
+    exact .trans eqC (.symm (dec (.lit n) (.lit n) .lit tC tree))
   · have sorts : Related S R (.sort G.level) A (.data g j .nil .nil) := model.equality eq
     obtain ⟨T, m, n⟩ := sorts.decode
     have same : meaningOf S R A = meaningOf S R (.data g j .nil .nil) := by
       rw [m.chosen, n.chosen]
     have tD : Typed S u (.data g j .nil .nil) := .conv ty eq
     rw [same] at rl
-    obtain ⟨T', tT, eT, rT⟩ := sig.plainBack (Extends.refl S) model plain g G j M foundG member
+    obtain ⟨T', cT, tT, eT, rT⟩ := sig.plainBack (Extends.refl S) model plain g G j M foundG member
       u v tD rl
     have tA : Typed S T' A := .conv tT (.symm eq)
     have eA : Equal S u T' A := .convEq eT (.symm eq)
-    exact .trans eA (.symm (dec T' v tA rT))
+    exact .trans eA (.symm (dec T' v cT tA rT))
 
 /-- **the theorem of the paper for plain signatures**, given the realisation of erasure: the
 kernel claims hold, and so does adequacy. -/

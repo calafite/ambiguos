@@ -40,10 +40,24 @@ finite path. -/
 def Observation (S : Signature) (A : Tm) : Prop :=
   (∃ i, Judg S [] (.typed A (.sort i))) ∧ FirstOrderWith S false [] A
 
+/-- constructor trees: literals and constructors whose retained fields are constructor trees.
+omitted fields are arbitrary terms. the index `none` is a tree, and `some marks` is a field spine
+read with the marks of the constructor. -/
+inductive CtorTree (S : Signature) : Option (List Bool) → Tm → Prop where
+  | lit {n} : CtorTree S none (.lit n)
+  | con {f j c p a F M C} : S.families f = some F → F.members[j]? = some M →
+      M.ctors[c]? = some C → CtorTree S (some (C.args.map Arg.kept)) a →
+      CtorTree S none (.con f j c p a)
+  | nil : CtorTree S (some []) .nil
+  | keep {marks x rest} : CtorTree S none x → CtorTree S (some marks) rest →
+      CtorTree S (some (true :: marks)) (.cons x rest)
+  | skip {marks x rest} : CtorTree S (some marks) rest →
+      CtorTree S (some (false :: marks)) (.cons x rest)
+
 /-- a decoding at a type: the term decoded from the retained tree of a typed constructor tree is
 convertible to that tree. -/
 def Decoding (S : Signature) (A : Tm) (quote : Val → Tm) : Prop :=
-  ∀ C v, Typed S C A → retainedTree S C = some v → Equal S (quote v) C A
+  ∀ C v, CtorTree S none C → Typed S C A → retainedTree S C = some v → Equal S (quote v) C A
 
 /-- **adequacy of erasure**: a closed erasable term at an observation type, whose erasure runs to
 a value, is convertible to the decoding of the value. -/
