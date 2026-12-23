@@ -10,6 +10,7 @@ module Core.Check (
     check,
     inferSort,
     convertible,
+    convertibleIn,
     weakHeadNormalize,
     shift,
     substituteTop,
@@ -102,8 +103,27 @@ left &&^ right = do
     ok <- left
     if ok then right else pure False
 
-conv :: GlobalEnv -> Set Identifier -> Set Identifier -> Term -> Term -> Normalize Bool
-conv env unfoldedL unfoldedR left right = do
+-- | the types of the local binders in scope, innermost first. nothing means
+-- the scope is unknown, so no term in it may be shown to be a proof.
+type Scope = Maybe [Term]
+
+-- | enter a binder of the given domain.
+enterBinder :: Term -> Scope -> Scope
+enterBinder domain = fmap (domain :)
+
+-- | compare two terms up to definitional equality and proof irrelevance.
+-- the structural comparison runs first; two terms it separates are still
+-- equal when both are proofs of one proposition.
+conv :: GlobalEnv -> Scope -> Set Identifier -> Set Identifier -> Term -> Term -> Normalize Bool
+conv env scope unfoldedL unfoldedR left right = do
+    structurallyEqual <- convStructure env scope unfoldedL unfoldedR left right
+    if structurallyEqual then pure True else sameProposition env scope left right
+
+-- | the structural part of conversion: weak head reduction, delta unfolding
+-- and a congruence step. every recursive comparison goes back through the
+-- proof irrelevance wrapper.
+convStructure :: GlobalEnv -> Scope -> Set Identifier -> Set Identifier -> Term -> Term -> Normalize Bool
+convStructure env scope unfoldedL unfoldedR left right = do
     tick
     (l, reducedL) <- whnfNoDelta env left
     (r, reducedR) <- whnfNoDelta env right
@@ -118,42 +138,86 @@ conv env unfoldedL unfoldedR left right = do
                     | nL == nR
                     , length lArgs == length rArgs
                     , map fst lArgs == map fst rArgs -> do
-                        sameArgs <- allM (\((_, a), (_, b)) -> conv env Set.empty Set.empty a b) (zip lArgs rArgs)
+                        sameArgs <- allM (\((_, a), (_, b)) -> conv env scope Set.empty Set.empty a b) (zip lArgs rArgs)
                         if sameArgs then pure True else unfoldStep uL uR l r
                 _ -> unfoldStep uL uR l r
   where
     unfoldStep uL uR l r = case (unfoldHead env uL l, unfoldHead env uR r) of
-        (Just (nL, l'), Nothing) -> conv env (Set.insert nL uL) uR l' r
-        (Nothing, Just (nR, r')) -> conv env uL (Set.insert nR uR) l r'
-        (Just (nL, l'), Just (nR, r')) -> conv env (Set.insert nL uL) (Set.insert nR uR) l' r'
+        (Just (nL, l'), Nothing) -> conv env scope (Set.insert nL uL) uR l' r
+        (Nothing, Just (nR, r')) -> conv env scope uL (Set.insert nR uR) l r'
+        (Just (nL, l'), Just (nR, r')) -> conv env scope (Set.insert nL uL) (Set.insert nR uR) l' r'
         (Nothing, Nothing) -> structural uL uR l r
 
     structural uL uR l r = case (l, r) of
         (Lambda v1 d1 b1, Lambda v2 d2 b2) ->
-            pure (v1 == v2) &&^ conv env Set.empty Set.empty d1 d2 &&^ conv env Set.empty Set.empty b1 b2
+            pure (v1 == v2) &&^ conv env scope Set.empty Set.empty d1 d2 &&^ conv env (enterBinder d1 scope) Set.empty Set.empty b1 b2
         (Pi v1 d1 b1, Pi v2 d2 b2) ->
-            pure (v1 == v2) &&^ conv env Set.empty Set.empty d1 d2 &&^ conv env Set.empty Set.empty b1 b2
+            pure (v1 == v2) &&^ conv env scope Set.empty Set.empty d1 d2 &&^ conv env (enterBinder d1 scope) Set.empty Set.empty b1 b2
         (Application v1 f1 a1, Application v2 f2 a2) ->
-            pure (v1 == v2) &&^ conv env Set.empty Set.empty f1 f2 &&^ conv env Set.empty Set.empty a1 a2
+            pure (v1 == v2) &&^ conv env scope Set.empty Set.empty f1 f2 &&^ conv env scope Set.empty Set.empty a1 a2
         (ByRun a, ByRun b) ->
-            conv env Set.empty Set.empty a b
+            conv env scope Set.empty Set.empty a b
         (Case s1 m1 alts1, Case s2 m2 alts2) ->
             pure (length alts1 == length alts2)
-                &&^ conv env Set.empty Set.empty s1 s2
-                &&^ conv env Set.empty Set.empty m1 m2
+                &&^ conv env scope Set.empty Set.empty s1 s2
+                &&^ conv env scope Set.empty Set.empty m1 m2
                 &&^ allM (uncurry (sameAlt uL uR)) (zip alts1 alts2)
         _ -> pure (sameCoreTerm l r)
 
     sameAlt uL uR alt1 alt2 = case (alt1, alt2) of
         (ConstructorAlt r1 c1 b1, ConstructorAlt r2 c2 b2)
-            | r1 == r2 && c1 == c2 -> conv env uL uR b1 b2
+            | r1 == r2 && c1 == c2 -> conv env Nothing uL uR b1 b2
         (LiteralAlt (LitFloat a) b1, LiteralAlt (LitFloat b) b2)
-            | sameFloat a b -> conv env uL uR b1 b2
+            | sameFloat a b -> conv env scope uL uR b1 b2
         (LiteralAlt l1 b1, LiteralAlt l2 b2)
-            | l1 == l2 -> conv env uL uR b1 b2
-        (DefaultAlt b1, DefaultAlt b2) -> conv env uL uR b1 b2
-        (ReflAlt b1, ReflAlt b2) -> conv env uL uR b1 b2
+            | l1 == l2 -> conv env scope uL uR b1 b2
+        (DefaultAlt b1, DefaultAlt b2) -> conv env scope uL uR b1 b2
+        (ReflAlt b1, ReflAlt b2) -> conv env scope uL uR b1 b2
         _ -> pure False
+
+-- | decide whether two terms are proofs of one proposition.
+-- the core derives everything itself: it infers the type of the left term in
+-- the given scope, requires that type to live in the proposition sort by
+-- inferring that sort, and requires the right term's inferred type to be
+-- convertible with it. a type that cannot be inferred, an unknown scope, data
+-- in a type, and a proposition itself all answer no. only an exhausted
+-- conversion budget is reported as a failure.
+sameProposition :: GlobalEnv -> Scope -> Term -> Term -> Normalize Bool
+sameProposition _ Nothing _ _ = pure False
+sameProposition env (Just locals) left right = do
+    tick
+    leftType <- inferOrUnknown env locals left
+    case leftType of
+        Nothing -> pure False
+        Just proposition -> do
+            isProposition <- liftCore (sortIsProposition env locals proposition)
+            if not isProposition
+                then pure False
+                else do
+                    rightType <- inferOrUnknown env locals right
+                    case rightType of
+                        Nothing -> pure False
+                        Just other -> conv env (Just locals) Set.empty Set.empty proposition other
+
+-- | infer a type, answering nothing when the term has none in this scope.
+-- an exhausted budget still fails, because it says nothing about the term.
+inferOrUnknown :: GlobalEnv -> [Term] -> Term -> Normalize (Maybe Term)
+inferOrUnknown env locals term = case infer env locals term of
+    Right inferred -> pure (Just inferred)
+    Left ConversionFuelExhausted -> liftCore (Left ConversionFuelExhausted)
+    Left _ -> pure Nothing
+
+-- | tell whether the inferred sort of a type is the proposition sort.
+-- a type without a sort answers no, and an exhausted budget fails.
+sortIsProposition :: GlobalEnv -> [Term] -> Term -> Either CoreError Bool
+sortIsProposition env locals ty = case inferSort env locals ty of
+    Right sort -> Right (sort == Prop)
+    Left ConversionFuelExhausted -> Left ConversionFuelExhausted
+    Left _ -> Right False
+
+-- | lift a core result into the conversion monad, keeping its failure.
+liftCore :: Either CoreError a -> Normalize a
+liftCore = either (StateT . const . Left) pure
 
 -- | compare two floats exactly as definitional equality does, bit for bit.
 sameFloat :: Double -> Double -> Bool
@@ -196,8 +260,15 @@ sameCaseAlt left right = case (left, right) of
     (ReflAlt b1, ReflAlt b2) -> sameCoreTerm b1 b2
     _ -> False
 
+-- | decide conversion of two closed terms. a free variable has no known type
+-- here, so proof irrelevance never applies to a term that mentions one.
 convertible :: GlobalEnv -> Term -> Term -> Either CoreError Bool
-convertible env left right = runNormalize (conv env Set.empty Set.empty left right)
+convertible env = convertibleIn env []
+
+-- | decide conversion of two terms whose free variables have the given types,
+-- innermost first. proofs of one proposition are interchangeable.
+convertibleIn :: GlobalEnv -> [Term] -> Term -> Term -> Either CoreError Bool
+convertibleIn env locals left right = runNormalize (conv env (Just locals) Set.empty Set.empty left right)
 
 whnfPure :: GlobalEnv -> Term -> Either CoreError Term
 whnfPure env term = runNormalize (whnf env Set.empty term)
@@ -275,7 +346,7 @@ infer env locals term = case term of
             else Left (UnrecordedByRunFact body)
     Case scrutinee motive alternatives ->
         inferCase
-            CaseOps{caseInfer = infer env, caseCheck = check env, caseWhnf = whnfPure env, caseConvertible = convertible env}
+            CaseOps{caseInfer = infer env, caseCheck = check env, caseWhnf = whnfPure env, caseConvertible = convertibleIn env}
             env
             locals
             scrutinee
@@ -322,7 +393,7 @@ check env locals term expected = do
             (Prop, Sort _) -> Right False
             (Sort _, Prop) -> Right False
             (Sort a, Sort b) -> Right (a <= b)
-            _ -> convertible env actual expected
+            _ -> convertibleIn env locals actual expected
 
 checkBuiltinData :: GlobalEnv -> Identifier -> Term -> Either CoreError ()
 checkBuiltinData env name expectedKind = case Map.lookup name (globalDataDeclarations env) of

@@ -102,7 +102,7 @@ caseOperations coreEnvironment =
         { caseInfer = Core.infer coreEnvironment
         , caseCheck = Core.check coreEnvironment
         , caseWhnf = Core.weakHeadNormalize coreEnvironment
-        , caseConvertible = Core.convertible coreEnvironment
+        , caseConvertible = Core.convertibleIn coreEnvironment
         }
 
 -- | turn a core error into the elimination diagnostic or a generic core failure.

@@ -183,6 +183,7 @@ test-suite ambiguos-test
                     , CoreLowerTests
                     , CoreDataTests
                     , CorePropTests
+                    , CoreIrrelevanceTests
                     , PropGuardTests
                     , CoreCaseTests
                     , CoreSpecialCaseTests

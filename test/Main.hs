@@ -28,6 +28,7 @@ import CompilerLIRTests (testCompilerLIR)
 import CompilerTests (testCompiler)
 import CoreCaseTests (testCoreCase)
 import CoreDataTests (testCoreData)
+import CoreIrrelevanceTests (testCoreIrrelevance)
 import CorePropTests (testCoreProp)
 import CoreSpecialCaseTests (testCoreSpecialCase)
 import CoreLowerTests (testCoreLowering)
@@ -70,6 +71,7 @@ main = do
     testCoreData
     testCoreCase
     testCoreProp
+    testCoreIrrelevance
     testCoreSpecialCase
     testSyntax
     preludeContext <- testInference

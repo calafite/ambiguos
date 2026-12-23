@@ -33,7 +33,7 @@ data CaseOps = CaseOps
     { caseInfer :: [Term] -> Term -> Either CoreError Term
     , caseCheck :: [Term] -> Term -> Term -> Either CoreError ()
     , caseWhnf :: Term -> Either CoreError Term
-    , caseConvertible :: Term -> Term -> Either CoreError Bool
+    , caseConvertible :: [Term] -> Term -> Term -> Either CoreError Bool
     }
 
 {- | selects the alternative a scrutinee reduces to: a constructor application
@@ -214,7 +214,7 @@ checkMotive ops locals dataName parameterVisibilities indexVisibilities paramete
             then case (expected, actual) of
                 (Pi expectedVisibility expectedDomain expectedCodomain, Pi actualVisibility actualDomain actualCodomain) -> do
                     when (expectedVisibility /= actualVisibility) (Left (CaseMotiveVisibility position expectedVisibility actualVisibility))
-                    same <- caseConvertible ops expectedDomain actualDomain
+                    same <- caseConvertible ops context expectedDomain actualDomain
                     unless same (Left (CaseMotiveDomain position expectedDomain actualDomain))
                     go (position + 1) (expectedDomain : context) expectedCodomain actualCodomain
                 _ -> Left (InvalidCaseMotive actual)
@@ -222,7 +222,7 @@ checkMotive ops locals dataName parameterVisibilities indexVisibilities paramete
                 Pi Explicit valueDomain result -> do
                     let family = zip parameterVisibilities (map (shift indexCount 0) parameters) ++ zip indexVisibilities [Bound (indexCount - 1 - i) | i <- [0 .. indexCount - 1]]
                         expectedDomain = applyMany (Global (DataRef dataName)) family
-                    same <- caseConvertible ops expectedDomain valueDomain
+                    same <- caseConvertible ops context expectedDomain valueDomain
                     unless same (Left (CaseMotiveDomain indexCount expectedDomain valueDomain))
                     checkMotiveResult ops (valueDomain : context) result
                 Pi visibility _ _ -> Left (CaseMotiveVisibility indexCount Explicit visibility)
@@ -384,7 +384,7 @@ checkSimpleMotive ops locals = go 0 locals
         case (expectedDomains, actual) of
             (expected : rest, Pi visibility domain codomain) -> do
                 when (visibility /= Explicit) (Left (CaseMotiveVisibility position Explicit visibility))
-                same <- caseConvertible ops expected domain
+                same <- caseConvertible ops context expected domain
                 unless same (Left (CaseMotiveDomain position expected domain))
                 go (position + 1) (domain : context) rest codomain
             (_ : _, _) -> Left (InvalidCaseMotive actual)
@@ -415,7 +415,7 @@ inferLiteralCase ops env locals scrutinee motive alternatives = do
     mapM_
         ( \pattern -> do
             actual <- caseInfer ops locals (Literal pattern)
-            same <- caseConvertible ops scrutineeType actual
+            same <- caseConvertible ops locals scrutineeType actual
             unless same (Left (LiteralAlternativeType pattern scrutineeType actual))
         )
         patterns
