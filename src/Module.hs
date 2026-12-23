@@ -14,10 +14,9 @@ module Module (
     parseModuleWithImports,
 ) where
 
-import AST (CaseBranch (..), Clause (..), Expression (..), Guard (..), GuardedRhs (..), Identifier (..), ImportSpec (..), RecordField (..), RecordInfo (..), Statement (..), UniverseLevel (..), Visibility (..))
-import Core.Lower (lowerCheckedContext)
-import Core.Validate (validateClosedGlobalEnv)
+import AST (Expression (..), Identifier (..), ImportSpec (..), RecordField (..), RecordInfo (..), Statement (..), Visibility (..))
 import Control.Monad (filterM, foldM)
+import Core.Gate (verifyPropContext)
 import qualified Data.List as List
 import qualified Data.Map.Strict as Map
 import qualified Data.Set as Set
@@ -115,87 +114,9 @@ loadFile initialCtx searchPaths stack cache requested = do
                             Left err -> pure (Left (ModuleTypeError path err), c)
                             Right (ctx, declaredNames, localGoals) ->
                                 let loaded = assignModuleBindings path base ctx declaredNames
-                                 in case validatePropContext (scopeContext loaded) of
+                                 in case verifyPropContext (scopeContext loaded) of
                                         Left message -> pure (Left (ModuleCoreValidationError path message), c)
                                         Right () -> pure (Right (loaded, importGoals ++ localGoals), Map.insert path loaded c)
-
--- | validate contexts that contain the proposition sort through the trusted core.
-validatePropContext :: Context -> Either Text ()
-validatePropContext context
-    | not (contextUsesProp context) = Right ()
-    | otherwise = do
-        coreEnvironment <- either (Left . Text.pack . show) Right (lowerCheckedContext context)
-        either (Left . Text.pack . show) Right (validateClosedGlobalEnv coreEnvironment)
-
--- | identify proposition use in types, values, data declarations, and records.
-contextUsesProp :: Context -> Bool
-contextUsesProp context =
-    any expressionUsesProp (Map.elems (contextTypes context) ++ Map.elems (contextValues context) ++ Map.elems (contextPartialWitnesses context))
-        || any expressionUsesProp (map snd (concat (Map.elems (contextClassDefaults context))))
-        || any (\(_, expression, _) -> expressionUsesProp expression) (contextRunFacts context)
-        || any dataUsesProp (Map.elems (contextData context))
-        || any recordUsesProp (Map.elems (contextRecords context))
-  where
-    dataUsesProp info =
-        expressionUsesProp (dataUniverse info)
-            || any (expressionUsesProp . third) (dataParams info ++ dataIndices info)
-            || any (expressionUsesProp . snd) (dataConstructors info)
-    recordUsesProp info =
-        expressionUsesProp (recordUniverse info)
-            || any (expressionUsesProp . third) (recordParams info)
-            || any (expressionUsesProp . recordFieldType) (recordFields info)
-    third (_, _, value) = value
-
--- | find a proposition sort throughout an expression tree.
-expressionUsesProp :: Expression -> Bool
-expressionUsesProp expression = case expression of
-    Universe (UFixed (-2)) -> True
-    Lambda _ _ domain body -> maybe False expressionUsesProp domain || expressionUsesProp body
-    Application _ function argument -> expressionUsesProp function || expressionUsesProp argument
-    Pi _ _ domain codomain -> expressionUsesProp domain || expressionUsesProp codomain
-    Let _ annotation value body -> maybe False expressionUsesProp annotation || expressionUsesProp value || expressionUsesProp body
-    Case target motive branches ->
-        expressionUsesProp target
-            || maybe False (expressionUsesProp . snd) motive
-            || any branchUsesProp branches
-    Annotation term ty -> expressionUsesProp term || expressionUsesProp ty
-    ByRun body -> expressionUsesProp body
-    Located _ body -> expressionUsesProp body
-    Projection term _ -> expressionUsesProp term
-    RecordLiteral _ fields -> any (expressionUsesProp . snd) fields
-    Tuple fields -> any expressionUsesProp fields
-    _ -> False
-  where
-    branchUsesProp (CaseBranch _ rhss wheres) = any rhsUsesProp rhss || any statementUsesProp wheres
-    rhsUsesProp (GuardedRhs guards body) = any guardUsesProp guards || expressionUsesProp body
-    guardUsesProp guard = case guard of
-        BoolGuard condition -> expressionUsesProp condition
-        PatGuard _ condition -> expressionUsesProp condition
-    statementUsesProp statement = case statement of
-        TypeSignature _ ty -> expressionUsesProp ty
-        Definition _ _ annotation body -> maybe False expressionUsesProp annotation || expressionUsesProp body
-        FunctionDefinition _ _ annotation clauses -> maybe False expressionUsesProp annotation || any clauseUsesProp clauses
-        FunctionClause clause -> clauseUsesProp clause
-        Evaluation term -> expressionUsesProp term
-        DataDeclaration _ params universe constructors _ ->
-            any (expressionUsesProp . third) params || expressionUsesProp universe || any (expressionUsesProp . snd) constructors
-        TypeAlias _ params body -> any (expressionUsesProp . third) params || expressionUsesProp body
-        RecordDeclaration _ params universe fields _ _ ->
-            any (expressionUsesProp . third) params || expressionUsesProp universe || any (expressionUsesProp . recordFieldType) fields
-        ClassDeclaration _ superclasses params universe fields methods ->
-            any expressionUsesProp superclasses
-                || any (maybe False expressionUsesProp . thirdMaybe) params
-                || expressionUsesProp universe
-                || any (expressionUsesProp . recordFieldType) fields
-                || any (any clauseUsesProp . snd) methods
-        InstanceDeclaration _ params headType methods ->
-            any (expressionUsesProp . third) params || expressionUsesProp headType || any (any clauseUsesProp . snd) methods
-        _ -> False
-    clauseUsesProp clause =
-        any rhsUsesProp (clauseRhss clause)
-            || any statementUsesProp (clauseWhere clause)
-    third (_, _, value) = value
-    thirdMaybe (_, _, value) = value
 
 -- | parses a module after loading imports and their fixities.
 prepareModule ::

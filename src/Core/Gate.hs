@@ -1,0 +1,162 @@
+{-# LANGUAGE OverloadedStrings #-}
+
+-- author: Walter Linhares
+-- created: 2026-12-23
+-- modified: 2026-12-23
+
+{- | the trust gate between the elaborator and the independent core checker for
+proposition-using code.
+
+the elaborator guard for large elimination is a convenience that gives readable
+diagnostics. this gate is the backstop: any context or expression that mentions
+the proposition sort is lowered and verified by the core, and every failure of
+the lowering adapter is reported instead of skipped. every entry point that can
+add definitions or run code (module loading and the repl) goes through it.
+-}
+module Core.Gate (
+    verifyPropContext,
+    verifyPropExpression,
+    contextUsesProp,
+    expressionUsesProp,
+) where
+
+import AST (CaseBranch (..), Clause (..), Expression (..), Guard (..), GuardedRhs (..), RecordField (..), RecordInfo (..), Statement (..), UniverseLevel (..))
+import qualified Core.Check as Core
+import Core.Lower (lowerCheckedContext, lowerCheckedTermWithType)
+import Core.Validate (validateClosedGlobalEnv)
+import qualified Data.Map.Strict as Map
+import Data.Text (Text)
+import qualified Data.Text as Text
+import TypeChecker.Types (Context (..), DataInfo (..))
+
+{- | verify a whole context with the core when it mentions the proposition sort.
+
+contexts without propositions are skipped, because only propositions add rules
+the elaborator could get wrong. failure to lower the context is an error, never
+a pass. returns the rendered core failure.
+-}
+verifyPropContext :: Context -> Either Text ()
+verifyPropContext context
+    | not (contextUsesProp context) = Right ()
+    | otherwise = do
+        coreEnvironment <- renderFailure (lowerCheckedContext context)
+        renderFailure (validateClosedGlobalEnv coreEnvironment)
+
+{- | verify one elaborated expression, given its inferred type, in a context.
+
+the check runs when the context or the expression mentions propositions and the
+expression contains a case, the only form that eliminates a datatype. lowering
+and type inference failures are reported, so an expression the adapter cannot
+handle is rejected rather than evaluated unchecked.
+-}
+verifyPropExpression :: Context -> Expression -> Expression -> Either Text ()
+verifyPropExpression context expression expressionType
+    | not (contextUsesProp context || expressionUsesProp expression) = Right ()
+    | not (expressionHasCase expression) = Right ()
+    | otherwise = do
+        coreEnvironment <- renderFailure (lowerCheckedContext context)
+        coreTerm <- renderFailure (lowerCheckedTermWithType context [] (Just expressionType) expression)
+        _ <- renderFailure (Core.infer coreEnvironment [] coreTerm)
+        Right ()
+
+-- | render a failure from the lowering adapter or the core as plain text.
+renderFailure :: Show failure => Either failure result -> Either Text result
+renderFailure = either (Left . Text.pack . show) Right
+
+{- | tell whether any type, value, declaration or recorded fact in a context
+mentions the proposition sort. imported names stay in the context, so a module
+that only imports propositions is detected too.
+-}
+contextUsesProp :: Context -> Bool
+contextUsesProp context =
+    any expressionUsesProp (Map.elems (contextTypes context) ++ Map.elems (contextValues context) ++ Map.elems (contextPartialWitnesses context))
+        || any expressionUsesProp (map snd (concat (Map.elems (contextClassDefaults context))))
+        || any (\(_, expression, _) -> expressionUsesProp expression) (contextRunFacts context)
+        || any dataUsesProp (Map.elems (contextData context))
+        || any recordUsesProp (Map.elems (contextRecords context))
+  where
+    dataUsesProp info =
+        expressionUsesProp (dataUniverse info)
+            || any (expressionUsesProp . thirdOf) (dataParams info ++ dataIndices info)
+            || any (expressionUsesProp . snd) (dataConstructors info)
+    recordUsesProp info =
+        expressionUsesProp (recordUniverse info)
+            || any (expressionUsesProp . thirdOf) (recordParams info)
+            || any (expressionUsesProp . recordFieldType) (recordFields info)
+
+-- | find the proposition sort anywhere in an expression tree.
+expressionUsesProp :: Expression -> Bool
+expressionUsesProp = anyExpression isProp
+  where
+    isProp (Universe (UFixed (-2))) = True
+    isProp _ = False
+
+-- | tell whether an expression contains a case anywhere in its tree.
+expressionHasCase :: Expression -> Bool
+expressionHasCase = anyExpression isCase
+  where
+    isCase (Case{}) = True
+    isCase _ = False
+
+{- | test a predicate on an expression and all of its subexpressions, including
+those inside case branches, guards and local statements.
+-}
+anyExpression :: (Expression -> Bool) -> Expression -> Bool
+anyExpression predicate expression = predicate expression || any (anyExpression predicate) (children expression)
+  where
+    children node = case node of
+        Lambda _ _ domain body -> maybe [] pure domain ++ [body]
+        Application _ function argument -> [function, argument]
+        Pi _ _ domain codomain -> [domain, codomain]
+        Let _ annotation value body -> maybe [] pure annotation ++ [value, body]
+        Case target motive branches -> target : maybe [] (pure . snd) motive ++ concatMap branchExpressions branches
+        Annotation term ty -> [term, ty]
+        ByRun body -> [body]
+        Located _ body -> [body]
+        Projection term _ -> [term]
+        RecordLiteral _ fields -> map snd fields
+        Tuple fields -> fields
+        _ -> []
+
+-- | list the expressions a case branch holds in guards, bodies and local statements.
+branchExpressions :: CaseBranch -> [Expression]
+branchExpressions (CaseBranch _ rhss wheres) = concatMap rhsExpressions rhss ++ concatMap statementExpressions wheres
+
+-- | list the expressions a guarded right-hand side holds.
+rhsExpressions :: GuardedRhs -> [Expression]
+rhsExpressions (GuardedRhs guards body) = concatMap guardExpressions guards ++ [body]
+
+-- | list the expression a guard tests.
+guardExpressions :: Guard -> [Expression]
+guardExpressions guard = case guard of
+    BoolGuard condition -> [condition]
+    PatGuard _ condition -> [condition]
+
+-- | list the expressions a clause holds in its right-hand sides and local statements.
+clauseExpressions :: Clause -> [Expression]
+clauseExpressions clause = concatMap rhsExpressions (clauseRhss clause) ++ concatMap statementExpressions (clauseWhere clause)
+
+-- | list the expressions a statement holds, so local definitions are inspected.
+statementExpressions :: Statement -> [Expression]
+statementExpressions statement = case statement of
+    TypeSignature _ ty -> [ty]
+    Definition _ _ annotation body -> maybe [] pure annotation ++ [body]
+    FunctionDefinition _ _ annotation clauses -> maybe [] pure annotation ++ concatMap clauseExpressions clauses
+    FunctionClause clause -> clauseExpressions clause
+    Evaluation term -> [term]
+    DataDeclaration _ params universe constructors _ -> map thirdOf params ++ [universe] ++ map snd constructors
+    TypeAlias _ params body -> map thirdOf params ++ [body]
+    RecordDeclaration _ params universe fields _ _ -> map thirdOf params ++ [universe] ++ map recordFieldType fields
+    ClassDeclaration _ superclasses params universe fields methods ->
+        superclasses
+            ++ concatMap (maybe [] pure . thirdOf) params
+            ++ [universe]
+            ++ map recordFieldType fields
+            ++ concatMap (concatMap clauseExpressions . snd) methods
+    InstanceDeclaration _ params headType methods ->
+        map thirdOf params ++ [headType] ++ concatMap (concatMap clauseExpressions . snd) methods
+    _ -> []
+
+-- | project the last component of a triple.
+thirdOf :: (first, second, third) -> third
+thirdOf (_, _, value) = value
