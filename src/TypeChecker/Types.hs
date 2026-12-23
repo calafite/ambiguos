@@ -200,7 +200,7 @@ data Context = Context
     {- ^ records imported global names hidden from unqualified source lookup.
     qualified references and imported types may still depend on those names.
     -}
-    , contextRunFacts :: [(Identifier, Expression, Int)]
+    , contextRunFacts :: [(Identifier, Expression, Integer)]
     , contextActiveDefinitions :: Set Identifier
     , contextTrustedNames :: Set Identifier
     {- ^ names declared by the standard prelude, which is verified when it is
@@ -483,7 +483,7 @@ data ElabState = ElabState
     , univSubst :: !(Map Int Int)
     , univSolved :: !Bool
     , pendingInstances :: ![(Expression, Context, Expression)]
-    , elabRunFacts :: ![(Identifier, Expression, Int)]
+    , elabRunFacts :: ![(Identifier, Expression, Integer)]
     }
 
 type Elab a = StateT ElabState (Either TypeDiagnostic) a
@@ -504,11 +504,11 @@ initialElabState =
         , elabRunFacts = []
         }
 
-recordRunFact :: Identifier -> Expression -> Int -> Elab ()
+recordRunFact :: Identifier -> Expression -> Integer -> Elab ()
 recordRunFact name expr steps =
     modify (\s -> s{elabRunFacts = elabRunFacts s ++ [(name, expr, steps)]})
 
-mergeRunFacts :: [(Identifier, Expression, Int)] -> Context -> Context
+mergeRunFacts :: [(Identifier, Expression, Integer)] -> Context -> Context
 mergeRunFacts facts ctx =
     ctx{contextRunFacts = contextRunFacts ctx ++ facts}
 

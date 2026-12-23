@@ -9,11 +9,13 @@ module Evaluation.Strict (
     StrictEvalError (..),
     StrictErasure (..),
     ParameterRelevance (..),
+    StrictCost (..),
     noStrictErasure,
     proofBinderMarker,
     defaultByRunStepLimit,
     evalStrictClosed,
     evalStrictClosedErased,
+    evalStrictClosedCounted,
     renderStrictValue,
     renderStrictError,
 ) where
@@ -38,7 +40,7 @@ import AST (
  )
 import Control.Monad (foldM)
 import Control.Monad.Reader (ReaderT (..), ask, asks, runReaderT)
-import Control.Monad.State.Strict (StateT (..), get, put, runStateT)
+import Control.Monad.State.Strict (StateT (..), gets, modify', runStateT)
 import Control.Monad.Trans (lift)
 import Data.Char (chr)
 import Data.Map.Strict (Map)
@@ -100,6 +102,7 @@ data StrictEvalError
     | StrictUnboundVariable !Identifier
     | StrictNonExhaustiveCase !StrictValue
     | StrictFixedFieldRead !Identifier
+    | StrictCyclicGlobal !Identifier
     | StrictRuntimeError !Text
     deriving (Eq, Show)
 
@@ -116,7 +119,37 @@ type StrictEnv = Map BindingKey StrictValue
 insertStrictLocal :: Identifier -> StrictValue -> StrictEnv -> StrictEnv
 insertStrictLocal name value = Map.insert (bindingKey name) value
 
-type StrictM = ReaderT StrictConfig (StateT Int (Either StrictEvalError))
+{- | what a run remembers about a global definition.
+a global is evaluated once per run. while its body is being evaluated it is in
+progress, and reading it again then is a cycle. a finished global keeps its value
+and the number of steps an evaluation without sharing would have spent on its body.
+-}
+data SharedGlobal
+    = GlobalInProgress
+    | GlobalFinished !StrictValue !Integer
+
+{- | the mutable part of one run: the remaining fuel, the steps a run without
+sharing would have taken, and the globals evaluated so far. a fresh run starts
+with no global evaluated, so two runs never share a value.
+-}
+data StrictState = StrictState
+    { stateFuel :: !Int
+    , stateUnsharedSteps :: !Integer
+    , stateGlobals :: !(Map Identifier SharedGlobal)
+    }
+
+{- | what a finished run cost.
+the work is the number of steps the run really took and is what the budget limits.
+the unshared steps are the steps the same run would take if every use of a global
+evaluated it again; they can be far larger than the work, so they are an integer.
+-}
+data StrictCost = StrictCost
+    { strictWork :: !Int
+    , strictUnsharedSteps :: !Integer
+    }
+    deriving (Eq, Show)
+
+type StrictM = ReaderT StrictConfig (StateT StrictState (Either StrictEvalError))
 
 -- | supplies the default reduction budget for compile-time execution.
 defaultByRunStepLimit :: Int
@@ -158,37 +191,54 @@ evalStrictClosedErased ::
     Set Identifier ->
     Expression ->
     Either StrictEvalError (StrictValue, Int)
-evalStrictClosedErased erasure stepLimit defs ctorNames expr = do
+evalStrictClosedErased erasure stepLimit defs ctorNames expr =
+    fmap (fmap strictWork) (evalStrictClosedCounted erasure stepLimit defs ctorNames expr)
+
+{- | evaluates like the erased entry point and reports both step counts.
+the work is limited by the budget and stays small when a global is used often.
+the unshared count is what a run that evaluates a global at every use would have
+spent, which is the number the finite unrolling argument of a byRun fact is about.
+-}
+evalStrictClosedCounted ::
+    StrictErasure ->
+    Int ->
+    Map Identifier Expression ->
+    Set Identifier ->
+    Expression ->
+    Either StrictEvalError (StrictValue, StrictCost)
+evalStrictClosedCounted erasure stepLimit defs ctorNames expr = do
     let allCtors = Set.union ctorNames (Set.fromList [Identifier "[]", Identifier ":"])
         markedDefs = LazyMap.map (erasureMarkProofs erasure) defs
         cfg = StrictConfig stepLimit markedDefs allCtors erasure
-    (val, remaining) <- runStateT (runReaderT (evalStrict Map.empty (erasureMarkProofs erasure expr)) cfg) stepLimit
-    pure (val, stepLimit - remaining)
+        start = StrictState stepLimit 0 Map.empty
+    (val, final) <- runStateT (runReaderT (evalStrict Map.empty (erasureMarkProofs erasure expr)) cfg) start
+    pure (val, StrictCost (stepLimit - stateFuel final) (stateUnsharedSteps final))
 
 {- | consumes one unit of the configured evaluation budget.
-fails with the configured limit when no fuel remains.
+fails with the configured limit when no fuel remains. the step also counts as one
+step of a run without sharing.
 -}
 tickStep :: StrictM ()
 tickStep = do
     cfg <- ask
-    fuel <- lift get
+    fuel <- lift (gets stateFuel)
     if fuel <= 0
         then lift (lift (Left (StrictStepLimitExceeded (strictStepLimit cfg))))
-        else lift (put (fuel - 1))
+        else lift (modify' (\state -> state{stateFuel = fuel - 1, stateUnsharedSteps = stateUnsharedSteps state + 1}))
 
 -- | raises a strict evaluation error in the evaluator stack.
 throwStrict :: StrictEvalError -> StrictM a
 throwStrict = lift . lift . Left
 
 {- | retries with a fallback only when the primary computation is unbound or
-reads a data field that a proof does not keep. the fallback starts with the fuel
-available before the primary attempt.
+reads a data field that a proof does not keep. the fallback starts with the fuel,
+the step count and the evaluated globals of the moment before the primary attempt.
 -}
 catchStrictUnavailable :: StrictM StrictValue -> StrictM StrictValue -> StrictM StrictValue
-catchStrictUnavailable primary fallback = ReaderT $ \cfg -> StateT $ \fuel ->
-    case runStateT (runReaderT primary cfg) fuel of
-        Left (StrictUnboundVariable _) -> runStateT (runReaderT fallback cfg) fuel
-        Left (StrictFixedFieldRead _) -> runStateT (runReaderT fallback cfg) fuel
+catchStrictUnavailable primary fallback = ReaderT $ \cfg -> StateT $ \before ->
+    case runStateT (runReaderT primary cfg) before of
+        Left (StrictUnboundVariable _) -> runStateT (runReaderT fallback cfg) before
+        Left (StrictFixedFieldRead _) -> runStateT (runReaderT fallback cfg) before
         other -> other
 
 {- | evaluates an expression to a strict value in its lexical environment.
@@ -319,10 +369,33 @@ evalBoundVariable env ident = case Map.lookup (bindingKey ident) env of
                 if Set.member ident (strictConstructors cfg)
                     then pure (SValCon ident [])
                     else case Map.lookup ident (strictGlobals cfg) of
-                        Just defExpr -> do
-                            tickStep
-                            evalStrict Map.empty defExpr
+                        Just defExpr -> evalSharedGlobal ident defExpr
                         Nothing -> throwStrict (StrictUnboundVariable ident)
+
+{- | reads a global definition, evaluating its body at most once per run.
+every read takes one step, so a recursion through globals still ends at the budget.
+the body is evaluated in an empty environment, so its value does not depend on
+where it is read. a function is shared as its closure and is applied as usual.
+a read of a global whose body is still being evaluated is a cycle and fails.
+a read of a finished global adds the steps its body took to the unshared count only,
+which keeps that count equal to what a run without sharing would have spent.
+-}
+evalSharedGlobal :: Identifier -> Expression -> StrictM StrictValue
+evalSharedGlobal ident definition = do
+    tickStep
+    shared <- lift (gets (Map.lookup ident . stateGlobals))
+    case shared of
+        Just GlobalInProgress -> throwStrict (StrictCyclicGlobal ident)
+        Just (GlobalFinished value bodySteps) -> do
+            lift (modify' (\state -> state{stateUnsharedSteps = stateUnsharedSteps state + bodySteps}))
+            pure value
+        Nothing -> do
+            lift (modify' (\state -> state{stateGlobals = Map.insert ident GlobalInProgress (stateGlobals state)}))
+            stepsBefore <- lift (gets stateUnsharedSteps)
+            value <- evalStrict Map.empty definition
+            stepsAfter <- lift (gets stateUnsharedSteps)
+            lift (modify' (\state -> state{stateGlobals = Map.insert ident (GlobalFinished value (stepsAfter - stepsBefore)) (stateGlobals state)}))
+            pure value
 
 {- | evaluates an argument according to visibility and applies its function.
 an argument the function cannot use is never evaluated: a proof parameter, a
@@ -856,4 +929,6 @@ renderStrictError err = case err of
         "cannot inspect an erased value during strict evaluation: '"
             <> name
             <> "' is a data field of a proof, fixed by an index and not kept at run time"
+    StrictCyclicGlobal (Identifier name) ->
+        "the definition '" <> name <> "' needs its own value to compute its value"
     StrictRuntimeError msg -> msg

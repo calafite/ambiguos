@@ -53,6 +53,7 @@ import PropertyTests (testProperties)
 import Regressions (testRegressions)
 import RunCastTests (testRunCasts)
 import RuntimeTests (testRuntimeABI)
+import SharedGlobalTests (testSharedGlobals)
 import SyntaxTests (testParser, testSyntax)
 
 -- | run the complete unit and regression suite.
@@ -110,6 +111,7 @@ main = do
     testInjectivity preludeContext
     testQuotients preludeContext
     testRunCasts preludeContext
+    testSharedGlobals preludeContext
     testProofErasure preludeContext
     testModuleMerge
     testPreludeTrust

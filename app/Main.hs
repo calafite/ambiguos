@@ -247,6 +247,11 @@ checkFile terminal verifyCore showTrust filePath = do
     whenTrust False _ = pure ()
     whenTrust True ctx = printTrustFootprint ctx
 
+{- | prints the axioms, partial constants and byRun facts a context depends on.
+the number printed with a byRun fact is the count of steps of a run that evaluates
+a global at every use, because only that count is the one the finite unrolling
+bound is about; the smaller amount of work a sharing run does is not printed.
+-}
 printTrustFootprint :: Context -> IO ()
 printTrustFootprint ctx = do
     let partials = [name | name <- Map.keys (contextPartialWitnesses ctx), Map.notMember name (contextAliases ctx)]
@@ -272,7 +277,7 @@ printTrustFootprint ctx = do
                     TextIO.putStrLn
                         ( "    - "
                             <> prettyIdentifier factName
-                            <> " (steps = "
+                            <> " (unshared steps = "
                             <> Text.pack (show stepsUsed)
                             <> ", k >= "
                             <> Text.pack (show (stepsUsed + 1))

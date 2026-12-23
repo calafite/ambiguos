@@ -194,6 +194,7 @@ test-suite ambiguos-test
                     , CoreIrrelevanceTests
                     , CoreExplainTests
                     , PreludeTrustTests
+                    , SharedGlobalTests
                     , PropGuardTests
                     , CoreCaseTests
                     , CoreSpecialCaseTests

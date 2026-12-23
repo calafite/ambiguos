@@ -43,10 +43,11 @@ import qualified Data.Text as Text
 import Diagnostics (SourceSpan)
 import Evaluation.Primitive (isIOPrimOp)
 import Evaluation.Strict (
+    StrictCost (..),
     StrictEvalError (..),
     StrictValue (..),
     defaultByRunStepLimit,
-    evalStrictClosedErased,
+    evalStrictClosedCounted,
     renderStrictError,
     renderStrictValue,
  )
@@ -332,8 +333,8 @@ synthesizeByRun context rawBool = do
                 , (con, _) <- dataConstructors info
                 ]
     existingFacts <- gets elabRunFacts
-    case evalStrictClosedErased (strictErasure context) defaultByRunStepLimit (contextValues context) ctorNames zonkedBool of
-        Right (SValCon (Identifier "True") [], stepsUsed) -> do
+    case evalStrictClosedCounted (strictErasure context) defaultByRunStepLimit (contextValues context) ctorNames zonkedBool of
+        Right (SValCon (Identifier "True") [], cost) -> do
             let usedFactNames = Set.fromList [n | (n, _, _) <- contextRunFacts context ++ existingFacts]
                 baseIdx = length (contextRunFacts context) + length existingFacts
                 factName = freshLocalIdentifier (Identifier ("_byRun_" <> Text.pack (show baseIdx))) usedFactNames
@@ -346,7 +347,7 @@ synthesizeByRun context rawBool = do
                             zonkedBool
                         )
                         (Variable (Identifier "True"))
-            recordRunFact factName zonkedBool stepsUsed
+            recordRunFact factName zonkedBool (strictUnsharedSteps cost)
             pure (ByRun zonkedBool, idBoolType)
         Right (val, _) -> throwError (ByRunDidNotReturnTrue zonkedBool (renderStrictValue val))
         Left (StrictStepLimitExceeded limit) -> throwError (ByRunStepLimitExceeded zonkedBool limit)
