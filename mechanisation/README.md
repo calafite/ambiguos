@@ -63,7 +63,19 @@ no parameters or indices, fields literals, earlier plain members or binder free
 recursion), so there `Ordered.plainModel` is unconditional and gives
 consistency, disjoint constructors and canonicity at data types
 (`Full/PureKernel.lean`). The tree condition for families with parameters or
-indices, and adequacy of erasure, are not proved.
+indices is not proved: `PLAN.md` records the two obstructions (a semantic
+relation between spellings of parameters which the model does not record, and
+conservativity of a later signature over the prefix of a primitive, for
+indexed families).
+`Full/Statement.lean` states the theorem of the paper on the pure target in
+full (`PureTheorem`: the kernel claims and `Adequate`, with `Observation`,
+`Decoding` at constructor trees and `Realisation`). `Full/ReadBack.lean` and
+`Full/Quote.lean` prove, for plain programs, that adequacy follows from
+`Realisation`, the realisation lemma of the paper for closed terms, which is
+not proved (`Ordered.plain_adequate`, `Ordered.plain_pure`,
+`Ordered.plain_adequate_quote`), and `Full/BoolAdequacy.lean` instantiates it
+at the booleans. Realisation of erasure is the open part of the theorem.
+`Full/Shapes.lean` separates products, families and literals in the model.
 `Full/Examples.lean` types the thunked natural numbers and
 `Full/PlainExamples.lean` checks a table over the booleans. See `PLAN.md`.
 

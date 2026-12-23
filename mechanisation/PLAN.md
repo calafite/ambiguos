@@ -4,9 +4,8 @@ Target: every definition and theorem of `metatheory.tex` as stated there. The
 files in `LambdaP/Pure/` are a finished warm-up (untyped conversion, five fixed
 type formers) and are superseded by `LambdaP/Full/`.
 
-**Current status, 2026-12-23.** Presupposition and the repair to primitive
-tables are complete. The earlier counterexample now computes. The
-fundamental lemma is in progress.
+**Current status, 2026-12-23.** See the last section for what is proved and what
+is not. Earlier sections record the order of work.
 
 ## Decisions
 
@@ -367,3 +366,119 @@ type with an inhabitant are semantically related (a model law for parameters
 that the current definition of `Interp.data` does not record). Without that law
 the substitution lemma and `DataRel` induction of the previous plan do not
 close.
+
+## Fifth pass, 2026-12-23: statement of the pure theorem, readback, first order types
+
+Proved (standard axioms only: propext, Classical.choice, Quot.sound):
+
+- Full/Declarations. `FirstOrderWith S allFields Γ A` is the largest set of types
+  closed under `FirstStep`: a type converts to the literals or to a member of a
+  family and every retained field is again in the set, in the preceding field
+  context. `FirstOrder` is the case `allFields = true`. The earlier encoding was
+  `∀ n, DataPaths n`, which chooses the family anew at each depth. The paper says
+  that along every finite path each type has a data or literal type up to
+  conversion, so a type has one head. The two agree if data types are injective
+  under conversion, which holds in the paper's system but is not derivable from
+  the model for an empty type. `FirstOrderWith.paths` shows the new condition
+  implies the old one at every depth, and `DataPaths` is kept to state that. The
+  new condition is the paper's and the formal hypothesis on `Primitive.Checked`
+  is the stronger of the two; no example or theorem changed.
+- Full/Model. `Sem` has a head form `shape` (universe, void, literal, identity,
+  product, family, other). Every constructor of `Interp` sets it. Nothing else in
+  the model changed, and all laws of the model still hold.
+- Full/Shapes. `Meaning.pi_shape`, `data_shape`, `lit_shape`, and the separation
+  `Related.pi_not_data`, `pi_not_lit`, `data_not_lit`: a product is never related to
+  a member of a family or to the literals, even when both are empty. With the
+  fundamental lemma, `Interprets.pi_not_data` and `FirstStep.no_binders` say that
+  at a self related environment no retained recursive field with binders has a
+  first order type. This closes the third obstruction of the previous pass.
+  `Related.dataParams` is the law of parameters in the typed form the model can
+  give: if two members of families are related as types and the first has an
+  inhabitant, they are the same member of the same family, and both parameter
+  spines are typed equal to the parameters of the constructor which the inhabitant
+  reduces to.
+- Full/Statement. `retainedTree`, `CtorTree` (literals and constructors whose
+  retained fields are trees, omitted fields arbitrary), `Observation`, `Decoding`
+  (`quote (retained C) ≡ C : A` for typed constructor trees; an earlier draft
+  quantified over every typed term with a ground erasure, which is wrong because
+  an erased abstraction, application or local definition erases to its body),
+  `Adequate`, `Realisation`, `PureTheorem`. Adequacy and realisation are stated
+  for a program and a runtime which runs it (`Program.Runs`).
+- Full/ReadBack. `DataReal.back`: a runtime value which realises a term at a
+  plain member is the retained tree of a typed constructor tree convertible to the
+  term. `Ordered.plainBack` lifts it over declarations. `Ordered.plain_adequate`:
+  for a plain program, `Realisation` implies `Adequate`. `Ordered.plain_pure`
+  assembles `PureTheorem` for plain programs from `Realisation`.
+- Full/Quote. `quoteVal` decodes a runtime value of a plain signature and
+  `plain_decoding : Decoding S A (quoteVal false)` for every `A`.
+  `Ordered.plain_adequate_quote` concludes `u ≡ quoteVal false v : A`.
+- Full/BoolAdequacy. A decoding at the booleans by hand, `bool_observation`,
+  `bool_adequate` for the program of the booleans.
+
+Not proved.
+
+1. `Realisation` (lem:realisation, closed case) for any program. It is the
+   induction over every typing rule for erased code with the realisation relation
+   of the model (`piSem.real`, `DataReal`): closures at retained products, erased
+   products, constructors and cases, the recursor bodies by induction on the tree
+   with functional children, structural blocks, primitives through
+   `Primitive.Restriction`, and the global bodies of `Program.Runs`. It needs a
+   second induction as long as the fundamental lemma, over a context with a layout
+   of retained variables. A simulation of kernel reduction by evaluation does not
+   avoid it, because the values of closures are compared only through a logical
+   relation. Hence `thm:pure` is proved here up to this lemma, for plain
+   programs, and not at all for others.
+2. `Primitive.Reads` for families with parameters, indices or fields of other
+   data types, so `Ordered.interprets` keeps its hypothesis `trees` outside the
+   plain case. What the attempt found:
+   - Depth and witnesses: closed by `FirstOrderWith`, because the family of each
+     type is chosen once.
+   - Separation: closed by `Sem.shape`.
+   - Spellings of parameters. A nested field type `Y` is interpreted by the premise
+     of the derivation of its parent, at the weak head normal form of `Y`, and the
+     first order witness spells its parameters otherwise, up to conversion. The
+     induction on the derivation of the parent needs the premise derivations, so
+     it works at the parameters of the weak head normal form `q`, while the
+     semantic environments (`Parameters`, `Env`, `Locals`) which `Presentation`
+     requires exist only at the witness spelling `p`. `Related.dataParams` gives
+     `q ≡ p` as a typed equality, not a semantic relation, and the model records
+     only typed equalities of parameters in `DataRel.value`. The relation of the
+     instances of a declared type at `q` and at `p` (`Presentation.same`,
+     `DataRel.move`) needs `SpineAt q q p`. A way to obtain it: record in
+     `DataRel.value`, next to the typed equality `fieldsEqual p p₁`, that the
+     declared types interpreted at the two bases agree at related substitutions
+     (a coherence of two bases, stated with `Tele` and `Φ`, so not a relation on
+     parameter types, which may live above the level of the family). It is
+     provable where constructors are formed (`Presentation.nodeAt` has
+     `SpineAt p p q`) and must be carried by the laws of `DataLaws`, `Laws`,
+     `MoveRelation`, `MoveReal`, `Elimination`. This is a change of the model and
+     was not attempted.
+   - Indices. `Primitive.Reads` returns a tree typed in the prefix `U` of the
+     primitive, because `Primitive.Checked.total` is about `U`. For a family with
+     indices the type of such a tree is a member with the indices computed from its
+     fields, and typing it at the argument type needs a `U` equality between two
+     closed `U` terms, which the model gives only in `S`. It needs conservativity of
+     `S` over `U` for closed equalities, which is not proved and is not a
+     consequence of the interpretation. For unindexed families no equality is
+     needed (the result indices are the empty spine). The paper states primitive
+     tables on "ordinary first-order data (literals and algebraic data with all
+     fields retained)" and says the decoding fails for arbitrary indexed
+     families, so reading unindexed there is a possible repair of the paper's text,
+     not a restriction made here: `FirstOrder` still accepts indexed families.
+3. `Related.dataParams` and the head form are the only parts of the general case
+   which are proved.
+
+Where the paper's text should change.
+
+- Sec. Adequacy: say that a type on a path has one data or literal head up to
+  conversion (injectivity of type formers), as `FirstOrderWith` does.
+- Sec. Pure declarations: the table is on canonical trees typed in the signature in
+  which it is declared; later signatures need conservativity for indexed data, or
+  the text should say unindexed.
+- Thm. pure: `quote_A` is required of a decoding on typed constructor trees, not on
+  terms whose erasure is a tree. An erased abstraction `λ^0x. true` or an erased
+  application erases to a tree. The paper already says "typed constructor tree".
+  For plain data the decoding exists and is `quoteVal`.
+- Thm. pure says canonicity at Bool; the formalisation proves canonicity at every
+  member of every family (`Interprets.dataCanonical`).
+
