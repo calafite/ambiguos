@@ -217,6 +217,7 @@ test-suite ambiguos-test
                     , ProofErasureTests
                     , PropertyTests
                     , Regressions
+                    , ExploitTests
                     , RunCastTests
                     , RunProofTests
                     , RuntimeTests

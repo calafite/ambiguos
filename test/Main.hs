@@ -53,6 +53,7 @@ import QuotientTests (testQuotients)
 import ProofErasureTests (testProofErasure)
 import PropertyTests (testProperties)
 import Regressions (testRegressions)
+import ExploitTests (testExploitProbes)
 import RunCastTests (testRunCasts)
 import RunProofTests (testRunProofs)
 import RuntimeTests (testRuntimeABI)
@@ -99,6 +100,7 @@ main = do
     testSyntax
     preludeContext <- testInference
     testRunProofs preludeContext
+    testExploitProbes
     testGuardedUnfolding preludeContext
     testEta preludeContext
     testCoreLowering preludeContext
