@@ -19,6 +19,7 @@ No `sorry`, no added axiom, no `native_decide`. The theorems use `propext`,
 | Thunked natural number: 28 steps and 5 unfoldings at three; depth one gives false, depth three true | `lazy_counts`, `lazy_shallow`, `lazy_three` | `Examples.lean` |
 | Tightness of the depth bound, for every count | `depth_tight` | `Examples.lean` |
 | A successful run of a closed boolean denotes true in every deep enough unrolling | `run_fact_sound`, `run_fact_shared` | `Realisability.lean` |
+| The model content of Theorem 3: each finite family of run facts holds at one depth, no element satisfies all, the uniform statement is false | `finite_facts`, `not_uniform`, `omega_split` | `Thunked.lean` |
 
 `Realisability.lean` proves, one typing rule at a time, that erasure preserves
 realisation in a model given by Lean's own types. It covers dependent products
@@ -36,6 +37,7 @@ equality, well-founded recursion with an erased `Acc` proof, and quotients.
   give the paper's Theorem 1, which concludes definitional equality, and it
   does not give syntactic conservativity.
 - The stage induction over a whole signature, mutual partial blocks in
-  `realises_unrolling`, the cyclic run fact (Proposition 2) and the
-  ω-inconsistency theorem (Theorem 3) are not mechanised.
+  `realises_unrolling`, the cyclic run fact (Proposition 2), and the
+  conservativity of the infinite signature in Theorem 3 over a typed calculus
+  are not mechanised.
 - Nothing relates these definitions to the Haskell implementation.
