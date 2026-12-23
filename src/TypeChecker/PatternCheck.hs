@@ -368,6 +368,24 @@ isCanonicalHead ctx expr = case stripLocated expr of
     Variable v -> isDataConstructor ctx v || isDataTypeName ctx v
     _ -> False
 
+{- | tell whether an expression head forms a type.
+
+a type former is not injective in a theory without an axiom that says so, and
+two different types can be equal to a reasoner who is given a proof. a clash
+between two types therefore never shows that a match is impossible; it only
+leaves the unification stuck. a name that is both a type and a constructor is
+read as the constructor, as elsewhere in this module.
+-}
+isTypeFormer :: Context -> Expression -> Bool
+isTypeFormer ctx expr = case stripLocated expr of
+    PrimType _ -> True
+    VoidType -> True
+    Identity -> True
+    Universe _ -> True
+    Pi{} -> True
+    Variable v -> isDataTypeName ctx v && not (isDataConstructor ctx v)
+    _ -> False
+
 isRefinableVar :: Context -> Set.Set Identifier -> Identifier -> Bool
 isRefinableVar ctx impVars v =
     Set.member v impVars
@@ -498,6 +516,9 @@ unifyDependentIndices context impVars = go []
          in case (h1, h2) of
                 (MetaVar _, _) -> tryMeta t u subst rest
                 (_, MetaVar _) -> tryMeta t u subst rest
+                _
+                    | isTypeFormer context h1 || isTypeFormer context h2 ->
+                        decomposeTypeFormers t u subst rest
                 (Literal (LitString s), Variable c)
                     | null args1 && isListConstructor context c ->
                         go subst ((expandStringLit (any ((== Implicit) . fst) args2) s, u) : rest)
@@ -509,17 +530,6 @@ unifyDependentIndices context impVars = go []
                     | otherwise -> pure AbsurdClash
                 (Literal l1, Literal l2)
                     | l1 == l2 -> go subst rest
-                    | otherwise -> pure AbsurdClash
-                (PrimType p1, PrimType p2)
-                    | p1 == p2 -> go subst rest
-                    | otherwise -> pure AbsurdClash
-                (VoidType, VoidType) -> go subst rest
-                (Universe l1, Universe l2)
-                    | l1 == l2 -> go subst rest
-                    | otherwise -> pure (StuckUnify t u)
-                (Identity, Identity)
-                    | length args1 == length args2 ->
-                        go subst (zip (map snd args1) (map snd args2) ++ rest)
                     | otherwise -> pure AbsurdClash
                 (Reflexivity, Reflexivity)
                     | length args1 == length args2 ->
@@ -535,17 +545,6 @@ unifyDependentIndices context impVars = go []
                                 if isProofHead context t || isProofHead context u
                                     then pure (StuckUnify t u)
                                     else pure AbsurdClash
-                    | isDataTypeName context c1 && isDataTypeName context c2 ->
-                        if resolveAlias context c1 == resolveAlias context c2
-                            && length args1 == length args2
-                            && and (zipWith (\(v1, _) (v2, _) -> v1 == v2) args1 args2)
-                            then go subst (zip (map snd args1) (map snd args2) ++ rest)
-                            else pure (StuckUnify t u)
-                (Pi vis1 p1 dom1 cod1, Pi vis2 p2 dom2 cod2)
-                    | null args1 && null args2 ->
-                        if vis1 == vis2
-                            then go subst ((dom1, dom2) : (cod1, substitute p2 (Variable p1) cod2) : rest)
-                            else pure (StuckUnify t u)
                 _
                     | areDefinitionallyEqual (contextEnv (typeConstructorContext context)) t u ->
                         go subst rest
@@ -553,6 +552,34 @@ unifyDependentIndices context impVars = go []
                         pure AbsurdClash
                     | otherwise ->
                         pure (StuckUnify t u)
+
+    decomposeTypeFormers t u subst rest =
+        let (h1, args1) = unfoldApp t
+            (h2, args2) = unfoldApp u
+            sameArguments = length args1 == length args2 && and (zipWith (\(v1, _) (v2, _) -> v1 == v2) args1 args2)
+            pairs = zip (map snd args1) (map snd args2)
+         in case (h1, h2) of
+                (Universe l1, Universe l2)
+                    | l1 == l2 -> go subst rest
+                (PrimType p1, PrimType p2)
+                    | p1 == p2 -> go subst rest
+                (VoidType, VoidType) -> go subst rest
+                (Identity, Identity)
+                    | sameArguments -> decomposeCautiously t u subst pairs rest
+                (Variable c1, Variable c2)
+                    | resolveAlias context c1 == resolveAlias context c2 && sameArguments ->
+                        decomposeCautiously t u subst pairs rest
+                (Pi vis1 p1 dom1 cod1, Pi vis2 p2 dom2 cod2)
+                    | null args1 && null args2 && vis1 == vis2 ->
+                        decomposeCautiously t u subst [(dom1, dom2), (cod1, substitute p2 (Variable p1) cod2)] rest
+                _ -> pure (StuckUnify t u)
+
+    decomposeCautiously t u subst pairs rest = do
+        outcome <- go subst pairs
+        case outcome of
+            Unified refined -> go refined rest
+            AbsurdClash -> pure (StuckUnify t u)
+            stuck -> pure stuck
 
 {- | unify the two ends of an identity proof for a match on reflexivity.
 

@@ -34,6 +34,20 @@ preamble =
         , ""
         , "data Lift (p :: Prop) = Lift p"
         , ""
+        , "data Wrap (p :: Prop) = MkWrap p"
+        , ""
+        , "data Fields :: Prop where"
+        , "    MkFields :: Nat -> Fields"
+        , ""
+        , "data Idx :: Choice -> Type where"
+        , "    IdxLeft :: Idx LeftChoice"
+        , ""
+        , "data Numbered :: Nat -> Prop where"
+        , "    NumberedZero :: Numbered Zero"
+        , ""
+        , "data Sized :: Nat -> Type where"
+        , "    SizedZero :: Sized Zero"
+        , ""
         , "isZeroNat :: Nat -> Bool"
         , "isZeroNat n = case n of"
         , "    Zero -> True"
@@ -94,6 +108,10 @@ rejectedProbes =
     , ("the eliminator stays stuck on a proof between different variables", "stuckEliminator :: (n m :: Nat) -> (h :: Id Nat n m) -> Id Nat (J Nat n (\\y _ -> Nat) Zero m h) Zero\nstuckEliminator n m h = Refl Nat Zero\n", "Type mismatch")
     , ("a match stays stuck on a proof between different variables", "stuckMatch :: (n m :: Nat) -> (h :: Id Nat n m) -> Id Nat (case h of { Refl -> Zero }) Zero\nstuckMatch n m h = Refl Nat Zero\n", "Type mismatch")
     , ("an identity between proofs is not an empty match", "noProof :: Id Choice LeftChoice RightChoice -> Void\nnoProof p = case p of {}\n", "Non-exhaustive")
+    , ("an identity between propositions is not an empty match", "noPropEq :: Id Prop (Id Nat Zero Zero) (Id Nat Zero (Succ Zero)) -> Void\nnoPropEq h = case h of {}\n", "Non-exhaustive")
+    , ("an identity between indexed propositions is not an empty match", "noNumbered :: Id Prop (Numbered Zero) (Numbered (Succ Zero)) -> Void\nnoNumbered h = case h of {}\n", "Non-exhaustive")
+    , ("an identity between indexed types is not an empty match", "noSized :: Id Type (Sized Zero) (Sized (Succ Zero)) -> Void\nnoSized h = case h of {}\n", "Non-exhaustive")
+    , ("an identity between types of one family is not an empty match", "noPrimitive :: Id Type Int Float -> Void\nnoPrimitive h = case h of {}\n", "Non-exhaustive")
     , ("an identity between two numbers needs a proof of equal numbers", "badUniqueness :: (p :: Id Nat Zero Zero) -> Id (Id Nat Zero Zero) p (Refl Nat (Succ Zero))\nbadUniqueness p = Refl (Id Nat Zero Zero) p\n", "Type mismatch")
     ]
 
