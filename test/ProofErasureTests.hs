@@ -6,18 +6,23 @@
 module ProofErasureTests (testProofErasure) where
 
 import AST (CaseBranch (..), Clause (..), Expression (..), GuardedRhs (..), Identifier (..), Literal (..), Pattern (..), Statement (..), UniverseLevel (..), Visibility (..), unIdentifier)
+import Compiler.Driver (CompileError (..), CompileOptions (..), EmitTarget (..), compileFile)
 import Compiler.LIR (LConTag (..), LModule (..))
-import Compiler.LIR.Erase (EraseError (..), ErasureClass (..), buildConstructorTable, classifyType, eraseSelectedDefinitions, reachableDefinitions)
+import Compiler.LIR.Erase (EraseError (..), ErasureClass (..), GhostOrigin (..), buildConstructorTable, classifyType, describeProgramLimit, eraseSelectedDefinitions, reachableDefinitions)
 import Compiler.LIR.Eval (LValue (..), evalModule)
 import Compiler.LIR.Lint (lintModule)
+import qualified Control.Exception as Exception
 import Core.Gate (verifyCoreContext)
 import qualified Data.Map.Strict as Map
+import Data.Maybe (isJust, mapMaybe)
 import qualified Data.Set as Set
 import Data.Text (Text)
 import qualified Data.Text as Text
+import qualified Data.Text.IO as TextIO
 import Evaluation.Strict (StrictErasure (..), StrictValue (..), evalStrictClosedErased, proofBinderMarker)
 import Parser (parseProgram)
 import Support (assert, defineOrDie, orFail)
+import System.Directory (createDirectoryIfMissing, getTemporaryDirectory, removePathForcibly)
 import TypeChecker (Context, checkStatements, renderTypeDiagnostic)
 import TypeChecker.ProofErasure (strictErasure)
 import TypeChecker.Types (extendContextType)
@@ -117,6 +122,21 @@ preamble =
         , "holdsNat m h = case h of"
         , "    MkHolds n -> n"
         , ""
+        , "holdsSucc :: (m :: Nat) -> Holds m -> Nat"
+        , "holdsSucc m h = case h of"
+        , "    MkHolds n -> Succ n"
+        , ""
+        , "holdsWild :: (m :: Nat) -> Holds m -> Nat"
+        , "holdsWild m h = case h of"
+        , "    MkHolds _ -> Succ Zero"
+        , ""
+        , "holdsUnused :: (m :: Nat) -> Holds m -> Nat"
+        , "holdsUnused m h = case h of"
+        , "    MkHolds k -> Zero"
+        , ""
+        , "holdsClause :: (m :: Nat) -> Holds m -> Nat"
+        , "holdsClause m (MkHolds _) = Zero"
+        , ""
         , "theProof :: Choice"
         , "theProof = LeftChoice"
         , ""
@@ -153,6 +173,9 @@ acceptedRuns =
     , ("a case on the one constructor of a proposition needs no proof", run "isZeroNat (useOnly (spinOnly MkOnly))")
     , ("a case on a proposition with proof fields needs no proof", run "notBool (isZeroNat (useBoth (spinBoth (MkBoth LeftChoice MkOnly))))")
     , ("a variable pattern on a proof binds the erased proof", run "isZeroNat (useAny (spin LeftChoice))")
+    , ("a proof with a data field fixed by its index matches a wildcard", run "notBool (isZeroNat (holdsWild Zero (MkHolds Zero)))")
+    , ("a data field of a proof named but never used is accepted", run "isZeroNat (holdsUnused Zero (MkHolds Zero))")
+    , ("a data field of a proof matched by a wildcard clause is accepted", run "isZeroNat (holdsClause (Succ Zero) (MkHolds (Succ Zero)))")
     , ("a proof defined by a global is not run", run "argSpin theProof Zero")
     , ("a diverging proof defined by a global is not run", run "argSpin theLooper Zero")
     , ("a diverging proof given to a function parameter is not run", run "argSpin (case loopNat Zero of { Zero -> LeftChoice; Succ k -> LeftChoice }) Zero")
@@ -176,6 +199,7 @@ refusedRuns =
     [ ("data beside an erased proof still decides the answer", run "isZeroNat (sigNat (MkSig (Succ Zero) (spin LeftChoice)))", "did not evaluate to True")
     , ("a field after an erased proof is read at its own position", run "notBool (heldBool (MkHeld (spin LeftChoice) True))", "did not evaluate to True")
     , ("data cannot be read out of a proof", run "isZeroNat (holdsNat Zero (MkHolds Zero))", "cannot inspect an erased value")
+    , ("data cannot be built from a field of a proof", run "isZeroNat (holdsSucc Zero (MkHolds Zero))", "cannot inspect an erased value")
     , ("a run that is false stays false beside a looping proof", run "argSpin (spin LeftChoice) (Succ Zero)", "did not evaluate to True")
     ]
   where
@@ -233,6 +257,7 @@ testProofErasure preludeContext = do
     testEvaluatorSkips base
     testClassification base
     testCompiledBodies base
+    testCompileDiagnostic
 
 -- | assert that the elaborator accepts a run and the core agrees.
 assertRun :: Context -> (String, Text) -> IO ()
@@ -282,12 +307,12 @@ testErasureTables base = do
     assert (erasureConstructorFields erasure (name "Succ") == [False]) "a data field is not marked"
     assert (erasureConstructorFields erasure (name "Just") == [False]) "a polymorphic field is not marked"
     assert (null (erasureConstructorFields erasure (name "NoSuchName"))) "an unknown constructor has no fields"
-    let isProofConstructor = erasureProofConstructor erasure . name
-    assert (isProofConstructor "MkOnly") "the one constructor of a proposition is erasable"
-    assert (isProofConstructor "MkBoth") "a proposition whose fields are proofs is erasable"
-    assert (not (isProofConstructor "MkHolds")) "a proposition with a data field is not erasable"
-    assert (not (isProofConstructor "LeftChoice")) "one of two constructors is not erasable"
-    assert (not (isProofConstructor "MkSig")) "data is not erasable"
+    let isSoleConstructor = erasureSoleConstructor erasure . name
+    assert (isSoleConstructor "MkOnly") "the one constructor of a proposition is the sole constructor"
+    assert (isSoleConstructor "MkBoth") "a proposition whose fields are proofs has a sole constructor"
+    assert (isSoleConstructor "MkHolds") "a proposition with a data field fixed by its index has a sole constructor"
+    assert (not (isSoleConstructor "LeftChoice")) "one of two constructors is not a sole constructor"
+    assert (not (isSoleConstructor "MkSig")) "data is not a sole constructor of a proposition"
     let variable = Variable . name
         isMarked domain = case erasureMarkProofs erasure (Lambda Explicit (name "x") (Just domain) (variable "x")) of
             Lambda _ _ written _ -> written == Just proofBinderMarker
@@ -328,7 +353,15 @@ testEvaluatorSkips base = do
     assert (evaluates (caseOn (variable "MkOnly") [branch (PatCon (name "MkOnly") []) (variable "True")]) == Right trueValue) "the one constructor of a proposition matches a proof"
     assert (evaluates (caseOn (variable "MkOnly") [branch PatWild (variable "True")]) == Right trueValue) "a wildcard matches a proof"
     assert (isFailure (evaluates (caseOn (variable "LeftChoice") [branch (PatCon (name "LeftChoice") []) (variable "True")]))) "one of two constructors never matches a proof"
-    assert (isFailure (evaluates (caseOn (apply (variable "MkHolds") (variable "Zero")) [branch (PatCon (name "MkHolds") [PatVar (name "n")]) (variable "n")]))) "a data field is never read out of a proof"
+    let holdsOfZero = apply (variable "MkHolds") (variable "Zero")
+        holdsBranch field body = branch (PatCon (name "MkHolds") [field]) body
+    assert (isFailure (evaluates (caseOn holdsOfZero [holdsBranch (PatVar (name "n")) (variable "n")]))) "a data field is never read out of a proof"
+    assert (isFailure (evaluates (caseOn holdsOfZero [holdsBranch (PatVar (name "n")) (apply (variable "Succ") (variable "n"))]))) "a data field is never built into a value"
+    assert (evaluates (caseOn holdsOfZero [holdsBranch PatWild (variable "True")]) == Right trueValue) "a data field fixed by an index matches a wildcard"
+    assert (evaluates (caseOn holdsOfZero [holdsBranch (PatVar (name "k")) (variable "True")]) == Right trueValue) "a data field that the branch never reads matches a name"
+    assert (evaluates (caseOn holdsOfZero [holdsBranch PatWild (variable "True"), branch PatWild (variable "False")]) == Right trueValue) "the first branch decides a case on a proof"
+    assert (isFailure (evaluates (caseOn holdsOfZero [holdsBranch (PatCon (name "Zero") []) (variable "True")]))) "a constructor never matches a data field of a proof"
+    assert (isFailure (evaluates (caseOn holdsOfZero [holdsBranch (PatLit (LitInt 0)) (variable "True")]))) "a literal never matches a data field of a proof"
     assert (isFailure (evaluates (caseOn (variable "MkOnly") [branch (PatLit (LitInt 0)) (variable "True")]))) "a literal never matches a proof"
     assert (isFailure (evaluates (caseOn (Universe (UFixed 0)) [branch PatWild (variable "True")]))) "a type is not matched even by a wildcard"
   where
@@ -338,7 +371,7 @@ testEvaluatorSkips base = do
             { erasureNameIsProof = const False
             , erasureMarkProofs = id
             , erasureConstructorFields = const []
-            , erasureProofConstructor = const False
+            , erasureSoleConstructor = const False
             }
 
 {- | the rewrite reads each written type in the scope around it.
@@ -438,6 +471,15 @@ testCompiledBodies base = do
                 , ""
                 , "anyCall :: Nat"
                 , "anyCall = useAny RightChoice"
+                , ""
+                , "holdsWildCall :: Nat"
+                , "holdsWildCall = holdsWild Zero (MkHolds Zero)"
+                , ""
+                , "holdsUnusedCall :: Nat"
+                , "holdsUnusedCall = holdsUnused (Succ Zero) (MkHolds (Succ Zero))"
+                , ""
+                , "holdsClauseCall :: Nat"
+                , "holdsClauseCall = holdsClause Zero (MkHolds Zero)"
                 ]
             )
     let select names = eraseSelectedDefinitions context (map Identifier names)
@@ -460,6 +502,9 @@ testCompiledBodies base = do
     assert (evaluates (reachable "onlyCall") "onlyCall" zero) "a case on the one constructor of a proposition computes"
     assert (evaluates (reachable "bothCall") "bothCall" (suc zero)) "a case on a proposition with proof fields computes"
     assert (evaluates (reachable "anyCall") "anyCall" zero) "a variable pattern on a proof computes"
+    assert (evaluates (reachable "holdsWildCall") "holdsWildCall" (suc zero)) "a wildcard on a data field fixed by an index computes"
+    assert (evaluates (reachable "holdsUnusedCall") "holdsUnusedCall" zero) "a data field named but never read computes"
+    assert (evaluates (reachable "holdsClauseCall") "holdsClauseCall" zero) "a clause that ignores a data field of a proof computes"
     assert
         ( "spin" `notElem` reachable "okCall"
             && case linted (reachable "okCall") of
@@ -481,15 +526,49 @@ testCompiledBodies base = do
         "a function into a proposition has no runtime body"
     assert
         ( case select ["holdsNat"] of
-            Left errors -> any isUnsupportedPattern errors
+            Left errors -> any (isFieldRead "n") errors && all (isJust . describeProgramLimit) errors
             Right _ -> False
         )
-        "data cannot be read out of a proof at run time"
+        "data cannot be read out of a proof at run time, and the refusal is explained"
+    assert
+        ( case select ["holdsSucc"] of
+            Left errors -> any (isFieldRead "n") errors
+            Right _ -> False
+        )
+        "data cannot be built from a field of a proof at run time"
+    assert
+        ( case select ["holdsNat"] of
+            Left errors -> any (mentions ["'n'", "'MkHolds'", "underscore"]) (mapMaybe describeProgramLimit errors)
+            Right _ -> False
+        )
+        "the refusal names the field and the constructor and says what to write instead"
     assert (declarationCount (select (reachable "sigCall")) == Just 2) "only the pair function and its caller are compiled"
   where
-    isUnsupportedPattern failure = case failure of
-        UnsupportedErasurePattern _ -> True
+    isFieldRead field failure = case failure of
+        UnavailableRuntimeArgument _ (GhostProofField (Identifier "MkHolds") (Identifier readField)) -> readField == field
         _ -> False
+    mentions fragments message = all (`Text.isInfixOf` message) fragments
     declarationCount result = case result of
         Right lmodule -> Just (Map.size (lmoduleDeclarations lmodule))
         Left _ -> Nothing
+
+{- | the compile command accepts a data field of a proof that the branch never
+reads, and explains its refusal of one that is read as a limit of the program
+rather than as a compiler fault.
+-}
+testCompileDiagnostic :: IO ()
+testCompileDiagnostic = do
+    temporary <- getTemporaryDirectory
+    let directory = temporary ++ "/ambiguos-proof-field"
+        source branch = Text.unlines ["import prelude", "data Holds :: Nat -> Prop where", "    MkHolds :: (n :: Nat) -> Holds n", "", "holdsNat :: (m :: Nat) -> Holds m -> Nat", "holdsNat m h = case h of", "    " <> branch]
+        compileBranch name branch = do
+            TextIO.writeFile (directory ++ "/" ++ name ++ ".amb") (source branch)
+            compileFile (CompileOptions (directory ++ "/" ++ name ++ ".amb") (Just (directory ++ "/" ++ name ++ ".lir")) EmitLIR)
+    Exception.bracket_ (createDirectoryIfMissing True directory) (removePathForcibly directory) $ do
+        accepted <- compileBranch "ignored" "MkHolds _ -> Zero"
+        assert (either (const False) (const True) accepted) ("an ignored data field of a proof compiles: " ++ either show (const "") accepted)
+        refused <- compileBranch "read" "MkHolds n -> n"
+        case refused of
+            Left (CompileErasureErrors errors) ->
+                assert (not (null errors) && all (isJust . describeProgramLimit) errors) ("a data field read out of a proof is explained, not reported as internal: " ++ show errors)
+            other -> assert False ("a data field read out of a proof must be refused by erasure: " ++ either show (const "compiled") other)

@@ -9,8 +9,8 @@
 a value is a proof when its type lives in the proposition sort, and such a value
 has no content at run time. this module reads the checked context once and
 answers the questions the evaluator asks: which global names are proofs, which
-constructor fields hold proofs, and which constructors build a proposition whose
-fields are all proofs. it also rewrites an expression so that every binder whose
+constructor fields hold proofs, and which constructors are the only constructor of
+a proposition. it also rewrites an expression so that every binder whose
 written type is a proposition carries the proof marker, reading each type in the
 scope of the binders around it. the answer for a name or type comes from its
 declared sort and never from the shape of a term, so an unknown name, an unsolved
@@ -43,7 +43,7 @@ strictErasure context =
         { erasureNameIsProof = \name -> lookupFlag proofNames name
         , erasureMarkProofs = markProofBinders context
         , erasureConstructorFields = \name -> Map.findWithDefault [] (resolveAlias context name) fieldFlags
-        , erasureProofConstructor = \name -> Set.member (resolveAlias context name) proofConstructors
+        , erasureSoleConstructor = \name -> Set.member (resolveAlias context name) soleConstructors
         }
   where
     localNames = Set.fromList (contextLocals context)
@@ -56,13 +56,12 @@ strictErasure context =
             | info <- Map.elems (contextData context)
             , (constructor, constructorType) <- constructorTypes context info
             ]
-    proofConstructors =
+    soleConstructors =
         Set.fromList
             [ constructor
             | info <- Map.elems (contextData context)
             , declaresProposition context info
             , [(constructor, _)] <- [dataConstructors info]
-            , and (Map.findWithDefault [False] constructor fieldFlags)
             ]
 
 {- | tells whether a global name stands for a proof.

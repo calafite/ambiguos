@@ -60,6 +60,7 @@ data StrictValue
     | SValArray ![StrictValue]
     | SValErased
     | SValProof
+    | SValFixedField
     deriving (Eq, Show)
 
 {- | whether a function parameter carries a value or a proof.
@@ -80,7 +81,7 @@ data StrictErasure = StrictErasure
     { erasureNameIsProof :: Identifier -> Bool
     , erasureMarkProofs :: Expression -> Expression
     , erasureConstructorFields :: Identifier -> [Bool]
-    , erasureProofConstructor :: Identifier -> Bool
+    , erasureSoleConstructor :: Identifier -> Bool
     }
 
 {- | the written type of a binder that holds a proof.
@@ -94,6 +95,7 @@ data StrictEvalError
     | StrictImpureIO !PrimOp
     | StrictUnboundVariable !Identifier
     | StrictNonExhaustiveCase !StrictValue
+    | StrictFixedFieldRead !Identifier
     | StrictRuntimeError !Text
     deriving (Eq, Show)
 
@@ -137,7 +139,7 @@ noStrictErasure =
         { erasureNameIsProof = const False
         , erasureMarkProofs = id
         , erasureConstructorFields = const []
-        , erasureProofConstructor = const False
+        , erasureSoleConstructor = const False
         }
 
 {- | evaluates a closed expression and never evaluates what the erasure calls a proof.
@@ -174,13 +176,15 @@ tickStep = do
 throwStrict :: StrictEvalError -> StrictM a
 throwStrict = lift . lift . Left
 
-{- | retries with a fallback only when the primary computation is unbound.
-the fallback starts with the fuel available before the primary attempt.
+{- | retries with a fallback only when the primary computation is unbound or
+reads a data field that a proof does not keep. the fallback starts with the fuel
+available before the primary attempt.
 -}
-catchStrictUnbound :: StrictM StrictValue -> StrictM StrictValue -> StrictM StrictValue
-catchStrictUnbound primary fallback = ReaderT $ \cfg -> StateT $ \fuel ->
+catchStrictUnavailable :: StrictM StrictValue -> StrictM StrictValue -> StrictM StrictValue
+catchStrictUnavailable primary fallback = ReaderT $ \cfg -> StateT $ \fuel ->
     case runStateT (runReaderT primary cfg) fuel of
         Left (StrictUnboundVariable _) -> runStateT (runReaderT fallback cfg) fuel
+        Left (StrictFixedFieldRead _) -> runStateT (runReaderT fallback cfg) fuel
         other -> other
 
 {- | evaluates an expression to a strict value in its lexical environment.
@@ -289,6 +293,7 @@ local lookup is by typed identity; failures retain the source-facing name.
 -}
 evalStrictVariable :: StrictEnv -> Identifier -> StrictM StrictValue
 evalStrictVariable env ident = case Map.lookup (bindingKey ident) env of
+    Just SValFixedField -> throwStrict (StrictFixedFieldRead ident)
     Just val -> pure val
     Nothing -> do
         cfg <- ask
@@ -315,7 +320,7 @@ evalArgAndApply env vis fnVal arg = do
         then applyStrictWithVisibility vis fnVal SValProof
         else do
             argVal <- case vis of
-                Implicit -> catchStrictUnbound (evalStrict env arg) (pure SValErased)
+                Implicit -> catchStrictUnavailable (evalStrict env arg) (pure SValErased)
                 _ -> evalStrict env arg
             applyStrictWithVisibility vis fnVal argVal
 
@@ -521,6 +526,7 @@ tryMatchStrict erasure pat value = case pat of
         _ -> pure Nothing
     PatCon con pats -> case (con, pats, value) of
         (_, _, SValErased) -> Left strictErasedMatchError
+        (_, _, SValFixedField) -> Left strictErasedMatchError
         (_, _, SValProof) -> matchProofConstructor erasure con pats
         (Identifier "[]", [], SValLit (LitString s))
             | Text.null s -> pure (Just [])
@@ -557,18 +563,24 @@ tryMatchStrict erasure pat value = case pat of
 
 -- | tells whether a value has no content a pattern may read.
 isAbsent :: StrictValue -> Bool
-isAbsent value = value == SValErased || value == SValProof
+isAbsent value = value == SValErased || value == SValProof || value == SValFixedField
 
 {- | matches a constructor pattern against a proof.
-only the constructor of a proposition whose fields are all proofs can match: the
-kernel picks its single branch from the type, never from the proof, and each
-field is again a proof. any other constructor fails closed.
+only the sole constructor of a proposition can match: the kernel picks its single
+branch from the type, never from the proof. a proof field is again a proof. a data
+field is fixed by an index of the proposition and is not kept at run time, so it
+is matched as a field that cannot be read: a wildcard or a name accepts it and a
+branch that never uses the name runs, while reading the name or matching a
+constructor against it fails. any other constructor fails closed.
 -}
 matchProofConstructor :: StrictErasure -> Identifier -> [Pattern] -> Either StrictEvalError (Maybe [(Identifier, StrictValue)])
 matchProofConstructor erasure con pats
-    | erasureProofConstructor erasure con && length pats == length (erasureConstructorFields erasure con) =
-        zipMatchStrict erasure pats (map (const SValProof) pats)
+    | erasureSoleConstructor erasure con && length pats == length fieldFlags =
+        zipMatchStrict erasure pats (map fieldValue fieldFlags)
     | otherwise = Left strictErasedMatchError
+  where
+    fieldFlags = erasureConstructorFields erasure con
+    fieldValue isProofField = if isProofField then SValProof else SValFixedField
 
 {- | matches parallel pattern and value lists when their lengths agree.
 recursive erased-field failures propagate without trying sibling branches.
@@ -752,6 +764,7 @@ renderStrictValue val = case val of
     SValArray elems -> "[" <> Text.intercalate ", " (map renderStrictValue elems) <> "]"
     SValErased -> "<erased>"
     SValProof -> "<proof>"
+    SValFixedField -> "<field fixed by an index>"
   where
     renderAtom v@(SValCon _ (_ : _)) = "(" <> renderStrictValue v <> ")"
     renderAtom v@(SValRefl{}) = "(" <> renderStrictValue v <> ")"
@@ -764,4 +777,8 @@ renderStrictError err = case err of
     StrictImpureIO op -> "impure IO primitive '" <> Text.pack (show op) <> "'"
     StrictUnboundVariable (Identifier name) -> "unbound variable '" <> name <> "'"
     StrictNonExhaustiveCase val -> "non-exhaustive case match on " <> renderStrictValue val
+    StrictFixedFieldRead (Identifier name) ->
+        "cannot inspect an erased value during strict evaluation: '"
+            <> name
+            <> "' is a data field of a proof, fixed by an index and not kept at run time"
     StrictRuntimeError msg -> msg

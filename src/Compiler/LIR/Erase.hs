@@ -15,6 +15,7 @@ module Compiler.LIR.Erase (
     buildConstructorTable,
     EraseError (..),
     GhostOrigin (..),
+    describeProgramLimit,
     eraseExpression,
     eraseCheckedExpression,
     eraseSelectedDefinitions,
@@ -36,6 +37,7 @@ import Data.Map.Strict (Map)
 import qualified Data.Map.Strict as Map
 import Data.Maybe (catMaybes)
 import qualified Data.Set as Set
+import Data.Text (Text)
 import qualified Data.Text as Text
 import Substitution (freeVariables, freshLocalIdentifier, substitute)
 import TypeChecker (TypeDiagnostic, synthesize)
@@ -234,12 +236,14 @@ data EraseError
     deriving (Eq, Show)
 
 {- | where a value that does not exist at runtime comes from: an implicit
-function parameter judged irrelevant, or an implicit constructor binder.
+function parameter judged irrelevant, an implicit constructor binder, or a data
+field of a proof constructor (the constructor, then the name its pattern gave).
 -}
 data GhostOrigin
     = GhostParameter !Identifier !Int
     | GhostConstructor !Identifier
     | GhostFunctionInput !Identifier
+    | GhostProofField !Identifier !Identifier
     deriving (Eq, Show)
 
 {- | one entry per function-type binder in a definition's type. the boolean
@@ -1105,9 +1109,11 @@ isIdentityType context targetType = case identityHead (unlocated (weakHeadNormal
 the kernel lets such a case produce data only when the proposition has a single
 constructor whose data fields are all fixed by its indices, and the branch is
 chosen by the type, never by the proof. so there is nothing to test at run time:
-the one branch runs, and its pattern variables are erased proofs. a constructor
-with a field that would have to be read from the proof, a second branch, or a
-guard is refused with an explicit error instead of guessing.
+the one branch runs, and its pattern variables are erased proofs. a data field
+is fixed by an index and is not stored, so a wildcard or a name the branch never
+reads is accepted, while reading the name fails when the branch is lowered and
+says which field was read. a second branch, a guard or a nested pattern is
+refused with an explicit error instead of guessing.
 -}
 eraseProofCase :: Context -> Locals -> Expression -> Expression -> [CaseBranch] -> EraseM LExpr
 eraseProofCase context locals expected targetType branches = case branches of
@@ -1120,12 +1126,38 @@ eraseProofCase context locals expected targetType branches = case branches of
             PatCon constructor children -> do
                 let canonical = resolveAlias context constructor
                 fullType <- maybe (failWith (UnsupportedErasurePattern pattern)) pure (Map.lookup canonical (contextTypes context))
-                (binders, branchContext, branchLocals, _, _) <- bindFields pattern targetType context locals fullType children
-                if null binders
-                    then eraseWhereBlock branchContext branchLocals wheres body expected
-                    else failWith (UnsupportedErasurePattern pattern)
+                (_, branchContext, branchLocals, _, _) <- bindFields pattern targetType context locals fullType children
+                eraseWhereBlock branchContext (hideProofFields canonical children branchLocals) wheres body expected
             _ -> failWith (UnsupportedErasurePattern pattern)
     _ : extra : _ -> failWith (UnsupportedErasureBranch extra)
+
+{- | marks the data fields a proof constructor pattern names as unavailable.
+a proof stores nothing, so such a name must not become a runtime value: reading
+it later reports the constructor and the field instead of producing a value.
+fields that are proofs or types stay erased, and wildcards bind no name.
+-}
+hideProofFields :: Identifier -> [Pattern] -> Locals -> Locals
+hideProofFields constructor children locals = foldl hide locals children
+  where
+    hide current child = case child of
+        PatVar name | Just (RuntimeLocal _) <- Map.lookup name current -> Map.insert name (GhostLocal (GhostProofField constructor name)) current
+        _ -> current
+
+{- | explains a refusal that comes from the program rather than from a compiler
+fault, in plain words. returns nothing for failures that signal a broken
+invariant, which keep their internal report.
+-}
+describeProgramLimit :: EraseError -> Maybe Text
+describeProgramLimit failure = case failure of
+    UnavailableRuntimeArgument _ (GhostProofField constructor field) ->
+        Just
+            ( "a branch reads the field '"
+                <> unIdentifier field
+                <> "' of the proof constructor '"
+                <> unIdentifier constructor
+                <> "', but a proof is erased at run time and its data is fixed by the type; match the field with an underscore or a name the branch never uses, or get the value from the index instead"
+            )
+    _ -> Nothing
 
 eraseIdentityCase :: Context -> Locals -> Expression -> Expression -> [CaseBranch] -> EraseM LExpr
 eraseIdentityCase context locals expected targetType branches = case branches of

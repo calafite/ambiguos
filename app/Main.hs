@@ -9,12 +9,14 @@ module Main (main) where
 
 import AST (Expression (..), Identifier (..), PrimType (..), Statement (..), Visibility (..), identifierForBindingKey)
 import qualified Compiler.Driver as Compiler
+import Compiler.LIR.Erase (EraseError, describeProgramLimit)
 import qualified Control.Exception as Exception
-import Control.Monad (void)
+import Control.Monad (unless, void)
 import Core.Gate (verifyCoreContext)
 import Data.IORef (IORef, newIORef)
 import qualified Data.List as List
 import qualified Data.Map.Strict as Map
+import Data.Maybe (isNothing, mapMaybe)
 import Data.Text (Text)
 import qualified Data.Text as Text
 import qualified Data.Text.IO as TextIO
@@ -107,6 +109,17 @@ usage =
         , "Formatting drops comments because comments are not preserved in the syntax tree."
         ]
 
+{- | prints erasure failures: a refusal caused by the program gets a plain
+explanation, and anything else is reported as an internal validation failure.
+-}
+printErasureFailures :: [EraseError] -> IO ()
+printErasureFailures errors = do
+    mapM_ (TextIO.putStrLn . (red "✗ " <>)) (List.nub (mapMaybe describeProgramLimit errors))
+    let internal = filter (isNothing . describeProgramLimit) errors
+    unless (null internal) $ do
+        TextIO.putStrLn (red "✗ " <> "compiler internal validation failure: erasure rejected the program:")
+        mapM_ (TextIO.putStrLn . ("  " <>) . Text.pack . show) internal
+
 runCompileCommand :: [String] -> IO ()
 runCompileCommand compileArgs = case Compiler.parseCompileOptions compileArgs of
     Left message -> do
@@ -125,8 +138,7 @@ runCompileCommand compileArgs = case Compiler.parseCompileOptions compileArgs of
                 printUnsolvedGoals terminal (Compiler.compileInput options) goals
                 exitFailure
             Left (Compiler.CompileErasureErrors errors) -> do
-                TextIO.putStrLn (red "✗ " <> "compiler internal validation failure: erasure rejected the program:")
-                mapM_ (TextIO.putStrLn . ("  " <>) . Text.pack . show) errors
+                printErasureFailures errors
                 exitFailure
             Left (Compiler.CompileLintErrors errors) -> do
                 TextIO.putStrLn (red "✗ " <> "compiler internal validation failure: the generated LIR is malformed:")
