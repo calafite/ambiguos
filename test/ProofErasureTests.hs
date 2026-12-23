@@ -5,7 +5,11 @@
 -- modified: 2026-12-23
 module ProofErasureTests (testProofErasure) where
 
-import AST (CaseBranch (..), Clause (..), Expression (..), GuardedRhs (..), Identifier (..), Literal (..), Pattern (..), Statement (..), UniverseLevel (..), Visibility (..))
+import AST (CaseBranch (..), Clause (..), Expression (..), GuardedRhs (..), Identifier (..), Literal (..), Pattern (..), Statement (..), UniverseLevel (..), Visibility (..), unIdentifier)
+import Compiler.LIR (LConTag (..), LModule (..))
+import Compiler.LIR.Erase (EraseError (..), ErasureClass (..), buildConstructorTable, classifyType, eraseSelectedDefinitions, reachableDefinitions)
+import Compiler.LIR.Eval (LValue (..), evalModule)
+import Compiler.LIR.Lint (lintModule)
 import Core.Gate (verifyCoreContext)
 import qualified Data.Map.Strict as Map
 import qualified Data.Set as Set
@@ -78,6 +82,10 @@ preamble =
         , "argSpin :: Choice -> Nat -> Bool"
         , "argSpin c n = isZeroNat n"
         , ""
+        , "spunBody :: Nat -> Nat"
+        , "spunBody n = case spin (case loopNat n of { Zero -> LeftChoice; Succ k -> LeftChoice }) of"
+        , "    x -> Zero"
+        , ""
         , "polyArg :: {Q :: Prop} -> Q -> Nat -> Bool"
         , "polyArg q n = isZeroNat n"
         , ""
@@ -149,6 +157,7 @@ acceptedRuns =
     , ("a diverging proof defined by a global is not run", run "argSpin theLooper Zero")
     , ("a diverging proof given to a function parameter is not run", run "argSpin (case loopNat Zero of { Zero -> LeftChoice; Succ k -> LeftChoice }) Zero")
     , ("a diverging proof of a proposition variable is not run", run "polyArg (case loopNat Zero of { Zero -> LeftChoice; Succ k -> LeftChoice }) Zero")
+    , ("a diverging proof given to a proof function in a scrutinee is not run", run "isZeroNat (spunBody Zero)")
     , ("a diverging proof given to a proof function is not run", run "argSpin (spin (case loopNat Zero of { Zero -> LeftChoice; Succ k -> LeftChoice })) Zero")
     , ("a diverging proof in a data field is not run", run "isZeroNat (sigNat (MkSig Zero (case loopNat Zero of { Zero -> LeftChoice; Succ k -> LeftChoice })))")
     , ("a diverging proof given to a written lambda is not run", run "(\\(c :: Choice) -> True) (case loopNat Zero of { Zero -> LeftChoice; Succ k -> LeftChoice })")
@@ -222,6 +231,8 @@ testProofErasure preludeContext = do
     assertVoidChain withEvidence
     testErasureTables base
     testEvaluatorSkips base
+    testClassification base
+    testCompiledBodies base
 
 -- | assert that the elaborator accepts a run and the core agrees.
 assertRun :: Context -> (String, Text) -> IO ()
@@ -372,3 +383,113 @@ testMarking base = do
     assert (branchDomain (mark patternBound) == Just (variable "Choice")) "a name bound by a pattern is never read as a proposition"
     assert (case mark letting of Let _ written _ _ -> written == Just proofBinderMarker; _ -> False) "a let that names a proposition is marked"
     assert (pickDomain (mark localClauses) == Just proofBinderMarker) "a local function written as clauses has its proof parameter marked"
+
+-- | the compiler sorts types by their sort, not by their shape.
+testClassification :: Context -> IO ()
+testClassification base = do
+    let name = Identifier
+        variable = Variable . name
+        classify = classifyType base
+        propositionSort = Universe (UFixed (-2))
+        scoped = extendContextType (name "P") propositionSort base
+        dataScoped = extendContextType (name "a") (Universe (UFixed (-1))) base
+    assert (classify (variable "Choice") == ErasedProof) "a proposition is an erased proof"
+    assert (classify (variable "Only") == ErasedProof) "a proposition with one constructor is an erased proof"
+    assert (classify (Application Explicit (variable "Holds") (variable "Zero")) == ErasedProof) "a family of propositions is an erased proof"
+    assert (classify (Pi Explicit (name "n") (variable "Nat") (variable "Choice")) == ErasedProof) "a function into a proposition is an erased proof"
+    assert (classify (Pi Explicit (name "c") (variable "Choice") (variable "Nat")) == Computational) "a function over a proof into data is computational"
+    assert (classify (variable "Nat") == Computational) "data is computational"
+    assert (classify (variable "Sig") == Computational) "data holding a proof is computational"
+    assert (classify propositionSort == ErasedType) "the sort of propositions is an erased type"
+    assert (classifyType scoped (variable "P") == ErasedProof) "a variable of the proposition sort is an erased proof"
+    assert (classifyType dataScoped (variable "a") == Computational) "a variable of a data sort stays computational"
+    assert (classify (Application Explicit (Application Explicit (Application Explicit Identity (variable "Nat")) (variable "Zero")) (variable "Zero")) == ErasedProof) "identity stays an erased proof"
+    let table = either (const Map.empty) id (buildConstructorTable base)
+        arity constructor = fmap conArity (Map.lookup (Identifier constructor) table)
+    assert (arity "MkSig" == Just 1) "a proof field takes no storage in a pair"
+    assert (arity "MkPack" == Just 1) "proof fields around data take no storage"
+    assert (arity "MkHeld" == Just 1) "the data field of a held proof keeps its storage"
+    assert (arity "Succ" == Just 1) "data fields keep their storage"
+
+-- | what the compiler emits for programs that carry proofs.
+testCompiledBodies :: Context -> IO ()
+testCompiledBodies base = do
+    context <-
+        defineOrDie
+            base
+            ( Text.unlines
+                [ "sigCall :: Nat"
+                , "sigCall = sigNat (MkSig (Succ Zero) LeftChoice)"
+                , ""
+                , "packCall :: Nat"
+                , "packCall = packMiddle (MkPack LeftChoice (Succ (Succ Zero)) RightChoice)"
+                , ""
+                , "heldCall :: Bool"
+                , "heldCall = heldBool (MkHeld LeftChoice True)"
+                , ""
+                , "okCall :: Bool"
+                , "okCall = argSpin (spin LeftChoice) Zero"
+                , ""
+                , "onlyCall :: Nat"
+                , "onlyCall = useOnly MkOnly"
+                , ""
+                , "bothCall :: Nat"
+                , "bothCall = useBoth (MkBoth LeftChoice MkOnly)"
+                , ""
+                , "anyCall :: Nat"
+                , "anyCall = useAny RightChoice"
+                ]
+            )
+    let select names = eraseSelectedDefinitions context (map Identifier names)
+        reachable target = [unIdentifier name | name <- reachableDefinitions context [Identifier target]]
+        linted names = case select names of
+            Right lmodule | lintModule lmodule == Right () -> Just lmodule
+            _ -> Nothing
+        valueOf lmodule constructor arguments = case Map.lookup (Identifier constructor) (lmoduleConstructors lmodule) of
+            Just tag -> LValCon tag arguments
+            Nothing -> LValErased
+        evaluates names target expected = case linted names of
+            Just lmodule -> evalModule lmodule (Identifier target) == Right (expected lmodule)
+            Nothing -> False
+        zero lmodule = valueOf lmodule "Zero" []
+        suc inner lmodule = valueOf lmodule "Succ" [inner lmodule]
+        bool flag lmodule = valueOf lmodule (if flag then "True" else "False") []
+    assert (evaluates (reachable "sigCall") "sigCall" (suc zero)) "a pair that holds a proof computes its data"
+    assert (evaluates (reachable "packCall") "packCall" (suc (suc zero))) "data between two proofs computes"
+    assert (evaluates (reachable "heldCall") "heldCall" (bool True)) "data after a proof computes"
+    assert (evaluates (reachable "onlyCall") "onlyCall" zero) "a case on the one constructor of a proposition computes"
+    assert (evaluates (reachable "bothCall") "bothCall" (suc zero)) "a case on a proposition with proof fields computes"
+    assert (evaluates (reachable "anyCall") "anyCall" zero) "a variable pattern on a proof computes"
+    assert
+        ( "spin" `notElem` reachable "okCall"
+            && case linted (reachable "okCall") of
+                Just lmodule -> evalModule lmodule (Identifier "okCall") == Right (bool True lmodule)
+                Nothing -> False
+        )
+        "a looping proof argument is not compiled or run"
+    assert
+        ( case select ["theProof"] of
+            Right lmodule -> Map.notMember (Identifier "theProof") (lmoduleDeclarations lmodule)
+            Left _ -> False
+        )
+        "a definition of a proposition has no runtime body"
+    assert
+        ( case select ["spin"] of
+            Right lmodule -> Map.null (lmoduleDeclarations lmodule)
+            Left _ -> False
+        )
+        "a function into a proposition has no runtime body"
+    assert
+        ( case select ["holdsNat"] of
+            Left errors -> any isUnsupportedPattern errors
+            Right _ -> False
+        )
+        "data cannot be read out of a proof at run time"
+    assert (declarationCount (select (reachable "sigCall")) == Just 2) "only the pair function and its caller are compiled"
+  where
+    isUnsupportedPattern failure = case failure of
+        UnsupportedErasurePattern _ -> True
+        _ -> False
+    declarationCount result = case result of
+        Right lmodule -> Just (Map.size (lmoduleDeclarations lmodule))
+        Left _ -> Nothing
