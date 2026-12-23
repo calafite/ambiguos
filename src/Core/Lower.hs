@@ -668,7 +668,13 @@ lowerCheckedTermWith allowAmbiguous coreEnv mode0 context0 locals0 coreLocals0 e
                                         _ -> []
                                     lm = buildInferredDataMotive dataName indexCoreBinders loweredParams maybeTargetIdx indexSourcePairs canAbstract computedDepVars expCore
                                 pure (maybeSources, computedDepVars, canAbstract, lm)
-                        alternatives <- lowerDataBranches context locals coreLocals expectedCore motive loweredMotive dataName info effectiveParamCount indexBindersInfo indexModes parameterArguments loweredParams maybeIndexSources targetName depVars abstractTarget branches
+                        alternatives <- case branches of
+                            [onlyBranch]
+                                | null depVars
+                                , null indexBindersInfo
+                                , isJust (defaultPatternBinder (branchPattern onlyBranch)) ->
+                                    (: []) <$> literalAlternative context locals coreLocals expectedCore loweredMotive motive target onlyBranch
+                            _ -> lowerDataBranches context locals coreLocals expectedCore motive loweredMotive dataName info effectiveParamCount indexBindersInfo indexModes parameterArguments loweredParams maybeIndexSources targetName depVars abstractTarget branches
                         (\c -> Core.applyMany c [(Explicit, Core.Bound j) | (j, _, _) <- depVars]) <$> (Core.Case <$> scrutinee <*> pure loweredMotive <*> pure alternatives)
                     | otherwise -> Left (UnsupportedCaseTarget (weakHeadNormalType context targetType))
 

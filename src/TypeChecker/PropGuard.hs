@@ -15,10 +15,11 @@ context.
 -}
 module TypeChecker.PropGuard (
     guardPropElimination,
+    inspectsConstructors,
     verifyPropCase,
 ) where
 
-import AST (Expression, Identifier (..))
+import AST (CaseBranch (..), Expression (..), Identifier (..), Pattern (..))
 import qualified Core.Check as Core
 import Core.Check.Case (CaseOps (..), validatePropElimination)
 import qualified Core.Error as CoreError
@@ -29,7 +30,8 @@ import qualified Data.Map.Strict as Map
 import Data.Text (Text)
 import qualified Data.Text as Text
 import TypeChecker.Meta (orderedMetaIds, zonk)
-import TypeChecker.Types (Context (..), Elab, TypeError (..), throwError)
+import TypeChecker.Meta (stripLocated)
+import TypeChecker.Types (Context (..), DataInfo (..), Elab, TypeError (..), resolveAlias, throwError)
 
 {- | reject elimination of a proposition into a type.
 
@@ -44,6 +46,32 @@ guardPropElimination context dataName = do
     case validatePropElimination (caseOperations coreEnvironment) coreEnvironment [] dataName of
         Left coreError -> reportCoreError coreError
         Right () -> pure ()
+
+{- | tell whether a case expression looks at constructors of its scrutinee.
+
+a branch that is a wildcard, or a variable that is not a constructor name, does
+not look at anything, so a case made only of such branches does not eliminate
+the scrutinee and is allowed on a proposition whatever its result is. any other
+pattern, and any expression that is not a case, answers yes so the elimination
+rule stays in force.
+-}
+inspectsConstructors :: Context -> Expression -> Bool
+inspectsConstructors context expression = case stripLocated expression of
+    Case _ _ branches -> any (inspecting . branchPattern) branches
+    _ -> True
+  where
+    inspecting pattern = case pattern of
+        PatWild -> False
+        PatVar name -> isConstructorName context name
+        PatAs _ inner -> inspecting inner
+        _ -> True
+
+-- | tell whether a name is a constructor of any datatype in scope.
+isConstructorName :: Context -> Identifier -> Bool
+isConstructorName context name = any ownsName (Map.elems (contextData context))
+  where
+    resolved = resolveAlias context name
+    ownsName info = resolved `elem` map fst (dataConstructors info)
 
 {- | check a case expression with the core once everything it mentions is solved.
 

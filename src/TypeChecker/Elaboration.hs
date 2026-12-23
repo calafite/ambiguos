@@ -64,7 +64,7 @@ import TypeChecker.Meta (
 import TypeChecker.Mutual (ElabOps (..), checkWhereBlockElab)
 import TypeChecker.Operators (numericBinary, numericNegation)
 import TypeChecker.PatternCheck (checkCaseBranches)
-import TypeChecker.PropGuard (guardPropElimination, verifyPropCase)
+import TypeChecker.PropGuard (guardPropElimination, inspectsConstructors, verifyPropCase)
 import TypeChecker.Primitives (
     numericOperator,
     primitiveOpType,
@@ -949,7 +949,7 @@ checkPropCase context targetType expected caseExpression = do
         Just dataName -> do
             (_, resultSort) <- checkIsType context expected
             resultUniverse <- extractUniverse context resultSort
-            when (resultUniverse /= UFixed (-2)) (guardPropElimination context dataName)
+            when (resultUniverse /= UFixed (-2) && inspectsConstructors context caseExpression) (guardPropElimination context dataName)
             verifyPropCase context expected caseExpression
 
 checkLet :: Context -> Identifier -> Maybe Expression -> Expression -> Expression -> Expression -> Elab Expression

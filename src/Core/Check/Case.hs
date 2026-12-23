@@ -402,6 +402,9 @@ checkLiteralPropElimination ops env locals scrutineeType motiveResult = do
             _ -> Right ()
 
 -- | type-check literal alternatives and apply the motive to the scrutinee.
+-- a default alternative does not look at the scrutinee, so it never counts as
+-- an elimination of it: a default body is allowed on a proposition whatever its
+-- result is, while a literal alternative still meets the elimination rule.
 inferLiteralCase :: CaseOps -> GlobalEnv -> [Term] -> Term -> Term -> [CaseAlt] -> Either CoreError Term
 inferLiteralCase ops env locals scrutinee motive alternatives = do
     mapM_ (\alternative -> case alternative of LiteralAlt _ _ -> Right (); DefaultAlt _ -> Right (); other -> Left (CaseAlternativeForm other)) alternatives
@@ -426,7 +429,7 @@ inferLiteralCase ops env locals scrutinee motive alternatives = do
     mapM_
         ( \alternative -> case alternative of
             LiteralAlt pattern _ -> checkLiteralPropElimination ops env locals scrutineeType (motiveAt (Literal pattern))
-            DefaultAlt _ -> checkLiteralPropElimination ops env locals scrutineeType motiveResult
+            DefaultAlt _ -> Right ()
             other -> Left (CaseAlternativeForm other)
         )
         alternatives

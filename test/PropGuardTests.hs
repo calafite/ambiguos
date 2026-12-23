@@ -82,6 +82,16 @@ elaboratorProbes =
         , "Expected a Type universe"
         )
     ,
+        ( "a constructor branch beside a wildcard branch"
+        , "f :: Choice -> Nat\nf c = case c of\n    LeftChoice -> Zero\n    _ -> Succ Zero\n"
+        , "cannot eliminate proposition 'Choice'"
+        )
+    ,
+        ( "a wildcard branch after every constructor branch"
+        , "f :: Choice -> Nat\nf c = case c of\n    LeftChoice -> Zero\n    RightChoice -> Zero\n    _ -> Succ Zero\n"
+        , "cannot eliminate proposition 'Choice'"
+        )
+    ,
         ( "a proposition declared through a definition of its sort"
         , "Sort :: Type\nSort = Prop\n\ndata Hidden :: Sort where\n    FirstHidden :: Hidden\n    SecondHidden :: Hidden\n\npick :: Hidden -> Nat\npick h = case h of\n    FirstHidden -> Zero\n    SecondHidden -> Succ Zero\n"
         , "cannot eliminate proposition 'Hidden'"
@@ -98,6 +108,18 @@ acceptedProbes =
     ,
         ( "case returning a proof"
         , "swap :: Choice -> Choice\nswap c = case c of\n    LeftChoice -> RightChoice\n    RightChoice -> LeftChoice\n"
+        )
+    ,
+        ( "case with only a wildcard branch returning data"
+        , "ignore :: Choice -> Nat\nignore c = case c of\n    _ -> Zero\n"
+        )
+    ,
+        ( "case with only a variable branch returning data"
+        , "ignoreNamed :: Choice -> Nat\nignoreNamed c = case c of\n    other -> Succ Zero\n"
+        )
+    ,
+        ( "case with only a variable branch returning the proof itself"
+        , "same :: Choice -> Choice\nsame c = case c of\n    other -> other\n"
         )
     ,
         ( "single constructor proposition declared through a definition of its sort"
