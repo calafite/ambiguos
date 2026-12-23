@@ -1,11 +1,9 @@
 {-# LANGUAGE OverloadedStrings #-}
 {-# LANGUAGE ScopedTypeVariables #-}
 
-{-
-author: Walter Linhares
-created: 2026-11-29
-modified: 2026-12-23
--}
+-- author: Walter Linhares
+-- created: 2026-11-29
+-- modified: 2026-12-23
 
 module Repl.Load (
     loadFileFrom,
@@ -75,6 +73,8 @@ renderModuleErrorWithSource fallbackPath moduleError = case moduleError of
             (Just <$> TextIO.readFile path)
             (\(_ :: Exception.IOException) -> pure Nothing)
 
+-- | render a module loading failure as plain text. the fallback path names the
+-- file when the error carries none; core verification failures keep their own prefix.
 renderModuleError :: FilePath -> Module.ModuleError -> Text
 renderModuleError fallbackPath moduleError = case moduleError of
     Module.ModuleNotFound paths ->

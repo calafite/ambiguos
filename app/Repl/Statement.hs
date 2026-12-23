@@ -62,6 +62,9 @@ processStatement contextRef input
             Right statements ->
                 processStatementsChunked contextRef input statements
 
+-- | process a run of statements in order. declaration runs are checked together,
+-- verified with the core when they mention propositions, and committed to the
+-- session only on success; each evaluation between them sees the updated context.
 processStatementsChunked :: IORef ReplState -> Text -> [Statement] -> InputT IO ()
 processStatementsChunked _ _ [] = pure ()
 processStatementsChunked contextRef input (Evaluation expression : rest) = do
@@ -94,6 +97,9 @@ processStatementsChunked contextRef input stmts = do
     isAttachedTypeSig defNames (TypeSignature n _) = n `elem` defNames
     isAttachedTypeSig _ _ = False
 
+-- | elaborate one expression, verify it with the core when propositions are in
+-- scope, then evaluate it. io actions are executed and their result is printed.
+-- any type, core or evaluation failure is shown and leaves the session untouched.
 processEvaluation :: IORef ReplState -> Context -> PrettyConfig -> Text -> Expression -> InputT IO ()
 processEvaluation contextRef ctx cfg input expression =
     case synthesize ctx expression of
@@ -145,6 +151,8 @@ processEvaluation contextRef ctx cfg input expression =
                             outputGoals warningGoalsHeading goals
                             liftIO (modifyIORef' contextRef (withLastGoals goals))
 
+-- | check one declaration and verify the updated context with the core when it
+-- mentions propositions. the session context changes only when both succeed.
 processDeclaration :: IORef ReplState -> Context -> PrettyConfig -> Text -> Statement -> InputT IO ()
 processDeclaration contextRef ctx cfg input statement =
     case checkStatement ctx statement of
