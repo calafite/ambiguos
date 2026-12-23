@@ -59,6 +59,11 @@ elaboratorProbes =
         , "F :: Nat -> Type\nF n = Choice\n"
         , "Prop"
         )
+    ,
+        ( "a proposition stored in an option type"
+        , "wrapped :: Maybe Choice\nwrapped = Just LeftChoice\n"
+        , "Expected: Type  |  Actual: Prop"
+        )
     ]
 
 -- | programs the elaborator lets through but the core gate must refuse, with the text its message must contain.

@@ -12,6 +12,8 @@ module TypeChecker.Universe
     , simplifyUMax
     , levelValue
     , universeLevelToInt
+    , isPropLevel
+    , sortsComparable
     , checkConstructorUniverse
     , peelIndexTelescope
     , solveUnivConstraints
@@ -89,6 +91,19 @@ universeLevelToInt level = case level of
     UVar _ -> -1
     UMax l1 l2 -> max (universeLevelToInt l1) (universeLevelToInt l2)
     USucc l -> universeLevelToInt l + 1
+
+{- | tell whether a level is the proposition sort, which sits beside the type
+universes rather than below or above them.
+-}
+isPropLevel :: UniverseLevel -> Bool
+isPropLevel level = level == UFixed (-2)
+
+{- | tell whether two sorts may be related by cumulativity. the proposition sort
+is only comparable with itself, so mixing it with a type universe is never
+comparable even though its numeric rank is lower.
+-}
+sortsComparable :: UniverseLevel -> UniverseLevel -> Bool
+sortsComparable left right = isPropLevel left == isPropLevel right
 
 -- | A constructor may only store fields that live in the universe of the type
 -- it constructs; otherwise a small type could contain a larger universe.

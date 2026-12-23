@@ -52,7 +52,7 @@ import TypeChecker.Types
     , tryElab
     , catchElab
     )
-import TypeChecker.Universe (addUnivConstraint)
+import TypeChecker.Universe (addUnivConstraint, sortsComparable)
 
 {- | make two expressions definitionally equal, solving metavariables on the way.
 universe levels relate through constraints, except that distinct fixed levels,
@@ -108,7 +108,7 @@ unify ctx e1 e2 = do
                 tryElab (solvePattern ctx j spineVars z1) (unfoldAndRetry z1 z2)
         (Universe l1, [], Universe l2, []) -> case (l1, l2) of
             (UFixed leftLevel, UFixed rightLevel)
-                | leftLevel /= rightLevel -> throwError (TypeMismatch (Universe l1) (Universe l2))
+                | leftLevel /= rightLevel -> throwError (TypeMismatch (Universe l2) (Universe l1))
             _ -> do
                 addUnivConstraint (ULeq l1 l2)
                 addUnivConstraint (ULeq l2 l1)
@@ -188,13 +188,13 @@ unifySubtype ctx e1 e2 = do
 {- | relate two sorts under cumulativity among type universes only.
 the proposition sort is below nothing and above nothing, so any pair that
 mixes it with a type universe is a mismatch rather than a level constraint.
+the first argument is the actual sort and the second the expected one, which
+is the order the mismatch diagnostic reports.
 -}
 subtypeUniverses :: UniverseLevel -> UniverseLevel -> Elab ()
-subtypeUniverses smaller larger
-    | isProp smaller /= isProp larger = throwError (TypeMismatch (Universe smaller) (Universe larger))
-    | otherwise = addUnivConstraint (ULeq smaller larger)
-  where
-    isProp level = level == UFixed (-2)
+subtypeUniverses actual expected
+    | not (sortsComparable actual expected) = throwError (TypeMismatch (Universe expected) (Universe actual))
+    | otherwise = addUnivConstraint (ULeq actual expected)
 
 instantiateLeadingImplicits :: Context -> Expression -> Expression -> Elab (Expression, Expression)
 instantiateLeadingImplicits context expr exprType = do
