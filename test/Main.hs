@@ -57,6 +57,7 @@ import RunCastTests (testRunCasts)
 import RuntimeTests (testRuntimeABI)
 import SharedGlobalTests (testSharedGlobals)
 import SyntaxTests (testParser, testSyntax)
+import WellFoundedTests (testWellFounded)
 
 -- | run the complete unit and regression suite.
 main :: IO ()
@@ -116,6 +117,7 @@ main = do
     testRunCasts preludeContext
     testSharedGlobals preludeContext
     testFunctionFields preludeContext
+    testWellFounded preludeContext
     testProofErasure preludeContext
     testModuleMerge
     testPreludeTrust

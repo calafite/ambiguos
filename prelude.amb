@@ -1,3 +1,6 @@
+-- author: Walter Linhares
+-- created: 2026-11-01
+-- modified: 2026-12-23
 -- Ambiguos standard prelude: pure Haskell-style syntax.
 
 infixr 9 .
@@ -482,6 +485,32 @@ IsYes (No _) = Void
 fromYes :: {p :: Prop} -> (d :: Dec p) -> IsYes d -> p
 fromYes (Yes proof) _ = proof
 fromYes (No _) absurd = abort p absurd
+
+-- accessibility: an element is accessible when every element related to it is.
+-- it is a proposition, so a proof of it is erased at run time. a match on a proof of
+-- it computes only when the proof is built with its one constructor.
+data Acc (a :: Type) (r :: a -> a -> Prop) :: a -> Prop where
+    AccIntro :: (x :: a) -> ((y :: a) -> r y x -> Acc a r y) -> Acc a r x
+
+-- recursion over a proof of accessibility into any type. the function gets the
+-- results for every smaller element. the recursive call uses a field of the proof,
+-- which the kernel accepts as structural, and a run never reads the proof, so the
+-- recursion follows the data alone.
+accRec :: {a :: Type} -> {r :: a -> a -> Prop} -> {c :: a -> Type} -> ((x :: a) -> ((y :: a) -> r y x -> c y) -> c x) -> (x :: a) -> Acc a r x -> c x
+accRec f x (AccIntro _ h) = f x (\y ry -> accRec f y (h y ry))
+
+-- a smaller element of an accessible element is accessible.
+accInv :: {a :: Type} -> {r :: a -> a -> Prop} -> {x :: a} -> (y :: a) -> Acc a r x -> r y x -> Acc a r y
+accInv y (AccIntro _ h) ry = h y ry
+
+-- a relation is well founded when every element is accessible.
+WellFounded :: (a :: Type) -> (a -> a -> Prop) -> Prop
+WellFounded a r = (x :: a) -> Acc a r x
+
+-- well founded recursion: a function from a functional that may call itself on any
+-- element related to its argument. it computes by the equation of the functional.
+wellFoundedFix :: {a :: Type} -> {r :: a -> a -> Prop} -> {c :: a -> Type} -> WellFounded a r -> ((x :: a) -> ((y :: a) -> r y x -> c y) -> c x) -> (x :: a) -> c x
+wellFoundedFix wf f x = accRec f x (wf x)
 
 IsZero :: Nat -> Type
 IsZero Zero = Top

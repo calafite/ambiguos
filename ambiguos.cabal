@@ -196,6 +196,7 @@ test-suite ambiguos-test
                     , CoreExplainTests
                     , PreludeTrustTests
                     , SharedGlobalTests
+                    , WellFoundedTests
                     , FunctionFieldTests
                     , ProbeSupport
                     , PropGuardTests
