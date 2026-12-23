@@ -1,10 +1,8 @@
 {-# LANGUAGE OverloadedStrings #-}
 
-{-
-author: Walter Linhares
-created: 2026-10-31
-modified: 2026-12-23
--}
+-- author: Walter Linhares
+-- created: 2026-10-31
+-- modified: 2026-12-23
 
 module Pretty
     ( PrettyConfig (..)
@@ -53,7 +51,7 @@ import Lexer (isConstructorOperator)
 import Parser (FixityEnv, defaultFixityEnv, fixityOf, negationOperation)
 import Substitution (freeVariables)
 
--- | How to print expressions. Diagnostics hide implicit arguments and show
+-- | how to print expressions. diagnostics hide implicit arguments and show
 -- a pair or a list built with implicit arguments as a tuple or a list;
 -- 'prettySourceSyntax' (the formatter) instead prints exactly the syntax tree
 -- the parser would read back, so that formatting never changes a program.
@@ -74,7 +72,7 @@ prettyExpression = prettyExpressionWith defaultPrettyConfig
 prettyExpressionWith :: PrettyConfig -> Expression -> Text
 prettyExpressionWith c = prettyWithConfig c 0
 
--- | The configuration of `ambiguos format`: the fixities in scope (imported
+-- | the configuration of `ambiguos format`: the fixities in scope (imported
 -- ones, then the program's own declarations), every implicit @{e}@ and
 -- instance @{{e}}@ argument the program writes, and no sugar the parser
 -- would not read back as the same syntax tree.
@@ -94,7 +92,7 @@ formatterConfig importedFixities statements =
             names
     addFixity fixities _ = fixities
 
--- | A program as `ambiguos format` prints it, given the imported fixities.
+-- | a program as `ambiguos format` prints it, given the imported fixities.
 formatProgram :: FixityEnv -> [Statement] -> Text
 formatProgram importedFixities statements =
     prettyProgramWith (formatterConfig importedFixities statements) statements
@@ -105,6 +103,8 @@ prettyProgram = prettyProgramWith defaultPrettyConfig
 prettyProgramWith :: PrettyConfig -> [Statement] -> Text
 prettyProgramWith config = Text.intercalate "\n\n" . map (prettyStatement config)
 
+-- | print one statement. an empty data declaration prints with empty braces so
+-- that it parses back to the same declaration.
 prettyStatement :: PrettyConfig -> Statement -> Text
 prettyStatement config statement = case statement of
     TypeSignature name ty -> prettyIdentifier name <> " :: " <> expressionText ty
@@ -182,7 +182,7 @@ prettyStatement config statement = case statement of
   where
     expressionText = prettyExpressionWith config
     prettyConstructor (name, ty) = "    " <> prettyIdentifier name <> " :: " <> expressionText ty
-    -- Indented less than the constructors, so layout closes their block.
+    -- indented less than the constructors, so layout closes their block.
     derivingLines [] = []
     derivingLines classes = ["  deriving (" <> Text.intercalate ", " (map prettyIdentifier classes) <> ")"]
 
@@ -228,7 +228,7 @@ prettyClause config partial (Clause name patterns rhss wheres) =
         <> rhsText
         <> whereText
   where
-    -- An operator is defined infix, @a <-> b = ...@ or @(a <-> b) c = ...@,
+    -- an operator is defined infix, @a <-> b = ...@ or @(a <-> b) c = ...@,
     -- except @-@: @a - 1 = ...@ would read back as an equation of @a@.
     lhsText = case patterns of
         left : right : more
@@ -345,7 +345,7 @@ prettyWithConfig c p e
         Lambda Explicit n Nothing b
             | Just section <- sectionText c n b -> section
         Lambda v n mt b -> parenthesizeIf (p > 2) (lambdaText c v n mt b)
-        -- An elaborated projection applies the internal field function.
+        -- an elaborated projection applies the internal field function.
         Application _ f a
             | Variable name <- stripImplicit f
             , Just field <- fieldOfFieldFunction name ->
@@ -385,9 +385,9 @@ prettyWithConfig c p e
   where
     source = prettySourceSyntax c
 
--- | The expression a postfix projection @.field@ or record braces apply to.
--- Both bind more tightly than application, so the expression must be atomic.
--- A capitalised name is parenthesised, as @R.x@ would read back as one
+-- | the expression a postfix projection @.field@ or record braces apply to.
+-- both bind more tightly than application, so the expression must be atomic.
+-- a capitalised name is parenthesised, as @R.x@ would read back as one
 -- qualified name and @R { x = 1 }@ as a record literal, and so is anything
 -- not ending in a name or a bracket, as a @.@ right after it would read back
 -- as an operator.
@@ -404,7 +404,7 @@ postfixSubject c subject
   where
     text = prettyWithConfig c 12 subject
 
--- | An implicit @{e}@ or instance @{{e}}@ argument. A space keeps a leading
+-- | an implicit @{e}@ or instance @{{e}}@ argument. a space keeps a leading
 -- @-@ from opening a block comment @{-@.
 bracedArgument :: PrettyConfig -> Text -> Text -> Expression -> Text
 bracedArgument c open close argument =
@@ -412,7 +412,7 @@ bracedArgument c open close argument =
   where
     text = prettyWithConfig c 0 argument
 
--- | Prefix negation @-e@, which the parser reads as a negation primitive
+-- | prefix negation @-e@, which the parser reads as a negation primitive
 -- applied to the operators after it that bind more tightly than binary minus
 -- (precedence 6), choosing the primitive with 'negationOperation'.
 negationText :: PrettyConfig -> PrimOp -> Expression -> Maybe Text
@@ -422,7 +422,7 @@ negationText c op operand
   where
     negated = "-" <> prettyWithConfig c 7 operand
 
--- | An operator section, from the lambda the parser desugars it to: a binder
+-- | an operator section, from the lambda the parser desugars it to: a binder
 -- named @_section@ (or a fresh variant) applied as one operand of an infix
 -- operator and not used in the other. @\\y -> y - e@ is not printed as
 -- @(- e)@, which is negation.
@@ -457,7 +457,7 @@ lambdaText c v n mt b = "\\" <> binder <> " -> " <> prettyWithConfig c 0 b
         (Instance, Nothing) -> "{{" <> prettyIdentifier n <> "}}"
         (Instance, Just t) -> "{{" <> prettyIdentifier n <> " :: " <> prettyWithConfig c 0 t <> "}}"
 
--- | The braces of a record literal or update. A field set to the variable of
+-- | the braces of a record literal or update. a field set to the variable of
 -- the same name is punned, unless it is the only field: a lone @{x}@ would
 -- read back as an implicit argument.
 recordFieldsText :: PrettyConfig -> [(Identifier, Expression)] -> Text
@@ -521,11 +521,11 @@ prettyCaseBranch c (CaseBranch pat rhss wheres) = branchText <> whereText
     branchText = case rhss of
         [GuardedRhs [] body] -> prettyPattern pat <> " -> " <> prettyWithConfig c 0 body
         _ -> prettyPattern pat <> " " <> Text.intercalate " " [prettyGuardedRhs r | r <- rhss]
-    -- The branch is printed inside the braces of its case, so its @where@
-    -- block is braced too, its declarations separated by @;@. A declaration
+    -- the branch is printed inside the braces of its case, so its @where@
+    -- block is braced too, its declarations separated by @;@. a declaration
     -- line printed unindented (a signature, a clause) starts a declaration;
     -- an indented one (a guard, a nested @where@) continues the previous
-    -- line. When there are continuations every line goes on its own,
+    -- line. when there are continuations every line goes on its own,
     -- indented line, and each declaration starts with its @;@, which closes
     -- any block layout opened by the line before.
     whereText
@@ -555,7 +555,7 @@ prettyLiteral (LitFloat n) = Text.pack (show n)
 prettyLiteral (LitChar x) = "'" <> escapeChar '\'' x <> "'"
 prettyLiteral (LitString x) = "\"" <> Text.concatMap (escapeChar '"') x <> "\""
 
--- | A character inside a literal delimited by the given quote, escaped the
+-- | a character inside a literal delimited by the given quote, escaped the
 -- way the lexer reads it back.
 escapeChar :: Char -> Char -> Text
 escapeChar quote x = case x of
@@ -584,6 +584,7 @@ prettyPrimType PTChar = "Char"
 prettyPrimType PTIO = "IO"
 prettyPrimType PTArray = "Array"
 
+-- | print a universe level; the proposition sort prints as its keyword.
 prettyUniverseLevel :: UniverseLevel -> Text
 prettyUniverseLevel (UFixed (-2)) = "Prop"
 prettyUniverseLevel (UFixed (-1)) = "Type"
@@ -608,7 +609,7 @@ isSymbolic (Identifier n)
         Just (x, _) -> x `elem` ("+-*/<>=!&|$%^~.:" :: String)
         Nothing -> False
   where
-    -- A qualified operator such as @R.<+>@ is symbolic after its qualifier.
+    -- a qualified operator such as @R.<+>@ is symbolic after its qualifier.
     unqualifiedPart name = case Text.uncons name of
         Just (c, _)
             | isUpper c
@@ -626,7 +627,7 @@ stripImplicit (Application Implicit x _) = stripImplicit x
 stripImplicit (Located _ x) = stripImplicit x
 stripImplicit x = x
 
--- | The elements of a list built from @:@ and @[]@, looking through what the
+-- | the elements of a list built from @:@ and @[]@, looking through what the
 -- given function strips (locations, and for diagnostics implicit arguments).
 listToElements :: (Expression -> Expression) -> Expression -> Maybe [Expression]
 listToElements strip x = case strip x of

@@ -1,11 +1,9 @@
 {-# LANGUAGE OverloadedStrings #-}
 {-# LANGUAGE PatternSynonyms #-}
 
-{-
-author: Walter Linhares
-created: 2026-10-31
-modified: 2026-12-22
--}
+-- author: Walter Linhares
+-- created: 2026-10-31
+-- modified: 2026-12-23
 
 module Lexer (
     SourcePos (..),
@@ -38,6 +36,7 @@ advancePosChar (SourcePos l _) '\n' = SourcePos (l + 1) 1
 advancePosChar (SourcePos l c) '\t' = SourcePos l (c + 4)
 advancePosChar (SourcePos l c) _ = SourcePos l (c + 1)
 
+-- | advance a source position over every character of a string.
 advancePosString :: SourcePos -> String -> SourcePos
 advancePosString = foldl advancePosChar
 
@@ -101,7 +100,7 @@ data Token
     | TokenLeftBrace
     | TokenRightBrace
     | TokenComma
-    -- | A hole: @?@ (anonymous) or @?name@. @?@ is the hole sigil, so it is
+    -- | a hole: @?@ (anonymous) or @?name@. @?@ is the hole sigil, so it is
     -- not an operator character: @???@ is three holes, not an operator.
     | TokenHole (Maybe Identifier)
     -- | @_@: a wildcard pattern or binder, or an anonymous hole in a term.
@@ -110,6 +109,7 @@ data Token
     | TokenIdentifier Identifier
     deriving (Eq, Ord, Show)
 
+-- | every reserved word with its token and the spellings that produce it.
 keywordTable :: [(Token, Text, [Text])]
 keywordTable =
     [ (TokenKeywordType, "Type", ["Type"])
@@ -151,7 +151,7 @@ keywordTable =
     , (TokenKeywordString, "String", ["String"])
     ]
 
--- | A token with its source position and origin.
+-- | a token with its source position and origin.
 data PosToken = PosTokenFrom
     { tokenPos :: !SourcePos
     , tokenValue :: !Token
@@ -159,18 +159,18 @@ data PosToken = PosTokenFrom
     }
     deriving (Eq, Ord, Show)
 
--- | Whether the user wrote a token or the layout algorithm inserted it, so
+-- | whether the user wrote a token or the layout algorithm inserted it, so
 -- that errors at an inserted (virtual) @{@, @;@ or @}@ can describe what the
 -- user actually wrote there instead of an invisible token.
 data TokenOrigin
     = Written
-    -- | Inserted by layout just before this token, which the user wrote.
+    -- | inserted by layout just before this token, which the user wrote.
     | InsertedBefore !Token
-    -- | Inserted by layout at the end of the input.
+    -- | inserted by layout at the end of the input.
     | InsertedAtEnd
     deriving (Eq, Ord, Show)
 
--- | A token the user wrote. Matching ignores the origin, so the parser treats
+-- | a token the user wrote. matching ignores the origin, so the parser treats
 -- written and layout-inserted tokens alike.
 pattern PosToken :: SourcePos -> Token -> PosToken
 pattern PosToken pos token <- PosTokenFrom pos token _
@@ -282,8 +282,8 @@ dfaDot = compileRegex (Literal '.')
 dfaPunctuation :: DFA
 dfaPunctuation = compileRegex (matchAny (map fst punctuationTable))
 
--- | The runs of operator characters that are reserved symbols rather than
--- operators. As in Haskell, the lexer reads the longest run of operator
+-- | the runs of operator characters that are reserved symbols rather than
+-- operators. as in Haskell, the lexer reads the longest run of operator
 -- characters (maximal munch), and the run is reserved only if all of it is
 -- one of these, so @<->@, @->>@ and @::>@ are ordinary operators. (@\\@ and
 -- @\@@ are not operator characters, so they are always punctuation.)
@@ -298,7 +298,7 @@ reservedSymbols =
     , ("|", TokenPipe)
     ]
 
--- | A `.` lexes as `TokenDot` (for `r.field` / `Module.name`) only when it is
+-- | a `.` lexes as `TokenDot` (for `r.field` / `Module.name`) only when it is
 -- not surrounded by whitespace: prev non-space char must be identifier-like
 -- (letter/digit/`_`/`)``]`/`}`) and next char must be identifier-like.
 isDotOp :: Char -> Char -> Bool
@@ -344,7 +344,7 @@ classifyIdentifier text =
         [] | text == "_" -> TokenUnderscore
         [] -> TokenIdentifier (Identifier text)
 
--- | A whole run of operator characters: a reserved symbol if all of it is
+-- | a whole run of operator characters: a reserved symbol if all of it is
 -- one, otherwise an operator.
 classifyOperator :: String -> Token
 classifyOperator opStr = case lookup opStr reservedSymbols of
@@ -363,7 +363,7 @@ matchTokenRules prevNonSpace input = listToMaybe (mapMaybe tryRule tokenRules)
 tokenize :: Text -> Either LexError [PosToken]
 tokenize = fmap fst . tokenizeWithEnd
 
--- | The tokens of a source text and the position just after its last token
+-- | the tokens of a source text and the position just after its last token
 -- (the start of the text when it has none).
 tokenizeWithEnd :: Text -> Either LexError ([PosToken], SourcePos)
 tokenizeWithEnd sourceText = do
@@ -373,7 +373,7 @@ tokenizeWithEnd sourceText = do
             _ -> snd (last scanned)
     pure (map fst scanned, end)
   where
-    -- Each token is paired with the position just after it.
+    -- each token is paired with the position just after it.
     scanLoop _ [] _ = Right []
     scanLoop pos remaining@(headChar : rest) prevNonSpace
         | isSpace headChar =
@@ -400,7 +400,7 @@ tokenizeWithEnd sourceText = do
         | otherwise =
             Left (UnexpectedCharacter pos headChar)
 
-    -- As in Haskell, two or more dashes start a line comment only when they
+    -- as in Haskell, two or more dashes start a line comment only when they
     -- are not part of a longer operator: @-->@ and @--|@ are operators.
     isLineComment input =
         take 2 input == "--" && all (== '-') (takeWhile (`elem` opSymbols) input)
@@ -450,7 +450,7 @@ tokenizeWithEnd sourceText = do
                 then Right (chr (foldl (\n c -> n * base + digitToInt c) 0 digits), advancePosString pos ('\\' : take 1 chars <> digits), rest)
                 else Left (InvalidEscape pos (case chars of (c : _) -> c; [] -> '\\'))
 
--- | Extends a module qualifier (an identifier starting with an upper-case
+-- | extends a module qualifier (an identifier starting with an upper-case
 -- letter) over a directly following @.name@ or @.operator@, as in Haskell:
 -- @R.Stack@, @Data.List.map@ and @R.<+>@ are single qualified tokens.
 extendQualified :: String -> String -> Maybe (Token, String, String)
@@ -467,8 +467,8 @@ extendQualified qualifier ('.' : rest@(c : _))
          in Just (TokenOperator (Identifier (Text.pack qualified)), qualified, afterOperator)
 extendQualified _ _ = Nothing
 
--- | Whether an operator names a constructor: like in Haskell, constructor
--- operators start with @:@ (after a module qualifier, as in @R.:>@). The list
+-- | whether an operator names a constructor: like in Haskell, constructor
+-- operators start with @:@ (after a module qualifier, as in @R.:>@). the list
 -- constructor @:@ is one.
 isConstructorOperator :: Identifier -> Bool
 isConstructorOperator (Identifier name) = Text.isPrefixOf ":" (unqualified name)
