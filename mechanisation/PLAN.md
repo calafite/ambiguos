@@ -264,14 +264,29 @@ obligations.
      premise on the test it receives (a typed pair), which only makes it
      easier to use. `Family.Checked.indexShape` and `ElimAt` moved files.
 2. `Primitive.Reads` for signatures with inductive families: **not proved**.
-   `Ordered.literalModel` still covers signatures without families (and
-   literal-argument tables). What is missing: reading the trees of a related
-   argument tuple at family types. The hereditary `FirstOrder` hypothesis
-   (`DataPaths`) is stated over open contexts, so it has to be instantiated at
-   the closed field values reached by `DataRel`, which needs a substitution
-   lemma for `DataPaths` and an induction over `DataRel` producing a
-   prefix-canonical tree, its shared runtime value and the deep evaluations
-   of both sides.
+   `Ordered.interprets` (Full/Interpretation) is the fundamental lemma with
+   exactly this one hypothesis (`trees`, quantified over the prefix, as in
+   `Ordered.operations`); `Ordered.consistent` follows. `Ordered.literalModel`
+   still covers signatures without families and literal-argument tables.
+   Needed for the general case, in order:
+   - retrieve a `Presentation` for each family of a prefix from `Ordered V`
+     and `Interprets V S R` (induction on `Ordered`, `Interprets` is monotone
+     along `Extends`);
+   - a substitution lemma for `DataPaths`/`FirstOrder`, which are stated over
+     open contexts with `ordinaryContext p before` and must be read at the
+     closed field values reached by `DataRel` (composition of
+     `p.spineSub blank` with the substitution, and of `Sub.upN`);
+   - an induction over `DataRel` (value and field modes) along `DataPaths`
+     producing the prefix tree: literal leaves from `Related.literal`, nodes
+     `con f j c p_U fields` with `p_U` the prefix spelling of the parameters,
+     typed in the prefix by `Judg.con`, deep evaluation of both sides to
+     S-canonical trees with a common runtime value, and the comparison clause
+     for any other prefix tree with that value. Recursive fields with domain
+     binders are excluded by `FirstOrder` (a product is neither a literal nor
+     a data type), which needs the interpretation to separate `pi` from
+     `litTy` and `data`;
+   - assembly over the argument telescope, as `LiteralArgs.read` does for
+     literals.
 
 After these: realisation of erasure, observation types and decoding,
 thm:pure, then the calculus theorems.
