@@ -237,7 +237,8 @@ theorem recursor_presented (h : Presented run B aux k r) (n : Nat) :
 /-- **the runtime environment of the presentation** has the bodies given by the equations of the
 paper: the auxiliary target of the simulation, with the auxiliary names of the presentation. -/
 theorem Presented.square (h : Presented run B aux k r) (wf : WellFormed (stratified run) B r) :
-    Carries (auxiliaryName aux) ((erasedTable B r).target k false) (presentedMachine B aux k r) where
+    Carries (auxiliaryName aux) ((erasedTable B r).target k false)
+      (presentedMachine B aux k r) where
   globals {n b} found := by
     have even : ∀ g, (presentedMachine B aux k r).globals (totalName g) =
         (present B aux k r).bodies g := fun g => by
@@ -291,6 +292,19 @@ theorem Presented.square (h : Presented run B aux k r) (wf : WellFormed (stratif
     exact out.closed.2⟩
   higher _ := rfl
 
+/-- **the simulation before any run fact is interpreted.** the translated environment is given by
+the equations of the paper alone. it needs the ground tables of the base and no typing of the
+stages. a ground value is reproduced. -/
+theorem simulation_erased (formed : B.Formed) {e : Expr} {s u : Nat} {v : Val}
+    (d : Eval (machine B r) .nil e s u v) (deep : u ≤ k) :
+    ∃ w, ValRel k (k - u) v w ∧
+      Eval ((erasedTable B r).target k true) .nil (e.unroll fun _ => k) s 0 w ∧
+      (Ground v → w = v) := by
+  rw [← erasedTable_source] at d
+  obtain ⟨w, d', related⟩ := LambdaP.simulation (formed.grounded r) d deep (Nat.le_refl k)
+    (Rel.unroll (fun _ => ⟨Nat.le_refl k, Nat.le_refl k⟩) e) .nil
+  exact ⟨w, related, d', related.ground⟩
+
 /-- **the simulation with step counts.** a run of closed source code with `u` partial unfoldings
 is followed by a run of the translated code over the presentation at every depth `k ≥ u`, in the
 same number of steps and with no partial unfolding. the values are related at the residual depth
@@ -302,9 +316,7 @@ theorem Presented.simulation (h : Presented run B aux k r) (wf : WellFormed (str
       Eval ((erasedTable B r).target k true) .nil (e.unroll fun _ => k) s 0 w ∧
       Eval (presentedMachine B aux k r) .nil (e.mapNames (placeName aux fun _ => k)) s 0
         (w.mapNames (auxiliaryName aux)) := by
-  rw [← erasedTable_source] at d
-  obtain ⟨w, d', related⟩ := LambdaP.simulation (wf.formed.grounded r) d deep (Nat.le_refl k)
-    (Rel.unroll (fun _ => ⟨Nat.le_refl k, Nat.le_refl k⟩) e) .nil
+  obtain ⟨w, related, d', _⟩ := simulation_erased wf.formed d deep
   refine ⟨w, related, d', ?_⟩
   have out := d'.restore.mapNames (h.square wf)
   rwa [unroll_mapNames] at out

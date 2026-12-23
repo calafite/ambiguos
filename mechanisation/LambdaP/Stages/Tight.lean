@@ -178,7 +178,8 @@ theorem branch_succ (h : Naturals S) {f : Tm} (df : Judg S [] (.typed f testType
       (Tm.rename (fun i => i) _)) = _
     simp only [Tm.rename_id]
     rfl
-  have step := Judg.iota (p := .nil) (a := .cons (Tight.numeral n) .nil) (F := naturals) (C := ⟨[.recursive true [] 0 .nil], .nil⟩)
+  have step := Judg.iota (p := .nil) (a := .cons (Tight.numeral n) .nil) (F := naturals)
+    (C := ⟨[.recursive true [] 0 .nil], .nil⟩)
     (method := Tight.clause f) h.numbers rfl rfl rfl trivial trivial
     (h.branch df (h.succ num)) (reduct ▸ app)
   rw [reduct] at step

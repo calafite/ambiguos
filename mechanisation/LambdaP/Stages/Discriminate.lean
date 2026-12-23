@@ -108,7 +108,8 @@ theorem separatorMotive_at (found : S.families 0 = some boolFamily) (c : Nat) {q
   exact .trans (.appCong (B := .sort 0) first (.reflexive hq))
     (.beta (B := .sort 0) (.id (rules _).1 (rules _).2.2 hc) .sort (separator_type found hc') hq)
 
-/-- **the booleans are different**: a closed function from `Id Bool False True` to the empty type. -/
+/-- **the booleans are different**: a closed function from `Id Bool False True` to the empty
+type. -/
 theorem refute_typed (found : S.families 0 = some boolFamily) :
     Judg S Γ (.typed refute (.pi true (.id boolType falsity truth) .void)) := by
   have rules := boolRules found

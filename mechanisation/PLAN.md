@@ -20,7 +20,7 @@ is not. Earlier sections record the order of work.
 - Marks on products, abstractions, applications, lets and constructor fields.
 - Erasure targets `Basic.Expr`, so `Simulation.lean` is reused as it is.
 - The intended translation substitutes constants in a signature ordered by
-  stages. Only the pure declarations have been implemented in Full.
+  stages. Full has the pure declarations, `LambdaP/Stages/` the source calculus and the translation.
 
 ## Order
 
@@ -637,7 +637,7 @@ Not proved.
    whole tail of the signature, tables included, over closed index conversions of the prefix.
    Not mechanised, and no proof or counterexample is given here. The paper's text on tables
    ("ordinary first-order data") is met by the unindexed and literal classes above.
-4. Definition elimination (the first assertion of lem:substitution) is not mechanised.
+4. Definition elimination (the first assertion of lem:substitution): done since, `Stages/Definitions`.
 
 Where the paper's text should change.
 
@@ -987,4 +987,27 @@ not at the translated signature, because the definitions of the target are elimi
   closed term has the empty type), `not_stratified` (the same signature is not well-formed in the
   calculus of the paper), `kept_diverges` and `kept_rejected` (the other orientation has no run).
   The relaxed rule is `cyclicScope`: only the scope of T-ByRun changes.
-- Next: README table, axiom audit, paper report.
+- Stages/ExampleSound: the example with nested run facts meets every hypothesis of `conservativity` at
+  depth two (`depth_two`), is conservative and consistent, and `depth_zero` shows that the
+  interpretation with witnesses does not justify its facts.
+
+### What remains
+
+- `PureTheorem` for a base with a table over data after an indexed family (`ReflectsIndices`). Until
+  then `conservativity` and `adequacy` are conditional for such a base.
+- The remark on a vector of counts after prop:tight, `thm:omega` on the typed calculus, higher-order
+  primitives with their own cost, and a separate source case without recursion.
+
+### Points for the paper
+
+No statement was found false and no premise was added to a rule.
+
+- thm:adequacy uses one decoding in the base, in Σ'_k and in the interpretation. Two facts are used
+  without being said: a decoding of the base is a decoding of every pure extension
+  (`Decoding.define`), and the decoded value is a term of the base (`quote_in_base`). Both hold.
+- The last sentence of lem:witness and the consistency in thm:conservativity need the kernel claims
+  of thm:pure at the base only, because the definitions of the target are eliminated.
+- cor:iff does not use that the partial unfoldings are at most the cost, only that their number is
+  finite. It holds at each fixed base, with adequacy over the pure extensions of that base.
+- The interpretation of a later stage at depth k needs lem:typing at every depth j ≤ k, not only at
+  k, to expand the auxiliary globals (`unrollAt_typed`). The lemma of the paper gives this.

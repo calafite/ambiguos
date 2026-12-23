@@ -91,6 +91,37 @@ signatures and `Full/BoolAdequacy.lean` instantiates it at the booleans.
 `Full/Examples.lean` types the thunked natural numbers and
 `Full/PlainExamples.lean` checks a table over the booleans. See `PLAN.md`.
 
+## The source calculus with stages and run facts
+
+`Stages/` states the paper's source calculus on the terms and tables of `Full/`: stratified
+signatures with total definitions, structural blocks, mutual partial blocks and run facts, the
+rules T-Partial and T-ByRun, erased runtime environments and well-formedness. `PLAN.md` maps each
+rule and side condition of the paper to its Lean clause. No rule of `Full/` is changed.
+
+| Paper | Theorem | File in `Stages/` |
+| :--- | :--- | :--- |
+| Elimination of definitions (part of lem:substitution) | `DefinesOver.eliminate`, `Unfolds.judg` | `Definitions.lean` |
+| lem:witness | `witness_translation`, `witness_consistent` | `Witness.lean` |
+| lem:typing | `unroll_typed`, `typing_any_depth`, `WellFormed.unrolled` | `Unrolling.lean`, `Witness.lean` |
+| Presentation with auxiliary globals, typed | `WellFormed.presented`, `Presented.expands` | `Presentation.lean`, `Expansion.lean` |
+| The erasure identity and eq:square | `erase_identity`, `Presented.total`, `.witness`, `.body` | `ErasureMap.lean`, `Presentation.lean` |
+| lem:simulation | `simulation_erased`, `Presented.simulation` | `Simulate.lean` |
+| thm:adequacy | `adequacy_without_facts`, `adequacy_refutes`, `adequacy` (with run facts) | `Adequacy.lean` |
+| thm:conservativity | `conservativity`, `conservative`, `consistent` | `Conservativity.lean` |
+| cor:iff | `conservativity_iff`, `covered_iff` | `Equivalence.lean` |
+| prop:tight | `depth_is_tight` | `Tight.lean` |
+| prop:cycle | `cyclic_inconsistent`, `not_stratified`, `kept_rejected` | `Cyclic.lean` |
+
+`conservativity`, `adequacy` and `adequacy_without_facts` take the theorem on the pure target
+(`PureTheorem`) for every pure extension of the base as an explicit hypothesis. `conservative`,
+`consistent` and `covered_iff` replace it by a condition on the base, `Covered`, under which it is
+proved: tables on literals or no tables, no indexed family, or every table before every indexed
+family. `ExampleSound.lean` applies them to a signature with nested run facts.
+
+Differences from the paper's text. A run proof is named by the number of its stage. A stage records
+that the erased code of its terms exists. Higher-order primitives with their own cost are absent,
+and a source case is a recursor or a structural clause.
+
 ## What is not proved
 
 The pure target in `Pure/` differs from the paper's:
@@ -113,5 +144,9 @@ The pure target in `Pure/` differs from the paper's:
   or of Ambiguos into derivations.
 - The model gives the denotation of a boolean. It does not give the paper's
   adequacy theorem, which concludes definitional equality in λP.
+- Conservativity for a base with a table over data declared after an indexed family is conditional
+  on `PureTheorem`.
+- The remark on a vector of counts after prop:tight, and thm:omega for the typed calculus, are not
+  mechanised.
 - Nothing is proved about Lean's compiler.
 - Nothing relates these definitions to the Haskell implementation.

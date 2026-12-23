@@ -1,7 +1,7 @@
 /-
 author: Walter Linhares
 created: 2026-12-22
-modified: 2026-12-22
+modified: 2026-12-23
 -/
 
 import LambdaP.Run
@@ -16,7 +16,7 @@ with the other orientation the proof field evaluates that projection, and the
 block has no successful run at all.
 
 the typed half, that the first block yields a closed term of the empty type,
-is not mechanised.
+is in `Stages/Cyclic.lean`.
 -/
 
 namespace LambdaP.Cycle

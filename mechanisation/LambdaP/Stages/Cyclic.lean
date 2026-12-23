@@ -260,8 +260,8 @@ theorem statement (h : Records S) {b : Tm} (db : Judg S Γ (.typed b boolType)) 
 /-- the constructor is typed. -/
 theorem record (h : Records S) {b e : Tm} (db : Judg S Γ (.typed b boolType))
     (de : Judg S Γ (.typed e (isFalse b))) : Judg S Γ (.typed (pair b e) pairType) :=
-  .con (F := pairs) (C := ⟨[.ordinary true boolType, .ordinary true (.id boolType (.var 0) falsity)],
-    .nil⟩) h.records rfl rfl .nil (.cons db (.cons de .nil)) (h.type _)
+  .con (F := pairs)
+    (C := ⟨[.ordinary true boolType, .ordinary true (.id boolType (.var 0) falsity)], .nil⟩) h.records rfl rfl .nil (.cons db (.cons de .nil)) (h.type _)
 
 /-- the constant motive computes. -/
 theorem at_bool (h : Records S) {t : Tm} (dt : Judg S Γ (.typed t pairType)) :
@@ -288,8 +288,8 @@ theorem firstCase (h : Records S) {t : Tm} (dt : Judg S Γ (.typed t pairType)) 
       (.piCong (.reflexive (h.statement (.var .here)))
         (.symm (h.at_bool (h.record (.var (.there .here)) (.var .here))))))
   exact .conv (.elim (F := pairs) (l := 0) (motive := .lam true pairType boolType) h.records rfl rfl
-    .nil (.cons (.lam (h.type _) .sort (boolRules h.booleans _).1) .nil) (.cons method .nil) .nil dt)
-    (h.at_bool dt)
+    .nil (.cons (.lam (h.type _) .sort (boolRules h.booleans _).1) .nil) (.cons method .nil) .nil
+    dt) (h.at_bool dt)
 
 /-- the first projection is typed. -/
 theorem firstTyped (h : Records S) (Γ : Ctx) : Judg S Γ (.typed firstBody firstType) :=

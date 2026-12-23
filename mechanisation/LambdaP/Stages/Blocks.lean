@@ -82,7 +82,8 @@ theorem Program.addBlock_cases (P : Program) (names : Nat → Name) (types : Nat
       fun j M m e => h ⟨j, M, m, e⟩
     exact .inr ⟨old, (P.addBlock_old names types old).1⟩
 
-/-- **a checked block is a sequence of definitions.** every member is checked in the common prefix. -/
+/-- **a checked block is a sequence of definitions.** every member is checked in the common
+prefix. -/
 theorem Program.addBlock_defines (P : Program) (names : Nat → Name)
     (check : ∀ j M, F.members[j]? = some M → P.sig.definitions (B.first + j) = none ∧
       DefinitionChecked P.sig (types j) (B.kernel j M)) :

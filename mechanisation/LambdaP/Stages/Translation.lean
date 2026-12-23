@@ -10,11 +10,11 @@ import LambdaP.Stages.Names
 # translations preserve typing and conversion
 
 a translation sends each constant and each run fact of a signature to a closed term of a pure
-signature. it preserves every judgement as soon as three facts hold at the declarations. the image of a total
-constant has the translated type and is convertible to the translated body. the image of a partial
-constant has the translated type. the image of a run fact proves the translated identity. this is
-the induction on judgements used by the lemmas on witnesses and on unrolling and by the theorem on
-conservativity.
+signature. it preserves every judgement as soon as three facts hold at the declarations. the image
+of a total constant has the translated type and is convertible to the translated body. the image of
+a partial constant has the translated type. the image of a run fact proves the translated identity.
+this is the induction on judgements used by the lemmas on witnesses and on unrolling and by the
+theorem on conservativity.
 -/
 
 set_option autoImplicit false
@@ -59,7 +59,8 @@ theorem Family.Fixed.declared {F : Family} (h : F.Fixed κ) {Δ : List Tm} {t : 
     exact ⟨fun u hu => hM u (by simp [hu]), hM _ (by simp)⟩
   | ordinary m c e =>
     have hC := (h.members _ m).ctors _ c
-    exact ⟨ordinaries hC e, hC.args (.ordinary _ _) (e ▸ List.mem_append_right _ List.mem_cons_self)⟩
+    exact ⟨ordinaries hC e,
+      hC.args (.ordinary _ _) (e ▸ List.mem_append_right _ List.mem_cons_self)⟩
   | domain m c e split =>
     have hC := (h.members _ m).ctors _ c
     have here := (hC.args (.recursive _ _ _ _) (e ▸ List.mem_append_right _ List.mem_cons_self)).1

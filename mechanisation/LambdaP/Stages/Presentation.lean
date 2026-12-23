@@ -100,7 +100,8 @@ structure Batched (B : Base) (P Q : Program) (l : List (Nat × Tm × Tm)) : Prop
     Q.sig.definitions g = P.sig.definitions g ∧ Q.bodies g = P.bodies g
 
 /-- **a list of definitions checked in one program extends it.** -/
-theorem Extension.addTotals {P : Program} (h : Extension B P) {l : List (Nat × Tm × Tm)} (b : Batch P l) :
+theorem Extension.addTotals {P : Program} (h : Extension B P) {l : List (Nat × Tm × Tm)}
+    (b : Batch P l) :
     Batched B P (P.addTotals l) l := by
   induction l with
   | nil => exact ⟨h, .refl, fun _ m => (by cases m), fun _ _ => ⟨rfl, rfl⟩⟩
@@ -593,8 +594,8 @@ theorem WellFormed.presented (h : WellFormed (stratified run) B r) (names : Auxi
       refine .inl ?_
       rw [load_block found, ((load B r).addBlock_new (runtimeName r) Bl types m).1]
       rfl
-    have code : ∀ j M, runtimeWith totalName (Bl.close (dagger aux k r)) (present B aux k r).sig F j M
-        = (runtimeWith (runtimeName r) Bl (load B r).sig F j M).map
+    have code : ∀ j M,
+        runtimeWith totalName (Bl.close (dagger aux k r)) (present B aux k r).sig F j M = (runtimeWith (runtimeName r) Bl (load B r).sig F j M).map
           (Expr.mapNames (placeName aux fun _ => k)) := by
       intro j M
       refine runtimeWith_close (dagger_renames aux k r) fam (fun g => ?_) (fun _ _ => rfl)
@@ -605,12 +606,14 @@ theorem WellFormed.presented (h : WellFormed (stratified run) B r) (names : Auxi
         fun j => (types j).close (dagger aux k r) := by
       refine ⟨(pre.translates.families found).1, fun j M m => ?_⟩
       obtain ⟨fresh, c, ok, some'⟩ := check j M m
-      refine ⟨pre.fresh names fresh.1 (known j M m), kernel j M m ▸ pre.translates.checked c, ?_, ?_⟩
+      refine ⟨pre.fresh names fresh.1 (known j M m),
+        kernel j M m ▸ pre.translates.checked c, ?_, ?_⟩
       · rw [← kernel j M m]
         exact ok.close (dagger_renames aux k r) (fun _ => by simp [dagger, Erasable]) fam
       · rw [← runtimeWith_total, code, Option.isSome_map]
         exact some'
-    have more : DefinesOver (present B aux k r).sig (present B aux k (.block Bl types :: r)).sig := by
+    have more : DefinesOver (present B aux k r).sig
+        (present B aux k (.block Bl types :: r)).sig := by
       rw [present_block found]
       exact (present B aux k r).addBlock_defines (B := Bl.close (dagger aux k r)) totalName
         fun j M m => ⟨(chk.2 j M m).1, (chk.2 j M m).2.1⟩
@@ -695,11 +698,13 @@ theorem WellFormed.presented (h : WellFormed (stratified run) B r) (names : Auxi
         simp only [auxEntry, e]
         exact Option.some.inj (look.symm.trans look'')
       · have out := lay.old g fun d' mem i le e => here ⟨d', mem, i, le, e⟩
-        rcases pre.definitions (out.1.symm.trans found) with ⟨A, t, look, e⟩ | ⟨p, i, le, some', e, eq⟩
+        rcases pre.definitions (out.1.symm.trans found) with
+          ⟨A, t, look, e⟩ | ⟨p, i, le, some', e, eq⟩
         · obtain ⟨ua, ut⟩ := wf.closed.definitions look
           exact .inl ⟨A, t, look, by rw [agree ua, agree ut]; exact e⟩
         · have no := fresh_member fresh (.inr some')
-          exact .inr ⟨p, i, le, by simp [opaques, no, some'], e, by simp only [auxEntry, no]; exact eq⟩
+          exact .inr ⟨p, i, le, by simp [opaques, no, some'], e,
+            by simp only [auxEntry, no]; exact eq⟩
     · exact (lay.old g (total g some')).2.trans (pre.total g some')
     · cases e : member M p with
       | none =>
