@@ -53,6 +53,11 @@ checkPositive :: Context -> Identifier -> Expression -> Elab ()
 checkPositive context dataName =
     checkPositiveGroup context (Set.singleton dataName) dataName
 
+{- | checks strict positivity of a constructor type against every name of a mutual group.
+a constructor field is read through the weak-head form of its type, and a computation that is
+stuck on a variable is inspected as written instead of being unfolded again, so a recursive
+function applied to a bound variable cannot make the check run forever.
+-}
 checkPositiveGroup :: Context -> Set.Set Identifier -> Identifier -> Expression -> Elab ()
 checkPositiveGroup context groupNames dataName = checkFields context groupNames
   where
@@ -90,10 +95,7 @@ checkPositiveGroup context groupNames dataName = checkFields context groupNames
             checkNoOccurrence ctx names d
             let bodyCtx = extendContextType p (fromMaybe (Universe (UFixed 0)) mTy) ctx
             checkNoOccurrence bodyCtx (shadow p names) body
-        Case target mMotive branches -> do
-            checkNoOccurrence ctx names target
-            maybe (pure ()) (\(p, mTy) -> checkNoOccurrence (extendContextType p (Universe (UFixed 0)) ctx) (shadow p names) mTy) mMotive
-            mapM_ (checkBranch ctx names) branches
+        stuck@(Case{}) -> checkStuckOccurrence names stuck
         Annotation term ty -> checkNoOccurrence ctx names term >> checkNoOccurrence ctx names ty
         Projection record _ -> checkNoOccurrence ctx names record
         RecordLiteral _ fields -> mapM_ (checkNoOccurrence ctx names . snd) fields
@@ -101,42 +103,11 @@ checkPositiveGroup context groupNames dataName = checkFields context groupNames
         Located _ inner -> checkNoOccurrence ctx names inner
         _ -> pure ()
 
-    checkBranch ctx names (CaseBranch pat rhss wheres) =
-        let bound = patternBindings pat ++ concatMap statementBindings wheres
-            branchNames = foldr Set.delete names bound
-            branchCtx = foldr (\b c -> extendContextType b (Universe (UFixed 0)) c) ctx bound
-         in do
-                mapM_ (checkWhereStatement branchCtx branchNames) wheres
-                mapM_ (checkGuardedRhs branchCtx branchNames) rhss
-
-    checkGuardedRhs ctx names (GuardedRhs guards body) = go ctx names guards
-      where
-        go c n [] = checkNoOccurrence c n body
-        go c n (BoolGuard cond : rest) = checkNoOccurrence c n cond >> go c n rest
-        go c n (PatGuard pat rhsExpr : rest) = do
-            checkNoOccurrence c n rhsExpr
-            let bound = patternBindings pat
-                nextNames = foldr Set.delete n bound
-                nextCtx = foldr (\b ctxAcc -> extendContextType b (Universe (UFixed 0)) ctxAcc) c bound
-            go nextCtx nextNames rest
-
-    checkWhereStatement ctx names stmt = case stmt of
-        Definition _ _ mTy e ->
-            maybe (pure ()) (checkNoOccurrence ctx names) mTy >> checkNoOccurrence ctx names e
-        FunctionDefinition _ _ mTy clauses -> do
-            maybe (pure ()) (checkNoOccurrence ctx names) mTy
-            mapM_ (checkClause ctx names) clauses
-        FunctionClause clause -> checkClause ctx names clause
-        TypeSignature _ ty -> checkNoOccurrence ctx names ty
-        _ -> pure ()
-
-    checkClause ctx names (Clause _ pats rhss wheres) =
-        let bound = concatMap patternBindings pats ++ concatMap statementBindings wheres
-            clauseNames = foldr Set.delete names bound
-            clauseCtx = foldr (\b c -> extendContextType b (Universe (UFixed 0)) c) ctx bound
-         in do
-                mapM_ (checkWhereStatement clauseCtx clauseNames) wheres
-                mapM_ (checkGuardedRhs clauseCtx clauseNames) rhss
+    -- | a stuck case came from a definition that could not be reduced, so it is read as written: unfolding the recursive calls inside its branches would never end.
+    checkStuckOccurrence names stuck =
+        case Set.toList (Set.intersection names (freeVariables stuck)) of
+            [] -> pure ()
+            ident : _ -> throwError (NonStrictlyPositive dataName ident)
 
     shadow p names
         | p == Identifier "_" = names

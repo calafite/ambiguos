@@ -200,6 +200,7 @@ test-suite ambiguos-test
                     , CoreTests
                     , EvaluationTests
                     , Generator
+                    , GuardedUnfoldingTests
                     , InferenceTests
                     , IdentityTests
                     , QuotientTests
