@@ -5,12 +5,16 @@
 -- modified: 2026-12-23
 module IrrelevanceTests (testIrrelevance) where
 
+import AST (Expression (..), Identifier (..), Visibility (..))
 import Core.Gate (verifyCoreContext)
+import Data.Either (isLeft, isRight)
 import Data.Text (Text)
 import qualified Data.Text as Text
 import Parser (parseProgram)
 import Support (assert, orFail)
 import TypeChecker (Context, checkStatements, renderTypeDiagnostic)
+import TypeChecker.Types (runElab)
+import TypeChecker.Unify (unify)
 
 -- | the declarations every probe below builds on: a two constructor proposition,
 -- families over it, a data family, a record with a proof field and a second proposition.
@@ -95,6 +99,7 @@ testIrrelevance preludeContext = do
     mapM_ (assertAccepted base) acceptedProbes
     mapM_ (assertRejected base) rejectedProbes
     mapM_ (assertAttackRejected base) attackProbes
+    testUnifier base
 
 -- | parse and check source text in a context, stopping the suite on any failure.
 checkText :: String -> Context -> Text -> IO Context
@@ -130,3 +135,14 @@ assertAttackRejected base (label, source, expected) = do
                 (expected `Text.isInfixOf` renderTypeDiagnostic Nothing Nothing diagnostic)
                 (label ++ ": diagnostic does not mention " ++ Text.unpack expected ++ ": " ++ show diagnostic)
         Right _ -> assert False (label ++ ": the elaborator accepted the attack")
+
+-- | the unifier on bare terms: proofs of one proposition unify, and nothing else does.
+testUnifier :: Context -> IO ()
+testUnifier base = do
+    let name = Variable . Identifier
+        unifies left right = isRight (runElab (unify base left right))
+    assert (unifies (name "LeftChoice") (name "RightChoice")) "two proofs of one proposition unify"
+    assert (not (unifies (name "LeftChoice") (name "OnlyOther"))) "proofs of different propositions do not unify"
+    assert (not (unifies (name "Choice") (name "Other"))) "two propositions do not unify"
+    assert (not (unifies (name "Zero") (Application Explicit (name "Succ") (name "Zero")))) "different numbers do not unify"
+    assert (isLeft (runElab (unify base (name "Zero") (name "LeftChoice")))) "a number and a proof do not unify"
