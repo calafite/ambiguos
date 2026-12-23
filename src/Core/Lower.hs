@@ -256,8 +256,10 @@ lowerCheckedTermWithType context locals expected expression = do
 {- | builds the environment used to check one case in the middle of
 elaboration: every datatype declaration plus the types of the global names that
 lower cleanly. bodies are left out, because a case needs only types, and
-in-progress local definitions may still hold unsolved metavariables. names in
-the given local scope are excluded.
+in-progress local definitions may still hold unsolved metavariables; the one
+exception is the definitions a datatype declaration depends on, which the core
+must unfold to see the sort or telescope they hide. names in the given local
+scope are excluded.
 -}
 lowerCaseEnvironment :: Context -> [Identifier] -> Either LowerError GlobalEnv
 lowerCaseEnvironment context locals = do
@@ -279,7 +281,38 @@ lowerCaseEnvironment context locals = do
                 , Set.notMember name localSet
                 , Right loweredTy <- [lowerContextTerm context [] ty]
                 ]
-    pure Core.emptyGlobalEnv{Core.globalTypes = ordinaryTypes, Core.globalDataDeclarations = declarations}
+    pure
+        Core.emptyGlobalEnv
+            { Core.globalTypes = ordinaryTypes
+            , Core.globalDefinitions = Map.restrictKeys (dataDefinitionBodies context) (Map.keysSet ordinaryTypes `Set.difference` localSet)
+            , Core.globalDataDeclarations = declarations
+            }
+
+{- | lower the bodies of the total definitions that datatype declarations depend
+on, directly or through other definitions. a body that does not lower is left
+out, so the case check meets an unknown name instead of a wrong one. partial
+constants are never unfolded.
+-}
+dataDefinitionBodies :: Context -> Map Identifier Term
+dataDefinitionBodies context =
+    Map.fromList [(name, body) | name <- Set.toList reachable, Right body <- [lowerBody name]]
+  where
+    declared = Map.difference (contextData context) (contextData emptyContext)
+    candidates = Map.keysSet (contextValues context) `Set.difference` Map.keysSet (contextPartialWitnesses context)
+    dataMentions info =
+        Set.unions
+            ( freeVariables (dataUniverse info)
+                : [freeVariables domain | (_, _, domain) <- dataParams info ++ dataIndices info]
+                ++ map (freeVariables . snd) (dataConstructors info)
+            )
+    roots = Set.map (resolveAlias context) (Set.unions (map dataMentions (Map.elems declared)))
+    reachable = close (Set.intersection candidates roots) Set.empty
+    close frontier seen = case Set.minView (frontier `Set.difference` seen) of
+        Nothing -> seen
+        Just (name, rest) ->
+            let mentioned = maybe Set.empty (Set.map (resolveAlias context) . freeVariables) (Map.lookup name (contextValues context))
+             in close (Set.union rest (Set.intersection candidates mentioned)) (Set.insert name seen)
+    lowerBody name = maybe (Left (MissingLetType name)) (lowerContextTerm context []) (Map.lookup name (contextValues context))
 
 lowerCheckedContext :: Context -> Either LowerError GlobalEnv
 lowerCheckedContext context = do

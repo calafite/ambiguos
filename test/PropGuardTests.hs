@@ -81,6 +81,11 @@ elaboratorProbes =
         , "data Ev :: Nat -> Prop where\n    EvZero :: Ev Zero\n\nh :: Ev -> Nat\nh e = Zero\n"
         , "Expected a Type universe"
         )
+    ,
+        ( "a proposition declared through a definition of its sort"
+        , "Sort :: Type\nSort = Prop\n\ndata Hidden :: Sort where\n    FirstHidden :: Hidden\n    SecondHidden :: Hidden\n\npick :: Hidden -> Nat\npick h = case h of\n    FirstHidden -> Zero\n    SecondHidden -> Succ Zero\n"
+        , "cannot eliminate proposition 'Hidden'"
+        )
     ]
 
 -- | programs that must keep checking, so the guard is not over strict.
@@ -93,6 +98,10 @@ acceptedProbes =
     ,
         ( "case returning a proof"
         , "swap :: Choice -> Choice\nswap c = case c of\n    LeftChoice -> RightChoice\n    RightChoice -> LeftChoice\n"
+        )
+    ,
+        ( "single constructor proposition declared through a definition of its sort"
+        , "Sort :: Type\nSort = Prop\n\ndata Lone :: Sort where\n    OnlyLone :: Lone\n\nuse :: Lone -> Nat\nuse l = case l of\n    OnlyLone -> Zero\n"
         )
     ]
 
