@@ -96,33 +96,43 @@ apply = Application Explicit
 typeSort :: Term
 typeSort = Sort (-1)
 
+-- | define a natural type used by the data fixtures.
 natDecl :: DataDecl
 natDecl = DataDecl typeSort 0 (Map.singleton (ident "Zero") (dataRef "Nat"))
 
+-- | define an inhabited proposition for constructor fields.
 proofDecl :: DataDecl
 proofDecl = DataDecl Prop 0 (Map.singleton (ident "MkProof") (dataRef "Proof"))
 
+-- | define an empty proposition.
 emptyDecl :: DataDecl
 emptyDecl = DataDecl Prop 0 Map.empty
 
+-- | define a proposition with two constructors.
 twoDecl :: DataDecl
 twoDecl = DataDecl Prop 0 (Map.fromList [(ident "First", dataRef "Two"), (ident "Second", dataRef "Two")])
 
+-- | define a proposition with one proof field.
 oneProofDecl :: DataDecl
 oneProofDecl = DataDecl Prop 0 (Map.singleton (ident "MkOne") (Pi Explicit (dataRef "Proof") (dataRef "One")))
 
+-- | define an indexed proposition with its field as result index.
 indexedDecl :: DataDecl
 indexedDecl = DataDecl (Pi Explicit (dataRef "Nat") Prop) 0 (Map.singleton (ident "MkIndexed") (Pi Explicit (dataRef "Nat") (apply (dataRef "Indexed") (Bound 0))))
 
+-- | define a proposition storing a type and a value.
 boxDecl :: DataDecl
 boxDecl = DataDecl Prop 0 (Map.singleton (ident "MkBox") (Pi Explicit typeSort (Pi Explicit (Bound 0) (dataRef "Box"))))
 
+-- | define a type-level record with one proof-valued field.
 recordDecl :: DataDecl
 recordDecl = DataDecl typeSort 0 (Map.singleton (ident "MkRecord") (Pi Explicit (dataRef "Proof") (dataRef "Record")))
 
+-- | define a type-level record whose field type is Prop.
 propositionRecordDecl :: DataDecl
 propositionRecordDecl = DataDecl typeSort 0 (Map.singleton (ident "MkPropRecord") (Pi Explicit Prop (dataRef "PropRecord")))
 
+-- | provide built-in types needed by the prop fixtures.
 baseEnv :: GlobalEnv
 baseEnv = emptyGlobalEnv{globalDataDeclarations = Map.fromList [(ident "Nat", natDecl), (ident "Proof", proofDecl)]}
 
@@ -140,9 +150,11 @@ twoCase motive =
         , ConstructorAlt (constructorRef "Two" "Second") 0 (constructor "Nat" "Zero")
         ]
 
+-- | provide a global definition used to hide a mutual datatype reference.
 mutualBridge :: Identifier
 mutualBridge = ident "mutualBridge"
 
+-- | build two mutually defined proposition types and their constructors.
 mutualEnv :: GlobalEnv
 mutualEnv =
     emptyGlobalEnv
@@ -156,12 +168,15 @@ mutualEnv =
                 ]
         }
 
+-- | name the hidden result type used by the case motive fixture.
 hiddenResult :: Identifier
 hiddenResult = ident "hiddenResult"
 
+-- | name the definition that conceals the motive result.
 hiddenMotive :: Identifier
 hiddenMotive = ident "hiddenMotive"
 
+-- | build a context that hides a Type-valued motive behind definitions.
 hiddenEnv :: GlobalEnv
 hiddenEnv =
     (envWith "Two" twoDecl)
@@ -177,12 +192,14 @@ hiddenEnv =
                 ]
         }
 
+-- | define an environment that violates the declared field universe.
 highFieldEnv :: GlobalEnv
 highFieldEnv =
     envWith
         "HighField"
         (DataDecl (Sort 0) 0 (Map.singleton (ident "MkHighField") (Pi Explicit (Sort 0) (dataRef "HighField"))))
 
+-- | define an environment with a negative recursive occurrence.
 nonPositiveEnv :: GlobalEnv
 nonPositiveEnv =
     emptyGlobalEnv

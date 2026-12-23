@@ -60,6 +60,7 @@ reduceCase env scrutinee alternatives = case (scrutinee, applicationSpine scruti
         _ -> Nothing
     _ -> Nothing
 
+-- | identifies alternatives that match literal values or use a default.
 isLiteralForm :: CaseAlt -> Bool
 isLiteralForm alternative = case alternative of
     LiteralAlt _ _ -> True
@@ -273,6 +274,7 @@ constructorSubsingleton ops locals declaration constructorType = do
         then Right False
         else checkFields 0 locals binders indexArguments binderCount
   where
+    -- | check each constructor field for proof erasure or index occurrence.
     checkFields _ _ [] _ _ = Right True
     checkFields position context ((_, fieldDomain) : rest) indexArguments binderCount = do
         fieldIsProof <-
@@ -317,7 +319,9 @@ mutuallyDefined env dataName = any containsOther (stronglyConnComp nodes)
   where
     declarations = globalDataDeclarations env
     nodes = [(name, name, dependencies declaration) | (name, declaration) <- Map.toAscList declarations]
+    -- | collect references to data declarations in a constructor group.
     dependencies declaration = Set.toList (Set.intersection (Map.keysSet declarations) (Set.unions (map (dataReferences env) (Map.elems (coreDataConstructors declaration)))))
+    -- | identify components containing another declaration besides the target.
     containsOther component =
         let names = case component of
                 AcyclicSCC name -> [name]
