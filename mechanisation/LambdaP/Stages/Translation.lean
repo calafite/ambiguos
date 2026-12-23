@@ -17,6 +17,8 @@ the induction on judgements used by the lemmas on witnesses and on unrolling and
 conservativity.
 -/
 
+set_option autoImplicit false
+
 namespace LambdaP.Full
 
 variable {S : Signature} {κ : Closing}
@@ -113,6 +115,8 @@ theorem Primitive.Fixed.lookup {p : Primitive} (h : p.Fixed κ) {a out : Tm}
   exact ⟨ht, h.table key out ht⟩
 
 namespace Stages
+
+open LambdaP.Full.PlainExamples
 
 variable {K : Calculus} {B : Base} {r : Stages} {T : Signature}
 

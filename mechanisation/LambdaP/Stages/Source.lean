@@ -21,6 +21,8 @@ calculus of the paper is the instance `strict`. the parameters are used by the c
 varies the evaluator and by the proposition on cyclic run facts.
 -/
 
+set_option autoImplicit false
+
 namespace LambdaP.Full.Stages
 
 open LambdaP.Full.PlainExamples

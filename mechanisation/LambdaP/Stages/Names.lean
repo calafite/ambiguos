@@ -15,6 +15,8 @@ names, and a term typed in a prefix keeps its translation and its code in every 
 the same induction shows that every argument list of a typed term is a list.
 -/
 
+set_option autoImplicit false
+
 namespace LambdaP.Full
 
 /-- every constant satisfies the first predicate, every run fact the second, and every argument

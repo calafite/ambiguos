@@ -16,6 +16,8 @@ names this proof. the type of the second partial constant mentions the first one
 test takes the named proof as an argument, so the second run fact uses the first.
 -/
 
+set_option autoImplicit false
+
 namespace LambdaP.Full.Stages.Example
 
 open LambdaP.Full.PlainExamples

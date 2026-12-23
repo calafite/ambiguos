@@ -147,3 +147,7 @@ import LambdaP.Stages.Source
 import LambdaP.Stages.Names
 import LambdaP.Stages.Translation
 import LambdaP.Stages.Example
+import LambdaP.Stages.Definitions
+import LambdaP.Stages.Blocks
+import LambdaP.Stages.Unrolling
+import LambdaP.Stages.Witness

@@ -15,6 +15,8 @@ is captured, and the operation commutes with renaming, substitution and the oper
 signature.
 -/
 
+set_option autoImplicit false
+
 namespace LambdaP.Full
 
 /-- the terms which stand for constants and for run facts. -/

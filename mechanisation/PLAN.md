@@ -911,3 +911,26 @@ a partial function on raw syntax, so a stage also records that the code exists, 
 Higher-order primitives with their own cost, and a source case without recursion lowered to a
 runtime case, are absent from `Full/` and so from here (a structural block whose hypotheses are not used
 gives the runtime case).
+
+## B. Witnesses and unrolling (done, 2026-12-23)
+
+- Stages/Definitions: `DefinesOver S T` (T is S with finitely many checked definitions),
+  `DefinesOver.eliminate` (the definitions are replaced by closed terms of S, every judgement is
+  preserved and the names of S are kept) and `DefinesOver.conservative`. This is the first assertion
+  of `lem:substitution` on elimination of definitions, which was missing. `Family.Checked.fixed` and
+  `Primitive.Typed.fixed`: a closing which keeps the names of a prefix keeps its declarations.
+- Stages/Blocks: lookups in a structural block (`Program.addBlock_new`, `addBlock_old`), a checked
+  block is a sequence of definitions (`Program.addBlock_defines`), translation commutes with the
+  recursor term of a block (`Block.kernel_close`).
+- Stages/Unrolling: `unroll` (U^j, simultaneous in the block, prefix fixed), `unrolling depth r` (the
+  interpretation, one depth for each stage), `target B depth r`, `unroll_typed` (**lem:typing**, each
+  U^j has the translated type), `WellFormed.unrolled` (the interpretation is a translation, given
+  `Justified`: at each run fact the translated boolean is convertible to `True` in the translated
+  prefix).
+- Stages/Witness: `typing_any_depth` (**lem:typing** for signatures without run facts, any depths),
+  `witness_translation` (**lem:witness**, depth zero, typing and conversion), `witness_consistent`
+  (its last sentence), `unroll_succ` (the two-step defining equation of the paper),
+  `Unrolled.conservative`, `Covered` (the bases for which thm:pure is proved) with `Covered.pure`.
+
+Difference in the proof. The last sentence of lem:witness needs thm:pure only at the pure base,
+not at the translated signature, because the definitions of the target are eliminated.

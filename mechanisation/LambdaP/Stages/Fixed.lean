@@ -14,6 +14,8 @@ declaration is fixed when every term in it is fixed. then every type and every r
 it commutes with the translation.
 -/
 
+set_option autoImplicit false
+
 namespace LambdaP.Full
 
 variable {κ : Closing}
