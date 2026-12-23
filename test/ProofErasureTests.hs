@@ -359,9 +359,13 @@ testEvaluatorSkips base = do
     assert (isFailure (evaluates (caseOn holdsOfZero [holdsBranch (PatVar (name "n")) (apply (variable "Succ") (variable "n"))]))) "a data field is never built into a value"
     assert (evaluates (caseOn holdsOfZero [holdsBranch PatWild (variable "True")]) == Right trueValue) "a data field fixed by an index matches a wildcard"
     assert (evaluates (caseOn holdsOfZero [holdsBranch (PatVar (name "k")) (variable "True")]) == Right trueValue) "a data field that the branch never reads matches a name"
-    assert (evaluates (caseOn holdsOfZero [holdsBranch PatWild (variable "True"), branch PatWild (variable "False")]) == Right trueValue) "the first branch decides a case on a proof"
+    assert (evaluates (caseOn holdsOfZero [holdsBranch PatWild (variable "True"), branch PatWild (variable "Zero")]) == Right trueValue) "the first branch decides a case on a proof"
     assert (isFailure (evaluates (caseOn holdsOfZero [holdsBranch (PatCon (name "Zero") []) (variable "True")]))) "a constructor never matches a data field of a proof"
+    assert (isFailure (evaluates (caseOn holdsOfZero [holdsBranch (PatCon (name "Zero") []) (variable "True"), branch PatWild (variable "Zero")]))) "a constructor pattern on a data field of a proof does not fall through to a later branch"
     assert (isFailure (evaluates (caseOn holdsOfZero [holdsBranch (PatLit (LitInt 0)) (variable "True")]))) "a literal never matches a data field of a proof"
+    assert (isFailure (evaluates (caseOn holdsOfZero [holdsBranch (PatLit (LitInt 0)) (variable "True"), branch PatWild (variable "Zero")]))) "a literal pattern on a data field of a proof does not fall through to a later branch"
+    let ignoresImplicit = Application Implicit (Lambda Implicit (name "x") Nothing (variable "True")) (variable "k")
+    assert (evaluates (caseOn holdsOfZero [holdsBranch (PatVar (name "k")) ignoresImplicit]) == Right trueValue) "a data field of a proof given as an implicit argument is not read"
     assert (isFailure (evaluates (caseOn (variable "MkOnly") [branch (PatLit (LitInt 0)) (variable "True")]))) "a literal never matches a proof"
     assert (isFailure (evaluates (caseOn (Universe (UFixed 0)) [branch PatWild (variable "True")]))) "a type is not matched even by a wildcard"
   where
