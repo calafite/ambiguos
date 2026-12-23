@@ -616,9 +616,11 @@ re-listing; the example `tableThenVec` builds the order by hand.
 
 Not proved.
 
-1. `Realisation` outside the classes proved in steps 1 to 4 below. `Pure.literal_realisation` covers
+1. `Realisation` outside the classes proved in steps 1 to 5 below. `Pure.literal_realisation` covers
    every family (step 4 removed the restriction to recursive fields without binders), with tables
-   on literals or no tables. Still open: tables over data together with non plain families.
+   on literals or no tables. Step 5 adds tables over data for unindexed families and for the early
+   order. Still open: a table over data declared after an indexed family, where the model itself
+   needs item 3.
    Outside those classes the closed form of thm:pure is: kernel claims unconditional for the
    classes above, adequacy conditional on `Realisation P R` (`Ordered.adequate_of_model`,
    `unindexed_adequate`, `literalTables_adequate`).
@@ -831,3 +833,24 @@ Proved.
 Differences from the paper. None found: erasure and evaluation lose nothing at functional children.
 The closure of the field is applied only at realised arguments, which is what the model records.
 
+## Realisation beyond plain families, step 5: tables over data (2026-12-23)
+
+Standard axioms only (propext, Classical.choice, Quot.sound). No typing, declaration, reduction,
+erasure, evaluation or model definition changed.
+
+Proved.
+
+- Full/RealUnique, Full/RealSpineUnique: a term has at most one runtime value at an observation type
+  (`Real.unique`), and convertible arguments have the same values (`Values.unique`).
+- Full/RealTableReads: the runtime table and the kernel table read the same entry
+  (`Unindexed.tableReads`, `Early.tableReads`).
+- Full/TablePure: `Pure.unindexed_realisation` and `Pure.pure_unindexed` for programs whose families
+  have no indices, `Pure.early_realisation` and `Pure.pure_early` for programs where every table
+  precedes every indexed family. Tables range over any first order data. No other premise.
+- Full/TableExamples: booleans, a table on them, then the length indexed lists. The erased call runs
+  to `1` and `call` gives the kernel reduction. `not_literal`, `not_unindexed` and `not_plain` show
+  that no earlier theorem covers it.
+
+Classes covered by the closed theorem: tables on literals or no tables (`Pure.pure`), no indices
+(`Pure.pure_unindexed`), early order (`Pure.pure_early`). Not covered: a table over data declared
+after an indexed family. It needs `ReflectsIndices`, item 3 of the list above.

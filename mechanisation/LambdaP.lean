@@ -131,6 +131,11 @@ import LambdaP.Full.Staged
 import LambdaP.Full.IndexedExamples
 import LambdaP.Full.RealLiteral
 import LambdaP.Full.LiteralPure
+import LambdaP.Full.RealUnique
+import LambdaP.Full.RealSpineUnique
+import LambdaP.Full.RealTableReads
+import LambdaP.Full.TablePure
+import LambdaP.Full.TableExamples
 import LambdaP.Full.DirectExamples
 import LambdaP.Full.ParamExamples
 import LambdaP.Full.VecExamples

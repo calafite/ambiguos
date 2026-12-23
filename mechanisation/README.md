@@ -82,8 +82,10 @@ to the term (families with parameters, indices and omitted fields included), so
 `Full/Adequacy.lean` gives adequacy for every decoding from `Realisation` alone
 (`Ordered.adequate_of_model`). `Realisation` itself is proved for plain programs
 (`Pure.plain_pure`, `Pure.realisation`) and for every program with tables on literals or no tables
-(`Pure.literal_realisation`); tables over data together with families which are not plain are the
-open part of the theorem. `Full/Quote.lean` constructs the decoding of plain
+(`Pure.literal_realisation`). with tables over data it is proved when no family has indices
+(`Pure.pure_unindexed`) and when every table precedes every indexed family (`Pure.pure_early`,
+`Full/TablePure.lean`, run in `Full/TableExamples.lean`). the open part of the theorem is a table
+over data declared after an indexed family. `Full/Quote.lean` constructs the decoding of plain
 signatures and `Full/BoolAdequacy.lean` instantiates it at the booleans.
 `Full/Shapes.lean` separates products, families and literals in the model.
 `Full/Examples.lean` types the thunked natural numbers and
