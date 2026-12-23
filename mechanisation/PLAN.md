@@ -290,3 +290,80 @@ obligations.
 
 After these: realisation of erasure, observation types and decoding,
 thm:pure, then the calculus theorems.
+
+## Plain families, 2026-12-23 (fourth pass)
+
+Proved, with the standard axioms only (propext, Classical.choice, Quot.sound):
+
+- Full/PlainFamilies defines `Family.Plain` (no parameters, no indices, every
+  constructor result empty, every argument retained and either the literal
+  type, a member `data g j nil nil` of a plain family, or a recursive field
+  without binders and with empty indices). `DataRel.read` is the induction over
+  the model relation of such a family: related elements deep evaluate to one
+  canonical tree, typed in the prefix, with a typed equality and a related pair
+  to it. `Ordered.plainReads` lifts it over the declarations, so nested plain
+  members are read by earlier families. `Canonical.plain_unique` says two typed
+  canonical trees with one runtime value are equal in a plain signature (the
+  parameters are empty). `PlainArgs.read` assembles the argument telescope as
+  `LiteralArgs.read` does, and `Primitive.Checked.readPlain` is
+  `Primitive.Reads` for primitives whose argument types are convertible to
+  literals or to plain members.
+- Full/PlainModel: `Ordered.plainModel` (the fundamental lemma with no
+  hypothesis for ordered signatures whose families are all plain) and
+  `Ordered.plain_consistent`.
+- Full/PureKernel: for every interpreted signature `Interprets.disjoint` and
+  `Interprets.dataCanonical`; `PureKernel` bundles consistency, disjoint
+  constructors and canonicity at data; `Ordered.plain_pureKernel` and
+  `Ordered.plain_canonicalTree` (a closed term of a plain member evaluates to a
+  canonical tree and is convertible to it).
+- Full/PlainExamples: the booleans, a total table `toLit` on them checked
+  against the model of the earlier signature (which excludes a literal at a
+  boolean argument), a record family holding a boolean and a literal, and the
+  reading of a record value through the booleans. The booleans satisfy
+  `PureKernel`, and canonicity at the booleans gives `false` or `true`.
+
+Differences from the paper. Theorem thm:pure says consistency, disjoint
+constructors, canonicity at Bool, and adequacy `u == quote_A(v)` at observation
+types. The Lean statements cover the first three for plain signatures (and
+consistency, disjointness and canonicity at data types for every interpreted
+signature). Disjointness is stated at the type of the family, `Equal (con c ..)
+(con c' ..) (data f j q ix)`. Canonicity at data types says a closed term
+reduces to a constructor of the member, with arbitrary parameters; for Bool
+(`PlainExamples.bool_canonical`) the constructor is `false` or `true`. The
+adequacy clause is not proved: the model proves `Interprets` for relations
+between closed terms only, and says nothing about runtime values, so the
+realisation of erasure (`DataReal`, `piSem.real`, an induction over every rule
+for erased terms) is still to do. No `quote` is defined.
+
+Not proved, and why the general case is harder than the four steps of the
+previous pass suggested. `Primitive.Reads` for families with parameters,
+indices or fields of other types remains open and `Ordered.interprets` keeps
+its hypothesis `trees` for those signatures.
+
+1. Measure. A nested field relation `El (meaningOf B) B x y` is not a
+   subderivation of the relation of its parent. The only structural handle is
+   the interpretation derivation of the parent type, whose premises interpret
+   the declared field types at every reached substitution. With parameters the
+   parent derivation `Interp.data` is indexed by the parameters `p_c` of the
+   weak head normal form of the type, while `FirstOrder` hands over a spelling
+   `p` in the prefix and the model gives only `Related sort (data f j p_c ..)
+   (data f j p_sigma ..)`, not a semantic relation of the two parameter
+   spines. The plain fragment avoids both because its parameters are empty and
+   nested types are closed, so the order of declarations is the measure.
+2. Witnesses. `FirstOrder` is `forall n, DataPaths n`, and the witness
+   `(f, j, p, ix)` of `DataPaths (n+1)` is chosen anew for every `n`. A proof by
+   descent must fix a depth `N` at the root, large enough for the tree. That
+   depth is not known before the tree is read, and the bound would have to be
+   independent of the witnesses, which are chosen after it.
+3. Separation. `DataPaths` also admits a recursive field with binders if its
+   product is convertible to a data type. Interpretations of a product and of
+   a data type can be equal as semantic types when both are empty, so the model
+   cannot refute that conversion. Plain families exclude binders by definition.
+
+A route for the general case is a closed semantic form of `DataPaths` carrying
+the prefix spelling of the parameters, an induction over interpretation
+derivations of the type, and a proof that two spellings of the parameters of a
+type with an inhabitant are semantically related (a model law for parameters
+that the current definition of `Interp.data` does not record). Without that law
+the substitution lemma and `DataRel` induction of the previous plan do not
+close.

@@ -56,8 +56,16 @@ arbitrary mutual indexed families, marks, primitives, literals and definitions.
 Checked so far: renaming, substitution and functionality of the judgements,
 deterministic weak head reduction, a closed-term model, closure of the model
 under typed reduction, and uniqueness of the interpretation. The fundamental
-lemma, and with it canonicity and adequacy for this system, is not yet proved.
-`Full/Examples.lean` types the thunked natural numbers. See `PLAN.md`.
+lemma `Ordered.interprets` holds for every ordered signature given the tree
+condition on atomic tables (`Primitive.Reads`). The condition is proved for
+signatures without families and for plain families (`Full/PlainFamilies.lean`,
+no parameters or indices, fields literals, earlier plain members or binder free
+recursion), so there `Ordered.plainModel` is unconditional and gives
+consistency, disjoint constructors and canonicity at data types
+(`Full/PureKernel.lean`). The tree condition for families with parameters or
+indices, and adequacy of erasure, are not proved.
+`Full/Examples.lean` types the thunked natural numbers and
+`Full/PlainExamples.lean` checks a table over the booleans. See `PLAN.md`.
 
 ## What is not proved
 

@@ -69,4 +69,17 @@ theorem Ordered.plain_pureKernel (sig : Ordered S)
     (plain : ∀ f F, S.families f = some F → F.Plain) (R : Runtime) : PureKernel S :=
   Interprets.pureKernel (sig.plainModel plain R)
 
+/-- **deep canonicity for plain signatures**: a closed term of a plain member evaluates to a
+canonical tree of constructors and literals, and is convertible to it. -/
+theorem Ordered.plain_canonicalTree (sig : Ordered S)
+    (plain : ∀ f F, S.families f = some F → F.Plain) (R : Runtime) {g j : Nat} {G : Family}
+    {M : Member} (found : S.families g = some G) (member : G.members[j]? = some M) {b : Tm}
+    (d : Typed S b (.data g j .nil .nil)) :
+    ∃ u w, Red S .deep b u ∧ Canonical S false u w ∧ Typed S u (.data g j .nil .nil) ∧
+      Equal S b u (.data g j .nil .nil) := by
+  have model : Interprets S S R := sig.plainModel plain R
+  obtain ⟨u, w, dy, -, cu, tu, ru⟩ :=
+    sig.plainReads (Extends.refl S) model plain g G j M found member b b (Interprets.term model d)
+  exact ⟨u, w, dy, cu, tu, ru.checked.equal⟩
+
 end LambdaP.Full
