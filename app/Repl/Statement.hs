@@ -1,6 +1,10 @@
 {-# LANGUAGE OverloadedStrings #-}
 {-# LANGUAGE ScopedTypeVariables #-}
 
+-- author: Walter Linhares
+-- created: 2026-11-29
+-- modified: 2026-12-23
+
 module Repl.Statement (
     processStatement,
     statementIdentifier
@@ -10,6 +14,7 @@ import AST (Clause (..), Expression (..), Identifier (..), PrimType (..), Statem
 import qualified Control.Exception as Exception
 import Control.Monad (unless)
 import Control.Monad.IO.Class (liftIO)
+import Core.Gate (verifyPropContext, verifyPropExpression)
 import Data.IORef (IORef, modifyIORef', readIORef)
 import qualified Data.Set as Set
 import Data.Text (Text)
@@ -69,6 +74,8 @@ processStatementsChunked contextRef input stmts = do
     case checkStatements ctx declRun of
         Left typeError ->
             outputError (renderTypeDiagnostic Nothing (Just input) typeError)
+        Right (updatedContext, _, _) | Left message <- verifyPropContext updatedContext ->
+            outputError (coreVerificationFailure message)
         Right (updatedContext, _, goals) -> do
             let updatedCfg = cfg{prettyFixities = contextFixities updatedContext}
                 defNames = [statementIdentifier s | s <- declRun, isDefStmt s]
@@ -92,6 +99,8 @@ processEvaluation contextRef ctx cfg input expression =
     case synthesize ctx expression of
         Left typeError ->
             outputError (renderTypeDiagnostic Nothing (Just input) typeError)
+        Right (elaboratedExpr, inferredType, _) | Left message <- verifyPropExpression ctx elaboratedExpr inferredType ->
+            outputError (coreVerificationFailure message)
         Right (elaboratedExpr, inferredType, goals) -> do
             let values = contextRuntimeEnv ctx
                 typeEnv = contextEnv ctx
@@ -141,10 +150,18 @@ processDeclaration contextRef ctx cfg input statement =
     case checkStatement ctx statement of
         Left typeError ->
             outputError (renderTypeDiagnostic Nothing (Just input) typeError)
+        Right (updatedContext, _, _) | Left message <- verifyPropContext updatedContext ->
+            outputError (coreVerificationFailure message)
         Right (updatedContext, _, goals) -> do
             outputText (declarationSummary cfg updatedContext statement goals)
             outputGoals (yellow "Unsolved goal(s):") goals
             liftIO (modifyIORef' contextRef (withCheckedContext updatedContext goals))
+
+{- | word a core gate failure for the repl. a rejected line leaves the session
+context unchanged, so nothing the core refused can be evaluated or reused.
+-}
+coreVerificationFailure :: Text -> Text
+coreVerificationFailure message = "core verification failed: " <> message
 
 declarationSummary :: PrettyConfig -> Context -> Statement -> [Goal] -> Text
 declarationSummary cfg updatedContext statement goals =
