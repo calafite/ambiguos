@@ -89,3 +89,4 @@ import LambdaP.Full.PlainExamples
 import LambdaP.Full.Shapes
 import LambdaP.Full.Statement
 import LambdaP.Full.ReadBack
+import LambdaP.Full.BoolAdequacy
