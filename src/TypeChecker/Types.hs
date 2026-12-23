@@ -116,6 +116,7 @@ data TypeError
         { expectedType :: Expression
         , actualType :: Expression
         }
+    | DependentEliminationFailed Expression Expression
     | ExpectedFunctionType
         { actualType :: Expression
         }
@@ -502,6 +503,7 @@ throwError err = do
 zonkTypeError :: Map Int Expression -> TypeError -> TypeError
 zonkTypeError substMap err = case err of
     TypeMismatch expected actual -> TypeMismatch (zonkExpr substMap expected) (zonkExpr substMap actual)
+    DependentEliminationFailed left right -> DependentEliminationFailed (zonkExpr substMap left) (zonkExpr substMap right)
     ExpectedFunctionType actual -> ExpectedFunctionType (zonkExpr substMap actual)
     UnexpectedNonExplicitArgument vis actual -> UnexpectedNonExplicitArgument vis (zonkExpr substMap actual)
     ExpectedUniverse actual -> ExpectedUniverse (zonkExpr substMap actual)

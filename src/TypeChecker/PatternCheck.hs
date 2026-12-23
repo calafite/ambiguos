@@ -36,7 +36,7 @@ import PatternMatch (normalizePattern)
 import Pretty (prettyPrimType)
 import Substitution (alphaEquivalent, freeVariables, freshLocalIdentifier, patternBindings, statementBindings, substitute, substituteBranch)
 import TypeChecker.Irrelevance (isPropConstructor, isProposition)
-import TypeChecker.Meta (freshNamedMeta, stripLocated, unfoldApp, zonk)
+import TypeChecker.Meta (freshNamedMeta, orderedMetaIds, stripLocated, unfoldApp, zonk)
 import TypeChecker.Types (
     Context (..),
     DataInfo (..),
@@ -372,8 +372,9 @@ isCanonicalHead ctx expr = case stripLocated expr of
 
 a type former is not injective in a theory without an axiom that says so, and
 two different types can be equal to a reasoner who is given a proof. a clash
-between two types therefore never shows that a match is impossible; it only
-leaves the unification stuck. a name that is both a type and a constructor is
+between two types therefore never shows that a match is impossible, and two
+types with the same head are never compared by their arguments; the
+unification is only stuck. a name that is both a type and a constructor is
 read as the constructor, as elsewhere in this module.
 -}
 isTypeFormer :: Context -> Expression -> Bool
@@ -459,6 +460,17 @@ expandStringLit includeChar s = case Text.uncons s of
             then Application Implicit conExpr (PrimType PTChar)
             else conExpr
 
+{- | solve the equations between the indices of a constructor and the indices of
+the type being matched, giving the variables they refine.
+
+a variable that can be refined is replaced by the other side, and the
+constructors of data are taken apart because they are injective and disjoint.
+a type former is never taken apart, since that is an assumption the theory does
+not make, so an equation between two different types is stuck. a clash between
+constructors of data is absurd, and a clash that involves proofs or types never
+is. the result lists the refinements, or says that the match is impossible, or
+returns the equation it could not solve.
+-}
 unifyDependentIndices ::
     Context ->
     Set.Set Identifier ->
@@ -520,7 +532,7 @@ unifyDependentIndices context impVars = go []
                 (_, MetaVar _) -> tryMeta t u subst rest
                 _
                     | isTypeFormer context h1 || isTypeFormer context h2 ->
-                        decomposeTypeFormers t u subst rest
+                        settleTypeFormers t u subst rest
                 (Literal (LitString s), Variable c)
                     | null args1 && isListConstructor context c ->
                         go subst ((expandStringLit (any ((== Implicit) . fst) args2) s, u) : rest)
@@ -558,26 +570,19 @@ unifyDependentIndices context impVars = go []
                     | otherwise ->
                         pure (StuckUnify t u)
 
-    decomposeTypeFormers t u subst rest =
-        let (h1, args1) = unfoldApp t
-            (h2, args2) = unfoldApp u
-            sameArguments = length args1 == length args2 && and (zipWith (\(v1, _) (v2, _) -> v1 == v2) args1 args2)
-            pairs = zip (map snd args1) (map snd args2)
-         in case (h1, h2) of
-                (Universe l1, Universe l2)
-                    | l1 == l2 -> go subst rest
-                (PrimType p1, PrimType p2)
-                    | p1 == p2 -> go subst rest
-                (VoidType, VoidType) -> go subst rest
-                (Identity, Identity)
-                    | sameArguments -> decomposeCautiously t u subst pairs rest
-                (Variable c1, Variable c2)
-                    | resolveAlias context c1 == resolveAlias context c2 && sameArguments ->
-                        decomposeCautiously t u subst pairs rest
-                (Pi vis1 p1 dom1 cod1, Pi vis2 p2 dom2 cod2)
-                    | null args1 && null args2 && vis1 == vis2 ->
-                        decomposeCautiously t u subst [(dom1, dom2), (cod1, substitute p2 (Variable p1) cod2)] rest
-                _ -> pure (StuckUnify t u)
+    {- | settle an equation in which at least one side is a type former.
+
+    a type former is neither injective nor disjoint from another one, so the
+    equation is never taken apart to refine a variable, however many
+    arguments the two sides share. it holds only when both sides are
+    definitionally equal. a side that still holds an unsolved metavariable is
+    handed to ordinary unification, which may solve the metavariable but never
+    refines a variable, because that is inference and not an assumption.
+    anything else is stuck. -}
+    settleTypeFormers t u subst rest
+        | areDefinitionallyEqual (contextEnv (typeConstructorContext context)) t u = go subst rest
+        | not (null (orderedMetaIds t) && null (orderedMetaIds u)) = tryMeta t u subst rest
+        | otherwise = pure (StuckUnify t u)
 
     decomposeCautiously t u subst pairs rest = do
         outcome <- go subst pairs
@@ -726,7 +731,7 @@ checkIdentityCaseBranches synthesizeElab' checkElab' checkWheres' context elabTa
                 res <- unifyIdentityEnds context typeA lhs rhs
                 case res of
                     AbsurdClash -> throwError (TypeMismatch lhs rhs)
-                    StuckUnify l r -> throwError (TypeMismatch l r)
+                    StuckUnify l r -> throwError (DependentEliminationFailed l r)
                     Unified refinements -> do
                         let unifiedA = applyRefinements refinements typeA
                             unifiedX = applyRefinements refinements lhs
@@ -926,7 +931,7 @@ checkConstructorBranch synthesizeElab' checkElab' checkWheres' context elabTarge
                 res <- unifyDependentIndices extContext impSet (zip (map snd conReturnArgs) (map snd targetTypeArgs))
                 case res of
                     AbsurdClash -> throwError (TypeMismatch conReturnType whnfTargetType)
-                    StuckUnify l r -> throwError (TypeMismatch l r)
+                    StuckUnify l r -> throwError (DependentEliminationFailed l r)
                     Unified refs -> pure refs
             else pure []
     let refinedExtContext = applyRefinementsToContext refinements extContext
@@ -1015,7 +1020,7 @@ bindNestedPattern context pattern ty = case normalizePattern pattern of
                     res <- unifyIdentityEnds context typeA lhs rhs
                     case res of
                         AbsurdClash -> throwError (TypeMismatch lhs rhs)
-                        StuckUnify l r -> throwError (TypeMismatch l r)
+                        StuckUnify l r -> throwError (DependentEliminationFailed l r)
                         Unified refs -> do
                             let unifiedA = applyRefinements refs typeA
                                 unifiedX = applyRefinements refs lhs
@@ -1054,7 +1059,7 @@ bindNestedPattern context pattern ty = case normalizePattern pattern of
                     res <- unifyDependentIndices extContext impSet (zip (map snd conReturnArgs) (map snd typeArgs))
                     case res of
                         AbsurdClash -> throwError (TypeMismatch conReturnType wTy)
-                        StuckUnify l r -> throwError (TypeMismatch l r)
+                        StuckUnify l r -> throwError (DependentEliminationFailed l r)
                         Unified rfs -> pure rfs
                 else pure []
         let refinedExt = applyRefinementsToContext refs extContext

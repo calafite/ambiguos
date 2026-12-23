@@ -3,7 +3,7 @@
 {-
 author: Walter Linhares
 created: 2026-11-16
-modified: 2026-12-18
+modified: 2026-12-23
 -}
 
 module TypeChecker.Diagnostics (
@@ -105,6 +105,7 @@ resolveMetaNames rawNames typeError =
 errorMetaIds :: TypeError -> Set Int
 errorMetaIds typeError = case typeError of
     TypeMismatch expected actual -> Set.union (exprMetaIds expected) (exprMetaIds actual)
+    DependentEliminationFailed left right -> Set.union (exprMetaIds left) (exprMetaIds right)
     ExpectedFunctionType actual -> exprMetaIds actual
     UnexpectedNonExplicitArgument _ actual -> exprMetaIds actual
     ExpectedUniverse actual -> exprMetaIds actual
@@ -193,6 +194,12 @@ renderTypeError rawMetaNames typeError =
                     <> " their module-internal name, so rename the local definition"
             TypeMismatch expected actual ->
                 renderMismatch cfg expected actual
+            DependentEliminationFailed left right ->
+                "Dependent elimination failed: a match cannot solve the equation\n  "
+                    <> exprText left
+                    <> "\n  =\n  "
+                    <> exprText right
+                    <> "\nA match solves an equation only by substituting a variable or by the injectivity and disjointness of the constructors of data; a type former is neither injective nor disjoint."
             ExpectedFunctionType actual ->
                 "Expected a function (Pi) type, but encountered:\n  "
                     <> exprText actual

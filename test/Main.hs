@@ -39,6 +39,7 @@ import CoreTests (testCore)
 import EvaluationTests (testEvaluation)
 import InferenceTests (testInference)
 import IdentityTests (testIdentity)
+import InjectivityTests (testInjectivity)
 import IrrelevanceTests (testIrrelevance)
 import ModuleMergeTests (testModuleMerge)
 import PreludeTrustTests (testPreludeTrust)
@@ -98,6 +99,7 @@ main = do
     testPropGuard preludeContext
     testIrrelevance preludeContext
     testIdentity preludeContext
+    testInjectivity preludeContext
     testProofErasure preludeContext
     testModuleMerge
     testPreludeTrust
