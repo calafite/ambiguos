@@ -35,6 +35,7 @@ import CoreLowerTests (testCoreLowering)
 import CoreTests (testCore)
 import EvaluationTests (testEvaluation)
 import InferenceTests (testInference)
+import IrrelevanceTests (testIrrelevance)
 import PropGuardTests (testPropGuard)
 import PropertyTests (testProperties)
 import Regressions (testRegressions)
@@ -86,6 +87,7 @@ main = do
     testEvaluation
     testParser
     testPropGuard preludeContext
+    testIrrelevance preludeContext
     testRegressions preludeContext
     testProperties preludeContext
     putStrLn "ok"

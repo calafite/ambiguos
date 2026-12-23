@@ -35,6 +35,7 @@ import Evaluation.Value (insertVar)
 import PatternMatch (normalizePattern)
 import Pretty (prettyPrimType)
 import Substitution (alphaEquivalent, freeVariables, freshLocalIdentifier, patternBindings, statementBindings, substitute)
+import TypeChecker.Irrelevance (isPropConstructor)
 import TypeChecker.Meta (freshNamedMeta, stripLocated, unfoldApp, zonk)
 import TypeChecker.Types (
     Context (..),
@@ -410,6 +411,17 @@ occursRigidlyUnderConstructor context v expr =
                 )
                 args
 
+{- | tell whether an expression is headed by a constructor of a proposition.
+
+proofs of one proposition are interchangeable, so a clash between two of them,
+or a proof occurring inside itself, shows nothing is impossible. the caller
+reports such a pair as stuck instead of absurd.
+-}
+isProofHead :: Context -> Expression -> Bool
+isProofHead context expression = case fst (unfoldApp (weakHeadNormalType context expression)) of
+    Variable name -> isPropConstructor context name
+    _ -> False
+
 isListConstructor :: Context -> Identifier -> Bool
 isListConstructor ctx c =
     let resolved = resolveAlias ctx c
@@ -473,7 +485,7 @@ unifyDependentIndices context impVars = go []
 
     bindVar v term subst rest
         | Set.member v (freeVariables term) =
-            if occursRigidlyUnderConstructor context v term
+            if occursRigidlyUnderConstructor context v term && not (isProofHead context term)
                 then pure AbsurdClash
                 else pure (StuckUnify (Variable v) term)
         | otherwise =
@@ -519,7 +531,10 @@ unifyDependentIndices context impVars = go []
                             && length args1 == length args2
                             && and (zipWith (\(v1, _) (v2, _) -> v1 == v2) args1 args2)
                             then go subst (zip (map snd args1) (map snd args2) ++ rest)
-                            else pure AbsurdClash
+                            else
+                                if isProofHead context t || isProofHead context u
+                                    then pure (StuckUnify t u)
+                                    else pure AbsurdClash
                     | isDataTypeName context c1 && isDataTypeName context c2 ->
                         if resolveAlias context c1 == resolveAlias context c2
                             && length args1 == length args2
@@ -534,7 +549,7 @@ unifyDependentIndices context impVars = go []
                 _
                     | areDefinitionallyEqual (contextEnv (typeConstructorContext context)) t u ->
                         go subst rest
-                    | isCanonicalHead context h1 && isCanonicalHead context h2 ->
+                    | isCanonicalHead context h1 && isCanonicalHead context h2 && not (isProofHead context t || isProofHead context u) ->
                         pure AbsurdClash
                     | otherwise ->
                         pure (StuckUnify t u)
