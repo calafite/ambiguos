@@ -54,7 +54,7 @@ import TypeChecker (
     renderTypeDiagnostic,
     synthesize,
  )
-import TypeChecker.Types (runtimeEnvironment)
+import TypeChecker.RunEnvironment (runtimeEnvironment)
 
 main :: IO ()
 main = do

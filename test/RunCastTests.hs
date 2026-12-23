@@ -12,7 +12,7 @@ import Evaluation (Value (..), evaluate, executeIO, normalize)
 import Parser (parseExpression, parseProgram)
 import Support (assert, orFail)
 import TypeChecker (Context (..), checkStatements, synthesize)
-import TypeChecker.Types (runtimeEnvironment)
+import TypeChecker.RunEnvironment (runtimeEnvironment)
 
 -- | the declarations the probes build on: a parity quotient, a proof from soundness between two
 -- classes, and values of several types that are moved along that proof.

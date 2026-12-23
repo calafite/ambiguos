@@ -110,6 +110,7 @@ library
                     , TypeChecker.PropGuard
                     , TypeChecker.Irrelevance
                     , TypeChecker.ProofErasure
+                    , TypeChecker.RunEnvironment
                     , TypeChecker.CaseCongruence
                     , TypeChecker.CaseSplit
                     , TypeChecker.Elaboration
@@ -217,6 +218,7 @@ test-suite ambiguos-test
                     , PropertyTests
                     , Regressions
                     , RunCastTests
+                    , RunProofTests
                     , RuntimeTests
                     , Repl.Commands
                     , Repl.Completion

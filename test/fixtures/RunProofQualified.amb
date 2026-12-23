@@ -1,0 +1,11 @@
+-- author: Walter Linhares
+-- created: 2026-12-23
+-- modified: 2026-12-23
+import prelude
+import qualified RunProofLib as Lib
+
+pickQualified :: Lib.Both (Id Nat Zero Zero) (Id Nat Zero Zero) -> Nat
+pickQualified (Lib.MkBoth a b) = Succ Zero
+
+qualifiedLoop :: Nat
+qualifiedLoop = pickQualified (Lib.loopBoth (Lib.MkBoth (Refl Nat Zero) (Refl Nat Zero)))

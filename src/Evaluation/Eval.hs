@@ -17,7 +17,7 @@ import AST (CaseBranch (..), Clause (..), Expression (..), Guard (..), GuardedRh
 import qualified Data.Text as Text
 import qualified Data.Text.IO as TextIO
 import Evaluation.Primitive (applyPrimOp, primitiveArity, valueToText)
-import Evaluation.Value (Closure (..), Environment, Neutral (..), Value (..), castsAreErased, insertVar, lookupVar, unwrapGlued)
+import Evaluation.Value (Closure (..), Environment, Neutral (..), Value (..), castsAreErased, insertVar, lookupVar, blockedOnSkippedField, proofConstructorArity, skippedFieldMessage, skippedFieldValue, unwrapGlued)
 import LiteralSemantics (literalPatternMatches)
 import PatternMatch (compileClauses)
 import System.IO (hFlush, stdout)
@@ -95,30 +95,9 @@ erasedCast = foldr (\name body -> Lambda Explicit name Nothing body) (Variable b
     parameters = map (Identifier . ("cast#" <>)) ["type", "left", "motive", "base", "right", "proof"]
     baseCase = Identifier "cast#base"
 
-{- | the value a match on reflexivity reads in a run.
-a proof that is not reflexivity itself, such as the proof from soundness of a quotient, has no
-content at run time, so a branch for reflexivity that names nothing applies to it as it would
-to reflexivity. outside a run, and for every other value, the scrutinee is kept.
--}
-runScrutinee :: Environment -> Value -> [CaseBranch] -> Value
-runScrutinee env targetVal branches
-    | castsAreErased env && any matchesReflexivity branches && isProofValue = VRefl placeholder placeholder
-    | otherwise = targetVal
-  where
-    placeholder = VNeutral (NHole Nothing)
-    -- | tells whether a branch is the reflexivity pattern that binds nothing.
-    matchesReflexivity (CaseBranch pat _ _) = case pat of
-        PatCon (Identifier "Refl") [] -> True
-        _ -> False
-    -- | tells whether the scrutinee is a proof that is not reflexivity.
-    isProofValue = case unwrapGlued targetVal of
-        VPrimQuotient QuotientSound _ -> True
-        VNeutral _ -> True
-        _ -> False
-
 evalCase :: Environment -> Value -> [CaseBranch] -> Value
 evalCase env targetVal branches =
-    case matchBranches env (runScrutinee env targetVal branches) branches of
+    case matchBranches env targetVal branches of
         Matched res -> res
         _ -> VNeutral (NCase (stuckNeutral targetVal) branches env)
 
@@ -130,7 +109,7 @@ stuckNeutral other = NStuck other
 matchBranches :: Environment -> Value -> [CaseBranch] -> MatchResult Value
 matchBranches _ _ [] = MatchFailed
 matchBranches env value (CaseBranch pat rhss wheres : branches) =
-    case tryMatch pat value of
+    case tryMatch env pat value of
         Matched bindings ->
             let envWithBindings = insertBindings env bindings
                 envWithWheres = insertWheres envWithBindings wheres
@@ -174,7 +153,7 @@ allGuardsTrue env (BoolGuard cond : guards) =
         VCon (Identifier "False") [] -> MatchFailed
         _ -> MatchStuck
 allGuardsTrue env (PatGuard pat expr : guards) =
-    case tryMatch pat (evaluate env expr) of
+    case tryMatch env pat (evaluate env expr) of
         Matched bindings -> allGuardsTrue (insertBindings env bindings) guards
         MatchFailed -> MatchFailed
         MatchStuck -> MatchStuck
@@ -184,51 +163,53 @@ insertBindings env bindings = foldr insertOne env bindings
   where
     insertOne (name, value) currentEnvironment = insertVar name value currentEnvironment
 
-tryMatch :: Pattern -> Value -> MatchResult [(Identifier, Value)]
-tryMatch PatWild _ = Matched []
-tryMatch (PatVar name) value = Matched [(name, value)]
-tryMatch (PatAs name pat) value =
-    case tryMatch pat value of
+tryMatch :: Environment -> Pattern -> Value -> MatchResult [(Identifier, Value)]
+tryMatch _ PatWild _ = Matched []
+tryMatch _ (PatVar name) value = Matched [(name, value)]
+tryMatch env (PatAs name pat) value =
+    case tryMatch env pat value of
         Matched bindings -> Matched ((name, value) : bindings)
         MatchFailed -> MatchFailed
         MatchStuck -> MatchStuck
-tryMatch (PatLit (LitString expectedText)) value = matchStringText expectedText value
-tryMatch (PatLit literal) value = case unwrapGlued value of
+tryMatch _ (PatLit (LitString expectedText)) value = matchStringText expectedText value
+tryMatch _ (PatLit literal) value = case unwrapGlued value of
     VLit valueLiteral
         | literalPatternMatches literal valueLiteral -> Matched []
         | otherwise -> MatchFailed
     VNeutral _ -> MatchStuck
     _ -> MatchFailed
-tryMatch (PatCon constructor patterns) value =
-    case (constructor, patterns, unwrapGlued value) of
+tryMatch env (PatCon constructor patterns) value
+    | Just arity <- skippedProofArity env constructor patterns =
+        matchSkippedProof env patterns arity
+    | otherwise = case (constructor, patterns, unwrapGlued value) of
         (Identifier "[]", [], VLit (LitString stringValue))
             | Text.null stringValue -> Matched []
             | otherwise -> MatchFailed
         (Identifier ":", [headPattern, tailPattern], VLit (LitString stringValue)) ->
             case Text.uncons stringValue of
                 Just (character, rest) ->
-                    zipWithMatched tryMatch [headPattern, tailPattern] [VLit (LitChar character), VLit (LitString rest)]
+                    zipWithMatched (tryMatch env) [headPattern, tailPattern] [VLit (LitChar character), VLit (LitString rest)]
                 Nothing -> MatchFailed
         (Identifier "Refl", _, VRefl typeA x)
             | null patterns -> Matched []
-            | length patterns == 2 -> zipWithMatched tryMatch patterns [typeA, x]
+            | length patterns == 2 -> zipWithMatched (tryMatch env) patterns [typeA, x]
             | otherwise -> MatchFailed
         (Identifier "Refl", _, VPrimQuotient QuotientSound _) -> MatchStuck
         (_, _, VCon actualConstructor args)
             | actualConstructor == constructor ->
                 let explicitArgs = [argument | (Explicit, argument) <- args]
                  in if length explicitArgs == length patterns
-                        then zipWithMatched tryMatch patterns explicitArgs
+                        then zipWithMatched (tryMatch env) patterns explicitArgs
                         else MatchFailed
             | otherwise -> MatchFailed
         (_, _, VNeutral _) -> MatchStuck
         _ -> MatchFailed
-tryMatch (PatTuple []) value = case unwrapGlued value of
+tryMatch _ (PatTuple []) value = case unwrapGlued value of
     VCon (Identifier "Unit") [] -> Matched []
     VNeutral _ -> MatchStuck
     _ -> MatchFailed
-tryMatch (PatTuple [pat]) value = tryMatch pat value
-tryMatch (PatTuple (pat : patterns)) value =
+tryMatch env (PatTuple [pat]) value = tryMatch env pat value
+tryMatch env (PatTuple (pat : patterns)) value =
     let restPattern = case patterns of
             [nextPattern] -> nextPattern
             _ -> PatTuple patterns
@@ -236,13 +217,33 @@ tryMatch (PatTuple (pat : patterns)) value =
             VCon (Identifier "Pair") args ->
                 let explicitArgs = [argument | (Explicit, argument) <- args]
                  in if length explicitArgs == 2
-                        then zipWithMatched tryMatch [pat, restPattern] explicitArgs
+                        then zipWithMatched (tryMatch env) [pat, restPattern] explicitArgs
                         else MatchFailed
             VNeutral _ -> MatchStuck
             _ -> MatchFailed
-tryMatch (PatList []) value = tryMatch (PatCon (Identifier "[]") []) value
-tryMatch (PatList (pat : patterns)) value =
-    tryMatch (PatCon (Identifier ":") [pat, PatList patterns]) value
+tryMatch env (PatList []) value = tryMatch env (PatCon (Identifier "[]") []) value
+tryMatch env (PatList (pat : patterns)) value =
+    tryMatch env (PatCon (Identifier ":") [pat, PatList patterns]) value
+
+{- | tells how many fields a pattern has when a run skips the proof it is matched against.
+a run never evaluates a proof, so the match on reflexivity and on the only constructor of a
+proposition is decided by the declaration. reflexivity keeps no field at run time and may be
+written with its type and end, and a constructor of the table lists its number of fields. every
+other constructor reads its value.
+-}
+skippedProofArity :: Environment -> Identifier -> [Pattern] -> Maybe Int
+skippedProofArity env constructor patterns
+    | constructor == Identifier "Refl" && castsAreErased env && length patterns `elem` [0, 2] = Just (length patterns)
+    | otherwise = proofConstructorArity constructor env
+
+{- | matches the patterns of a proof that is skipped, without looking at the proof.
+every field is a value that cannot be read. a pattern list that does not fit the declaration fails
+to match.
+-}
+matchSkippedProof :: Environment -> [Pattern] -> Int -> MatchResult [(Identifier, Value)]
+matchSkippedProof env patterns arity
+    | length patterns == arity = zipWithMatched (tryMatch env) patterns (replicate arity skippedFieldValue)
+    | otherwise = MatchFailed
 
 matchStringText :: Text.Text -> Value -> MatchResult [(Identifier, Value)]
 matchStringText expected value = case unwrapGlued value of
@@ -373,27 +374,37 @@ executeIO val = case unwrapGlued val of
                 TextIO.putStr t
                 hFlush stdout
                 pure (VCon (Identifier "Unit") [])
-            Nothing -> fail "primIOPutStr: expected String"
+            Nothing -> fail (primitiveFailure "primIOPutStr: expected String" [s])
     VPrimOp IOPutStrLn [s] ->
         case valueToText s of
             Just t -> do
                 TextIO.putStrLn t
                 pure (VCon (Identifier "Unit") [])
-            Nothing -> fail "primIOPutStrLn: expected String"
+            Nothing -> fail (primitiveFailure "primIOPutStrLn: expected String" [s])
     VPrimOp IOGetLine [] ->
         VLit . LitString <$> TextIO.getLine
     VPrimOp IOReadFile [pathVal] ->
         case valueToText pathVal of
             Just path -> VLit . LitString <$> TextIO.readFile (Text.unpack path)
-            Nothing -> fail "primIOReadFile: expected String path"
+            Nothing -> fail (primitiveFailure "primIOReadFile: expected String path" [pathVal])
     VPrimOp IOWriteFile [pathVal, contentsVal] ->
         case (valueToText pathVal, valueToText contentsVal) of
             (Just path, Just contents) -> do
                 TextIO.writeFile (Text.unpack path) contents
                 pure (VCon (Identifier "Unit") [])
-            _ -> fail "primIOWriteFile: expected String path and contents"
-    other ->
-        fail ("Expected an IO action, but encountered: " <> show other)
+            _ -> fail (primitiveFailure "primIOWriteFile: expected String path and contents" [pathVal, contentsVal])
+    other
+        | blockedOnSkippedField other -> fail skippedFieldMessage
+        | otherwise -> fail ("Expected an IO action, but encountered: " <> show other)
+
+{- | words the failure of an io primitive whose argument is not the text it needs.
+an argument that waits on a field of a skipped proof gets the error for that field, so a run never
+reports data it did not read as a mere type mismatch.
+-}
+primitiveFailure :: String -> [Value] -> String
+primitiveFailure message arguments
+    | any blockedOnSkippedField arguments = skippedFieldMessage
+    | otherwise = message
 
 evalAbort :: Value -> Value -> Value
 evalAbort ty v = VNeutral (NAbort ty (stuckNeutral v))

@@ -18,6 +18,7 @@ sort or a binder whose type is not known answers no.
 -}
 module TypeChecker.ProofErasure (
     strictErasure,
+    soleProofConstructors,
     explicitFieldFlags,
     markProofBinders,
 ) where
@@ -56,13 +57,23 @@ strictErasure context =
             | info <- Map.elems (contextData context)
             , (constructor, constructorType) <- constructorTypes context info
             ]
-    soleConstructors =
-        Set.fromList
-            [ constructor
-            | info <- Map.elems (contextData context)
-            , declaresProposition context info
-            , [(constructor, _)] <- [dataConstructors info]
-            ]
+    soleConstructors = Map.keysSet (soleProofConstructors context)
+
+{- | the constructor of every proposition that has exactly one, with a flag per explicit field.
+a flag is true for a field that is itself a proof. a run reads such a constructor from the
+declaration alone, because the kernel picks its single branch from the type and never from the proof.
+a proposition with several constructors or none is not listed, and neither is a constructor with no
+recorded type.
+-}
+soleProofConstructors :: Context -> Map.Map Identifier [Bool]
+soleProofConstructors context =
+    Map.fromList
+        [ (constructor, explicitFieldFlags context constructorType)
+        | info <- Map.elems (contextData context)
+        , declaresProposition context info
+        , [(constructor, _)] <- [dataConstructors info]
+        , Just constructorType <- [Map.lookup constructor (contextTypes context)]
+        ]
 
 {- | tells whether a global name stands for a proof.
 its declared type must be a proposition, so a function into a proposition and a

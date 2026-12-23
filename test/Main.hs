@@ -54,6 +54,7 @@ import ProofErasureTests (testProofErasure)
 import PropertyTests (testProperties)
 import Regressions (testRegressions)
 import RunCastTests (testRunCasts)
+import RunProofTests (testRunProofs)
 import RuntimeTests (testRuntimeABI)
 import SharedGlobalTests (testSharedGlobals)
 import SyntaxTests (testParser, testSyntax)
@@ -97,6 +98,7 @@ main = do
     testCoreSpecialCase
     testSyntax
     preludeContext <- testInference
+    testRunProofs preludeContext
     testGuardedUnfolding preludeContext
     testEta preludeContext
     testCoreLowering preludeContext

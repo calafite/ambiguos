@@ -3,7 +3,7 @@
 -- author: Walter Linhares
 -- created: 2026-12-23
 -- modified: 2026-12-23
-module WellFoundedTests (testWellFounded) where
+module WellFoundedTests (testWellFounded, wellFoundedPreamble) where
 
 import AST (Expression (..), Identifier (..))
 import Compiler.LIR (LModule (..))
@@ -25,8 +25,8 @@ equation between booleans, a proof that it is well founded written with the
 accessibility predicate of the prelude, a function defined by well founded
 recursion, and a version of it that is given a looping proof of accessibility.
 -}
-preamble :: Text
-preamble =
+wellFoundedPreamble :: Text
+wellFoundedPreamble =
     Text.unlines
         [ "data Or (p q :: Prop) :: Prop where"
         , "    OrLeft :: p -> Or p q"
@@ -151,7 +151,7 @@ alwaysPrelude = "Always :: Nat -> Nat -> Prop\nAlways y x = Id Nat Zero Zero\n\n
 -- | run every probe against a context that already has the prelude.
 testWellFounded :: Context -> IO ()
 testWellFounded preludeContext = do
-    base <- checkText "well founded preamble" preludeContext preamble
+    base <- checkText "well founded preamble" preludeContext wellFoundedPreamble
     assert (verifyCoreContext base == Right ()) "the core rejected the well founded preamble"
     mapM_ (assertAccepted base) acceptedProbes
     mapM_ (assertRejected base) rejectedProbes

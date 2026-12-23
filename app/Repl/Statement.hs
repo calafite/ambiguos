@@ -20,6 +20,7 @@ import qualified Data.Set as Set
 import Data.Text (Text)
 import qualified Data.Text as Text
 import Evaluation (evaluate, evaluateWeakHeadNormalForm, executeIO, normalize, quote)
+import Evaluation.Value (skippedFieldMessage, skippedFieldName)
 import Parser (parseProgramWith, renderParseErrorWithSource)
 import Pretty (PrettyConfig (prettyFixities), prettyExpressionWith, prettyIdentifier)
 import Repl.Display (
@@ -34,6 +35,7 @@ import Repl.Display (
     yellow
   )
 import Repl.State (ReplState (..), withCheckedContext, withLastGoals)
+import Substitution (freeVariables)
 import System.Console.Haskeline (InputT)
 import TypeChecker (
     Context (..),
@@ -44,7 +46,7 @@ import TypeChecker (
     renderTypeDiagnostic,
     synthesize
   )
-import TypeChecker.Types (runtimeEnvironment)
+import TypeChecker.RunEnvironment (runtimeEnvironment)
 
 processStatement :: IORef ReplState -> Text -> InputT IO ()
 processStatement contextRef input
@@ -132,7 +134,7 @@ processEvaluation contextRef ctx cfg input expression =
                                 Right resultVal ->
                                     unless (normInner == Variable (Identifier "Unit")) $
                                         let quotedVal = quote Set.empty resultVal
-                                         in outputText ("  " <> dim "=" <> " " <> bold (green (prettyExpressionWith cfg quotedVal)))
+                                         in outputResult cfg quotedVal
                             outputGoals warningGoalsHeading goals
                             liftIO (modifyIORef' contextRef (withLastGoals goals))
                 _ -> do
@@ -148,9 +150,17 @@ processEvaluation contextRef ctx cfg input expression =
                             outputError ("Evaluation exception: " <> Text.pack (show ex))
                         Right (normType, normExpr) -> do
                             outputInferredType cfg normType
-                            outputText ("  " <> dim "=" <> " " <> bold (green (prettyExpressionWith cfg normExpr)))
+                            outputResult cfg normExpr
                             outputGoals warningGoalsHeading goals
                             liftIO (modifyIORef' contextRef (withLastGoals goals))
+
+{- | prints the result of a run, or the error of a result that waits on a field of a skipped proof.
+a result that mentions such a field was never computed from data, so it is never shown as a value.
+-}
+outputResult :: PrettyConfig -> Expression -> InputT IO ()
+outputResult cfg result
+    | Set.member skippedFieldName (freeVariables result) = outputError (Text.pack skippedFieldMessage)
+    | otherwise = outputText ("  " <> dim "=" <> " " <> bold (green (prettyExpressionWith cfg result)))
 
 -- | check one declaration and verify the updated context with the core when it
 -- mentions propositions. the session context changes only when both succeed.
