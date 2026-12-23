@@ -2,7 +2,7 @@
 
 -- author: Walter Linhares
 -- created: 2026-12-07
--- modified: 2026-12-18
+-- modified: 2026-12-23
 module CompilerErasureTests (testCompilerErasure) where
 
 import AST (CaseBranch (..), Clause (..), Expression (..), Guard (..), GuardedRhs (..), Identifier (..), Literal (..), Pattern (..), PrimOp (..), PrimType (..), Statement (..), UniverseLevel (..), Visibility (..), identifierLocalId, unIdentifier)
@@ -364,8 +364,9 @@ testFlatCases prelude = do
                 , "    Just x | x > 0 -> x"
                 , "           | otherwise -> 0"
                 , "    _ -> 1"
-                , "proofMaybe :: Maybe (Id Nat Zero Zero)"
-                , "proofMaybe = Just (Refl Nat Zero)"
+                , "data Lift (p :: Prop) = Lift p"
+                , "proofMaybe :: Maybe (Lift (Id Nat Zero Zero))"
+                , "proofMaybe = Just (Lift (Refl Nat Zero))"
                 , "proofMaybeCase :: Nat"
                 , "proofMaybeCase = case proofMaybe of"
                 , "    Just _ -> Succ Zero"
@@ -415,7 +416,7 @@ testFlatCases prelude = do
                 , "justFnUse = case justFn 4 of"
                 , "    Just n -> n"
                 , "    Nothing -> 0"
-                , "ignoreProof :: {a :: Type} -> a -> Int"
+                , "ignoreProof :: {p :: Prop} -> p -> Int"
                 , "ignoreProof _ = 7"
                 , "proofCall :: Int"
                 , "proofCall = ignoreProof (Refl Nat Zero)"
@@ -424,12 +425,12 @@ testFlatCases prelude = do
                 , "idCall :: Int"
                 , "idCall = idAt 3"
                 , "inlineProof :: Int"
-                , "inlineProof = (\\{a :: Type} (x :: a) -> 7) (Refl Nat Zero)"
+                , "inlineProof = (\\{p :: Prop} (x :: p) -> 7) (Refl Nat Zero)"
                 , "typeArg :: (a :: Type) -> a -> a"
                 , "typeArg a x = x"
                 , "typeCall :: Int"
                 , "typeCall = typeArg Int 3"
-                , "pairArgs :: {a :: Type} -> a -> Int -> Int"
+                , "pairArgs :: {p :: Prop} -> p -> Int -> Int"
                 , "pairArgs _ n = n"
                 , "partialProof :: Int -> Int"
                 , "partialProof = pairArgs (Refl Nat Zero)"
@@ -439,8 +440,8 @@ testFlatCases prelude = do
                 , "sumTo n = primIntFold n 0 (\\i acc -> acc + i)"
                 , "pureBind :: IO Int"
                 , "pureBind = primIOBind (primIOPure 3) (\\x -> primIOPure (x + 1))"
-                , "proofIO :: IO (Id Nat Zero Zero)"
-                , "proofIO = primIOPure (Refl Nat Zero)"
+                , "proofIO :: IO (Lift (Id Nat Zero Zero))"
+                , "proofIO = primIOPure (Lift (Refl Nat Zero))"
                 , "putStrAct :: IO Unit"
                 , "putStrAct = primIOPutStr \"a\""
                 , "putStrLnAct :: IO Unit"
@@ -619,11 +620,11 @@ testFlatCases prelude = do
     assert
         ( case linted ["proofMaybe", "proofMaybeCase"] of
             Just m ->
-                fmap ldeclBody (Map.lookup (Identifier "proofMaybe") (lmoduleDeclarations m)) == Just (constructor m "Just" [LUnitErased])
+                fmap ldeclBody (Map.lookup (Identifier "proofMaybe") (lmoduleDeclarations m)) == Just (constructor m "Just" [constructor m "Lift" []])
                     && evalModule m (Identifier "proofMaybeCase") == Right (valueOf m "Succ" [valueOf m "Zero" []])
             Nothing -> False
         )
-        "a proof instantiation keeps the uniform Just layout"
+        "a lifted proof instantiation keeps the uniform Just layout"
     assert
         ( case linted ["partialProofArg", "proofArgValue"] of
             Just m -> case Map.lookup (Identifier "partialProofArg") (lmoduleDeclarations m) of
@@ -789,10 +790,10 @@ testFlatCases prelude = do
         "pure and bind compose world closures"
     assert
         ( case linted ["proofIO"] of
-            Just m -> run m (action "proofIO") == Right LValErased
+            Just m -> run m (action "proofIO") == Right (LValCon (lmoduleConstructors m Map.! Identifier "Lift") [])
             Nothing -> False
         )
-        "IOPure at a proof type keeps its runtime argument"
+        "IOPure at a lifted proof type keeps its runtime argument"
     assert
         ( case linted ["getLineAct"] of
             Just m -> case declBody m "getLineAct" of
@@ -1254,13 +1255,14 @@ testBatch4Erasure prelude = do
     coercionContext <-
         defineOrDie prelude $
             Text.unlines
-                [ "ioProofBind :: IO Int"
-                , "ioProofBind = primIOBind (primIOPure (Refl Int 0)) (\\p -> primIOPure 42)"
-                , "foldProof :: Pair (Id Nat Zero Zero) Int"
-                , "foldProof = Pair (primIntFold 3 (Refl Nat Zero) (\\i acc -> acc)) 9"
-                , "F :: Bool -> Type"
+                [ "data Lift (p :: Prop) = Lift p"
+                , "ioProofBind :: IO Int"
+                , "ioProofBind = primIOBind (primIOPure (Lift (Refl Int 0))) (\\p -> primIOPure 42)"
+                , "foldProof :: Pair (Lift (Id Nat Zero Zero)) Int"
+                , "foldProof = Pair (primIntFold 3 (Lift (Refl Nat Zero)) (\\i acc -> acc)) 9"
+                , "F :: Bool -> Prop"
                 , "F True = Id Bool True True"
-                , "F False = Nat"
+                , "F False = Id Bool False False"
                 , "neutralJCoerce :: (b :: Bool) -> (eq :: Id Bool True b) -> ((Id Bool True True) -> Int) -> (F b -> Int)"
                 , "neutralJCoerce b eq base = J Bool True (\\t _ -> F t -> Int) base b eq"
                 ]
@@ -1272,10 +1274,10 @@ testBatch4Erasure prelude = do
                 "primIOBind over primIOPure (Refl Int 0) runs without arity mismatch"
             assert
                 ( case evalModule lmodule (Identifier "foldProof") of
-                    Right (LValCon tag [LValErased, LValLit (LitInt 9)]) -> conName tag == Identifier "Pair"
+                    Right (LValCon tag [LValCon lifted [], LValLit (LitInt 9)]) -> conName tag == Identifier "Pair" && conName lifted == Identifier "Lift"
                     _ -> False
                 )
-                "primIntFold instantiated at an erased proof type wraps step and runs"
+                "primIntFold instantiated at a lifted proof type wraps step and runs"
             let trueVal = LCon (lmoduleConstructors lmodule Map.! Identifier "True") []
                 baseFunction = LLam (LVar 99) (LLit (LitInt 7))
             assert
@@ -1292,13 +1294,14 @@ testBatch4Erasure prelude = do
     gadtContext <-
         defineOrDie prelude $
             Text.unlines
-                [ "data Expr :: Type -> Type where"
+                [ "data Lift (p :: Prop) = Lift p"
+                , "data Expr :: Type -> Type where"
                 , "    EInt :: Int -> Expr Int"
-                , "    EEq :: Expr (Id Bool True True)"
+                , "    EEq :: Expr (Lift (Id Bool True True))"
                 , "    EFn :: (Id Bool True True -> Int) -> Expr (Id Bool True True -> Int)"
                 , "evalExpr :: {a :: Type} -> Expr a -> a"
                 , "evalExpr (EInt n) = n"
-                , "evalExpr EEq = Refl Bool True"
+                , "evalExpr EEq = Lift (Refl Bool True)"
                 , "evalExpr (EFn f) = f"
                 , "evalExprApp :: Int"
                 , "evalExprApp = evalExpr (EFn (\\_ -> 11)) (Refl Bool True)"

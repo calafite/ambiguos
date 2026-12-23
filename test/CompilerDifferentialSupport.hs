@@ -1,5 +1,9 @@
 {-# LANGUAGE OverloadedStrings #-}
 
+-- author: Walter Linhares
+-- created: 2026-12-08
+-- modified: 2026-12-23
+
 -- | Closed ground probes shared by the LIR/LCNF differential tests.
 module CompilerDifferentialSupport
     ( probeSource
@@ -90,8 +94,9 @@ probeSource =
         , "probe23 = [1, 2] ++ [3]"
         , "probe24 :: String"
         , "probe24 = \"ab\" ++ \"cd\""
-        , "probe25 :: Maybe (Id Nat Zero Zero)"
-        , "probe25 = Just (Refl Nat Zero)"
+        , "data Lift (p :: Prop) = Lift p"
+        , "probe25 :: Maybe (Lift (Id Nat Zero Zero))"
+        , "probe25 = Just (Lift (Refl Nat Zero))"
         , "probe26 :: [Int]"
         , "probe26 = filter (\\x -> x > 1) [1, 2, 3]"
         ]

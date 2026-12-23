@@ -1165,6 +1165,7 @@ eraseIdentityCase context locals expected targetType branches = case branches of
     [branch] -> do
         (pattern, wheres, body) <- simpleBranch branch
         case pattern of
+            PatWild -> eraseWhereBlock context locals wheres body expected
             PatCon (Identifier "Refl") children
                 | all (== PatWild) children -> eraseWhereBlock context locals wheres body expected
                 | [typeChild, valueChild] <- children -> reflWithFields wheres typeChild valueChild body

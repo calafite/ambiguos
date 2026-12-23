@@ -252,12 +252,14 @@ parameterRelevance domain
     | domain == Just proofBinderMarker = ProofParameter
     | otherwise = RelevantParameter
 
-{- | evaluates the definition of a let binding unless its written type is a proposition.
-a proof definition is not run: the name is bound to the proof value.
+{- | evaluates the definition of a let binding unless its written type is a proposition
+or a universe. a proof definition is not run: the name is bound to the proof value.
+a definition of a type is not run either: the name is bound to the erased type value.
 -}
 evalLetDefinition :: StrictEnv -> Maybe Expression -> Expression -> StrictM StrictValue
 evalLetDefinition env annotation definition
     | annotation == Just proofBinderMarker = pure SValProof
+    | Just (Universe _) <- annotation = pure SValErased
     | otherwise = evalStrict env definition
 
 {- | applies a reflexivity spine without evaluating its erased type argument.
@@ -527,6 +529,7 @@ tryMatchStrict erasure pat value = case pat of
     PatCon con pats -> case (con, pats, value) of
         (_, _, SValErased) -> Left strictErasedMatchError
         (_, _, SValFixedField) -> Left strictErasedMatchError
+        (Identifier "Refl", _, SValProof) -> matchReflexivityProof erasure pats
         (_, _, SValProof) -> matchProofConstructor erasure con pats
         (Identifier "[]", [], SValLit (LitString s))
             | Text.null s -> pure (Just [])
@@ -564,6 +567,18 @@ tryMatchStrict erasure pat value = case pat of
 -- | tells whether a value has no content a pattern may read.
 isAbsent :: StrictValue -> Bool
 isAbsent value = value == SValErased || value == SValProof || value == SValFixedField
+
+{- | matches a reflexivity pattern against an identity proof that has no content.
+the match selects the only branch the kernel could pick. the type and the end the
+pattern names are not kept at run time, so they are matched as fields that cannot
+be read: a wildcard or a name accepts them and a branch that never uses the name
+runs, while reading the name or matching a constructor against it fails.
+-}
+matchReflexivityProof :: StrictErasure -> [Pattern] -> Either StrictEvalError (Maybe [(Identifier, StrictValue)])
+matchReflexivityProof erasure pats = case pats of
+    [] -> pure (Just [])
+    [_, _] -> zipMatchStrict erasure pats [SValFixedField, SValFixedField]
+    _ -> Left strictErasedMatchError
 
 {- | matches a constructor pattern against a proof.
 only the sole constructor of a proposition can match: the kernel picks its single

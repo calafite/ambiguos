@@ -28,6 +28,7 @@ import Core.Lower (lowerCheckedContext, lowerCheckedTermWithType)
 import Core.Validate (validateClosedGlobalEnv)
 import Data.Bifunctor (first)
 import qualified Data.Map.Strict as Map
+import qualified Data.Set as Set
 import Data.Text (Text)
 import qualified Data.Text as Text
 import TypeChecker.Types (Context (..), DataInfo (..))
@@ -75,16 +76,20 @@ renderLowering = first (Text.pack . show)
 
 {- | tell whether any type, value, declaration or recorded fact in a context
 mentions the proposition sort. imported names stay in the context, so a module
-that only imports propositions is detected too.
+that only imports propositions is detected too. the names of the standard
+prelude are left out: it is verified when it is loaded, and the decision type it
+declares over propositions must not send every program that imports it to the
+core.
 -}
 contextUsesProp :: Context -> Bool
 contextUsesProp context =
-    any expressionUsesProp (Map.elems (contextTypes context) ++ Map.elems (contextValues context) ++ Map.elems (contextPartialWitnesses context))
-        || any expressionUsesProp (map snd (concat (Map.elems (contextClassDefaults context))))
+    any expressionUsesProp (Map.elems (untrusted (contextTypes context)) ++ Map.elems (untrusted (contextValues context)) ++ Map.elems (untrusted (contextPartialWitnesses context)))
+        || any expressionUsesProp (map snd (concat (Map.elems (untrusted (contextClassDefaults context)))))
         || any (\(_, expression, _) -> expressionUsesProp expression) (contextRunFacts context)
-        || any dataUsesProp (Map.elems (contextData context))
-        || any recordUsesProp (Map.elems (contextRecords context))
+        || any dataUsesProp (Map.elems (untrusted (contextData context)))
+        || any recordUsesProp (Map.elems (untrusted (contextRecords context)))
   where
+    untrusted = Map.filterWithKey (\name _ -> Set.notMember name (contextTrustedNames context))
     dataUsesProp info =
         expressionUsesProp (dataUniverse info)
             || any (expressionUsesProp . thirdOf) (dataParams info ++ dataIndices info)

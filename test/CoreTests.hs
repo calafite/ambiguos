@@ -1,5 +1,8 @@
 {-# LANGUAGE OverloadedStrings #-}
 
+-- author: Walter Linhares
+-- created: 2026-12-07
+-- modified: 2026-12-23
 module CoreTests (testCore) where
 
 import AST (Identifier (..), Literal (..), PrimOp (..), PrimType (..), Visibility (..))
@@ -58,6 +61,7 @@ wellFormedSignature :: GlobalEnv -> Term -> Bool
 wellFormedSignature kernelEnv constant =
     case infer kernelEnv [] constant >>= infer kernelEnv [] of
         Right (Sort level) -> level >= -1
+        Right Prop -> True
         _ -> False
 
 testCore :: IO ()

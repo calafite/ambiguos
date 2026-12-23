@@ -35,7 +35,7 @@ import Evaluation.Value (insertVar)
 import PatternMatch (normalizePattern)
 import Pretty (prettyPrimType)
 import Substitution (alphaEquivalent, freeVariables, freshLocalIdentifier, patternBindings, statementBindings, substitute)
-import TypeChecker.Irrelevance (isPropConstructor)
+import TypeChecker.Irrelevance (isPropConstructor, isProposition)
 import TypeChecker.Meta (freshNamedMeta, stripLocated, unfoldApp, zonk)
 import TypeChecker.Types (
     Context (..),
@@ -554,14 +554,67 @@ unifyDependentIndices context impVars = go []
                     | otherwise ->
                         pure (StuckUnify t u)
 
-isIdentityReflPossible :: Context -> Expression -> Expression -> Elab Bool
-isIdentityReflPossible context lhs rhs = do
+{- | unify the two ends of an identity proof for a match on reflexivity.
+
+when the identity ranges over a proposition both ends are proofs, and any two
+proofs of one proposition are equal, so no clash between them shows the match is
+impossible and nothing is refined. over data in a type the ends are unified as
+indices of a family.
+-}
+unifyIdentityEnds :: Context -> Expression -> Expression -> Expression -> Elab IndexUnifyResult
+unifyIdentityEnds context typeA lhs rhs
+    | isProposition context typeA = pure (Unified [])
+    | otherwise = unifyDependentIndices context Set.empty [(lhs, rhs)]
+
+isIdentityReflPossible :: Context -> Expression -> Expression -> Expression -> Elab Bool
+isIdentityReflPossible context typeA lhs rhs = do
     saved <- get
-    res <- unifyDependentIndices context Set.empty [(lhs, rhs)]
+    res <- unifyIdentityEnds context typeA lhs rhs
     put saved
     pure $ case res of
         AbsurdClash -> False
         _ -> True
+
+{- | take the type and the end that a reflexivity pattern names from the identity type.
+
+an identity proof has no content at run time, so a match must never read the
+type or the end from it. both are the arguments of the identity type being
+matched, and a pattern variable for either is therefore defined by that
+argument in the branch, while the pattern itself becomes a wildcard. a pattern
+that matches deeper than a variable or a wildcard keeps its form, and the
+evaluator refuses to read what it cannot see.
+-}
+bindReflexivityFields :: [Pattern] -> (Expression, Expression) -> Expression -> CaseBranch -> CaseBranch
+bindReflexivityFields patterns (kindA, typeA) endpoint branch = case patterns of
+    [typePattern, endPattern]
+        | Just typeDefinitions <- fieldDefinition kindA typeA typePattern
+        , Just endDefinitions <- fieldDefinition typeA endpoint endPattern ->
+            branch{branchPattern = PatWild, branchWhere = typeDefinitions ++ endDefinitions ++ branchWhere branch}
+    _ -> branch
+  where
+    fieldDefinition annotation value pattern = case pattern of
+        PatWild -> Just []
+        PatVar name -> Just [Definition False name (Just annotation) value]
+        _ -> Nothing
+
+{- | make a match on reflexivity compute on every proof when the two ends agree.
+
+every proof of an identity between definitionally equal ends is the reflexivity
+proof, so a branch for a plain reflexivity pattern is the only branch and needs
+nothing from the proof. the elaborator evaluates a match only on a canonical
+proof, so the pattern becomes a wildcard, which selects the branch even when the
+proof is a variable, as the kernel does for the equality eliminator. a pattern
+that names the type or the end, and a proof between ends that differ, are kept.
+-}
+canonicalReflexivityBranch :: Context -> Expression -> Expression -> CaseBranch -> CaseBranch
+canonicalReflexivityBranch context lhs rhs branch = case branchPattern branch of
+    PatCon (Identifier "Refl") []
+        | endsAgree -> branch{branchPattern = PatWild}
+    PatCon (Identifier "Refl") [PatWild, PatWild]
+        | endsAgree -> branch{branchPattern = PatWild}
+    _ -> branch
+  where
+    endsAgree = areDefinitionallyEqual (contextEnv (typeConstructorContext context)) lhs rhs
 
 checkIdentityCaseBranches ::
     (Context -> Expression -> Elab (Expression, Expression)) ->
@@ -578,7 +631,7 @@ checkIdentityCaseBranches ::
     [CaseBranch] ->
     Elab [CaseBranch]
 checkIdentityCaseBranches synthesizeElab' checkElab' checkWheres' context elabTarget whnfTargetType typeA lhs rhs expType mMotive branches = do
-    reflPossible <- isIdentityReflPossible context lhs rhs
+    reflPossible <- isIdentityReflPossible context typeA lhs rhs
     let hasReflBranch =
             any
                 ( \branch@(CaseBranch pat _ _) -> case pat of
@@ -594,7 +647,7 @@ checkIdentityCaseBranches synthesizeElab' checkElab' checkWheres' context elabTa
                 else branches
     if reflPossible && not hasReflBranch && not hasDefault
         then throwError (NonExhaustivePatternMatch (Identifier "Id") [Identifier "Refl"])
-        else traverse checkIdBranch effectiveBranches
+        else map (canonicalReflexivityBranch context lhs rhs) <$> traverse checkIdBranch effectiveBranches
   where
     isWildBranch (CaseBranch PatWild _ _) = True
     isWildBranch _ = False
@@ -617,7 +670,7 @@ checkIdentityCaseBranches synthesizeElab' checkElab' checkWheres' context elabTa
             | length argPatterns /= 0 && length argPatterns /= 2 ->
                 throwError (ArityMismatch (Identifier "Refl") 2 (length argPatterns))
             | otherwise -> do
-                res <- unifyDependentIndices context Set.empty [(lhs, rhs)]
+                res <- unifyIdentityEnds context typeA lhs rhs
                 case res of
                     AbsurdClash -> throwError (TypeMismatch lhs rhs)
                     StuckUnify l r -> throwError (TypeMismatch l r)
@@ -625,11 +678,12 @@ checkIdentityCaseBranches synthesizeElab' checkElab' checkWheres' context elabTa
                         let unifiedA = applyRefinements refinements typeA
                             unifiedX = applyRefinements refinements lhs
                             conApp = Application Explicit (Application Explicit Reflexivity unifiedA) unifiedX
+                        kindA <- catchElab (snd <$> synthesizeElab' context unifiedA) (const (pure (Universe (UFixed (-1)))))
                         extCtx <- case argPatterns of
                             [pA, pX] -> do
                                 ctx1 <- case pA of
-                                    PatVar vA -> pure (extendContextDefinition vA (Universe (UFixed (-1))) unifiedA context)
-                                    _ -> fst <$> bindNestedPattern context pA (Universe (UFixed (-1)))
+                                    PatVar vA -> pure (extendContextDefinition vA kindA unifiedA context)
+                                    _ -> fst <$> bindNestedPattern context pA kindA
                                 case pX of
                                     PatVar vX -> pure (extendContextDefinition vX unifiedA unifiedX ctx1)
                                     _ -> fst <$> bindNestedPattern ctx1 pX unifiedA
@@ -649,7 +703,8 @@ checkIdentityCaseBranches synthesizeElab' checkElab' checkWheres' context elabTa
                                         (refinedCtx, substitute mv conApp (applyRefinements refinements mtype))
                                     _ ->
                                         (refinedCtx, applyRefinements refinements expType)
-                        rebuildWith origPat refContext branchExpected rhss wheres
+                        rebuilt <- rebuildWith origPat refContext branchExpected rhss wheres
+                        pure (bindReflexivityFields argPatterns (kindA, unifiedA) unifiedX rebuilt)
         PatCon other _ ->
             throwError (UnknownConstructor (Identifier "Id") other)
         PatLit literal -> do
@@ -904,7 +959,7 @@ bindNestedPattern context pattern ty = case normalizePattern pattern of
         case unfoldApp wTy of
             (Identity, [(_, typeA), (_, lhs), (_, rhs)])
                 | length children == 0 || length children == 2 -> do
-                    res <- unifyDependentIndices context Set.empty [(lhs, rhs)]
+                    res <- unifyIdentityEnds context typeA lhs rhs
                     case res of
                         AbsurdClash -> throwError (TypeMismatch lhs rhs)
                         StuckUnify l r -> throwError (TypeMismatch l r)

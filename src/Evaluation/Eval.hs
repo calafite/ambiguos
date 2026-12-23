@@ -4,7 +4,7 @@
 {-
 author: Walter Linhares
 created: 2026-11-29
-modified: 2026-12-18
+modified: 2026-12-23
 -}
 
 module Evaluation.Eval (
@@ -12,6 +12,7 @@ module Evaluation.Eval (
     evaluate,
     insertWheres,
     executeIO,
+    vApp,
 ) where
 
 import AST (CaseBranch (..), Clause (..), Expression (..), Guard (..), GuardedRhs (..), Identifier (..), Literal (..), Pattern (..), PrimOp (..), Statement (..), Visibility (..))

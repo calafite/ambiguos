@@ -3,7 +3,7 @@
 {-
 author: Walter Linhares
 created: 2026-11-16
-modified: 2026-12-18
+modified: 2026-12-23
 -}
 
 module TypeChecker.Primitives (
@@ -11,6 +11,10 @@ module TypeChecker.Primitives (
     primitiveValues,
     primitiveTypeArity,
     primitiveOpType,
+    isPathConstant,
+    pathSignature,
+    lowestTypeSort,
+    propositionSort,
     numericOperator,
     numericKind,
     numericPrimitive,
@@ -210,6 +214,77 @@ primitiveOpTypeRaw operation = case operation of
     unitType = Variable (Identifier "Unit")
     ioOf = Application Explicit (PrimType PTIO)
     arrayOf = Application Explicit (PrimType PTArray)
+
+-- | the lowest type universe, which a type written without a level lives in.
+lowestTypeSort :: UniverseLevel
+lowestTypeSort = UFixed (-1)
+
+-- | the sort of propositions, which no type universe contains.
+propositionSort :: UniverseLevel
+propositionSort = UFixed (-2)
+
+{- | tell whether an expression is one of the constants that take the type they
+range over first: the identity type, reflexivity, the path eliminator and the
+empty eliminator. the sort of that type decides the sort of their other types,
+so none of them has one closed signature.
+-}
+isPathConstant :: Expression -> Bool
+isPathConstant expression = case expression of
+    Identity -> True
+    Reflexivity -> True
+    J -> True
+    Abort -> True
+    _ -> False
+
+{- | the signature of a path constant over a type of the given sort.
+
+the identity type is a proposition whatever the sort of the type it ranges over.
+the path eliminator and the empty eliminator return a value of any sort, so
+their motive or result sort is a second level, given by the caller. an
+expression that is not a path constant has no signature.
+-}
+pathSignature :: Expression -> UniverseLevel -> UniverseLevel -> Maybe Expression
+pathSignature constant domainLevel resultLevel = case constant of
+    Identity -> Just identitySignature
+    Reflexivity -> Just reflexivitySignature
+    J -> Just eliminatorSignature
+    Abort -> Just emptySignature
+    _ -> Nothing
+  where
+    domainName = Identifier "A"
+    domainVariable = Variable domainName
+    identityOf left right = Application Explicit (Application Explicit (Application Explicit Identity domainVariable) (Variable left)) (Variable right)
+    identitySignature =
+        resolveExpression $
+            Pi Explicit domainName (Universe domainLevel) $
+                Pi Explicit (Identifier "_") domainVariable $
+                    Pi Explicit (Identifier "_") domainVariable (Universe propositionSort)
+    reflexivitySignature =
+        resolveExpression $
+            Pi Explicit domainName (Universe domainLevel) $
+                Pi Explicit (Identifier "x") domainVariable $
+                    identityOf (Identifier "x") (Identifier "x")
+    eliminatorSignature =
+        resolveExpression $
+            Pi Explicit domainName (Universe domainLevel) $
+                Pi Explicit (Identifier "x") domainVariable $
+                    Pi Explicit (Identifier "P") motiveType $
+                        Pi Explicit (Identifier "d") baseCaseType $
+                            Pi Explicit (Identifier "y") domainVariable $
+                                Pi Explicit (Identifier "p") (identityOf (Identifier "x") (Identifier "y")) codomainType
+    motiveType =
+        Pi Explicit (Identifier "y") domainVariable $
+            Pi Explicit (Identifier "_") (identityOf (Identifier "x") (Identifier "y")) (Universe resultLevel)
+    baseCaseType =
+        Application
+            Explicit
+            (Application Explicit (Variable (Identifier "P")) (Variable (Identifier "x")))
+            (Application Explicit (Application Explicit Reflexivity domainVariable) (Variable (Identifier "x")))
+    codomainType = Application Explicit (Application Explicit (Variable (Identifier "P")) (Variable (Identifier "y"))) (Variable (Identifier "p"))
+    emptySignature =
+        resolveExpression $
+            Pi Explicit domainName (Universe domainLevel) $
+                Pi Explicit (Identifier "_") VoidType domainVariable
 
 numericOperator :: Identifier -> Bool
 numericOperator name =

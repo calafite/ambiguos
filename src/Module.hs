@@ -26,7 +26,7 @@ import Evaluation.Value (environmentEntries, environmentFromList, environmentLoo
 import Parser (FixityEnv, ParseError, defaultFixityEnv, parseImportsWith, parseProgramWith)
 import Substitution (alphaEquivalent, freshIdentifier)
 import System.Directory (canonicalizePath, doesFileExist)
-import System.FilePath (takeDirectory, takeExtension, (<.>), (</>))
+import System.FilePath (takeDirectory, takeExtension, takeFileName, (<.>), (</>))
 import TypeChecker (Context (..), DataInfo (..), Goal, TypeDiagnostic, checkStatements, emptyContext, instancesOverlap)
 
 data ModuleError
@@ -111,10 +111,28 @@ loadFile initialCtx searchPaths stack cache requested = do
                         case checkStatements (scopeContext base) statements of
                             Left err -> pure (Left (ModuleTypeError path err), c)
                             Right (ctx, declaredNames, localGoals) ->
-                                let loaded = assignModuleBindings path base ctx declaredNames
-                                 in case verifyPropContext (scopeContext loaded) of
+                                let assigned = assignModuleBindings path base ctx declaredNames
+                                    loaded = trustStandardPrelude path assigned
+                                 in case verifyPropContext (scopeContext assigned) of
                                         Left message -> pure (Left (ModuleCoreValidationError path message), c)
                                         Right () -> pure (Right (loaded, importGoals ++ localGoals), Map.insert path loaded c)
+
+{- | mark every name the standard prelude declares as trusted.
+
+the prelude is verified in full when it is loaded, before this runs, so a
+program that only imports it is not sent to the core again for the
+propositions it mentions. only a module whose file is named like the prelude
+is trusted, and every other module keeps its names untrusted.
+-}
+trustStandardPrelude :: FilePath -> ModuleScope -> ModuleScope
+trustStandardPrelude path scope
+    | takeFileName path /= "prelude.amb" = scope
+    | otherwise = scope{scopeContext = context{contextTrustedNames = Set.union (contextTrustedNames context) owned}}
+  where
+    context = scopeContext scope
+    owned = Map.keysSet (Map.filter ownedHere (scopeBindings scope))
+    ownedHere (ModuleBindingId owner _) = owner == path
+    ownedHere _ = False
 
 -- | parses a module after loading imports and their fixities.
 prepareModule ::
@@ -181,7 +199,9 @@ importContribution isQualified modPrefix mSpec importedScope =
             , contextFixities = scopedFixities
             , contextAliases = Map.union qualifiedAliases (contextAliases imported)
             , contextHidden = Set.union (contextHidden imported) newlyHidden
+            , contextTrustedNames = Set.union (contextTrustedNames imported) qualifiedTrusted
             }
+    qualifiedTrusted = Set.fromList [qualified | (qualified, name) <- qualifiedNames, Set.member name (contextTrustedNames imported)]
     contributedBindings = Map.union qualifiedBindings (scopeBindings importedScope)
     exported = Set.difference (contextNames imported) (contextHidden imported)
     selected = Set.filter (importSpecAllows mSpec) exported
@@ -322,6 +342,7 @@ mergeContexts a b = do
                 , contextHidden = Set.difference (Set.union (contextHidden contextA) (contextHidden contextB)) (Set.union (visible contextA) (visible contextB))
                 , contextRunFacts = mergeRunFactLists (contextRunFacts contextA) (contextRunFacts contextB)
                 , contextActiveDefinitions = Set.union (contextActiveDefinitions contextA) (contextActiveDefinitions contextB)
+                , contextTrustedNames = Set.union (contextTrustedNames contextA) (contextTrustedNames contextB)
                 }
         mergedScope = ModuleScope mergedContext (Map.union (scopeBindings a) (scopeBindings b))
     mapM_ (checkInstanceCoherence mergedContext) sharedClasses

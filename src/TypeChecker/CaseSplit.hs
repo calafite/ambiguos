@@ -3,7 +3,7 @@
 {-
 author: Walter Linhares
 created: 2026-11-29
-modified: 2026-12-18
+modified: 2026-12-23
 -}
 
 module TypeChecker.CaseSplit (
@@ -62,8 +62,8 @@ caseSplitGoal context goal targetVar = do
         usedNames = Set.fromList (map (identifierForBindingKey . fst) (goalLocals goal))
     case headExpr of
         Identity
-            | [_, (_, lhs), (_, rhs)] <- typeArgs ->
-                case runElab (isIdentityReflPossible goalCtx lhs rhs) of
+            | [(_, typeA), (_, lhs), (_, rhs)] <- typeArgs ->
+                case runElab (isIdentityReflPossible goalCtx typeA lhs rhs) of
                     Left diag -> Left (renderTypeDiagnostic Nothing Nothing diag)
                     Right True ->
                         Right

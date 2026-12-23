@@ -1688,10 +1688,10 @@ derivingSetup =
         , "  deriving (DecEq)"
         , "someNats :: List (Maybe Nat)"
         , "someNats = [Just Zero, Nothing]"
-        , "IsNo :: {p :: Type} -> Dec p -> Type"
+        , "IsNo :: {p :: Prop} -> Dec p -> Type"
         , "IsNo (Yes _) = Void"
         , "IsNo (No _) = Top"
-        , "refutation :: {p :: Type} -> (d :: Dec p) -> IsNo d -> p -> Void"
+        , "refutation :: {p :: Prop} -> (d :: Dec p) -> IsNo d -> p -> Void"
         , "refutation (No contra) _ = contra"
         , "refutation (Yes _) absurd = abort (p -> Void) absurd"
         ]
@@ -1708,7 +1708,7 @@ proofSetup =
         , "plusZero :: (n :: Nat) -> Id Nat (addition n Zero) n"
         , "plusZero Zero = Refl Nat Zero"
         , "plusZero (Succ k) = cong Succ (plusZero k)"
-        , "decided :: {p :: Type} -> Dec p -> Bool"
+        , "decided :: {p :: Prop} -> Dec p -> Bool"
         , "decided (Yes _) = True"
         , "decided (No _) = False"
         ]

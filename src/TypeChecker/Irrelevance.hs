@@ -19,10 +19,10 @@ module TypeChecker.Irrelevance (
     withUnknownBinders,
 ) where
 
-import AST (Expression (..), Identifier, Visibility)
+import AST (Expression (..), Identifier, Visibility (..))
 import qualified Data.Map.Strict as Map
 import Substitution (substitute)
-import TypeChecker.Meta (orderedMetaIds, stripLocated)
+import TypeChecker.Meta (orderedMetaIds, stripLocated, unfoldApp)
 import TypeChecker.Types (Context (..), DataInfo (..), extendContextType, resolveAlias, typeConstructorContext, weakHeadNormalType)
 import TypeChecker.Universe (isPropLevel)
 
@@ -79,6 +79,9 @@ of its body. every other form answers nothing.
 knownType :: Context -> Expression -> Maybe Expression
 knownType context expression = case stripLocated expression of
     Variable name -> Map.lookup name (contextTypes context)
+    Application Explicit function endpoint
+        | (Reflexivity, [(Explicit, domain)]) <- unfoldApp function ->
+            Just (Application Explicit (Application Explicit (Application Explicit Identity domain) endpoint) endpoint)
     Application visibility function argument -> do
         functionType <- knownType context function
         instantiate context visibility argument functionType
@@ -86,6 +89,12 @@ knownType context expression = case stripLocated expression of
         bodyType <- knownType (extendContextType parameter domain context) body
         pure (Pi visibility parameter domain bodyType)
     _ -> Nothing
+
+-- | tell whether a type is the identity type applied to its type and both ends.
+isIdentityType :: Expression -> Bool
+isIdentityType ty = case unfoldApp ty of
+    (Identity, [(Explicit, _), (Explicit, _), (Explicit, _)]) -> True
+    _ -> False
 
 {- | read the kind of a type expression straight from the context.
 
@@ -124,12 +133,14 @@ withUnknownBinders names context = foldr hide context names
 
 {- | tell whether a type lives in the proposition sort.
 
-a product is a proposition when its codomain is, whatever its domain. any other
-type needs a kind read from the context that ends in the proposition sort.
+a product is a proposition when its codomain is, whatever its domain, and an
+identity type is one over every type it can range over. any other type needs a
+kind read from the context that ends in the proposition sort.
 -}
 isProposition :: Context -> Expression -> Bool
 isProposition context ty = case weakHeadNormalType context ty of
     Pi _ parameter domain codomain -> isProposition (extendContextType parameter domain context) codomain
+    other | isIdentityType other -> True
     other -> case knownKind context other of
         Just kind -> case weakHeadNormalType context kind of
             Universe level -> isPropLevel level

@@ -2,7 +2,7 @@
 
 -- author: Walter Linhares
 -- created: 2026-12-08
--- modified: 2026-12-18
+-- modified: 2026-12-23
 
 module CompilerLLVMTests (testCompilerLLVM, testLLVMDriver, testLLVMHigherOrder, testLLVMFloats, testLLVMStrings, testLLVMIO, testLLVMArrays) where
 
@@ -371,6 +371,9 @@ testCompilerLLVM = do
                 Text.unlines
                     [ "import prelude"
                     , ""
+                    , "data Evidence :: Type where"
+                    , "    MkEvidence :: Id Int 0 0 -> Evidence"
+                    , ""
                     , "dead :: Void -> Int"
                     , "dead v = abort Int v"
                     , ""
@@ -379,7 +382,7 @@ testCompilerLLVM = do
                     , "useDead False _ = 1"
                     , ""
                     , "main :: IO Unit"
-                    , "main = primIOBind (primIOPure (Refl Int 0)) (\\_ -> let xs = map Just (1 : 2 : []) in let f = useDead False in case xs of { Just a : _ -> primIOPutStrLn (primIntToString (primIntAdd a 1)); _ -> primIOPutStrLn \"bad\" })"
+                    , "main = primIOBind (primIOPure (MkEvidence (Refl Int 0))) (\\_ -> let xs = map Just (1 : 2 : []) in let f = useDead False in case xs of { Just a : _ -> primIOPutStrLn (primIntToString (primIntAdd a 1)); _ -> primIOPutStrLn \"bad\" })"
                     ]
         case renderLLVM deadJoinMod of
             Right ir -> do

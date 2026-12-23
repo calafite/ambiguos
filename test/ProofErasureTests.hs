@@ -323,7 +323,8 @@ testErasureTables base = do
     assert (not (isMarked (variable "Nat"))) "data is not a proof type"
     assert (not (isMarked (variable "Sig"))) "data holding a proof is not a proof type"
     assert (not (isMarked (Universe (UFixed (-2))))) "the sort of propositions is not a proof type"
-    assert (not (isMarked (Application Explicit (Application Explicit (Application Explicit Identity (variable "Bool")) (variable "True")) (variable "True")))) "identity stays a type until it moves to the proposition sort"
+    assert (isMarked (Application Explicit (Application Explicit (Application Explicit Identity (variable "Bool")) (variable "True")) (variable "True"))) "an identity type is a proof type, since it lives in the proposition sort"
+    assert (isMarked (Pi Explicit (name "n") (variable "Nat") (Application Explicit (Application Explicit (Application Explicit Identity (variable "Nat")) (variable "n")) (variable "n")))) "a function into an identity type is a proof type"
     assert (not (isMarked (Pi Explicit (name "c") (variable "Choice") (variable "Nat")))) "a function into data is not a proof type"
     let shadowed = extendContextType (name "LeftChoice") (variable "Nat") base
     assert (not (erasureNameIsProof (strictErasure shadowed) (name "LeftChoice"))) "a local binder that shadows a proof is not a proof"

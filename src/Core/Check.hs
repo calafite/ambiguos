@@ -29,13 +29,20 @@ import Data.Set (Set)
 import qualified Data.Set as Set
 import LiteralSemantics (sameFloatForConversion)
 
-initialFuel :: Int
-initialFuel = 10000
-
 type Normalize = StateT Int (Either CoreError)
 
-runNormalize :: Normalize a -> Either CoreError a
-runNormalize action = evalStateT action initialFuel
+-- | run a reduction or conversion with the budget the environment grants.
+-- a run that an environment with a smaller budget started has less to spend.
+runNormalize :: GlobalEnv -> Normalize a -> Either CoreError a
+runNormalize env action = evalStateT action (globalReductionBudget env)
+
+-- | the environment a run nested inside the current one must use: half of what the current run has left.
+-- every way back from a reduction into type inference goes through it, so a
+-- chain of nested runs shrinks geometrically and ends in the budget error.
+nestedEnvironment :: GlobalEnv -> Normalize GlobalEnv
+nestedEnvironment env = do
+    fuel <- get
+    pure env{globalReductionBudget = fuel `div` 2}
 
 tick :: Normalize ()
 tick = do
@@ -43,47 +50,109 @@ tick = do
     when (fuel <= 0) (StateT (const (Left ConversionFuelExhausted)))
     put (fuel - 1)
 
-whnf :: GlobalEnv -> Set Identifier -> Term -> Normalize Term
-whnf env unfolding term =
+-- | weak head normal form with definitions unfolded. the scope gives the types
+-- of the free variables, so the extra rules for identity proofs can read the
+-- type of a stuck proof; an unknown scope only lets closed proofs be read.
+whnf :: GlobalEnv -> Scope -> Set Identifier -> Term -> Normalize Term
+whnf env scope unfolding term =
     tick >> case term of
         Application v f a -> do
-            f' <- whnf env unfolding f
+            f' <- whnf env scope unfolding f
             case f' of
-                Lambda _ _ body -> whnf env unfolding (substituteTop a body)
-                _ -> pure (Application v f' a)
-        Let _ value body -> whnf env unfolding (substituteTop value body)
+                Lambda _ _ body -> whnf env scope unfolding (substituteTop a body)
+                _ -> do
+                    let stuck = Application v f' a
+                    contracted <- contractPath env scope stuck
+                    maybe (pure stuck) (whnf env scope unfolding) contracted
+        Let _ value body -> whnf env scope unfolding (substituteTop value body)
         Global (DefinitionRef name)
             | not (Set.member name unfolding)
             , Just definition <- Map.lookup name (globalDefinitions env) ->
-                whnf env (Set.insert name unfolding) definition
+                whnf env scope (Set.insert name unfolding) definition
         Case scrutinee motive alternatives -> do
-            scrutinee' <- whnf env unfolding scrutinee
-            case reduceCase env scrutinee' alternatives of
-                Just reduced -> whnf env unfolding reduced
+            scrutinee' <- whnf env scope unfolding scrutinee
+            contracted <- contractCase env scope scrutinee' alternatives
+            case contracted of
+                Just reduced -> whnf env scope unfolding reduced
                 Nothing -> pure (Case scrutinee' motive alternatives)
         _ -> pure term
 
-whnfNoDelta :: GlobalEnv -> Term -> Normalize (Term, Bool)
-whnfNoDelta env term =
+-- | weak head normal form without unfolding definitions at the head. the flag
+-- tells whether a reduction happened, which resets the unfolding history.
+whnfNoDelta :: GlobalEnv -> Scope -> Term -> Normalize (Term, Bool)
+whnfNoDelta env scope term =
     tick >> case term of
         Application v f a -> do
-            (f', r1) <- whnfNoDelta env f
+            (f', r1) <- whnfNoDelta env scope f
             case f' of
                 Lambda _ _ body -> do
-                    (res, _) <- whnfNoDelta env (substituteTop a body)
+                    (res, _) <- whnfNoDelta env scope (substituteTop a body)
                     pure (res, True)
-                _ -> pure (Application v f' a, r1)
+                _ -> do
+                    let stuck = Application v f' a
+                    contracted <- contractPath env scope stuck
+                    case contracted of
+                        Just reduced -> do
+                            (res, _) <- whnfNoDelta env scope reduced
+                            pure (res, True)
+                        Nothing -> pure (stuck, r1)
         Let _ value body -> do
-            (res, _) <- whnfNoDelta env (substituteTop value body)
+            (res, _) <- whnfNoDelta env scope (substituteTop value body)
             pure (res, True)
         Case scrutinee motive alternatives -> do
-            scrutinee' <- whnf env Set.empty scrutinee
-            case reduceCase env scrutinee' alternatives of
+            scrutinee' <- whnf env scope Set.empty scrutinee
+            contracted <- contractCase env scope scrutinee' alternatives
+            case contracted of
                 Just reduced -> do
-                    (res, _) <- whnfNoDelta env reduced
+                    (res, _) <- whnfNoDelta env scope reduced
                     pure (res, True)
-                Nothing -> pure (Case scrutinee motive alternatives, False)
+                Nothing -> pure (Case scrutinee' motive alternatives, False)
         _ -> pure (term, False)
+
+-- | contract the path eliminator applied to all six arguments, as the reference kernel does for
+-- an equality eliminator. it fires on reflexivity, and also on any other proof
+-- whose two ends are definitionally equal, because every proof of such an
+-- identity is the reflexivity proof. a proof between ends that differ stays
+-- stuck, so an assumed identity never moves a value across types.
+contractPath :: GlobalEnv -> Scope -> Term -> Normalize (Maybe Term)
+contractPath env scope term = case applicationSpine term of
+    (J, [(Explicit, _), (Explicit, left), _, (Explicit, base), (Explicit, right), (Explicit, proof)]) -> do
+        normalized <- whnf env scope Set.empty proof
+        canonical <- if isReflexivityProof normalized then pure True else conv env scope Set.empty Set.empty left right
+        pure (if canonical then Just base else Nothing)
+    _ -> pure Nothing
+
+-- | tell whether a term is reflexivity applied to its two arguments.
+isReflexivityProof :: Term -> Bool
+isReflexivityProof term = case applicationSpine term of
+    (Reflexivity, [(Explicit, _), (Explicit, _)]) -> True
+    _ -> False
+
+-- | contract a case: the ordinary rule first, then the rule for a match on an
+-- identity proof that is not reflexivity but whose ends are definitionally equal.
+contractCase :: GlobalEnv -> Scope -> Term -> [CaseAlt] -> Normalize (Maybe Term)
+contractCase env scope scrutinee alternatives = case reduceCase env scrutinee alternatives of
+    Just body -> pure (Just body)
+    Nothing -> case alternatives of
+        [ReflAlt body] -> do
+            agreeing <- identityEndsAgree env scope scrutinee
+            pure (if agreeing then Just body else Nothing)
+        _ -> pure Nothing
+
+-- | tell whether a term is a proof of an identity whose two ends are
+-- definitionally equal. the type of the proof is inferred by the core itself in
+-- a nested run; a proof whose type cannot be read in the scope answers no.
+identityEndsAgree :: GlobalEnv -> Scope -> Term -> Normalize Bool
+identityEndsAgree env scope proof = do
+    nested <- nestedEnvironment env
+    proofType <- inferOrUnknown nested (fromMaybe [] scope) proof
+    case proofType of
+        Nothing -> pure False
+        Just inferred -> do
+            normalized <- liftCore (whnfIn nested (fromMaybe [] scope) inferred)
+            case applicationSpine normalized of
+                (Identity, [(Explicit, _), (Explicit, left), (Explicit, right)]) -> conv env scope Set.empty Set.empty left right
+                _ -> pure False
 
 unfoldHead :: GlobalEnv -> Set Identifier -> Term -> Maybe (Identifier, Term)
 unfoldHead env unfolded term = case applicationSpine term of
@@ -120,8 +189,8 @@ enterBinder domain = fmap (domain :)
 conv :: GlobalEnv -> Scope -> Set Identifier -> Set Identifier -> Term -> Term -> Normalize Bool
 conv env scope unfoldedL unfoldedR left right = do
     tick
-    (l, reducedL) <- whnfNoDelta env left
-    (r, reducedR) <- whnfNoDelta env right
+    (l, reducedL) <- whnfNoDelta env scope left
+    (r, reducedR) <- whnfNoDelta env scope right
     if sameCoreTerm l r
         then pure True
         else do
@@ -158,8 +227,8 @@ convStructure env scope unfoldedL unfoldedR l r =
 
     unfolded nextL nextR l' r' = do
         tick
-        (l'', reducedL) <- whnfNoDelta env l'
-        (r'', reducedR) <- whnfNoDelta env r'
+        (l'', reducedL) <- whnfNoDelta env scope l'
+        (r'', reducedR) <- whnfNoDelta env scope r'
         if sameCoreTerm l'' r''
             then pure True
             else convStructure env scope (if reducedL then Set.empty else nextL) (if reducedR then Set.empty else nextR) l'' r''
@@ -203,15 +272,16 @@ convStructure env scope unfoldedL unfoldedR l r =
 sameProposition :: GlobalEnv -> Scope -> Term -> Term -> Normalize Bool
 sameProposition env scope left right = do
     tick
-    leftType <- inferOrUnknown env locals left
+    nested <- nestedEnvironment env
+    leftType <- inferOrUnknown nested locals left
     case leftType of
         Nothing -> pure False
         Just proposition -> do
-            isProposition <- liftCore (sortIsProposition env locals proposition)
+            isProposition <- liftCore (sortIsProposition nested locals proposition)
             if not isProposition
                 then pure False
                 else do
-                    rightType <- inferOrUnknown env locals right
+                    rightType <- inferOrUnknown nested locals right
                     case rightType of
                         Nothing -> pure False
                         Just other -> conv env (Just locals) Set.empty Set.empty proposition other
@@ -287,10 +357,15 @@ convertible env = convertibleIn env []
 -- | decide conversion of two terms whose free variables have the given types,
 -- innermost first. proofs of one proposition are interchangeable.
 convertibleIn :: GlobalEnv -> [Term] -> Term -> Term -> Either CoreError Bool
-convertibleIn env locals left right = runNormalize (conv env (Just locals) Set.empty Set.empty left right)
+convertibleIn env locals left right = runNormalize env (conv env (Just locals) Set.empty Set.empty left right)
 
+-- | weak head normal form of a closed term, or of one whose free variables are unknown.
 whnfPure :: GlobalEnv -> Term -> Either CoreError Term
-whnfPure env term = runNormalize (whnf env Set.empty term)
+whnfPure env term = runNormalize env (whnf env Nothing Set.empty term)
+
+-- | weak head normal form of a term whose free variables have the given types, innermost first.
+whnfIn :: GlobalEnv -> [Term] -> Term -> Either CoreError Term
+whnfIn env locals term = runNormalize env (whnf env (Just locals) Set.empty term)
 
 -- | weak-head normal form under the global definitions.
 weakHeadNormalize :: GlobalEnv -> Term -> Either CoreError Term
@@ -316,18 +391,20 @@ infer env locals term = case term of
         _ <- inferSort env locals domain
         bodyType <- infer env (domain : locals) body
         pure (Pi visibility domain bodyType)
-    Application visibility function argument -> do
-        functionType <- infer env locals function >>= whnfPure env
-        case functionType of
-            Pi expected domain codomain -> do
-                when (expected /= visibility) (Left (VisibilityMismatch expected visibility))
-                checkArgument function domain
-                pure (substituteTop argument codomain)
-            _ -> Left (ExpectedPi functionType)
+    Application visibility function argument
+        | isPathConstant function -> inferPathFamily env locals function visibility argument
+        | otherwise -> do
+            functionType <- infer env locals function >>= whnfIn env locals
+            case functionType of
+                Pi expected domain codomain -> do
+                    when (expected /= visibility) (Left (VisibilityMismatch expected visibility))
+                    checkArgument function domain
+                    pure (substituteTop argument codomain)
+                _ -> Left (ExpectedPi functionType)
       where
-        checkArgument applied domain = case (check env locals argument domain, applicationSpine applied) of
-            (Left typeFailure, (J, [_, _])) -> maybe (Left typeFailure) (either (const (Left typeFailure)) Right . check env locals argument) (motiveIntoProposition domain)
-            (outcome, _) -> outcome
+        checkArgument applied domain = case applicationSpine applied of
+            (J, [_, _]) -> checkMotive env locals argument domain
+            _ -> check env locals argument domain
     Let annotation value body -> do
         _ <- inferSort env locals annotation
         check env locals value annotation
@@ -347,11 +424,11 @@ infer env locals term = case term of
         let opType = primitiveOpType operation
         mapM_ (\name -> maybe (Right ()) (checkBuiltinData env name) (expectedBuiltinKind name)) (Set.toList (Set.fromList (termDataRefs opType)))
         Right opType
-    Identity -> Right identityType
-    Reflexivity -> Right reflexivityType
-    J -> Right jType
+    Identity -> Right (identityTypeOver typeSort)
+    Reflexivity -> Right (reflexivityTypeOver typeSort)
+    J -> Right (jTypeOver typeSort)
     Void -> Right typeSort
-    Abort -> Right abortType
+    Abort -> Right (abortTypeOver typeSort)
     ByRun body -> do
         when (not (isClosedCore body)) (Left (ByRunNotClosed body))
         let boolName = Identifier "Bool"
@@ -376,23 +453,73 @@ infer env locals term = case term of
             motive
             alternatives
 
--- | the type of a path eliminator motive, with the sort it ends in changed to the proposition sort.
--- the eliminator is sort polymorphic in its motive, because the equality type
--- is data in a type and a proof of it can move a proof as well as a value.
--- the motive is first checked against the ordinary type, and this one is only
--- tried when that fails. a motive type that does not end in the lowest type
--- sort has no such variant.
-motiveIntoProposition :: Term -> Maybe Term
-motiveIntoProposition motiveType = case motiveType of
-    Pi visibility domain codomain -> Pi visibility domain <$> motiveIntoProposition codomain
-    Sort level | level == -1 -> Just Prop
+-- | tell whether a term is one of the constants that take the type they range
+-- over first: the identity type, reflexivity, the path eliminator and the
+-- empty eliminator. the sort that type lives in decides the sort of their other
+-- types, so none of them has one closed signature. an unapplied constant has
+-- the signature at the lowest type sort.
+isPathConstant :: Term -> Bool
+isPathConstant term = case term of
+    Identity -> True
+    Reflexivity -> True
+    J -> True
+    Abort -> True
+    _ -> False
+
+-- | infer the application of one of these constants to its first argument.
+-- the argument must be a type; its sort, a type universe or the proposition
+-- sort, replaces the lowest type sort in the signature, so the identity type
+-- over any type is a proposition, whatever universe the type lives in.
+inferPathFamily :: GlobalEnv -> [Term] -> Term -> Visibility -> Term -> Either CoreError Term
+inferPathFamily env locals constant visibility argument = do
+    domainSort <- inferSort env locals argument
+    case pathSignature constant domainSort of
+        Pi expected _ codomain -> do
+            when (expected /= visibility) (Left (VisibilityMismatch expected visibility))
+            pure (substituteTop argument codomain)
+        other -> Left (ExpectedPi other)
+
+-- | the signature of an identity family constant over a type of the given sort.
+pathSignature :: Term -> Term -> Term
+pathSignature constant domainSort = case constant of
+    Identity -> identityTypeOver domainSort
+    Reflexivity -> reflexivityTypeOver domainSort
+    Abort -> abortTypeOver domainSort
+    _ -> jTypeOver domainSort
+
+-- | check the motive of the path eliminator against its expected type. the
+-- expected type ends in the lowest type sort, but the eliminator may return a
+-- proof or a value of any universe, so the motive is checked against the
+-- expected type with the sort its own type ends in. a motive whose type does
+-- not end in a sort is checked against the expected type as written.
+checkMotive :: GlobalEnv -> [Term] -> Term -> Term -> Either CoreError ()
+checkMotive env locals motive expected = do
+    motiveType <- infer env locals motive
+    case motiveResultSort env locals motiveType of
+        Just resultSort | Just adapted <- withResultSort resultSort expected -> check env locals motive adapted
+        _ -> check env locals motive expected
+
+-- | the sort a motive type ends in after its binders, when it ends in one.
+motiveResultSort :: GlobalEnv -> [Term] -> Term -> Maybe Term
+motiveResultSort env locals motiveType = case whnfIn env locals motiveType of
+    Right Prop -> Just Prop
+    Right (Sort level) | level >= -1 -> Just (Sort level)
+    Right (Pi _ domain codomain) -> motiveResultSort env (domain : locals) codomain
+    _ -> Nothing
+
+-- | replace the lowest type sort a motive type ends in by the given sort.
+-- a type that does not end in the lowest type sort has no such variant.
+withResultSort :: Term -> Term -> Maybe Term
+withResultSort resultSort motiveType = case motiveType of
+    Pi visibility domain codomain -> Pi visibility domain <$> withResultSort resultSort codomain
+    Sort level | level == -1 -> Just resultSort
     _ -> Nothing
 
 -- | infer the sort of a well-typed expression without identifying proposition
 -- and type universes. non-sort types fail with an expected-sort error.
 inferSort :: GlobalEnv -> [Term] -> Term -> Either CoreError Term
 inferSort env locals term = do
-    ty <- infer env locals term >>= whnfPure env
+    ty <- infer env locals term >>= whnfIn env locals
     case ty of
         Prop -> Right Prop
         Sort level | level >= -1 -> Right (Sort level)
@@ -421,8 +548,8 @@ check env locals term expected = do
     when (not accepted) (Left (TypeMismatch expected actual))
   where
     subtype actual = do
-        actualHead <- whnfPure env actual
-        expectedHead <- whnfPure env expected
+        actualHead <- whnfIn env locals actual
+        expectedHead <- whnfIn env locals expected
         case (actualHead, expectedHead) of
             (Prop, Prop) -> Right True
             (Prop, Sort _) -> Right False
@@ -467,14 +594,22 @@ identityApplied :: Term -> Term -> Term -> Term
 identityApplied ty left right =
     Application Explicit (Application Explicit (Application Explicit Identity ty) left) right
 
-identityType, reflexivityType, jType, abortType :: Term
-identityType = Pi Explicit typeSort (Pi Explicit (Bound 0) (Pi Explicit (Bound 1) typeSort))
-reflexivityType =
-    Pi Explicit typeSort
+-- | the identity type over a type of the given sort. it is a proposition.
+identityTypeOver :: Term -> Term
+identityTypeOver domainSort = Pi Explicit domainSort (Pi Explicit (Bound 0) (Pi Explicit (Bound 1) Prop))
+
+-- | reflexivity over a type of the given sort.
+reflexivityTypeOver :: Term -> Term
+reflexivityTypeOver domainSort =
+    Pi Explicit domainSort
         $ Pi Explicit (Bound 0)
         $ identityApplied (Bound 1) (Bound 0) (Bound 0)
-jType =
-    Pi Explicit typeSort
+
+-- | the path eliminator over a type of the given sort. the motive ends in the
+-- lowest type sort here, and the application rule widens it to the sort of the motive it is given.
+jTypeOver :: Term -> Term
+jTypeOver domainSort =
+    Pi Explicit domainSort
         $ Pi Explicit (Bound 0) -- a
         $ Pi Explicit motive -- x
         $ Pi Explicit base -- p
@@ -488,7 +623,10 @@ jType =
             Explicit
             (Application Explicit (Bound 0) (Bound 1))
             (Application Explicit (Application Explicit Reflexivity (Bound 2)) (Bound 1))
-abortType = Pi Explicit typeSort (Pi Explicit Void (Bound 1))
+
+-- | the signature of the empty eliminator into a type of the given sort.
+abortTypeOver :: Term -> Term
+abortTypeOver domainSort = Pi Explicit domainSort (Pi Explicit Void (Bound 1))
 
 primitiveOpType :: PrimOp -> Term
 primitiveOpType operation = case operation of

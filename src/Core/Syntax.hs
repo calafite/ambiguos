@@ -11,6 +11,7 @@ module Core.Syntax
     , GlobalRef (..)
     , GlobalEnv (..)
     , emptyGlobalEnv
+    , defaultReductionBudget
     , globalTypeOf
     ) where
 
@@ -87,12 +88,19 @@ data GlobalEnv = GlobalEnv
     , globalPartialWitnesses :: !(Map Identifier Term)
     , globalPartialBodies :: !(Map Identifier Term) -- the real bodies of partial constants, type checked but never unfolded
     , globalRunFacts :: !(Map Identifier Term)
+    , globalReductionBudget :: !Int -- steps one conversion or reduction run may take before it reports exhaustion
     }
     deriving (Eq, Show)
 
+-- | the number of steps a top level conversion or reduction run may take.
+-- a run started from inside another one gets at most half of what is left,
+-- so nested runs cannot add up to more than the budget of the outermost one.
+defaultReductionBudget :: Int
+defaultReductionBudget = 10000
+
 -- | the environment with no declarations, definitions or facts.
 emptyGlobalEnv :: GlobalEnv
-emptyGlobalEnv = GlobalEnv Map.empty Map.empty Map.empty Map.empty Map.empty Map.empty
+emptyGlobalEnv = GlobalEnv Map.empty Map.empty Map.empty Map.empty Map.empty Map.empty defaultReductionBudget
 
 -- | an unambiguous reference to a global: a definition or constant, a
 -- datatype, or a constructor qualified by its owning datatype.

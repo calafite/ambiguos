@@ -49,7 +49,6 @@ import Evaluation.Strict (
     renderStrictError,
     renderStrictValue,
  )
-import SourceResolution (resolveExpression)
 import Substitution (freeVariables, freshLocalIdentifier, substitute)
 import TypeChecker.Meta (
     freshMeta,
@@ -67,9 +66,13 @@ import TypeChecker.PatternCheck (checkCaseBranches)
 import TypeChecker.PropGuard (guardPropElimination, inspectsConstructors, verifyPropCase)
 import TypeChecker.ProofErasure (strictErasure)
 import TypeChecker.Primitives (
+    isPathConstant,
+    lowestTypeSort,
     numericOperator,
+    pathSignature,
     primitiveOpType,
     primitiveTypeArity,
+    propositionSort,
  )
 import TypeChecker.Types (
     Context (..),
@@ -99,87 +102,18 @@ import TypeChecker.Universe (
     extractUniverse,
     extractUniverseLevel,
     freshUnivVar,
+    isPropLevel,
     simplifyUMax,
  )
 
 listCharType :: Expression
 listCharType = Application Explicit (Variable (Identifier "List")) (PrimType PTChar)
 
-identityType, reflexivityType, jType, abortType :: Expression
-identityType =
-    resolveExpression $
-        Pi
-            Explicit
-            (Identifier "A")
-            (Universe (UFixed (-1)))
-            ( Pi
-                Explicit
-                (Identifier "_")
-                (Variable (Identifier "A"))
-                (Pi Explicit (Identifier "_") (Variable (Identifier "A")) (Universe (UFixed (-1))))
-            )
-reflexivityType =
-    resolveExpression $
-        Pi
-            Explicit
-            (Identifier "A")
-            (Universe (UFixed (-1)))
-            ( Pi
-                Explicit
-                (Identifier "x")
-                (Variable (Identifier "A"))
-                ( Application
-                    Explicit
-                    ( Application
-                        Explicit
-                        (Application Explicit Identity (Variable (Identifier "A")))
-                        (Variable (Identifier "x"))
-                    )
-                    (Variable (Identifier "x"))
-                )
-            )
-jType =
-    resolveExpression
-        $ Pi Explicit (Identifier "A") (Universe (UFixed (-1)))
-        $ Pi Explicit (Identifier "x") (Variable (Identifier "A"))
-        $ Pi Explicit (Identifier "P") motiveType
-        $ Pi Explicit (Identifier "d") baseCaseType
-        $ Pi Explicit (Identifier "y") (Variable (Identifier "A"))
-        $ Pi Explicit (Identifier "p") proofType codomainType
-  where
-    motiveType =
-        Pi
-            Explicit
-            (Identifier "y")
-            (Variable (Identifier "A"))
-            ( Pi
-                Explicit
-                (Identifier "_")
-                (Application Explicit (Application Explicit (Application Explicit Identity (Variable (Identifier "A"))) (Variable (Identifier "x"))) (Variable (Identifier "y")))
-                (Universe (UFixed (-1)))
-            )
-    baseCaseType =
-        Application
-            Explicit
-            (Application Explicit (Variable (Identifier "P")) (Variable (Identifier "x")))
-            (Application Explicit (Application Explicit Reflexivity (Variable (Identifier "A"))) (Variable (Identifier "x")))
-    proofType =
-        Application Explicit (Application Explicit (Application Explicit Identity (Variable (Identifier "A"))) (Variable (Identifier "x"))) (Variable (Identifier "y"))
-    codomainType =
-        Application Explicit (Application Explicit (Variable (Identifier "P")) (Variable (Identifier "y"))) (Variable (Identifier "p"))
-abortType =
-    resolveExpression $
-        Pi
-            Explicit
-            (Identifier "A")
-            (Universe (UFixed (-1)))
-            (Pi Explicit (Identifier "_") VoidType (Variable (Identifier "A")))
-
 {- | the type of a partly applied path eliminator whose motive may be a proposition.
 
 the eliminator takes its motive after the type and the left end, and a motive
-that returns a proposition is as valid as one that returns a type, because the
-equality type is data in a type and a proof of it can be used to move a proof.
+that returns a proposition is as valid as one that returns a type or a value of
+a higher universe, because an identity proof is a proof and can move a proof.
 given the eliminator applied to those two arguments and its type, this returns
 the same type with the motive allowed to end in the proposition sort, and
 nothing for any other expression. the caller tries the ordinary type first.
@@ -191,11 +125,11 @@ propositionMotiveType function functionType = case (unfoldApp function, function
         pure (Pi visibility parameter proposition rest)
     _ -> Nothing
 
--- | replace the sort a motive type ends in by the proposition sort, when it ends in the lowest type sort.
+-- | replace the sort a motive type ends in by the proposition sort, when it ends in a type universe.
 motiveIntoProposition :: Expression -> Maybe Expression
 motiveIntoProposition motiveType = case motiveType of
     Pi visibility parameter domain codomain -> Pi visibility parameter domain <$> motiveIntoProposition codomain
-    Universe (UFixed (-1)) -> Just (Universe (UFixed (-2)))
+    Universe level | not (isPropLevel level) -> Just (Universe propositionSort)
     _ -> Nothing
 
 {- | returns the resolved signature for a core type-level builtin.
@@ -203,13 +137,9 @@ compiler consumers share the binder identities established for elaboration.
 -}
 builtinTypeSignature :: Expression -> Maybe Expression
 builtinTypeSignature expression = case expression of
-    Identity -> Just identityType
-    Reflexivity -> Just reflexivityType
-    J -> Just jType
-    Abort -> Just abortType
     PrimType PTIO -> Just primitiveTypeArity
     PrimType PTArray -> Just primitiveTypeArity
-    _ -> Nothing
+    _ -> pathSignature expression lowestTypeSort lowestTypeSort
 
 tupleValue :: [Expression] -> Expression
 tupleValue [] = Variable (Identifier "unit")
@@ -246,11 +176,11 @@ synthesizeElab context expression = case expression of
     Located sp inner -> localSpan sp (synthesizeElab context inner)
     Variable identifier -> synthesizeVariable context identifier
     Universe lvl -> synthesizeUniverse lvl
-    Identity -> pure (Identity, identityType)
-    Reflexivity -> pure (Reflexivity, reflexivityType)
-    J -> pure (J, jType)
+    Identity -> synthesizeUnappliedConstant expression
+    Reflexivity -> synthesizeUnappliedConstant expression
+    J -> synthesizeUnappliedConstant expression
+    Abort -> synthesizeUnappliedConstant expression
     VoidType -> pure (VoidType, Universe (UFixed (-1)))
-    Abort -> pure (Abort, abortType)
     ByRun rawBool -> synthesizeByRun context rawBool
     Literal (LitInt n) -> pure (Literal (LitInt n), PrimType PTInt)
     Literal (LitFloat _) -> pure (expression, PrimType PTFloat)
@@ -675,6 +605,10 @@ synthesizePi context vis parameter domain codomain = do
     let productLevel = if levelJ == UFixed (-2) then UFixed (-2) else simplifyUMax levelI levelJ
     pure (Pi vis parameter elabDomain elabCodomain, Universe productLevel)
 synthesizeApplication :: Context -> Expression -> Expression -> Elab (Expression, Expression)
+synthesizeApplication context function argument
+    | constant <- stripLocated function
+    , isPathConstant constant =
+        synthesizePathFamily context constant argument
 synthesizeApplication context function argument = do
     elaboratedFunction@(functionExpression, functionType) <- synthesizeElab context function
     case propositionMotiveType functionExpression functionType of
@@ -687,6 +621,34 @@ synthesizeApplication context function argument = do
                         (applyExplicitArgument context (functionExpression, propositionType) argument)
                         (const (throwError (diagError typeFailure)))
                 )
+
+{- | the type of a path constant that is not applied yet, which ranges over the
+lowest type universe. an application reads the sort of its first argument
+instead, and any other expression has no such signature.
+-}
+synthesizeUnappliedConstant :: Expression -> Elab (Expression, Expression)
+synthesizeUnappliedConstant constant = case pathSignature constant lowestTypeSort lowestTypeSort of
+    Just signature -> pure (constant, signature)
+    Nothing -> throwError (ExpectedFunctionType constant)
+
+{- | applies the identity type, reflexivity, the path eliminator or the empty
+eliminator to the type it ranges over.
+
+that type may be a proposition or live in any type universe, and the sort it
+lives in decides the sort of the rest of the signature, so the argument is read
+first and the signature is built over its sort. the path eliminator also gets a
+fresh sort for its motive result; a motive that returns a proposition is tried
+by the caller of the next argument.
+-}
+synthesizePathFamily :: Context -> Expression -> Expression -> Elab (Expression, Expression)
+synthesizePathFamily context constant argument = do
+    (elaboratedDomain, domainUniverse) <- checkIsType context argument
+    domainLevel <- extractSort (typeConstructorContext context) domainUniverse
+    resultLevel <- UVar <$> freshUnivVar
+    case pathSignature constant domainLevel resultLevel of
+        Just (Pi _ parameter _ codomain) ->
+            pure (Application Explicit constant elaboratedDomain, substitute parameter elaboratedDomain codomain)
+        _ -> throwError (ExpectedFunctionType constant)
 
 {- | applies an elaborated function to an explicit argument checked against its
 domain.

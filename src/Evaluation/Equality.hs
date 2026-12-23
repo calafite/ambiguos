@@ -1,5 +1,8 @@
 {-# LANGUAGE OverloadedStrings #-}
 
+-- author: Walter Linhares
+-- created: 2026-11-29
+-- modified: 2026-12-23
 module Evaluation.Equality
     ( areDefinitionallyEqual
     ) where
@@ -7,7 +10,7 @@ module Evaluation.Equality
 import AST (Expression, Identifier (..), Literal (..), Visibility (..))
 import Data.Text (Text)
 import qualified Data.Text as Text
-import Evaluation.Eval (evaluate, instantiateClosure)
+import Evaluation.Eval (evaluate, instantiateClosure, vApp)
 import Evaluation.Quote (quoteNeutralPair)
 import Evaluation.Value (Closure, Environment, Neutral (..), Value (..))
 import GHC.Float (castDoubleToWord64)
@@ -18,8 +21,37 @@ areDefinitionallyEqual :: Environment -> Expression -> Expression -> Bool
 areDefinitionallyEqual env e1 e2 =
     equalVal 0 (evaluate env e1) (evaluate env e2)
 
+-- | compare two values, first contracting a path eliminator stuck on a proof between equal ends.
 equalVal :: Int -> Value -> Value -> Bool
-equalVal depth v1 v2 = case (v1, v2) of
+equalVal depth v1 v2
+    | Just reduced <- contractPath depth v1 = equalVal depth reduced v2
+    | Just reduced <- contractPath depth v2 = equalVal depth v1 reduced
+    | otherwise = equalStructure depth v1 v2
+
+{- | contract a path eliminator whose proof is stuck, when its two ends are equal.
+
+every proof of an identity between equal ends is the reflexivity proof, so the
+eliminator computes to its base case whatever the proof is. a stuck
+proof between ends that differ leaves the value alone, so an assumed identity
+never moves a value across types. the contraction also sees through the
+applications that follow the eliminator.
+-}
+contractPath :: Int -> Value -> Maybe Value
+contractPath depth value = case value of
+    VNeutral neutral -> contractNeutral neutral
+    _ -> Nothing
+  where
+    contractNeutral neutral = case neutral of
+        NJ _ left _ baseCase right _
+            | equalVal depth left right -> Just baseCase
+        NApp function visibility argument -> do
+            contracted <- contractNeutral function
+            Just (vApp visibility contracted argument)
+        _ -> Nothing
+
+-- | compare two values that need no path contraction.
+equalStructure :: Int -> Value -> Value -> Bool
+equalStructure depth v1 v2 = case (v1, v2) of
     (VGlued n1 u1, VGlued n2 u2) ->
         equalNeutral depth n1 n2 || equalVal depth u1 u2
     (VGlued n1 u1, VNeutral n2) ->
@@ -87,13 +119,12 @@ equalNeutral _ (NMetaVar i) (NMetaVar j) = i == j
 equalNeutral _ (NHole x) (NHole y) = x == y
 equalNeutral depth (NApp f1 vis1 a1) (NApp f2 vis2 a2) =
     vis1 == vis2 && equalNeutral depth f1 f2 && equalVal depth a1 a2
-equalNeutral depth (NJ a1 x1 p1 d1 y1 prf1) (NJ a2 x2 p2 d2 y2 prf2) =
+equalNeutral depth (NJ a1 x1 p1 d1 y1 _) (NJ a2 x2 p2 d2 y2 _) =
     and [ equalVal depth a1 a2
         , equalVal depth x1 x2
         , equalVal depth p1 p2
         , equalVal depth d1 d2
         , equalVal depth y1 y2
-        , equalNeutral depth prf1 prf2
         ]
 equalNeutral depth (NAbort t1 v1) (NAbort t2 v2) =
     equalVal depth t1 t2 && equalNeutral depth v1 v2
