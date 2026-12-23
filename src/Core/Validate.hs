@@ -57,6 +57,7 @@ data ValidationError
     | PartialWitnessWithoutType !Identifier
     | PartialAlsoDefined !Identifier
     | InvalidPartialWitness !Identifier !CoreError
+    | InvalidPartialBody !Identifier !CoreError
     | CyclicPartialWitness !Identifier
     | NonTerminatingCoreDefinition !Identifier
     | UnjustifiedGlobalAxiom !Identifier
@@ -341,12 +342,29 @@ definitionRefs term = case term of
     ByRun body -> definitionRefs body
     _ -> Set.empty
 
+{- | type check the real body of every partial constant against its declared
+type. a body may recurse without terminating, so it is only checked here and
+never unfolded; conversion keeps using the witness. a body without a declared
+type is an error, never skipped.
+-}
+validatePartialBodies :: GlobalEnv -> Either ValidationError ()
+validatePartialBodies env =
+    forM_ (Map.toAscList (globalPartialBodies env)) $ \(name, body) ->
+        case Map.lookup name (globalTypes env) of
+            Nothing -> Left (PartialWitnessWithoutType name)
+            Just ty -> either (Left . InvalidPartialBody name) Right (check env [] body ty)
+
+{- | check every partial witness against its declared type, then every partial
+body, then the cycle and dependency rules that keep witnesses well founded.
+the first error is returned.
+-}
 validatePartialWitnesses :: GlobalEnv -> Either ValidationError ()
 validatePartialWitnesses env = do
     forM_ (Map.toAscList (globalPartialWitnesses env)) $ \(name, witness) ->
         case Map.lookup name (globalTypes env) of
             Nothing -> Left (PartialWitnessWithoutType name)
             Just ty -> either (Left . InvalidPartialWitness name) Right (check env [] witness ty)
+    validatePartialBodies env
     let partials = Map.keysSet (globalPartialWitnesses env)
         allNames = Set.union (Map.keysSet (globalDefinitions env)) partials
         termFor name = case Map.lookup name (globalPartialWitnesses env) of

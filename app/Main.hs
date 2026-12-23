@@ -11,8 +11,7 @@ import AST (Expression (..), Identifier (..), PrimType (..), Statement (..), Vis
 import qualified Compiler.Driver as Compiler
 import qualified Control.Exception as Exception
 import Control.Monad (void)
-import Core.Lower (lowerCheckedContext)
-import Core.Validate (validateClosedGlobalEnv)
+import Core.Gate (verifyCoreContext)
 import Data.IORef (IORef, newIORef)
 import qualified Data.List as List
 import qualified Data.Map.Strict as Map
@@ -226,7 +225,7 @@ checkFile terminal verifyCore showTrust filePath = do
                         pure True
                     Left msg -> do
                         let prefix = if terminal then red "✗ " else "✗ "
-                        TextIO.putStrLn (prefix <> Text.pack filePath <> ": core verification failed: " <> Text.pack msg)
+                        TextIO.putStrLn (prefix <> Text.pack filePath <> ": core verification failed: " <> msg)
                         pure False
             | otherwise -> do
                 printUnsolvedGoals terminal filePath goals
@@ -263,11 +262,6 @@ printTrustFootprint ctx = do
                         )
                 )
                 facts
-
-verifyCoreContext :: Context -> Either String ()
-verifyCoreContext ctx = do
-    env <- either (Left . show) Right (lowerCheckedContext ctx)
-    either (Left . show) Right (validateClosedGlobalEnv env)
 
 printUnsolvedGoals :: Bool -> FilePath -> [Goal] -> IO ()
 printUnsolvedGoals terminal filePath goals =

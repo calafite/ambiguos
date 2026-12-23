@@ -6,8 +6,8 @@
 
 module PropGuardTests (testPropGuard) where
 
-import AST (Expression (..), Identifier (..), Statement)
-import Core.Gate (verifyPropContext, verifyPropExpression)
+import AST (Expression (..), Identifier (..), Statement, Visibility (..))
+import Core.Gate (verifyCoreContext, verifyPropContext, verifyPropExpression)
 import Data.Either (isLeft)
 import qualified Data.Map.Strict as Map
 import Data.Text (Text)
@@ -34,6 +34,7 @@ testPropGuard preludeContext = do
     testApplicationProbes choiceContext
     testExpressionProbes choiceContext
     testGate preludeContext choiceContext
+    testGateBodies choiceContext
     testModuleRoutes
 
 -- | programs that only the elaborator should be asked to reject, with the text its diagnostic must contain.
@@ -117,6 +118,26 @@ testExpressionProbes choiceContext = mapM_ assertExpressionRejected ["[LeftChoic
                     ("Expected: Type  |  Actual: Prop" `Text.isInfixOf` renderTypeDiagnostic Nothing Nothing diagnostic)
                     (Text.unpack source ++ ": the diagnostic names the sorts: " ++ show diagnostic)
             Right _ -> assert False (Text.unpack source ++ ": a proposition cannot be stored in a type former")
+
+-- | the core must see the bodies of partial definitions, not only their witnesses.
+testGateBodies :: Context -> IO ()
+testGateBodies choiceContext = do
+    partialContext <- checkSource "partial declaration" choiceContext partialSource
+    assert (verifyCoreContext partialContext == Right ()) "the core accepts a well typed partial body"
+    let tamperedPartial = withValue "total" (Variable (Identifier "LeftChoice")) partialContext
+        tamperedImplicit = withValue "total" illKindedBody partialContext
+    assert (isLeft (verifyCoreContext tamperedPartial)) "the core verifies the body of a partial definition, not only its witness"
+    assert (isLeft (verifyPropContext tamperedPartial)) "the proposition gate verifies the body of a partial definition"
+    assert (isLeft (verifyCoreContext tamperedImplicit)) "the core rejects a proposition passed for an implicit type argument"
+  where
+    partialSource = "idT :: {A :: Type} -> A -> A\nidT x = x\n\npartial total :: Nat -> Nat\npartial total n = Zero\n"
+    withValue name body context = context{contextValues = Map.insert (Identifier name) body (contextValues context)}
+    illKindedBody =
+        Lambda Explicit (Identifier "n") (Just (Variable (Identifier "Nat"))) $
+            Application
+                Explicit
+                (Lambda Explicit (Identifier "q") (Just (Variable (Identifier "Choice"))) (Variable (Identifier "Zero")))
+                (Application Explicit (Application Implicit (Variable (Identifier "idT")) (Variable (Identifier "Choice"))) (Variable (Identifier "LeftChoice")))
 
 -- | the core gate must reject what the elaborator is not asked to see.
 testGate :: Context -> Context -> IO ()

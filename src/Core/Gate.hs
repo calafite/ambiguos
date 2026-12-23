@@ -14,6 +14,7 @@ the lowering adapter is reported instead of skipped. every entry point that can
 add definitions or run code (module loading and the repl) goes through it.
 -}
 module Core.Gate (
+    verifyCoreContext,
     verifyPropContext,
     verifyPropExpression,
     contextUsesProp,
@@ -38,9 +39,17 @@ a pass. returns the rendered core failure.
 verifyPropContext :: Context -> Either Text ()
 verifyPropContext context
     | not (contextUsesProp context) = Right ()
-    | otherwise = do
-        coreEnvironment <- renderFailure (lowerCheckedContext context)
-        renderFailure (validateClosedGlobalEnv coreEnvironment)
+    | otherwise = verifyCoreContext context
+
+{- | verify a whole context with the core, whether or not it mentions propositions.
+
+every definition and every partial body is lowered and checked. failure to
+lower the context is an error, never a pass. returns the rendered core failure.
+-}
+verifyCoreContext :: Context -> Either Text ()
+verifyCoreContext context = do
+    coreEnvironment <- renderFailure (lowerCheckedContext context)
+    renderFailure (validateClosedGlobalEnv coreEnvironment)
 
 {- | verify one elaborated expression, given its inferred type, in a context.
 

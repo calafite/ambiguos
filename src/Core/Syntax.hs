@@ -85,13 +85,14 @@ data GlobalEnv = GlobalEnv
     , globalDefinitions :: !(Map Identifier Term)
     , globalDataDeclarations :: !(Map Identifier DataDecl)
     , globalPartialWitnesses :: !(Map Identifier Term)
+    , globalPartialBodies :: !(Map Identifier Term) -- the real bodies of partial constants, type checked but never unfolded
     , globalRunFacts :: !(Map Identifier Term)
     }
     deriving (Eq, Show)
 
 -- | the environment with no declarations, definitions or facts.
 emptyGlobalEnv :: GlobalEnv
-emptyGlobalEnv = GlobalEnv Map.empty Map.empty Map.empty Map.empty Map.empty
+emptyGlobalEnv = GlobalEnv Map.empty Map.empty Map.empty Map.empty Map.empty Map.empty
 
 -- | an unambiguous reference to a global: a definition or constant, a
 -- datatype, or a constructor qualified by its owning datatype.

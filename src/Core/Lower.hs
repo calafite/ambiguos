@@ -149,7 +149,7 @@ lowerWith resolve = go
 
 lowerGlobalEnv :: Map Identifier Expression -> Map Identifier Expression -> Either LowerError GlobalEnv
 lowerGlobalEnv types definitions =
-    (\loweredTypes loweredDefinitions -> GlobalEnv loweredTypes loweredDefinitions Map.empty Map.empty Map.empty)
+    (\loweredTypes loweredDefinitions -> GlobalEnv loweredTypes loweredDefinitions Map.empty Map.empty Map.empty Map.empty)
         <$> traverse (lowerTerm []) types
         <*> traverse (lowerTerm []) definitions
 
@@ -339,18 +339,32 @@ lowerCheckedContext context = do
         coreTy <- lowerCheckedTermWith True env TypeMode context [] [] Nothing ty
         pure env{Core.globalTypes = Map.insert name coreTy (Core.globalTypes env)}
 
+    -- lower the body of one item: a partial constant keeps both its witness
+    -- and its real body, an ordinary definition keeps its body, and a bare
+    -- constant stays an axiom for the closed check to report.
     lowerBodyEntry env name
         | Map.member name (contextPartialWitnesses context) = do
             witness <- maybe (Left (MissingLetType name)) Right (Map.lookup name (contextPartialWitnesses context))
             let expectedCore = Map.lookup name (Core.globalTypes env)
             coreWitness <- lowerCheckedTermWith True env ValueMode context [] [] expectedCore witness
-            pure env{Core.globalPartialWitnesses = Map.insert name coreWitness (Core.globalPartialWitnesses env)}
+            coreBody <- lowerPartialBody env name
+            pure
+                env
+                    { Core.globalPartialWitnesses = Map.insert name coreWitness (Core.globalPartialWitnesses env)
+                    , Core.globalPartialBodies = Map.insert name coreBody (Core.globalPartialBodies env)
+                    }
         | Map.member name (contextValues context) = do
             val <- maybe (Left (MissingLetType name)) Right (Map.lookup name (contextValues context))
             let expectedCore = Map.lookup name (Core.globalTypes env)
             coreVal <- lowerCheckedTermWith True env ValueMode context [] [] expectedCore val
             pure env{Core.globalDefinitions = Map.insert name coreVal (Core.globalDefinitions env)}
         | otherwise = Right env
+
+    -- lower the real body of a partial constant against its declared type so
+    -- the core can verify it without ever unfolding it.
+    lowerPartialBody env name = do
+        body <- maybe (Left (MissingLetType name)) Right (Map.lookup name (contextValues context))
+        lowerCheckedTermWith True env ValueMode context [] [] (Map.lookup name (Core.globalTypes env)) body
 
     foldM_lowerRunFacts env [] = Right env
     foldM_lowerRunFacts env ((factName, boolExpr, _) : rest) = do
