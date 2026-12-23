@@ -616,13 +616,12 @@ re-listing; the example `tableThenVec` builds the order by hand.
 
 Not proved.
 
-1. `Realisation` outside plain programs. `Pure.realisation` and `Pure.plain_pure` still
-   need every family plain (no parameters, no indices, all fields retained, no functional
-   field). The proofs of Full/RealNodes, RealMethod, RealArguments, RealRecursors, RealFeed,
-   RealBlock*, RealStrip, RealRenaming, RealTrees and RealPrimitive use `.nil` parameters,
-   closed field types and the plain shape of every constructor. So the closed form of thm:pure
-   for a pure program with a parameterised or indexed family is: kernel claims unconditional
-   for the classes above, adequacy conditional on `Realisation P R`
+1. `Realisation` outside the classes proved in steps 1 to 3 below. `Pure.flat_realisation` covers
+   every family whose recursive fields have no binders (any parameters, indices, omitted
+   fields, dependent field types), with tables on literals or no tables. Still open: recursive
+   fields with binders (functional children, step 4) and tables over data together with
+   non plain families. Outside those classes the closed form of thm:pure is: kernel claims
+   unconditional for the classes above, adequacy conditional on `Realisation P R`
    (`Ordered.adequate_of_model`, `unindexed_adequate`, `literalTables_adequate`).
 2. A decoding for families other than the plain ones. `Adequate` quantifies over every
    decoding, so nothing is assumed, but only `plain_decoding` constructs one. The paper claims
@@ -779,3 +778,42 @@ the shape of the families and tables. Tables over data still require plain famil
 Differences from the paper. None in statements.
 
 Not proved at this step: functional children (recursive fields with binders).
+
+## Realisation beyond plain families, step 4: functional children (not proved, 2026-12-23)
+
+Nothing is claimed for recursive fields with binders (`Arg.recursive k ds j ix` with `ds ≠ []`),
+for example the thunked naturals of Full/Examples or a W type. The tree is unchanged by this step:
+the last commit proves steps 1 to 3 only, and `Family.Flat` is still a hypothesis of
+`Pure.flat_realisation`. No counterexample was found: no machine-checked fact says that erasure or
+the evaluator loses information at functional children.
+
+Where the flat proof uses `tele = []` (these are the places to change).
+
+- Full/RealNodes `Fielded.nodeFields`: a retained child needs `DataReal.function ds l j ix x w`
+  from `Real (childType f p ds j ix l) x w`. By induction on `ds` with `Real.apply` and
+  `Real.skip`; the step needs `(B.subst l.up).inst z = ...` for the codomain of
+  `childType f p ((k, t) :: rest) j ix l` (`Tm.subst_up_inst`, `subst_up_cons`).
+- Full/RealFeed `reqSlots` and `calls_reqSlots`: the call code of a child with domains is
+  `childCall names fixed fields start j (ds.filter Prod.fst).length depth`. This generalisation was
+  written and compiled, then reverted with the rest of step 4.
+- Full/RealArguments `Works`, `Prepared.child`, `Prepared.hyps`: the hypothesis of a functional
+  child is `hypLam f p ms hs l ds j ix x`, a function; its slot is a closure, so `Offers` needs
+  `Real` at a product, proved by induction on the domains with `Real.closure`, `Real.erased` and
+  the typed n-ary beta `Judg.lams_apps_equal` (Full/LamsBeta), with the typing from
+  `Presentation.hypBody` and `Presentation.hypTyped`. Those need `Locals` at the field, so the
+  fields claim of `DataReal.calls` must thread `before`, `Inside` and `Locals` as `Presentation.hypWalk`
+  does.
+- The leaf is the recursive call of the block or recursor on the value obtained by applying the
+  runtime child to the runtime arguments: an `Applies` chain of closures matching the `keptArg` and
+  `droppedArg` constructors of `DataReal.function`, with the index of the child read through
+  `subst_chain`.
+- Full/RealRecursors `RealClaim`, `DataReal.calls`: the function mode must conclude a universal
+  statement over all realised argument tuples, not one at a single child.
+- Full/RealBlock, RealBlockBranch, RealStrip: no change expected (the block code and the strip lemmas
+  are generic in the slots).
+- Example: the thunked naturals of Full/Examples are checked and ordered
+  (`Examples.ordered`, `succ_typed`); a fold with methods `LZ => 7` and `LS g ih => ih unit` would
+  exercise the step.
+
+Differences from the paper. None found; the paper's proof of lem:realisation covers functional
+children in the same inductive step, and this mechanisation does not yet.
