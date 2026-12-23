@@ -87,8 +87,9 @@ theorem Judg.rename {Γ J} (d : Judg Sg Γ J) :
     rw [instSpine_rename]; exact .prim found (iha h) result
   case const found cA cb dA db _ _ =>
     rw [closed_rename cA]; exact .const found cA cb dA db
-  case data found member _ _ level typed ihp ihix _ =>
-    refine .data found member (ihp h) ?_ level typed
+  case data found member _ _ params il idx ol ordinary dl domains recursive results ihp ihix
+      _ _ _ _ _ _ =>
+    refine .data found member (ihp h) ?_ params il idx ol ordinary dl domains recursive results
     rw [show (p : Tm) → (p.rename r).spineSub blank =
         fun n => (p.spineSub blank n).rename r from fun p => (spineSub_rename r p blank).symm]
     exact ihix h
@@ -277,10 +278,12 @@ theorem Judg.subst {Γ J} (d : Judg Sg Γ J) :
     rw [instSpine_subst _ _ _ args.isSpine]; exact .prim found (iha h) result
   case const found cA cb dA db _ _ =>
     rw [closed_subst cA]; exact .const found cA cb dA db
-  case data found member dp _ level typed ihp ihix _ =>
+  case data found member dp _ params il idx ol ordinary dl domains recursive results ihp ihix
+      _ _ _ _ _ _ =>
     have indices := ihix h
     rw [spineSub_subst' _ _ dp.isSpine] at indices
-    exact .data found member (ihp h) indices level typed
+    exact .data found member (ihp h) indices params il idx ol ordinary dl domains recursive
+      results
   case con found member ctor dp da _ ihp iha ihty =>
     have type := ihty h
     have args := iha h
@@ -441,8 +444,10 @@ theorem Judg.functional {Γ J} (d : Judg Sg Γ J) :
     rw [instSpine_subst _ _ _ args.isSpine]; exact .primCong found (iha hs he) result
   case const found cA cb dA db _ _ =>
     rw [closed_subst cA]; exact .reflexive (.const found cA cb dA db)
-  case data f F j M p ix level found member dp dix lv typed ihp ihix _ =>
-    have whole := (Judg.data found member dp dix lv typed).subst hs
+  case data found member dp dix params il idx ol ordinary dl domains recursive results ihp ihix
+      _ _ _ _ _ _ =>
+    have whole := (Judg.data found member dp dix params il idx ol ordinary dl domains recursive
+      results).subst hs
     have indices := ihix hs he
     rw [spineSub_subst' _ _ dp.isSpine] at indices
     exact .dataCong found member (ihp hs he) indices whole

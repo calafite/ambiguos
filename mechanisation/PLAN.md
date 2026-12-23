@@ -38,3 +38,23 @@ type formers) and are superseded by `LambdaP/Full/`.
     covers.
 
 Not mechanisable: adequacy for Lean's compiler (the paper does not claim it).
+
+## State
+
+Done and building, no sorry: Full/Syntax, Signature, Judgement, Metatheory,
+Substitution (renaming, substitution, functionality: lem:substitution without
+its erasure clause), Reduction (determinism), Examples (LazyNat typable, method
+types and reduct checked).
+
+## Model design (Full/Model)
+
+- `El S A a b` = both typed at A, typed equality, and `S.rel a b`.
+- `Interp univ : level -> type -> Sem`, head by reduction to a value with a
+  typed equality. Universes refer to lower levels only.
+- Declared types of a family are closed telescopes (params; params++indices;
+  params++earlier ordinary args; plus earlier domains). `Reach` relates two
+  substitutions along one. The data case asks for an interpretation of every
+  declared type at every reached pair.
+- DataRel and DataReal are inductives with a mode index (value, field list,
+  function over a domain telescope), so recursion stays strictly positive.
+- Then: uniqueness, PER and head-expansion laws, fundamental lemma, thm:pure.

@@ -32,18 +32,18 @@ inductive Form where
   | fields (spine : Tm) (tele : List Entry) (base : Sub)
   | fieldsEqual (left right : Tm) (tele : List Entry) (base : Sub)
 
-/-- the context of the entry at a position of a declaration telescope, innermost
-first. non-binding entries do not extend it. -/
-def declContext : List Entry → Ctx → Ctx
-  | [], Γ => Γ
-  | e :: es, Γ => declContext es (if e.binds then e.type :: Γ else Γ)
+/-- the type of an ordinary argument. -/
+def Arg.ordinary? : Arg → Option Tm
+  | .ordinary _ t => some t
+  | .recursive _ _ _ _ => none
 
-/-- an argument of a constructor of the block, with the telescope before and
-after it. -/
-def DeclEntry (family : Nat) (F : Family) (before : List Entry) (e : Entry)
-    (after : List Entry) : Prop :=
-  ∃ M ∈ F.members, ∃ C ∈ M.ctors,
-    entries family F.params.length 0 C.args = before ++ e :: after
+/-- the number of ordinary arguments. -/
+def ordinals (args : List Arg) : Nat := (args.filterMap Arg.ordinary?).length
+
+/-- the context of an argument: the parameters and the ordinary arguments
+before it, innermost first. -/
+def argContext (F : Family) (before : List Arg) : Ctx :=
+  (before.filterMap Arg.ordinary?).reverse ++ F.params.reverse
 
 variable (Sg : Signature)
 
@@ -86,21 +86,46 @@ inductive Judg : Ctx → Form → Prop where
   | lit {Γ v} : Judg Γ (.typed (.lit v) .litTy)
   -- primitives
   | prim {Γ o p a i} : Sg.primitives o = some p →
-      Judg Γ (.fields a (bound p.args) blank) → Judg (declContext (bound p.args) []) (.typed
-        p.result (.sort i)) →
+      Judg Γ (.fields a (bound p.args) blank) → Judg p.args.reverse (.typed p.result (.sort i)) →
       Judg Γ (.typed (.prim o a) (p.result.instSpine a))
   -- definitions
   | const {Γ g A body i} : Sg.definitions g = some (A, body) → A.Scoped 0 → body.Scoped 0 →
       Judg [] (.typed A (.sort i)) →
       Judg [] (.typed body A) → Judg Γ (.typed (.const g) A)
-  -- families
+  -- families. the premises type only what precedes the family: a recursive
+  -- field is checked through its domains and indices, never as a whole.
   | data {Γ f F j M p ix} {level : Tm → Nat} : Sg.families f = some F → F.members[j]? = some M →
       Judg Γ (.fields p (bound F.params) blank) →
       Judg Γ (.fields ix (bound M.indices) (p.spineSub blank)) →
-      (∀ e before after, DeclEntry f F before e after → level e.type ≤ F.level) →
-      (∀ e before after, DeclEntry f F before e after →
-        Judg (declContext before (declContext (bound F.params) []))
-          (.typed e.type (.sort (level e.type)))) →
+      (∀ before t after, F.params = before ++ t :: after →
+        Judg before.reverse (.typed t (.sort (level t)))) →
+      (∀ M' ∈ F.members, ∀ before t after, M'.indices = before ++ t :: after →
+        level t ≤ F.level) →
+      (∀ M' ∈ F.members, ∀ before t after, M'.indices = before ++ t :: after →
+        Judg (before.reverse ++ F.params.reverse) (.typed t (.sort (level t)))) →
+      (∀ M' ∈ F.members, ∀ C ∈ M'.ctors, ∀ before k t after,
+        C.args = before ++ .ordinary k t :: after → level t ≤ F.level) →
+      (∀ M' ∈ F.members, ∀ C ∈ M'.ctors, ∀ before k t after,
+        C.args = before ++ .ordinary k t :: after →
+          Judg (argContext F before) (.typed t (.sort (level t)))) →
+      (∀ M' ∈ F.members, ∀ C ∈ M'.ctors, ∀ before k tele member indices after,
+        C.args = before ++ .recursive k tele member indices :: after →
+          ∀ earlier d later, tele = earlier ++ d :: later → level d.2 ≤ F.level) →
+      (∀ M' ∈ F.members, ∀ C ∈ M'.ctors, ∀ before k tele member indices after,
+        C.args = before ++ .recursive k tele member indices :: after →
+          ∀ earlier d later, tele = earlier ++ d :: later →
+            Judg ((earlier.map Prod.snd).reverse ++ argContext F before)
+              (.typed d.2 (.sort (level d.2)))) →
+      (∀ M' ∈ F.members, ∀ C ∈ M'.ctors, ∀ before k tele member indices after,
+        C.args = before ++ .recursive k tele member indices :: after →
+          ∀ M'', F.members[member]? = some M'' →
+            Judg ((tele.map Prod.snd).reverse ++ argContext F before)
+              (.fields indices (bound M''.indices)
+                ((varSpine F.params.length (ordinals before + tele.length)).spineSub blank))) →
+      (∀ M' ∈ F.members, ∀ C ∈ M'.ctors,
+        Judg (argContext F C.args)
+          (.fields C.result (bound M'.indices)
+            ((varSpine F.params.length (ordinals C.args)).spineSub blank))) →
       Judg Γ (.typed (.data f j p ix) (.sort F.level))
   | con {Γ f F j M c C p a} : Sg.families f = some F → F.members[j]? = some M →
       M.ctors[c]? = some C →
@@ -153,7 +178,7 @@ inductive Judg : Ctx → Form → Prop where
         (.app true (.app true P y) q))
   | primCong {Γ o p a a' i} : Sg.primitives o = some p →
       Judg Γ (.fieldsEqual a a' (bound p.args) blank) →
-      Judg (declContext (bound p.args) []) (.typed p.result (.sort i)) →
+      Judg p.args.reverse (.typed p.result (.sort i)) →
       Judg Γ (.equal (.prim o a) (.prim o a') (p.result.instSpine a))
   | dataCong {Γ f F j M p p' ix ix'} : Sg.families f = some F → F.members[j]? = some M →
       Judg Γ (.fieldsEqual p p' (bound F.params) blank) →
@@ -196,7 +221,7 @@ inductive Judg : Ctx → Form → Prop where
   | primCompute {Γ o p a out i} : Sg.primitives o = some p → p.table a = some out →
       a.Scoped 0 → out.Scoped 0 → a.IsSpine →
       Judg Γ (.fields a (bound p.args) blank) →
-      Judg (declContext (bound p.args) []) (.typed p.result (.sort i)) →
+      Judg p.args.reverse (.typed p.result (.sort i)) →
       Judg Γ (.typed out (p.result.instSpine a)) →
       Judg Γ (.equal (.prim o a) out (p.result.instSpine a))
   | unfold {Γ g A body i} : Sg.definitions g = some (A, body) → A.Scoped 0 → body.Scoped 0 →
