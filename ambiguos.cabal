@@ -197,6 +197,7 @@ test-suite ambiguos-test
                     , Generator
                     , InferenceTests
                     , IrrelevanceTests
+                    , ModuleMergeTests
                     , ProofErasureTests
                     , PropertyTests
                     , Regressions

@@ -1146,7 +1146,7 @@ testRegressions prelude = do
     preludeChain <- loadFixture "PreludeChain.amb"
     sysTmp <- getTemporaryDirectory
     let conflictDir = sysTmp ++ "/ambiguos-batch3-module-tests"
-    (conflictRes, hidingConflictRes, twinRes, diamondRes, canonicalRes, hiddenQualifiedRes, overlapInstRes) <-
+    (conflictRes, originsRes, hidingConflictRes, twinRes, diamondRes, canonicalRes, hiddenQualifiedRes, overlapInstRes) <-
         Exception.bracket
             (createDirectoryIfMissing True conflictDir >> pure conflictDir)
             removePathForcibly
@@ -1154,6 +1154,9 @@ testRegressions prelude = do
                 TextIO.writeFile (dir ++ "/ModA.amb") "import prelude\nflag :: Bool\nflag = False\n"
                 TextIO.writeFile (dir ++ "/ModB.amb") "import prelude\nflag :: Bool\nflag = True\n"
                 TextIO.writeFile (dir ++ "/MainConflict.amb") "import prelude\nimport qualified ModA as A\nimport qualified ModB as B\np :: Id Bool B.flag True\np = byRun B.flag\nboth :: Bool\nboth = A.flag || B.flag\n"
+                TextIO.writeFile (dir ++ "/OneA.amb") "import prelude\nflagA :: Bool\nflagA = False\n"
+                TextIO.writeFile (dir ++ "/OneB.amb") "import prelude\nflagB :: Bool\nflagB = True\n"
+                TextIO.writeFile (dir ++ "/MainOrigins.amb") "import prelude\nimport qualified OneA as A\nimport qualified OneB as B\np :: Id Bool B.flagB True\np = byRun B.flagB\nboth :: Bool\nboth = A.flagA || B.flagB\n"
                 TextIO.writeFile (dir ++ "/MainHidingConflict.amb") "import ModA hiding (flag)\nimport ModB\nx :: Bool\nx = flag\n"
                 TextIO.writeFile (dir ++ "/TwinA.amb") "import prelude\nsame :: Int\nsame = 4\n"
                 TextIO.writeFile (dir ++ "/TwinB.amb") "import prelude\nsame :: Int\nsame = 4\n"
@@ -1169,13 +1172,14 @@ testRegressions prelude = do
                 TextIO.writeFile (dir ++ "/InstB.amb") "import prelude\nimport Box\ninstance Eq (Box Int) where\n    MkBox x == MkBox y = x == y\n    MkBox x /= MkBox y = x /= y\n"
                 TextIO.writeFile (dir ++ "/MainOverlap.amb") "import InstA\nimport InstB\n"
                 c1 <- Module.loadModule (dir ++ "/MainConflict.amb")
+                o2 <- Module.loadModule (dir ++ "/MainOrigins.amb")
                 c2 <- Module.loadModule (dir ++ "/MainHidingConflict.amb")
                 t1 <- Module.loadModule (dir ++ "/MainTwin.amb")
                 d1 <- Module.loadModule (dir ++ "/MainDiamond.amb")
                 c3 <- Module.loadModule (dir ++ "/MainCanonical.amb")
                 h1 <- Module.loadModule (dir ++ "/MainHiddenQualified.amb")
                 o1 <- Module.loadModule (dir ++ "/MainOverlap.amb")
-                pure (c1, c2, t1, d1, c3, h1, o1)
+                pure (c1, o2, c2, t1, d1, c3, h1, o1)
             )
     preservedContext <- case tryDefine prelude "kept :: Int\nkept = 7" of
         Left _ -> pure Nothing
@@ -1232,9 +1236,9 @@ testRegressions prelude = do
         rightOpsQualifiedCoreOk = case rightOpsQualifiedUse of
             Left _ -> False
             Right ctx -> validatesInCore ctx
-        qualifiedValuesKeepOrigins = case conflictRes of
+        qualifiedValuesKeepOrigins = case originsRes of
             Right context ->
-                case (tryEval context "A.flag", tryEval context "B.flag", tryEval context "both") of
+                case (tryEval context "A.flagA", tryEval context "B.flagB", tryEval context "both") of
                     (Right (VCon (Identifier "False") []), Right (VCon (Identifier "True") []), Right (VCon (Identifier "True") [])) -> True
                     _ -> False
             Left _ -> False
@@ -1281,8 +1285,8 @@ testRegressions prelude = do
                    ]
                 ++ ["let-wrapped Instance elaborates and validates in Core" | not letInstCoreOk]
                 ++ ["RightOpsQualifiedUse validates in Core" | not rightOpsQualifiedCoreOk]
-                ++ ["two qualified sibling modules with the same display name load independently" | isLeft conflictRes]
-                ++ ["qualified same-name bindings retain their origin-specific values" | not qualifiedValuesKeepOrigins]
+                ++ ["two qualified sibling modules with the same name conflict" | not (case conflictRes of Left (Module.ModuleNameConflict _ _) -> True; _ -> False)]
+                ++ ["qualified bindings keep their origin-specific values" | not qualifiedValuesKeepOrigins]
                 ++ ["equal same-name declarations from sibling modules conflict" | not (case twinRes of Left (Module.ModuleNameConflict _ _) -> True; _ -> False)]
                 ++ [ "two-module hiding conflict on flag is rejected with ModuleNameConflict"
                    | not (case hidingConflictRes of Left (Module.ModuleNameConflict _ _) -> True; _ -> False)

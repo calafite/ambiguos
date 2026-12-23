@@ -333,11 +333,11 @@ mergeContexts a b = do
     sharedAliases = Set.toList (Set.intersection (Map.keysSet (contextAliases contextA)) (Map.keysSet (contextAliases contextB)))
     sharedClasses = Set.toList (Set.intersection (Map.keysSet (contextInstances contextA)) (Map.keysSet (contextInstances contextB)))
 
-    -- \| rejects missing, conflicting, or structurally inconsistent origins.
+    -- \| rejects any name that two different declarations would share.
     checkNameConflict name
         | sameBinding && sameDefinition = Right ()
-        | distinctQualifiedBindings = Right ()
-        | otherwise = Left ("Conflicting definitions for imported name '" <> unIdentifier name <> "'")
+        | sameBinding = Left (inconsistentDeclarationMessage name identityA)
+        | otherwise = Left (clashingDeclarationsMessage name identityA identityB)
       where
         identityA = Map.lookup name (scopeBindings a)
         identityB = Map.lookup name (scopeBindings b)
@@ -353,12 +353,6 @@ mergeContexts a b = do
                 && sameMaybe (==) (Map.lookup name (contextAliases contextA)) (Map.lookup name (contextAliases contextB))
                 && sameMaybe (==) (Map.lookup name (contextClassSuperclasses contextA)) (Map.lookup name (contextClassSuperclasses contextB))
                 && sameMaybe (liftListEq (\(methodA, exprA) (methodB, exprB) -> methodA == methodB && alphaEquivalent exprA exprB)) (Map.lookup name (contextClassDefaults contextA)) (Map.lookup name (contextClassDefaults contextB))
-        distinctQualifiedBindings =
-            Set.member name (contextHidden contextA)
-                && Set.member name (contextHidden contextB)
-                && identityA /= identityB
-                && hasQualifiedBinding name identityA a
-                && hasQualifiedBinding name identityB b
 
     -- \| rejects an alias reused for a different canonical binding.
     checkAliasConflict name
@@ -464,15 +458,37 @@ mergeContexts a b = do
             (contextFixities contextB)
             defaultFixityEnv
 
--- | checks whether one context carries a separate qualified key for an id.
-hasQualifiedBinding :: Identifier -> Maybe GlobalBindingId -> ModuleScope -> Bool
-hasQualifiedBinding name identity scope =
-    case identity of
-        Nothing -> False
-        Just bindingId ->
-            any
-                (\(alias, target) -> alias /= name && target == name && Map.lookup alias (scopeBindings scope) == Just bindingId)
-                (Map.toList (contextAliases (scopeContext scope)))
+{- | names the module, session or builtin environment that owns a declaration.
+a declaration without a recorded identity is reported as such rather than hidden.
+-}
+declarationOwner :: Maybe GlobalBindingId -> Text
+declarationOwner identity = case identity of
+    Just (ModuleBindingId path _) -> Text.pack path
+    Just (InitialBindingId _) -> "the current session"
+    Just (BootstrapBindingId _) -> "the builtin environment"
+    Nothing -> "an unrecorded origin"
+
+{- | reports two different declarations that would share one global name.
+globals are keyed by name alone, so both would be read as the same entity.
+-}
+clashingDeclarationsMessage :: Identifier -> Maybe GlobalBindingId -> Maybe GlobalBindingId -> Text
+clashingDeclarationsMessage name first second =
+    "Conflicting definitions for imported name '"
+        <> unIdentifier name
+        <> "': declared by both '"
+        <> declarationOwner first
+        <> "' and '"
+        <> declarationOwner second
+        <> "'"
+
+-- | reports one declaration that reached the importer in two different shapes.
+inconsistentDeclarationMessage :: Identifier -> Maybe GlobalBindingId -> Text
+inconsistentDeclarationMessage name owner =
+    "Inconsistent definitions for imported name '"
+        <> unIdentifier name
+        <> "' from '"
+        <> declarationOwner owner
+        <> "'"
 
 -- | resolves a module request to its canonical filesystem path.
 resolve :: [FilePath] -> FilePath -> IO (Maybe FilePath)
