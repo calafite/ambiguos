@@ -5,6 +5,7 @@
 -- modified: 2026-12-23
 module IrrelevanceTests (testIrrelevance) where
 
+import Core.Gate (verifyCoreContext)
 import Data.Text (Text)
 import qualified Data.Text as Text
 import Parser (parseProgram)
@@ -48,6 +49,26 @@ preamble =
         , ""
         ]
 
+-- | programs that must check in the elaborator and in the core.
+acceptedProbes :: [(String, Text)]
+acceptedProbes =
+    [ ("a member of a family over one proof checks at another proof", "moved :: Wrap RightChoice\nmoved = MkWrap\n")
+    , ("a function between families over two proofs", "retag :: Wrap LeftChoice -> Wrap RightChoice\nretag w = w\n")
+    , ("two stuck proofs index the same family", "relabel :: (a :: Choice) -> (b :: Choice) -> Wrap a -> Wrap b\nrelabel a b w = w\n")
+    , ("a record with a proof field ignores the proof it holds", "sameSig :: Id Sig (MkSig Zero LeftChoice) (MkSig Zero RightChoice)\nsameSig = Refl\n")
+    , ("an applied function ignores which proof it receives", "keep :: Choice -> Nat -> Nat\nkeep c n = n\n\nsameCall :: Id Nat (keep LeftChoice Zero) (keep RightChoice Zero)\nsameCall = Refl\n")
+    ]
+
+-- | programs that must be rejected, each with text its diagnostic must contain.
+rejectedProbes :: [(String, Text, Text)]
+rejectedProbes =
+    [ ("data in a type is not interchangeable", "bad :: Idx (Succ Zero)\nbad = MkIdx\n", "Type mismatch")
+    , ("a record with different data is not interchangeable", "bad :: Id Sig (MkSig Zero LeftChoice) (MkSig (Succ Zero) LeftChoice)\nbad = Refl\n", "Type mismatch")
+    , ("the proposition itself is not a proof of anything", "bad :: Tag Other\nbad = MkTag\n", "Type mismatch")
+    , ("proofs of different propositions are not interchangeable", "bad :: Wrap OnlyOther\nbad = MkWrap\n", "Type mismatch")
+    , ("two family members stay distinct", "bad :: Id (Fam RightChoice) FamLeft FamRight\nbad = Refl\n", "Type mismatch")
+    ]
+
 -- | attempts to derive an empty type from interchangeable proofs, each rejected by the
 -- elaborator with the text its diagnostic must contain.
 attackProbes :: [(String, Text, Text)]
@@ -64,6 +85,8 @@ attackProbes =
 testIrrelevance :: Context -> IO ()
 testIrrelevance preludeContext = do
     base <- checkText "irrelevance preamble" preludeContext preamble
+    mapM_ (assertAccepted base) acceptedProbes
+    mapM_ (assertRejected base) rejectedProbes
     mapM_ (assertAttackRejected base) attackProbes
 
 -- | parse and check source text in a context, stopping the suite on any failure.
@@ -72,6 +95,23 @@ checkText label context source = do
     statements <- orFail (label ++ " parse") (parseProgram source)
     (updated, _, _) <- orFail label (checkStatements context statements)
     pure updated
+
+-- | assert that the elaborator accepts a program and the core agrees on the whole context.
+assertAccepted :: Context -> (String, Text) -> IO ()
+assertAccepted base (label, source) = do
+    updated <- checkText label base source
+    assert (verifyCoreContext updated == Right ()) (label ++ ": the core rejected an accepted program")
+
+-- | assert that the elaborator rejects a program with the expected diagnostic text.
+assertRejected :: Context -> (String, Text, Text) -> IO ()
+assertRejected base (label, source, expected) = do
+    statements <- orFail (label ++ " parse") (parseProgram source)
+    case checkStatements base statements of
+        Left diagnostic ->
+            assert
+                (expected `Text.isInfixOf` renderTypeDiagnostic Nothing Nothing diagnostic)
+                (label ++ ": diagnostic does not mention " ++ Text.unpack expected ++ ": " ++ show diagnostic)
+        Right _ -> assert False (label ++ ": the elaborator accepted the program")
 
 -- | assert that the elaborator itself rejects an attack, without relying on the core.
 assertAttackRejected :: Context -> (String, Text, Text) -> IO ()

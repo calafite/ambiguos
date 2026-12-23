@@ -14,10 +14,14 @@ never guess, so an unknown name or an unsolved sort answers no.
 module TypeChecker.Irrelevance (
     declaresProposition,
     isPropConstructor,
+    proofTypes,
 ) where
 
-import AST (Expression (..), Identifier)
-import TypeChecker.Types (Context (..), DataInfo (..), resolveAlias, weakHeadNormalType)
+import AST (Expression (..), Identifier, Visibility)
+import qualified Data.Map.Strict as Map
+import Substitution (substitute)
+import TypeChecker.Meta (orderedMetaIds, stripLocated)
+import TypeChecker.Types (Context (..), DataInfo (..), extendContextType, resolveAlias, typeConstructorContext, weakHeadNormalType)
 import TypeChecker.Universe (isPropLevel)
 
 {- | tell whether a datatype declaration lives in the proposition sort.
@@ -44,3 +48,71 @@ isPropConstructor context name = any ownsName (contextData context)
   where
     resolved = resolveAlias context name
     ownsName info = declaresProposition context info && resolved `elem` map fst (dataConstructors info)
+
+{- | the types of two expressions, when the first is a proof of a proposition.
+
+the elaborator may only identify two proofs after it has read the type of the
+first from the context and seen that this type lives in the proposition sort.
+nothing is guessed: a form whose type is not read directly, a type with an
+unsolved metavariable, data in a type and a proposition itself all answer
+nothing. the caller must still show that the two types agree.
+-}
+proofTypes :: Context -> Expression -> Expression -> Maybe (Expression, Expression)
+proofTypes context left right = do
+    leftType <- knownType context left
+    rightType <- knownType context right
+    if any hasUnsolved [left, right, leftType, rightType] || not (isProposition context leftType)
+        then Nothing
+        else Just (leftType, rightType)
+  where
+    hasUnsolved = not . null . orderedMetaIds
+
+{- | read the type of an expression straight from the context.
+
+only variables and applications of them are understood: an application needs
+its function type to be a product with the same visibility. every other form
+answers nothing.
+-}
+knownType :: Context -> Expression -> Maybe Expression
+knownType context expression = case stripLocated expression of
+    Variable name -> Map.lookup name (contextTypes context)
+    Application visibility function argument -> do
+        functionType <- knownType context function
+        instantiate context visibility argument functionType
+    _ -> Nothing
+
+{- | read the kind of a type expression straight from the context.
+
+a datatype name has its declared kind, a local binder its own type. as for
+terms, only variables and applications of them are understood.
+-}
+knownKind :: Context -> Expression -> Maybe Expression
+knownKind context expression = case stripLocated expression of
+    Variable name
+        | name `elem` contextLocals context -> Map.lookup name (contextTypes context)
+        | otherwise -> Map.lookup name (contextTypes (typeConstructorContext context))
+    Application visibility function argument -> do
+        functionKind <- knownKind context function
+        instantiate context visibility argument functionKind
+    _ -> Nothing
+
+-- | apply a product type to one argument of the same visibility.
+instantiate :: Context -> Visibility -> Expression -> Expression -> Maybe Expression
+instantiate context visibility argument functionType = case weakHeadNormalType context functionType of
+    Pi expected parameter _ codomain
+        | expected == visibility -> Just (substitute parameter argument codomain)
+    _ -> Nothing
+
+{- | tell whether a type lives in the proposition sort.
+
+a product is a proposition when its codomain is, whatever its domain. any other
+type needs a kind read from the context that ends in the proposition sort.
+-}
+isProposition :: Context -> Expression -> Bool
+isProposition context ty = case weakHeadNormalType context ty of
+    Pi _ parameter domain codomain -> isProposition (extendContextType parameter domain context) codomain
+    other -> case knownKind context other of
+        Just kind -> case weakHeadNormalType context kind of
+            Universe level -> isPropLevel level
+            _ -> False
+        Nothing -> False

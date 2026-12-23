@@ -27,6 +27,7 @@ import qualified Data.Map.Strict as Map
 import qualified Data.Set as Set
 import Evaluation (areDefinitionallyEqual)
 import Substitution (alphaEquivalent, freeVariables, freshIdentifier, substitute)
+import TypeChecker.Irrelevance (proofTypes)
 import TypeChecker.Meta
     ( checkPatternSpine
     , freshMeta
@@ -161,7 +162,9 @@ unify ctx e1 e2 = do
                     else
                         if areDefinitionallyEqual env w1 w2
                             then pure ()
-                            else throwError (TypeMismatch t2 t1)
+                            else do
+                                interchangeable <- interchangeableProofs ctx t1 t2
+                                if interchangeable then pure () else throwError (TypeMismatch t2 t1)
         reg <- gets metaRegistry
         case (wh1, wsp1, wh2, wsp2) of
             (MetaVar i, _, _, _)
@@ -176,6 +179,26 @@ unify ctx e1 e2 = do
                 addUnivConstraint (ULeq l1 l2)
                 addUnivConstraint (ULeq l2 l1)
             _ -> fallbackDefEq
+
+{- | tell whether two expressions are proofs of one proposition.
+
+proofs of the same proposition are definitionally equal. the first expression's
+type is read from the context and must live in the proposition sort, and the
+second expression's type must unify with it. the unification runs on a copy of
+the state, so a failed or successful comparison leaves no trace. anything the
+elaborator cannot read, or any unsolved metavariable, answers no.
+-}
+interchangeableProofs :: Context -> Expression -> Expression -> Elab Bool
+interchangeableProofs context left right = do
+    solvedLeft <- zonk left
+    solvedRight <- zonk right
+    case proofTypes context solvedLeft solvedRight of
+        Nothing -> pure False
+        Just (leftType, rightType) -> do
+            saved <- get
+            agreed <- catchElab (unify context leftType rightType >> pure True) (const (pure False))
+            put saved
+            pure agreed
 
 -- | unify an actual type with an expected one, allowing cumulativity among type
 -- universes only.
