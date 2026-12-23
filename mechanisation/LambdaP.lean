@@ -95,12 +95,14 @@ import LambdaP.Full.RealLayout
 import LambdaP.Full.RealProducts
 import LambdaP.Full.RealCases
 import LambdaP.Full.RealSpines
+import LambdaP.Full.RealChildren
 import LambdaP.Full.RealNodes
 import LambdaP.Full.RealTrees
 import LambdaP.Full.RealPrimitive
 import LambdaP.Full.RealInduction
 import LambdaP.Full.RuntimeCalls
 import LambdaP.Full.RuntimeBranches
+import LambdaP.Full.RealHypotheses
 import LambdaP.Full.RealFeed
 import LambdaP.Full.RealArguments
 import LambdaP.Full.RealMethod

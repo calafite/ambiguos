@@ -4,7 +4,7 @@ created: 2026-12-23
 modified: 2026-12-23
 -/
 
-import LambdaP.Full.RealSpines
+import LambdaP.Full.RealChildren
 
 /-!
 # constructor realisation for flat declarations
@@ -18,20 +18,6 @@ namespace LambdaP.Full
 
 variable {U S : Signature} {R : Runtime} {F : Family} {M : Member} {C : Ctor}
   {f j c k : Nat} {p ix a : Tm} {v : Val} {σ : Sub} {Γ : Ctx}
-
-/-- the chosen meaning of a member at typed parameters and indices tests runtime trees. -/
-theorem FlatWorld.data (h : FlatWorld S R) (found : S.families f = some F)
-    (mem : F.members[j]? = some M) (dp : Judg S [] (.fields p (bound F.params) blank))
-    (di : Judg S [] (.fields ix (bound M.indices) (p.spineSub blank))) :
-    Real S R (.data f j p ix) a v ↔
-      DataReal S R (meaningOf S R) f F p (.value j ix a v) := by
-  obtain ⟨d⟩ := h.presentation found
-  have ps : Parameters S R F p := Interprets.fields h.model dp
-  have ixs : SpineAt S R (bound M.indices) (p.spineSub blank) ix ix ix :=
-    Interprets.fields h.model di
-  unfold Real
-  rw [(d.meaning mem ps ixs).chosen]
-  rfl
 
 /-- a recursive field without binders has the type of the member at the parameters and the
 indices of the field. -/
