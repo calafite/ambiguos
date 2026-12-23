@@ -4,21 +4,24 @@ Target: every definition and theorem of `metatheory.tex` as stated there. The
 files in `LambdaP/Pure/` are a finished warm-up (untyped conversion, five fixed
 type formers) and are superseded by `LambdaP/Full/`.
 
+**Current status, 2026-12-23.** Presupposition is complete. The proposed
+fundamental lemma for the current model is false. See the checked
+counterexample in Full/PrimitiveAlias and the blocker below.
+
 ## Decisions
 
 - Conversion is the paper's typed judgemental equality, one inductive over a
   judgement-form index so each metatheorem is one induction.
-- Canonicity is proved by a partial equivalence relation on closed terms,
-  indexed by deterministic weak head reduction. Equal interpretations of
-  convertible types come from the fundamental lemma, so no injectivity or
-  initiality is needed. The paper's statement is kept; its proof differs.
+- The attempted canonicity proof uses a partial equivalence relation on
+  closed terms and deterministic weak head reduction. The paper uses
+  conversion classes. That difference matters for primitive arguments.
 - Declarations of inductive families are data (closed telescopes), terms carry
   argument spines, and a constructor's telescopes are instantiated by
   simultaneous substitution.
 - Marks on products, abstractions, applications, lets and constructor fields.
 - Erasure targets `Basic.Expr`, so `Simulation.lean` is reused as it is.
-- Partial constants, run facts and total definitions are entries of one ordered
-  signature; translations substitute constants.
+- The intended translation substitutes constants in a signature ordered by
+  stages. Only the pure declarations have been implemented in Full.
 
 ## Order
 
@@ -57,7 +60,8 @@ types and reduct checked).
   declared type at every reached pair.
 - DataRel and DataReal are inductives with a mode index (value, field list,
   function over a domain telescope), so recursion stays strictly positive.
-- Then: uniqueness, PER and head-expansion laws, fundamental lemma, thm:pure.
+- Uniqueness, the equivalence laws and head expansion are proved. The
+  fundamental lemma and thm:pure remain open.
 
 Since then: Full/Model (interpretation, strictly positive) and Full/Laws
 (closure under typed reduction, dependence on lower universes only, and
@@ -92,33 +96,90 @@ uniqueness of the interpretation) build with no sorry.
   allow arbitrary contexts and signatures. Use a checked signature and a
   formed context in metatheorems. Separate source cases without recursion,
   higher order primitive calls with their own costs, and the erasure part
-  of substitution are still open. There is no derivation of Ordered from
-  Pure yet. No claim about runs follows just from generating bodies.
+  of substitution are still open. Full/Prefixes now derives Ordered from
+  Pure. Generating code alone gives no adequacy result.
 
 Done since: Full/Families, DataLaws, InterpLaws (every interpreted type is a
 partial equivalence closed under typed head expansion, telescopes and families
 included).
 
-## Next
+## Presupposition, 2026-12-23
 
-0. Started: Full/Generation has Formed, IsType, context conversion of the
-   newest variable, generation for products and IsType under instantiation.
-1. Full/Presupposition: in a formed context, a derivable equality has both
-   sides typed at its type, and the type of a typed term is a type. Needed
-   because El asks for the typing of both closed instances, and the
-   congruence rules (piCong, appCong, conCong, elimCong and the rest) do not
-   carry it. Do not add premises to the rules instead: that would prove the
-   theorems for a smaller system than the paper's. Needs generation for pi,
-   context conversion through Judg.subst, and functionality for telescopes
-   whose base changes (hs over ms in elimCong).
-2. Full/Fundamental. Env is a partial equivalence on substitutions:
-     nil; cons: Env G s s', Meaning i (A s) S, Meaning i (A s') S,
-     Equal (A s) (A s') (sort i), El S (A s) a a'.
-   typed a A:   for related s s', one S interprets (A s), (A s') and
-                El S (A s) (a s) (a s').
-   equal a b A: the same with El S (A s) (a s) (b s').
-   fields:      the same entry by entry, following binds.
-   The syntactic parts of El come from Judg.subst and Judg.functional.
-   Semantic types of declared telescopes: choose Phi T as the unique S with
-   Meaning T S, voidSem otherwise, which gives Tele from fields directly.
-3. thm:pure from it; then plan items 7 to 11.
+- Full/Prefixes proves Judg.extend, Ordered.checked and Pure.ordered. The
+  last theorem checks a structural block in its common prefix and weakens
+  each kernel derivation as the block is inserted. This closes the gap
+  recorded in the audit above.
+- Full/Scope, Telescopes, Variables, Formation and Motives derive scoping,
+  transport of the right spine across equal bases, validity of constructor
+  fields, and typed selection and application of motives.
+- Full/BinderContext, FieldBinders, Hypotheses and Methods prove validity of
+  every computed method telescope, including functional recursive fields.
+  FamilyConversion and Conversions handle dependent right endpoints.
+- Full/Presupposition proves Judg.presupposition for all four forms,
+  Judg.regular for types of terms, and Judg.endpoints for both terms and
+  their type. These use a formed context and a checked signature, as in
+  the paper. The raw primitive rule alone does not check the argument
+  telescope. Ordered supplies this fact. No rules were changed.
+- Full/RegularExamples uses these theorems on open elimination, computation,
+  a change of motive by local definition, a functional field, an ordered
+  structural block and a primitive operation.
+
+## Closing substitutions, 2026-12-23
+
+- Full/Related proves symmetry, transitivity, expansion and conversion for
+  Related, decoding at a universe, and Interp.chosen for the unique choice
+  of meaning at an interpreted type.
+- Full/Environment proves Env.symm, Env.trans, Env.lookup, Env.variable
+  and Judg.instances. The two type instances in Env.cons share one meaning.
+  Their level witnesses are local. Env.push uses one common universe, and
+  Env.types derives the typed equality from the context formation proof.
+  Judg.instances reads the type at a common base and the two terms at
+  substitutions related to it. This separates the syntactic part of El.
+  PrimitiveAlias.alias_env and alias_lookup exercise a nonidentity pair.
+
+## Blocker for the proposed fundamental lemma, 2026-12-23
+
+Full/PrimitiveAlias proves counterexample and empty_instance. Even a closed
+erasable term of literal type in a checked pure program with a valid runtime
+need not be related to itself in the current model.
+
+1. Declare a singleton with a uniform literal parameter and no fields.
+   The operation takes the singleton at zero and returns seven at every
+   canonical typed input in its prefix. PrimitiveAlias.checked proves the
+   complete table condition. The table is defined by classical membership
+   in the required domain.
+2. Declare a transparent alias for zero after the operation. Apply the
+   operation to the constructor with the alias as its parameter. The
+   parameter converts to zero. The argument is canonical and typed in the
+   new signature (later_input). Every table checked in the old prefix
+   must omit this raw input (prefix_omits), since the alias is unavailable
+   there. The old totality check does not persist (not_total).
+3. Red.deepCon normalises fields but keeps parameters verbatim. Red.prim
+   therefore consults a missing entry. The closed term cannot step (stuck)
+   or satisfy litSem (unrelated), despite its typing (typed).
+4. The same term converts to seven by congruence and the original equation
+   (converts). Its erasure returns seven at cost one (execution). This
+   refutes the proposed reduction-based proof obligation. It gives no
+   counterexample to the paper's thm:pure, which asks for conversion.
+
+No typing rule, signature check, reduction rule or interpretation was
+changed to exclude the example. The failed proof obligation must be
+resolved before resuming the induction over Judg. A future proof needs
+a justification of how the single table on canonical trees in the paper
+is accessed when two representations differ in omitted parameters. A
+table on arbitrary raw terms with totality only in its prefix does not
+supply reduction at the later syntax. Keep the example as a regression
+test for the distinction between conversion and reduction.
+
+## Verification, 2026-12-23
+
+The full build passed all 123 jobs with Lean 4.37.1. The axiom audit
+of all 212 named declarations in the 17 new modules from Full/Prefixes
+through Full/PrimitiveAlias found only propext, Classical.choice and
+Quot.sound. No typing premises were added.
+
+## Remaining work
+
+The fundamental lemma, realisation of erasure, observation types and
+decoding, thm:pure and the later calculus and Lean theorems remain open.
+The order above lists the intended scope.
