@@ -27,7 +27,8 @@ import qualified Data.Map.Strict as Map
 import qualified Data.Set as Set
 import Evaluation (areDefinitionallyEqual)
 import Substitution (alphaEquivalent, freeVariables, freshIdentifier, substitute)
-import TypeChecker.Irrelevance (proofTypes)
+import TypeChecker.CaseCongruence (AlignedBranch (..), alignBranches)
+import TypeChecker.Irrelevance (proofTypes, withUnknownBinders)
 import TypeChecker.Meta
     ( checkPatternSpine
     , freshMeta
@@ -123,7 +124,8 @@ unify ctx e1 e2 = do
             if settled then pure () else unifyStructure z1 z2
   where
     {- | compare two expressions that differ after the quick checks, by their
-    outermost structure, falling back to unfolding definitions. -}
+    outermost structure, falling back to unfolding definitions. a case ignores
+    its motive here, as the value comparison it falls back to does. -}
     unifyStructure :: Expression -> Expression -> Elab ()
     unifyStructure z1 z2 = case (z1, z2) of
         (Application v1 f1 a1, Application v2 f2 a2)
@@ -150,6 +152,16 @@ unify ctx e1 e2 = do
                     ( do
                         unify ctx d1 d2
                         unifyUnderBinder ctx d1 (p1, b1) (p2, b2)
+                    )
+                    (unfoldAndRetry z1 z2)
+        (Case s1 _ branches1, Case s2 _ branches2)
+            | null (orderedMetaIds z1)
+            , null (orderedMetaIds z2)
+            , Just aligned <- alignBranches branches1 branches2 ->
+                tryElab
+                    ( do
+                        unify ctx s1 s2
+                        mapM_ (unifyBranch ctx) aligned
                     )
                     (unfoldAndRetry z1 z2)
         (Identity, Identity) -> pure ()
@@ -206,6 +218,14 @@ unifyUnderBinder context domain (leftName, leftBody) (rightName, rightBody)
             (extendContextType fresh domain context)
             (substitute leftName (Variable fresh) leftBody)
             (substitute rightName (Variable fresh) rightBody)
+
+{- | unify the two bodies of a pair of case branches.
+
+the variables the patterns bind have no known type here, so none of them can
+be read as a proof while the bodies are compared.
+-}
+unifyBranch :: Context -> AlignedBranch -> Elab ()
+unifyBranch context branch = unify (withUnknownBinders (alignedBinders branch) context) (alignedLeft branch) (alignedRight branch)
 
 {- | accept two expressions that need no unfolding to be equal.
 

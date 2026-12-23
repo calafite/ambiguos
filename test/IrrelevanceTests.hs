@@ -5,15 +5,17 @@
 -- modified: 2026-12-23
 module IrrelevanceTests (testIrrelevance) where
 
-import AST (Expression (..), Identifier (..), Visibility (..))
+import AST (CaseBranch (..), Expression (..), Guard (..), GuardedRhs (..), Identifier (..), Pattern (..), Visibility (..))
 import Core.Gate (verifyCoreContext)
 import Data.Either (isLeft, isRight)
+import Data.Maybe (isNothing)
 import Data.Text (Text)
 import qualified Data.Text as Text
 import Parser (parseProgram)
 import Support (assert, orFail)
 import TypeChecker (Context, checkStatements, renderTypeDiagnostic)
-import TypeChecker.Types (runElab)
+import TypeChecker.CaseCongruence (AlignedBranch (..), alignBranches)
+import TypeChecker.Types (extendContextType, runElab)
 import TypeChecker.Unify (unify)
 
 -- | the declarations every probe below builds on: a two constructor proposition,
@@ -64,6 +66,7 @@ acceptedProbes =
     , ("an applied function ignores which proof it receives", "keep :: Choice -> Nat -> Nat\nkeep c n = n\n\nsameCall :: Id Nat (keep LeftChoice Zero) (keep RightChoice Zero)\nsameCall = Refl\n")
     , ("a function into a proposition is a proof", functionFamilies <> "movedFunction :: ProofFun (\\(n :: Nat) -> RightChoice)\nmovedFunction = MkProofFun\n")
     , ("a function from numbers to types ignores the proof it mentions", functionFamilies <> "movedTypes :: TypeFun (\\(n :: Nat) -> Wrap RightChoice)\nmovedTypes = MkTypeFun\n")
+    , ("a stuck case in a type ignores the proof in a branch", stuckFamilies "k" "Nat" <> "moveStuck :: (n :: Nat) -> LeftFam n -> RightFam n\nmoveStuck n x = x\n")
     , ("large proofs are compared before their definitions are unfolded", sharedTrees "Prop" 14 <> "idw :: W p14 -> W q14\nidw w = w\n")
     ]
 
@@ -109,6 +112,24 @@ functionFamilies =
         , ""
         ]
 
+-- | two type families defined by a case on a number that differ only in the proof they
+-- mention. the first argument names the variable the right family binds in its
+-- successor branch, and the second is the type the right family returns there.
+stuckFamilies :: Text -> Text -> Text
+stuckFamilies variable successor =
+    Text.unlines
+        [ "LeftFam :: Nat -> Type"
+        , "LeftFam n = case n of"
+        , "    Zero -> Wrap LeftChoice"
+        , "    Succ m -> Nat"
+        , ""
+        , "RightFam :: Nat -> Type"
+        , "RightFam n = case n of"
+        , "    Zero -> Wrap RightChoice"
+        , "    Succ " <> variable <> " -> " <> successor
+        , ""
+        ]
+
 -- | a function over a proof and a number, used to run code beside proof arguments.
 byRunPrelude :: Text
 byRunPrelude = "isZeroNat :: Nat -> Bool\nisZeroNat n = case n of\n    Zero -> True\n    Succ k -> False\n\nkeep :: Choice -> Nat -> Bool\nkeep c n = isZeroNat n\n\n"
@@ -125,6 +146,7 @@ rejectedProbes =
     , ("two family members stay distinct", "bad :: Id (Fam RightChoice) FamLeft FamRight\nbad = Refl\n", "Type mismatch")
     , ("functions into data stay apart", functionFamilies <> "bad :: DataFun (\\(n :: Nat) -> Succ Zero)\nbad = MkDataFun\n", "Type mismatch")
     , ("functions into different types stay apart", functionFamilies <> "bad :: TypeFun (\\(n :: Nat) -> Nat)\nbad = MkTypeFun\n", "Type mismatch")
+    , ("a stuck case in a type keeps different data in a branch apart", stuckFamilies "k" "Bool" <> "bad :: (n :: Nat) -> LeftFam n -> RightFam n\nbad n x = x\n", "Type mismatch")
     , ("trees of data stay apart however they are shared", sharedTrees "Type" 3 <> "bad :: W p3 -> W q3\nbad w = w\n", "Type mismatch")
     ]
 
@@ -148,6 +170,8 @@ testIrrelevance preludeContext = do
     mapM_ (assertRejected base) rejectedProbes
     mapM_ (assertAttackRejected base) attackProbes
     testUnifier base
+    testPatternBinders base
+    testBranchAlignment
 
 -- | parse and check source text in a context, stopping the suite on any failure.
 checkText :: String -> Context -> Text -> IO Context
@@ -194,3 +218,35 @@ testUnifier base = do
     assert (not (unifies (name "Choice") (name "Other"))) "two propositions do not unify"
     assert (not (unifies (name "Zero") (Application Explicit (name "Succ") (name "Zero")))) "different numbers do not unify"
     assert (isLeft (runElab (unify base (name "Zero") (name "LeftChoice")))) "a number and a proof do not unify"
+
+-- | variables bound by a case pattern are never read as proofs, even when the fresh
+-- name chosen for one of them collides with a proof that is in scope.
+testPatternBinders :: Context -> IO ()
+testPatternBinders base = do
+    let name = Variable . Identifier
+        scoped = extendContextType (Identifier "s") (name "Nat") (extendContextType (Identifier "c1") (name "Choice") base)
+        branch body = CaseBranch (PatCon (Identifier "Succ") [PatVar (Identifier "c")]) [GuardedRhs [] body] []
+        caseOf body = Case (name "s") Nothing [branch body]
+        caseWith body = Case (name "s") Nothing [CaseBranch (PatCon (Identifier "Succ") [PatWild]) [GuardedRhs [] body] []]
+        unifies left right = isRight (runElab (unify scoped left right))
+    assert (unifies (caseOf (name "c")) (caseOf (name "c"))) "two equal cases unify"
+    assert (not (unifies (caseOf (name "c")) (caseOf (name "RightChoice")))) "a pattern variable is not a proof"
+    assert (not (unifies (caseOf (name "RightChoice")) (caseOf (name "c")))) "a pattern variable is not a proof on the right either"
+    assert (unifies (caseWith (name "LeftChoice")) (caseWith (name "RightChoice"))) "closed proofs in the branches of two cases are interchangeable"
+    assert (not (unifies (caseWith (name "Zero")) (caseWith (name "True")))) "closed data in the branches of two cases stays apart"
+
+-- | the branches of two cases pair up only when their shapes agree, and bound names are shared.
+testBranchAlignment :: IO ()
+testBranchAlignment = do
+    let name = Variable . Identifier
+        branch variable body = CaseBranch (PatCon (Identifier "Succ") [PatVar (Identifier variable)]) [GuardedRhs [] body] []
+        guarded = CaseBranch (PatCon (Identifier "Succ") [PatVar (Identifier "m")]) [GuardedRhs [BoolGuard (name "ok")] (name "m")] []
+        plain = branch "m" (name "m")
+    case alignBranches [branch "m" (name "m")] [branch "k" (name "k")] of
+        Just [aligned] -> do
+            assert (alignedLeft aligned == alignedRight aligned) "branches that differ only in a bound name become equal"
+            assert (length (alignedBinders aligned) == 1) "one bound name gives one binder"
+        other -> assert False ("the branches did not align: " ++ show other)
+    assert (isNothing (alignBranches [plain] [])) "branch lists of different length do not align"
+    assert (isNothing (alignBranches [plain] [guarded])) "a guarded branch does not align"
+    assert (isNothing (alignBranches [plain] [CaseBranch PatWild [GuardedRhs [] (name "m")] []])) "branches with different patterns do not align"

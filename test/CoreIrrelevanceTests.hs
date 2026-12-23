@@ -25,6 +25,7 @@ testCoreIrrelevance = do
     testEliminatorsStayStrict
     testIndexedFamilies
     testSharedProofs
+    testAlternativeScopes
 
 -- | proofs of one proposition are interchangeable wherever the core compares terms.
 testProofsConvert :: IO ()
@@ -110,6 +111,20 @@ testSharedProofs = do
     assert (convertible deep (wrapOf (chainTerm "left" depth)) (wrapOf (chainTerm "right" depth)) == Right True) "large proofs index one family without unfolding"
     assert (check deep [] (constructor "Wrap" "MkWrap") (wrapOf (chainTerm "right" depth)) == Right ()) "a member of a family checks at a large proof"
     assert (convertible deep (idxOf (chainTerm "total" 3)) (idxOf (chainTerm "other" 3)) == Right False) "large data stays distinct"
+
+-- | alternative bodies sit in a scope whose binders are not tracked, so only closed terms are proofs there.
+testAlternativeScopes :: IO ()
+testAlternativeScopes = do
+    let natCase zeroBody succBody =
+            Case
+                (Bound 0)
+                (Lambda Explicit natType typeSort)
+                [ConstructorAlt (constructorRef "Nat" "Zero") 0 zeroBody, ConstructorAlt (constructorRef "Nat" "Succ") 1 succBody]
+        stuck = [natType]
+    assert (convertibleIn env stuck (natCase (wrapOf first) natType) (natCase (wrapOf second) natType) == Right True) "closed proofs inside alternatives are interchangeable"
+    assert (convertibleIn env stuck (natCase (idxOf zero) natType) (natCase (idxOf (succ' zero)) natType) == Right False) "closed data inside alternatives stays distinct"
+    assert (convertibleIn env stuck (natCase natType (wrapOf (Bound 0))) (natCase natType (wrapOf first)) == Right False) "a field bound by an alternative is not a known proof"
+    assert (convertibleIn env stuck (natCase natType (wrapOf (Bound 0))) (natCase natType (wrapOf (Bound 0))) == Right True) "the same field compares equal to itself"
 
 -- | the fixture environment extended by four chains of definitions of one depth.
 -- each level applies an opaque function to the previous level twice, so full unfolding is exponential.

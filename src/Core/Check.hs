@@ -24,6 +24,7 @@ import Core.Error (CoreError (..))
 import Core.Syntax (CaseAlt (..), DataDecl (coreDataType), GlobalEnv (..), GlobalRef (..), Term (..), alternativeBody, globalTypeOf)
 import Core.Term (applicationSpine, applyMany, isClosedCore, shift, substituteTop)
 import qualified Data.Map.Strict as Map
+import Data.Maybe (fromMaybe)
 import Data.Set (Set)
 import qualified Data.Set as Set
 import LiteralSemantics (sameFloatForConversion)
@@ -194,12 +195,13 @@ convStructure env scope unfoldedL unfoldedR l r =
 -- the core derives everything itself: it infers the type of the left term in
 -- the given scope, requires that type to live in the proposition sort by
 -- inferring that sort, and requires the right term's inferred type to be
--- convertible with it. a type that cannot be inferred, an unknown scope, data
--- in a type, and a proposition itself all answer no. only an exhausted
--- conversion budget is reported as a failure.
+-- convertible with it. a type that cannot be inferred, data in a type, and a
+-- proposition itself all answer no. an unknown scope has no known local, so
+-- only terms that mention no local variable can be inferred in it, and any
+-- other term has no type there. only an exhausted conversion budget is
+-- reported as a failure.
 sameProposition :: GlobalEnv -> Scope -> Term -> Term -> Normalize Bool
-sameProposition _ Nothing _ _ = pure False
-sameProposition env (Just locals) left right = do
+sameProposition env scope left right = do
     tick
     leftType <- inferOrUnknown env locals left
     case leftType of
@@ -213,6 +215,8 @@ sameProposition env (Just locals) left right = do
                     case rightType of
                         Nothing -> pure False
                         Just other -> conv env (Just locals) Set.empty Set.empty proposition other
+  where
+    locals = fromMaybe [] scope
 
 -- | infer a type, answering nothing when the term has none in this scope.
 -- an exhausted budget still fails, because it says nothing about the term.

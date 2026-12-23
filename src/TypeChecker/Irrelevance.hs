@@ -15,6 +15,7 @@ module TypeChecker.Irrelevance (
     declaresProposition,
     isPropConstructor,
     proofTypes,
+    withUnknownBinders,
 ) where
 
 import AST (Expression (..), Identifier, Visibility)
@@ -106,6 +107,19 @@ instantiate context visibility argument functionType = case weakHeadNormalType c
     Pi expected parameter _ codomain
         | expected == visibility -> Just (substitute parameter argument codomain)
     _ -> Nothing
+
+{- | bind variables whose types are not known.
+
+each name hides whatever the context said about it, so that it is never read as
+a proof, a local or a definition. this is how the variables a case pattern
+binds are entered when two case expressions are compared.
+-}
+withUnknownBinders :: [Identifier] -> Context -> Context
+withUnknownBinders names context = foldr hide context names
+  where
+    hide name current =
+        let shadowed = extendContextType name (Hole Nothing) current
+         in shadowed{contextTypes = Map.delete name (contextTypes shadowed)}
 
 {- | tell whether a type lives in the proposition sort.
 
