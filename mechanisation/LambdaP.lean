@@ -73,3 +73,6 @@ import LambdaP.Full.MethodResult
 import LambdaP.Full.Flat
 import LambdaP.Full.TeleSubst
 import LambdaP.Full.HypothesisTerm
+import LambdaP.Full.Reindex
+import LambdaP.Full.Recursion
+import LambdaP.Full.Finitary
