@@ -21,6 +21,8 @@ a false axiom. Never import it.
 | Fundamental theorem: every derivable expression is realised by its denotation | `Derives.sound` | `Derivation.lean` |
 | Run facts of derivable programs hold at every depth at least the unfolding count | `run_fact_derived` | `Derivation.lean` |
 | A partial function carried through the whole argument | `Countdown.test_holds` | `Countdown.lean` |
+| Confluence of the pure target's reduction | `Red.confluent`, `Conv.trans` | `Pure/Reduction.lean` |
+| Consistency, canonicity and adequacy of erasure for a core of the pure target | `consistent`, `canonicity_bool`, `adequacy_bool`, `adequacy_nat` | `Pure/Theorems.lean` |
 | A sharing run has an unshared run with the same value | `Shared.unshare`, `run_fact_shared` | `Sharing.lean`, `Realisability.lean` |
 | A sharing run which stores counts with its values computes the unshared unfolding count exactly | `Counted.replay` | `Replay.lean` |
 | The count of a sharing run is not a depth bound | `shared_count_unsound` | `Examples.lean` |
@@ -48,6 +50,18 @@ besides the three standard ones. It fails on facts whose evaluation needs a
 step the kernel cannot take, as in the examples with the opaque `mixHash`.
 
 ## What is not proved
+
+The pure target in `Pure/` differs from the paper's:
+
+- conversion is untyped (a common reduct), so the conclusions are untyped
+  conversions. every derivation of the typed presentation is a derivation here,
+  but the conclusion is weaker than a typed equality.
+- the data are booleans, natural numbers, the empty type, identity and
+  well-founded trees, not arbitrary mutual indexed families.
+- there are no total definitions, primitives or literals, and constructor
+  fields are never dropped.
+- abstractions carry no domain, and the abstraction rule asks for the codomain
+  to be a type.
 
 - `Derives` has no rule for general inductive families. Accessibility
   recursion and the thunked trees are proved rule by rule in

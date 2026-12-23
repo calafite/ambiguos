@@ -8,3 +8,4 @@ import LambdaP.SharedHits
 import LambdaP.Derivation
 import LambdaP.Countdown
 import LambdaP.Replay
+import LambdaP.Pure.Theorems
