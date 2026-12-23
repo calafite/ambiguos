@@ -88,7 +88,7 @@ theorem Judg.erased (d : Judg U Γ J) (world : RealWorld P R) (runs : P.Runs R)
     exact RealTerm.prim (world.prims runs) (ext.primitives found) args.isSpine a
   case const g ca cb A d _ _ => exact Globals.name names ext world.model g ⟨ca, cb, ⟨_, A⟩, d⟩
   case con found mem ctor params _ _ _ args _ =>
-    exact RealTerm.con world.toDirectWorld ext found mem ctor params args
+    exact RealTerm.con world.toShallowWorld ext found mem ctor params args
   case elim f m g p ms hs ix s _ _ methods _ major =>
     exact recs f m g p ms hs ix s methods major
   case conv _ eq term _ =>

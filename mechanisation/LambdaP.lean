@@ -128,5 +128,6 @@ import LambdaP.Full.Adequacy
 import LambdaP.Full.Staged
 import LambdaP.Full.IndexedExamples
 import LambdaP.Full.RealLiteral
-import LambdaP.Full.DirectPure
+import LambdaP.Full.ShallowPure
 import LambdaP.Full.DirectExamples
+import LambdaP.Full.ParamExamples

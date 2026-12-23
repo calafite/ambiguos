@@ -12,120 +12,131 @@ import LambdaP.Full.RealMethod
 
 namespace LambdaP.Full
 
-/-- the assertion for the three modes of the data realisation relation. a field tuple is claimed
-only when its arguments are direct, all recursive targets exist and its spine is typed. -/
-def RealClaim (S : Signature) (R : Runtime) (f : Nat) (F : Family) (ms hs : Tm)
+/-- the assertion for the three modes of the data realisation relation, at parameters `p`. the
+semantic relation of the term to itself supplies the typing of every field, omitted or not, over
+the parameters of the type. -/
+def RealClaim (S : Signature) (R : Runtime) (f : Nat) (F : Family) (p ms hs : Tm)
     (names : Nat → Name) (fixed : List Val) : RealMode → Prop
-  | .value j ix a v => ix = .nil → Works S R f ms hs names fixed j a v
-  | .fields args b a v => (∀ arg ∈ args, arg.Direct) →
+  | .value j ix a v => ix = .nil → DataRel S (meaningOf S R) f F p (.value j ix a a) →
+      Works S R f ms hs names fixed p j a v
+  | .fields args b a v => (∀ arg ∈ args, arg.Shallow) →
       (∀ m, (∃ k ds ix, Arg.recursive k ds m ix ∈ args) → ∃ N, F.members[m]? = some N) →
-      (∃ k, Judg S [] (.fields a (entries f F.params.length k args) b)) →
-      ∃ xs, v = pack xs ∧ Prepared S R f ms hs names fixed args a xs
+      DataRel S (meaningOf S R) f F p (.fields args b b a a) →
+      ∃ xs, v = pack xs ∧ Prepared S R f ms hs names fixed p b args a xs
   | .function ds _ j ix x v => ds = [] → ix = .nil →
-      (∃ m, ms.get j = some m) ∧ Typed S x (.data f j .nil .nil) ∧
-        Real S R (.data f j .nil .nil) x v ∧ Works S R f ms hs names fixed j x v
+      DataRel S (meaningOf S R) f F p (.value j ix x x) →
+      (∃ m, ms.get j = some m) ∧ Typed S x (.data f j p .nil) ∧
+        Real S R (.data f j p .nil) x v ∧ Works S R f ms hs names fixed p j x v
 
 variable {S U : Signature} {R : Runtime} {F : Family} {M : Member} {C : Ctor}
-  {f j c l : Nat} {ms hs s : Tm} {names : Nat → Name} {fixed : List Val} {P : Program}
+  {f j c l : Nat} {ms hs s p : Tm} {names : Nat → Name} {fixed : List Val} {P : Program}
 
-/-- a typed field spine with a head entry has a typed head and a typed tail. -/
-theorem Judg.fields_cons_inv {Γ : Ctx} {x t : Tm} {e : Entry} {es : List Entry} {b : Sub}
-    (d : Judg S Γ (.fields (.cons x t) (e :: es) b)) :
-    Judg S Γ (.typed x (e.type.subst b)) ∧
-      Judg S Γ (.fields t es (if e.binds then Sub.cons x b else b)) := by
-  cases d with
-  | cons ty rest => exact ⟨ty, rest⟩
+/-- a recursive field without binders has the type of the family at the parameters. -/
+theorem childType_empty {b : Sub} : childType f p [] j .nil b = .data f j p .nil := by
+  simp [LambdaP.Full.childType, pis, substTele, Tm.subst, Nat.add_zero, Tm.rename_id]
 
-/-- a recursive field without binders of a direct family is a member of the family. -/
-theorem Direct.childType {k : Bool} {n : Nat} (empty : F.params = []) (b : Sub) :
-    ((Arg.recursive k [] j Tm.nil).type f F.params.length n).subst b = .data f j .nil .nil := by
-  simp [Arg.type, pis, empty, varSpine, Tm.subst]
+/-- the semantic relation of a member of a family at typed parameters and indices is the data
+relation. -/
+theorem ShallowWorld.rel {a b : Tm} {ix : Tm} (world : ShallowWorld S R)
+    (found : S.families f = some F) (mem : F.members[j]? = some M)
+    (dp : Judg S [] (.fields p (bound F.params) blank))
+    (di : Judg S [] (.fields ix (bound M.indices) (p.spineSub blank)))
+    (r : Related S R (.data f j p ix) a b) :
+    DataRel S (meaningOf S R) f F p (.value j ix a b) := by
+  obtain ⟨d⟩ := world.presentation found
+  have ps : Parameters S R F p := Interprets.fields world.model dp
+  have ixs : SpineAt S R (bound M.indices) (p.spineSub blank) ix ix ix :=
+    Interprets.fields world.model di
+  obtain ⟨_, _, m, e⟩ := r
+  have same := (d.meaning mem ps ixs).unique m
+  rw [← same] at e
+  exact e.2.2.2
 
 /-- the eliminator at a typed direct child is typed at the result of its motive. -/
-theorem CasesAt.elimTyped {x : Tm} {N : Member} (world : DirectWorld S R)
-    (found : S.families f = some F) (h : CasesAt S R f F l .nil ms hs .nil ms hs)
-    (mem : F.members[j]? = some N) (tx : Typed S x (.data f j .nil .nil)) :
-    Typed S (.elim f j .nil ms hs .nil x) (resultAt ms j .nil x) := by
-  have inds : SpineAt S R (bound N.indices) (Tm.nil.spineSub blank) .nil .nil .nil := by
-    rw [((world.direct f F found).2 N (List.mem_of_getElem? mem)).1]; exact .nil
+theorem CasesAt.elimTyped {x : Tm} {N : Member} (world : ShallowWorld S R)
+    (found : S.families f = some F) (h : CasesAt S R f F l p ms hs p ms hs)
+    (mem : F.members[j]? = some N) (tx : Typed S x (.data f j p .nil)) :
+    Typed S (.elim f j p ms hs .nil x) (resultAt ms j .nil x) := by
+  have inds : SpineAt S R (bound N.indices) (p.spineSub blank) .nil .nil .nil := by
+    rw [(world.shallow f F found N (List.mem_of_getElem? mem)).1]; exact .nil
   exact ((h.equal found mem inds (.reflexive tx)).endpoints world.sig .nil).1
 
 /-- induction over a realised tree, simultaneously for every member. -/
-theorem DataReal.calls {mode} (world : DirectWorld S R) (found : S.families f = some F)
-    (h : CasesAt S R f F l .nil ms hs .nil ms hs)
-    (branches : Branches S R f F ms hs names fixed)
-    (data : DataReal S R (meaningOf S R) f F .nil mode) :
-    RealClaim S R f F ms hs names fixed mode := by
-  have empty := (world.direct f F found).1
+theorem DataReal.calls {mode} (world : ShallowWorld S R) (found : S.families f = some F)
+    (h : CasesAt S R f F l p ms hs p ms hs)
+    (branches : Branches S R f F p ms hs names fixed)
+    (data : DataReal S R (meaningOf S R) f F p mode) :
+    RealClaim S R f F p ms hs names fixed mode := by
+  have dp := h.params.first.1
   induction data with
-  | @value j ix a c C M p fields v mem ctor red _ ih =>
-    intro eq
+  | @value j ix a c C M p₁ fields v mem ctor red _ ih =>
+    intro eq rel
     subst ix
-    obtain ⟨_, members⟩ := world.direct f F found
-    have params := (red.2.1.conInv found mem ctor).1
-    have typed := (red.2.1.conInv found mem ctor).2
-    rw [empty] at params
-    have ep := params.fields_nil
-    subst p
+    obtain ⟨indices, members⟩ := world.shallow f F found M (List.mem_of_getElem? mem)
     have chk := world.sig.checked.family found
-    obtain ⟨xs, rfl, ready⟩ := ih
-      ((members M (List.mem_of_getElem? mem)).2 C (List.mem_of_getElem? ctor)).2
-      (by
-        rintro n ⟨b, ds, ix, slot⟩
-        cases chk with
-        | intro valid _ _ _ _ =>
-          exact ⟨_, List.getElem?_eq_getElem (valid M (List.mem_of_getElem? mem) C
-            (List.mem_of_getElem? ctor) b ds n ix slot)⟩)
-      ⟨0, typed⟩
-    exact ready.node world found h mem ctor red branches
+    cases rel with
+    | @value j' ix' a' b' c' C' M' q₁ b₁ q₂ b₂ memR ctorR pe pe' redR redR' fr sp sp' =>
+      rw [mem] at memR
+      cases memR
+      have value₂ := Steps.unique S redR.1 (v := .con f j c' q₂ b₂) trivial trivial redR'.1
+      injection value₂ with _ _ _ hp₂ ha₂
+      subst hp₂ ha₂
+      have value := Steps.unique S red.1 (v := .con f j c' q₁ b₁) trivial trivial redR.1
+      injection value with _ _ hc hp ha
+      subst hc hp ha
+      rw [ctor] at ctorR
+      cases ctorR
+      obtain ⟨xs, rfl, ready⟩ := ih (members C (List.mem_of_getElem? ctor)).2
+        (by
+          rintro n ⟨b, ds, ix, slot⟩
+          cases chk with
+          | intro valid _ _ _ _ =>
+            exact ⟨_, List.getElem?_eq_getElem (valid M (List.mem_of_getElem? mem) C
+              (List.mem_of_getElem? ctor) b ds n ix slot)⟩) fr
+      have args := ready.typed (Δ := []) rfl (Parameters.above h.params)
+      exact ready.node world found h mem ctor (world.conEqual found mem ctor dp args pe red)
+        branches
   | done => intro _ _ _; exact ⟨[], rfl, .nil⟩
   | @kept t rest b x s w v ty real _ ih =>
-    intro direct targets typed
-    obtain ⟨k, d⟩ := typed
-    obtain ⟨ws, rfl, ready⟩ := ih (fun a g => direct a (List.mem_cons_of_mem _ g))
-      (fun m ⟨k, ds, ix, g⟩ => targets m ⟨k, ds, ix, List.mem_cons_of_mem _ g⟩)
-      ⟨_, d.fields_cons_inv.2⟩
-    have closed := direct _ (List.mem_cons_self ..)
-    have same : t.subst b = t := closed_subst closed b
-    rw [same] at real ty
-    exact ⟨w :: ws, rfl, .ordinary closed ty.1 real ready⟩
+    intro shallow targets rel
+    cases rel with
+    | ordinary el more =>
+      obtain ⟨ws, rfl, ready⟩ := ih (fun a g => shallow a (List.mem_cons_of_mem _ g))
+        (fun m ⟨k, ds, ix, g⟩ => targets m ⟨k, ds, ix, List.mem_cons_of_mem _ g⟩) more
+      exact ⟨w :: ws, rfl, .ordinary ty.1 real ready⟩
   | @dropped t rest b x s v ty _ ih =>
-    intro direct targets typed
-    obtain ⟨k, d⟩ := typed
-    obtain ⟨ws, rfl, ready⟩ := ih (fun a g => direct a (List.mem_cons_of_mem _ g))
-      (fun m ⟨k, ds, ix, g⟩ => targets m ⟨k, ds, ix, List.mem_cons_of_mem _ g⟩)
-      ⟨_, d.fields_cons_inv.2⟩
-    have closed := direct _ (List.mem_cons_self ..)
-    have same : t.subst b = t := closed_subst closed b
-    rw [same] at ty
-    exact ⟨ws, rfl, .erased closed ty.1 ready⟩
+    intro shallow targets rel
+    cases rel with
+    | ordinary el more =>
+      obtain ⟨ws, rfl, ready⟩ := ih (fun a g => shallow a (List.mem_cons_of_mem _ g))
+        (fun m ⟨k, ds, ix, g⟩ => targets m ⟨k, ds, ix, List.mem_cons_of_mem _ g⟩) more
+      exact ⟨ws, rfl, .erased ty.1 ready⟩
   | @keptRec ds j ix rest b x s w v _ _ child ih =>
-    intro direct targets typed
-    obtain ⟨rfl, rfl⟩ := direct _ (List.mem_cons_self ..)
-    obtain ⟨k, d⟩ := typed
-    obtain ⟨get, ty, real, recur⟩ := child rfl rfl
-    obtain ⟨ws, rfl, ready⟩ := ih (fun a g => direct a (List.mem_cons_of_mem _ g))
-      (fun m ⟨k, ds, ix, g⟩ => targets m ⟨k, ds, ix, List.mem_cons_of_mem _ g⟩)
-      ⟨_, d.fields_cons_inv.2⟩
-    exact ⟨w :: ws, rfl, .child get ty real recur ready⟩
+    intro shallow targets rel
+    obtain ⟨rfl, rfl⟩ := shallow _ (List.mem_cons_self ..)
+    cases rel with
+    | recursive node el more =>
+      obtain ⟨get, ty, real, recur⟩ := child rfl rfl (node _ _ _ _ .nil)
+      obtain ⟨ws, rfl, ready⟩ := ih (fun a g => shallow a (List.mem_cons_of_mem _ g))
+        (fun m ⟨k, ds, ix, g⟩ => targets m ⟨k, ds, ix, List.mem_cons_of_mem _ g⟩) more
+      exact ⟨w :: ws, rfl, .child get ty real recur ready⟩
   | @droppedRec ds j ix rest b x s v _ ih =>
-    intro direct targets typed
-    obtain ⟨rfl, rfl⟩ := direct _ (List.mem_cons_self ..)
-    obtain ⟨k, d⟩ := typed
+    intro shallow targets rel
+    obtain ⟨rfl, rfl⟩ := shallow _ (List.mem_cons_self ..)
     obtain ⟨N, mem⟩ := targets j ⟨_, _, _, List.mem_cons_self ..⟩
-    obtain ⟨ws, rfl, ready⟩ := ih (fun a g => direct a (List.mem_cons_of_mem _ g))
-      (fun m ⟨k, ds, ix, g⟩ => targets m ⟨k, ds, ix, List.mem_cons_of_mem _ g⟩)
-      ⟨_, d.fields_cons_inv.2⟩
-    have tx : Typed S x (.data f j .nil .nil) := by
-      have : Typed S x (Tm.subst b ((Arg.recursive false [] j Tm.nil).type f F.params.length k)) :=
-        d.fields_cons_inv.1
-      rwa [Direct.childType empty] at this
-    obtain ⟨m, _, get, _⟩ := h.motives.motive mem
-    exact ⟨ws, rfl, .erasedChild ⟨m, get⟩ tx (h.elimTyped world found mem tx) ready⟩
+    cases rel with
+    | recursive node el more =>
+      obtain ⟨ws, rfl, ready⟩ := ih (fun a g => shallow a (List.mem_cons_of_mem _ g))
+        (fun m ⟨k, ds, ix, g⟩ => targets m ⟨k, ds, ix, List.mem_cons_of_mem _ g⟩) more
+      have tx : Typed S x (.data f j p .nil) := by
+        have := el.1
+        rwa [childType_empty] at this
+      obtain ⟨m, _, get, _⟩ := h.motives.motive mem
+      exact ⟨ws, rfl, .erasedChild ⟨m, get⟩ tx (h.elimTyped world found mem tx) ready⟩
   | @child b j indices x v data ih =>
-    intro _ eq
+    intro _ eq rel
     subst eq
-    refine ⟨?_, ?_, ?_, ih rfl⟩
+    refine ⟨?_, ?_, ?_, ih rfl rel⟩
     · cases data with
       | value mem =>
         obtain ⟨m, _, get, _⟩ := h.motives.motive mem
@@ -133,15 +144,19 @@ theorem DataReal.calls {mode} (world : DirectWorld S R) (found : S.families f = 
     · cases data with
       | value _ _ red => exact (red.2.2.endpoints world.sig .nil).1
     · cases data with
-      | value mem ctor red rest => exact (world.data found mem).mpr (.value mem ctor red rest)
+      | @value _ _ _ _ _ M₀ _ _ _ mem ctor red rest =>
+        have di : Judg S [] (.fields .nil (bound M₀.indices) (p.spineSub blank)) := by
+          rw [(world.shallow f F found M₀ (List.mem_of_getElem? mem)).1]; exact .nil
+        exact (world.data found mem dp di).mpr (.value mem ctor red rest)
   | keptArg | droppedArg => intro eq; cases eq
 
 /-- lookup of a method value in the order of the flattened constructors. -/
-theorem Values.method (vals : Values S R (methodTele f F) (ms.spineSub blank) hs (pack fixed))
+theorem Values.method (vals : Values S R (methodTele f F) (ms.spineSub (p.spineSub blank)) hs
+      (pack fixed))
     (mem : F.members[j]? = some M) (ctor : M.ctors[c]? = some C) :
     ∃ t w, hs.get (F.methodIndex j c) = some t ∧ fixed[F.methodIndex j c]? = some w ∧
-      Typed S t ((methodType f F j c C).subst (ms.spineSub blank)) ∧
-      Real S R ((methodType f F j c C).subst (ms.spineSub blank)) t w := by
+      Typed S t ((methodType f F j c C).subst (ms.spineSub (p.spineSub blank))) ∧
+      Real S R ((methodType f F j c C).subst (ms.spineSub (p.spineSub blank))) t w := by
   have atSlot : (methodTele f F)[F.methodIndex j c]? =
       some ⟨true, methodType f F j c C, false⟩ := by
     rw [methodTele, List.getElem?_map, Family.methodAt mem ctor]; rfl
@@ -153,10 +168,10 @@ theorem Values.method (vals : Values S R (methodTele f F) (ms.spineSub blank) hs
   exact ⟨t, w, get, look, ty, real⟩
 
 /-- generated recursor branches apply the selected method to all the slots. -/
-theorem DirectWorld.recBranches (world : DirectWorld P.sig R) (runs : P.Runs R)
+theorem ShallowWorld.recBranches (world : ShallowWorld P.sig R) (runs : P.Runs R)
     (found : P.sig.families f = some F) (size : fixed.length = F.constructors.length)
-    (vals : Values P.sig R (methodTele f F) (ms.spineSub blank) hs (pack fixed)) :
-    Branches P.sig R f F ms hs (recName f) fixed := by
+    (vals : Values P.sig R (methodTele f F) (ms.spineSub (p.spineSub blank)) hs (pack fixed)) :
+    Branches P.sig R f F p ms hs (recName f) fixed := by
   intro j M c C a xs t env v mem ctor len get feed call
   have body := runs.recursors f j
   rw [found] at body
@@ -189,14 +204,12 @@ theorem DirectWorld.recBranches (world : DirectWorld P.sig R) (runs : P.Runs R)
     exact run
 
 /-- realisation of all open eliminations in a program prefix. -/
-theorem DirectWorld.recursors (world : DirectWorld P.sig R) (runs : P.Runs R)
+theorem ShallowWorld.recursors (world : ShallowWorld P.sig R) (runs : P.Runs R)
     (ext : Extends U P.sig) : Recursors U P.sig R := by
   intro Γ f F j M p ms hs ix s l m decl mem get dp dm dh di ds methods major
   have found := ext.families decl
-  obtain ⟨empty, members⟩ := world.direct f F found
-  rw [empty] at dp
-  rw [(members M (List.mem_of_getElem? mem)).1] at di
-  obtain rfl := dp.fields_nil
+  have indices := (world.shallow f F found M (List.mem_of_getElem? mem)).1
+  rw [indices] at di
   obtain rfl := di.fields_nil
   intro σ ρ env e sub supply er n u v ev
   rw [eraseWith] at er
@@ -205,13 +218,35 @@ theorem DirectWorld.recursors (world : DirectWorld P.sig R) (runs : P.Runs R)
   obtain ⟨w, arg, fn⟩ := call.app
   obtain ⟨fixed, vals, len, invoke⟩ := methods.methods sub supply eh fn
   rw [methodTele, List.length_map] at len
-  have data := (world.data found mem).mp (arg.real (major sub supply es))
-  have dms := (dm.extend ext).subst sub
-  have dhs := (dh.extend ext).subst sub
-  simp only [Form.subst, Tm.spineSub, blank, Tm.subst, spineSub_subst' σ ms dm.isSpine] at dms dhs vals
-  have casesAt : CasesAt P.sig R f F l .nil (ms.subst σ) (hs.subst σ) .nil (ms.subst σ) (hs.subst σ) :=
-    ⟨by rw [empty]; exact .nil, Interprets.fields world.model dms, Interprets.fields world.model dhs⟩
-  have work := data.calls world found casesAt (world.recBranches runs found len vals) rfl
+  have dp' : Judg P.sig [] (.fields (p.subst σ) (bound F.params) blank) := (dp.extend ext).subst sub
+  have di' : Judg P.sig [] (.fields .nil (bound M.indices) ((p.subst σ).spineSub blank)) := by
+    rw [indices]; exact .nil
+  have typedS : Typed P.sig (s.subst σ) (.data f j (p.subst σ) .nil) := by
+    have := (ds.extend ext).subst sub
+    exact this
+  have data := (world.data found mem dp' di').mp (arg.real (major sub supply es))
+  have base : (fun n => ((p.spineSub blank) n).subst σ) = (p.subst σ).spineSub blank :=
+    spineSub_subst' σ p dp.isSpine blank
+  have msub : (fun n => ((ms.spineSub (p.spineSub blank)) n).subst σ) =
+      (ms.subst σ).spineSub ((p.subst σ).spineSub blank) := by
+    rw [spineSub_subst' σ ms dm.isSpine, base]
+  have dms : Judg P.sig [] (.fields (ms.subst σ) (motiveTele f F l 0 F.members)
+      ((p.subst σ).spineSub blank)) := by
+    have := (dm.extend ext).subst sub
+    simp only [Form.subst] at this
+    rwa [base] at this
+  have dhs : Judg P.sig [] (.fields (hs.subst σ) (methodTele f F)
+      ((ms.subst σ).spineSub ((p.subst σ).spineSub blank))) := by
+    have := (dh.extend ext).subst sub
+    simp only [Form.subst] at this
+    rwa [msub] at this
+  rw [msub] at vals
+  have casesAt : CasesAt P.sig R f F l (p.subst σ) (ms.subst σ) (hs.subst σ) (p.subst σ)
+      (ms.subst σ) (hs.subst σ) :=
+    ⟨Interprets.fields world.model dp', Interprets.fields world.model dms,
+      Interprets.fields world.model dhs⟩
+  have rel := world.rel found mem dp' di' (Interprets.term world.model typedS)
+  have work := data.calls world found casesAt (world.recBranches runs found len vals) rfl rel
   have out := work.2 invoke
   rw [resultAt, get_subst σ ms j m get] at out
   exact out

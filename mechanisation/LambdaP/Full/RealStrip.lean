@@ -74,7 +74,7 @@ theorem Feed.strip (world : RealWorld P R) (runs : P.Runs R)
   | done =>
     cases strip
     have term : RealTerm U P.sig R Γ b M :=
-      d.erased world runs ext names (world.toDirectWorld.recursors runs ext)
+      d.erased world runs ext names (world.toShallowWorld.recursors runs ext)
     have same : ρ.assign [] = ρ := by funext i n; rfl
     rw [same] at er
     exact (path.symm.real world.model (ev.real (term sub supply er))).equal world.model (.symm eq)

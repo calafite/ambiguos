@@ -146,10 +146,10 @@ theorem keptSlots_marks (start : Nat) (args : List Arg) :
     cases h : a.kept <;> simp [keptSlots, Slot.mark, h, ih]
 
 /-- generated calls for a direct constructor read the runtime position of each retained child. -/
-theorem calls_reqSlots (all : ∀ a ∈ args, a.Direct) :
+theorem calls_reqSlots (all : ∀ a ∈ args, a.Shallow) :
     calls names fixed args = reqSlots names fixed (retained args) 0 args := by
   unfold calls
-  suffices ∀ (pre rest : List Arg) (flags : List Bool), (∀ a ∈ rest, a.Direct) →
+  suffices ∀ (pre rest : List Arg) (flags : List Bool), (∀ a ∈ rest, a.Shallow) →
       (recursives flags pre.length rest).map (fun (pos, _, k, ds, j, _) depth =>
         if k then some (childCall names fixed (retained (pre ++ rest)) (retained ((pre ++ rest).take pos))
           j (ds.filter Prod.fst).length depth) else none) =

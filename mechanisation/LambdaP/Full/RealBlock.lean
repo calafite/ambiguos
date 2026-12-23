@@ -40,32 +40,48 @@ theorem Block.Loaded.major (loaded : B.Loaded U R F)
   unfold Block.last at d ⊢
   obtain ⟨i, n, E, dom, cod, term, path⟩ := d.lambdaView ext sub
   have found := ext.families decl
-  have empty := (world.direct B.family F found).1
+  have indices := (world.shallow B.family F found M (List.mem_of_getElem? mem)).1
   have fn := Interprets.term world.model (((Judg.lam (k := true) dom cod term).extend ext).subst sub)
   apply path.real world.model
   apply Real.closure fn
   intro x w arg input s u v run
   have more := sub.cons arg.checked.left
   obtain ⟨l, m, get, dp, dm, dh, change⟩ := term.elimView decl ext more
-  rw [empty] at dp
-  have ep : B.params = .nil := by
-    have eq := dp.fields_nil
-    generalize B.params = p at eq ⊢
-    cases p <;> cases eq
-    rfl
-  have pars : B.params.shift = .nil := by rw [ep]; rfl
-  rw [pars] at dm dh
-  have dms := (dm.extend ext).subst more
-  have dhs := (dh.extend ext).subst more
-  simp only [Form.subst, Tm.spineSub, blank, Tm.subst, spineSub_subst' _ _ dm.isSpine] at dms dhs
   let τ := Sub.cons x σ
-  have h : CasesAt P.sig R B.family F l .nil (B.motives.shift.subst τ) (B.methods.shift.subst τ)
-      .nil (B.motives.shift.subst τ) (B.methods.shift.subst τ) :=
-    ⟨by rw [empty]; exact .nil, Interprets.fields world.model dms, Interprets.fields world.model dhs⟩
-  rw [ep] at input
-  have data := (world.data found mem).mp input
-  have works := data.calls world.toDirectWorld found h
-    (loaded.branches world runs ext globals len more (supply.drop x _) dm.isSpine dh) rfl
+  have pe : B.params.shift.subst τ = B.params.subst σ := Tm.shift_subst_cons ..
+  have dp' : Judg P.sig [] (.fields (B.params.shift.subst τ) (bound F.params) blank) :=
+    (dp.extend ext).subst more
+  have di' : Judg P.sig [] (.fields .nil (bound M.indices) ((B.params.shift.subst τ).spineSub blank)) := by
+    rw [indices]; exact .nil
+  have base : (fun n => ((B.params.shift.spineSub blank) n).subst τ) =
+      (B.params.shift.subst τ).spineSub blank := spineSub_subst' τ _ dp.isSpine blank
+  have msub : (fun n => ((B.motives.shift.spineSub (B.params.shift.spineSub blank)) n).subst τ) =
+      (B.motives.shift.subst τ).spineSub ((B.params.shift.subst τ).spineSub blank) := by
+    rw [spineSub_subst' τ _ dm.isSpine, base]
+  have dms : Judg P.sig [] (.fields (B.motives.shift.subst τ) (motiveTele B.family F l 0 F.members)
+      ((B.params.shift.subst τ).spineSub blank)) := by
+    have := (dm.extend ext).subst more
+    simp only [Form.subst] at this
+    rwa [base] at this
+  have dhs : Judg P.sig [] (.fields (B.methods.shift.subst τ) (methodTele B.family F)
+      ((B.motives.shift.subst τ).spineSub ((B.params.shift.subst τ).spineSub blank))) := by
+    have := (dh.extend ext).subst more
+    simp only [Form.subst] at this
+    rwa [msub] at this
+  have h : CasesAt P.sig R B.family F l (B.params.shift.subst τ) (B.motives.shift.subst τ)
+      (B.methods.shift.subst τ) (B.params.shift.subst τ) (B.motives.shift.subst τ)
+      (B.methods.shift.subst τ) :=
+    ⟨Interprets.fields world.model dp', Interprets.fields world.model dms,
+      Interprets.fields world.model dhs⟩
+  have input' : Real P.sig R (.data B.family j (B.params.shift.subst τ) .nil) x w := by
+    rw [pe]; exact input
+  have tx : Typed P.sig x (.data B.family j (B.params.shift.subst τ) .nil) := by
+    rw [pe]; exact arg.checked.left
+  have data := (world.data found mem dp' di').mp input'
+  have rel := world.rel found mem dp' di' (Interprets.term world.model tx)
+  have works := data.calls world.toShallowWorld found h
+    (loaded.branches world runs ext globals len more (supply.drop x _) dm.isSpine dp.isSpine dh)
+    rfl rel
   have r : RunsTo R (pushAll .nil (fixed ++ [w])) (B.dispatch j bs) v := by
     rw [pushAll, List.foldl_append]
     exact ⟨_, _, run⟩
@@ -75,7 +91,6 @@ theorem Block.Loaded.major (loaded : B.Loaded U R F)
   rw [resultAt, get_subst τ _ _ _ get] at out
   apply Real.beta _ world.model sub (dom.extend ext) (cod.extend ext) (term.extend ext) arg.checked.left
   apply change.real world.model
-  rw [pars]
   exact out
 
 /-- a runtime entry of a checked block realises its declared kernel term. -/
@@ -85,7 +100,7 @@ theorem Block.Loaded.member (loaded : B.Loaded U R F)
     (mem : F.members[j]? = some M) (d : Typed U (B.kernel j M) T) (env : Val) :
     Realises R env (.glob (B.names j)) (Real P.sig R T (B.kernel j M)) := by
   obtain ⟨bs, code, _⟩ := loaded.table mem
-  have empty := ((world.direct B.family F (ext.families decl)).2 M (List.mem_of_getElem? mem)).1
+  have empty := (world.shallow B.family F (ext.families decl) M (List.mem_of_getElem? mem)).1
   rw [Block.kernel_plain empty] at d ⊢
   have after : AfterFixed U P.sig R (B.last j) (.lam (B.dispatch j bs)) B.outer B.arity :=
     loaded.major world runs ext globals decl mem code

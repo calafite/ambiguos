@@ -4,7 +4,7 @@ created: 2026-12-23
 modified: 2026-12-23
 -/
 
-import LambdaP.Full.DirectPure
+import LambdaP.Full.ShallowPure
 import LambdaP.Full.Examples
 
 /-!

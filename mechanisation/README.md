@@ -63,7 +63,9 @@ no parameters or indices, fields literals, earlier plain members or binder free
 recursion), so there `Ordered.plainModel` is unconditional and gives
 consistency, disjoint constructors and canonicity at data types
 (`Full/PureKernel.lean`). Closed realisation of erasure and `Pure.plain_pure` are proved for plain
-programs. The tree condition is also proved for unindexed families with any
+programs, and for shallow programs (no indices, recursive fields without binders, any parameters,
+dependent field types and omitted fields) with tables on literals or no tables
+(`Pure.shallow_realisation`, `Pure.shallow_pure`, `Full/ShallowPure.lean`). The tree condition is also proved for unindexed families with any
 parameters (`Ordered.unindexedModel`, `Full/TreeTables.lean`), for tables with
 literal arguments only and for signatures without tables, with indexed families
 allowed (`Ordered.literalTablesModel`, `Full/Staged.lean`). For indexed families
@@ -77,9 +79,10 @@ for every signature with a model that a runtime value realising a term at an
 observation type is the retained tree of a typed constructor tree convertible
 to the term (families with parameters, indices and omitted fields included), so
 `Full/Adequacy.lean` gives adequacy for every decoding from `Realisation` alone
-(`Ordered.adequate_of_model`). `Realisation` itself is proved only for plain
-programs (`Pure.plain_pure`, `Pure.realisation`); for other programs it is the
-open part of the theorem. `Full/Quote.lean` constructs the decoding of plain
+(`Ordered.adequate_of_model`). `Realisation` itself is proved for plain programs
+(`Pure.plain_pure`, `Pure.realisation`) and for shallow programs with tables on
+literals (`Pure.shallow_realisation`); for indexed families and functional recursive
+fields it is the open part of the theorem. `Full/Quote.lean` constructs the decoding of plain
 signatures and `Full/BoolAdequacy.lean` instantiates it at the booleans.
 `Full/Shapes.lean` separates products, families and literals in the model.
 `Full/Examples.lean` types the thunked natural numbers and

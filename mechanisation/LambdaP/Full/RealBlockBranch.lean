@@ -103,11 +103,11 @@ theorem Block.Loaded.branches (loaded : B.Loaded U R F)
     (len : fixed.length = B.arity)
     (sub : SubTyped P.sig σ Γ [])
     (supply : Supplies P.sig R Γ σ (B.outer.push false) (pushAll .nil fixed))
-    (shape : B.motives.shift.IsSpine)
+    (shape : B.motives.shift.IsSpine) (pshape : B.params.shift.IsSpine)
     (d : Judg U Γ (.fields B.methods.shift (methodTele B.family F)
-      (B.motives.shift.spineSub blank))) :
-    Branches P.sig R B.family F (B.motives.shift.subst σ) (B.methods.shift.subst σ)
-      B.names fixed := by
+      (B.motives.shift.spineSub (B.params.shift.spineSub blank)))) :
+    Branches P.sig R B.family F (B.params.shift.subst σ) (B.motives.shift.subst σ)
+      (B.methods.shift.subst σ) B.names fixed := by
   intro j M c C a xs t env v mem ctor size get feed call
   obtain ⟨bs, head, slots⟩ := loaded.table mem
   obtain ⟨e, sel, code⟩ := slots ctor
@@ -133,9 +133,13 @@ theorem Block.Loaded.branches (loaded : B.Loaded U R F)
   have extra : Extra (pushAll .nil fixed) (1 + xs.length)
       (branchEnv fixed (tag B.family j c) (pack xs)) :=
     (Extra.cons _ .nil).append (pack_extra _ xs)
-  have same : (((methodType B.family F j c C).subst (B.motives.shift.spineSub blank)).subst σ) =
-      (methodType B.family F j c C).subst ((B.motives.shift.subst σ).spineSub blank) := by
-    rw [Tm.subst_subst, spineSub_subst' σ _ shape]; rfl
+  have base : (fun n => ((B.params.shift.spineSub blank) n).subst σ) =
+      (B.params.shift.subst σ).spineSub blank := spineSub_subst' σ _ pshape blank
+  have same : (((methodType B.family F j c C).subst
+        (B.motives.shift.spineSub (B.params.shift.spineSub blank))).subst σ) =
+      (methodType B.family F j c C).subst
+        ((B.motives.shift.subst σ).spineSub ((B.params.shift.subst σ).spineSub blank)) := by
+    rw [Tm.subst_subst, spineSub_subst' σ _ shape, base]
   rw [← same, len] at feed
   exact feed.strip world runs ext globals ty sub (supply.later extra) .refl
     (.reflexive ((ty.extend ext).subst sub)) strip' er' run

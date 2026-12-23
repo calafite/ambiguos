@@ -17,17 +17,25 @@ structure PlainWorld (S : Signature) (R : Runtime) : Prop where
   sig : Ordered S
   plain : ∀ f F, S.families f = some F → F.Plain
 
-/-- the kernel and model facts available when every family is direct: no parameters and no
-indices, closed field types, recursive fields without binders, and any marks. a model of the
+/-- the kernel and model facts available when every family is shallow: no indices, recursive
+fields without binders, any parameters, any dependent field types and any marks. a model of the
 ambient signature is assumed. -/
-structure DirectWorld (S : Signature) (R : Runtime) : Prop where
+structure ShallowWorld (S : Signature) (R : Runtime) : Prop where
   sig : Ordered S
   model : Interprets S S R
-  direct : ∀ f F, S.families f = some F → F.Direct
+  shallow : ∀ f F, S.families f = some F → F.Shallow
 
-/-- a plain world is a direct world. -/
-theorem PlainWorld.toDirect {S : Signature} {R : Runtime} (h : PlainWorld S R) : DirectWorld S R :=
-  ⟨h.sig, h.sig.plainModel h.plain R, fun f F found => (h.plain f F found).direct⟩
+/-- a plain world is a shallow world. -/
+theorem PlainWorld.toShallow {S : Signature} {R : Runtime} (h : PlainWorld S R) :
+    ShallowWorld S R :=
+  ⟨h.sig, h.sig.plainModel h.plain R, fun f F found => (h.plain f F found).shallow⟩
+
+/-- the fundamental lemma for a closed field judgement. -/
+theorem Interprets.fields {S : Signature} {R : Runtime} {a : Tm} {es : List Entry} {b : Sub}
+    (model : Interprets S S R) (ty : Judg S [] (.fields a es b)) : SpineAt S R es b a a a := by
+  have h : LinkedFields S R [] es b a a := model ty
+  have out := h (ρ := Tm.var) (σ := Tm.var) (τ := Tm.var) .nil .nil
+  simpa only [Tm.subst_var] using out
 
 /-- a realised tuple at a dependent telescope with all entries retained. -/
 inductive Values (S : Signature) (R : Runtime) : List Entry → Sub → Tm → Val → Prop where
@@ -70,7 +78,7 @@ theorem PlainWorld.presentation {f F} (h : PlainWorld S R) (found : S.families f
   (h.sig.checked.family found).presentation (.refl _) h.model found
 
 /-- the chosen meanings interpret the declared types of every ambient family of a direct world. -/
-theorem DirectWorld.presentation {f F} (h : DirectWorld S R) (found : S.families f = some F) :
+theorem ShallowWorld.presentation {f F} (h : ShallowWorld S R) (found : S.families f = some F) :
     Nonempty (Presentation S R f F) :=
   (h.sig.checked.family found).presentation (.refl _) h.model found
 

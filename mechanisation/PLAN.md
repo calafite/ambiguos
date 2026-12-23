@@ -661,10 +661,10 @@ Proved.
   including function types) and recursive fields without binders and with empty indices.
   `Family.Plain.direct`.
 - Full/RealSpines: `DirectWorld S R` (ordered signature, model, every family direct) replaces
-  `PlainWorld` in all lemmas which do not read data; `PlainWorld.toDirect`. `Fielded` is a realised
+  `PlainWorld` in all lemmas which do not read data; `PlainWorld.toShallow`. `Fielded` is a realised
   field tuple in which an omitted entry is only typed; `RealFields.fielded` reads it from the
   erasure in `.fields marks` mode.
-- Full/RealNodes: `DirectWorld.data`, `Fielded.nodeFields`, `DirectWorld.node`, `RealTerm.con` for
+- Full/RealNodes: `ShallowWorld.data`, `Fielded.nodeFields`, `ShallowWorld.node`, `RealTerm.con` for
   direct families (omitted ordinary fields, omitted direct children).
 - Full/RealFeed: `Feed` has a second step `skip` for an erased product. `keptSlots`, `reqSlots`
   replace the plain slot lists; `fieldSlots_keptSlots`, `calls_reqSlots`, `keptSlots_zero`.
@@ -675,12 +675,12 @@ Proved.
   (`Judg.fields_cons_inv`, `CasesAt.elimTyped`). Full/RealStrip, RealRenaming, RealBlockBranch,
   RealBlock: `Feed.strip` and `slot_marks` use the marks of the slots, so omitted method binders are
   stripped as erased abstractions.
-- Full/RealPrimitive: `PrimitiveReads` and `RealWorld` (a `DirectWorld` with a reading of the tables).
+- Full/RealPrimitive: `PrimitiveReads` and `RealWorld` (a `ShallowWorld` with a reading of the tables).
   `PlainWorld.reads` (tables over plain data, as before) and Full/RealLiteral `Literal.reads`
   (tables whose arguments are literals, any result which is a canonical tree of a direct family).
   `Judg.realTree` realises canonical trees of direct families.
 - Full/Realisation: `Pure.realisation_of_world`; `Pure.realisation` is now its corollary.
-- Full/DirectPure: `Pure.direct_realisation` and `Pure.direct_pure`: for every pure program whose
+- Full/ShallowPure: `Pure.direct_realisation` and `Pure.direct_pure` (corollaries of the shallow theorems of step 2): for every pure program whose
   families are direct and whose tables take literals, `Realisation P R` and `PureTheorem P R`, with
   no other hypothesis (the model is `Ordered.literalTablesModel`). `Pure.direct_pure_noPrimitives`.
 - Full/DirectExamples: a record with an omitted literal and a retained literal, a projection by
@@ -692,4 +692,46 @@ over literals or no tables; tables over data still need `PlainWorld` (all famili
 not covered for families with erased fields.
 
 Not proved at this step: parameters, dependent field types, indices, functional children, and tables
-over data in the presence of such families.
+over data in the presence of such families (parameters and dependent field types: step 2).
+
+## Realisation beyond plain families, step 2: parameters and dependent field types (2026-12-23)
+
+Standard axioms only. No typing, declaration, reduction, erasure or evaluation rule changed, and no
+model definition changed. Theorems of step 1 are kept as corollaries.
+
+Proved.
+
+- Full/PlainFamilies: `Arg.Shallow`, `Family.Shallow`. A shallow family has any parameters, no
+  indices, empty constructor results, ordinary fields of any type (depending on the parameters and
+  the earlier fields) with any mark, and recursive fields without binders and with empty indices.
+  `Family.Direct.shallow`, `Family.Plain.shallow`.
+- Full/RealSpines: `ShallowWorld` replaces `DirectWorld`; `Interprets.fields` (the fundamental lemma
+  at a closed field judgement) moved there from RealArguments.
+- Full/RealNodes: `Shallow.fieldType` (a binder free child has the type of the family at the
+  parameters), `Fielded.nodeFields` with a length index for the context, `ShallowWorld.data`,
+  `ShallowWorld.node` and `RealTerm.con` at parameters `p` (the meaning of the data is read at the
+  typed parameters instead of the empty tuple).
+- Full/RealArguments: `Works`, `Prepared` carry the parameters `p` and the declaration substitution
+  `l`; `Prepared.fields` takes the declared type of a field through `Agrees` (the field type is
+  `t.subst l` for an ordinary field and `data f j p nil` for a child); new `Prepared.typed`.
+- Full/RealMethod: `Prepared.method`, `Branches`, `ShallowWorld.conEqual`, `Prepared.node` at
+  parameters `p`. The constructor reached by the run has parameters `p₁` which may differ from the
+  type's parameters `p`; `conEqual` proves the scrutinee convertible to the constructor at `p` from
+  the equality of parameters in the data relation (`Judg.conCong`), so no hypothesis on parameters
+  is added.
+- Full/RealRecursors, RealBlockBranch, RealBlock: `RealClaim`, `DataReal.calls`,
+  `ShallowWorld.recBranches`, `ShallowWorld.recursors`, `Block.Loaded.branches` and the block lemma
+  take `p` (and `B.params.shift` for blocks); `ShallowWorld.rel`.
+- Full/ShallowPure: `Pure.shallow_realisation`, `Pure.shallow_pure`,
+  `Pure.shallow_pure_noPrimitives` (hypotheses: every family shallow, tables on literals or no
+  tables).
+- Full/ParamExamples: lists over a type parameter, a fold by recursor (head or zero), its erased code
+  run to `7`, `fold : Reduces program.sig body (.lit 7) .litTy` from `Pure.shallow_realisation`,
+  `sound : PureTheorem`, `not_direct : ¬ listFam.Direct`.
+
+Hypotheses which remain for the class "shallow families, tables on literals or no tables":
+none besides the shape of the families and tables. Tables over data still require plain families.
+
+Differences from the paper. None in statements.
+
+Not proved at this step: indices, functional children (recursive fields with binders).

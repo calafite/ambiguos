@@ -59,6 +59,32 @@ theorem Family.Plain.direct {F : Family} (h : F.Plain) : F.Direct :=
   ⟨h.1, fun M m => ⟨(h.2 M m).1, fun C c => ⟨((h.2 M m).2 C c).1,
     fun a g => (((h.2 M m).2 C c).2 a g).direct⟩⟩⟩
 
+/-- an argument of a shallow family: any ordinary field, or a recursive field without binders and
+with empty indices. -/
+def Arg.Shallow : Arg → Prop
+  | .ordinary _ _ => True
+  | .recursive _ tele _ indices => tele = [] ∧ indices = .nil
+
+/-- a family with arbitrary parameters and no indices, whose ordinary fields have any type
+(depending on the parameters and earlier fields) and any mark, and whose recursive fields have no
+binders. -/
+def Family.Shallow (F : Family) : Prop :=
+  ∀ M ∈ F.members, M.indices = [] ∧ ∀ C ∈ M.ctors, C.result = .nil ∧ ∀ a ∈ C.args, a.Shallow
+
+/-- a direct argument is shallow. -/
+theorem Arg.Direct.shallow {a : Arg} (h : a.Direct) : a.Shallow := by
+  cases a with
+  | ordinary k t => trivial
+  | recursive k tele j ix => exact h
+
+/-- a direct family is shallow. -/
+theorem Family.Direct.shallow {F : Family} (h : F.Direct) : F.Shallow :=
+  fun M m => ⟨(h.2 M m).1, fun C c => ⟨((h.2 M m).2 C c).1,
+    fun a g => (((h.2 M m).2 C c).2 a g).shallow⟩⟩
+
+/-- a plain family is shallow. -/
+theorem Family.Plain.shallow {F : Family} (h : F.Plain) : F.Shallow := h.direct.shallow
+
 /-- a canonical tree of a prefix is canonical in every extension. -/
 theorem Canonical.extend {k a v} (h : Canonical U k a v) (ext : Extends U S) : Canonical S k a v := by
   induction h with
