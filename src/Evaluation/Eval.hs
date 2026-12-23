@@ -17,7 +17,7 @@ import AST (CaseBranch (..), Clause (..), Expression (..), Guard (..), GuardedRh
 import qualified Data.Text as Text
 import qualified Data.Text.IO as TextIO
 import Evaluation.Primitive (applyPrimOp, primitiveArity, valueToText)
-import Evaluation.Value (Closure (..), Environment, Neutral (..), Value (..), insertVar, lookupVar, unwrapGlued)
+import Evaluation.Value (Closure (..), Environment, Neutral (..), Value (..), castsAreErased, insertVar, lookupVar, unwrapGlued)
 import LiteralSemantics (literalPatternMatches)
 import PatternMatch (compileClauses)
 import System.IO (hFlush, stdout)
@@ -62,8 +62,9 @@ evaluate env expression = case expression of
         VPrimIdentity []
     Reflexivity ->
         VPrimReflexivity []
-    J ->
-        VPrimJ []
+    J
+        | castsAreErased env -> evaluate env erasedCast
+        | otherwise -> VPrimJ []
     Quotient constant ->
         VPrimQuotient constant []
     VoidType ->
@@ -85,9 +86,39 @@ data MatchResult a
     | MatchStuck
     deriving (Functor)
 
+{- | the path eliminator as a run sees it: a function of its six arguments that returns the base case.
+an identity proof has no content at run time, so moving a value along it changes nothing.
+-}
+erasedCast :: Expression
+erasedCast = foldr (\name body -> Lambda Explicit name Nothing body) (Variable baseCase) parameters
+  where
+    parameters = map (Identifier . ("cast#" <>)) ["type", "left", "motive", "base", "right", "proof"]
+    baseCase = Identifier "cast#base"
+
+{- | the value a match on reflexivity reads in a run.
+a proof that is not reflexivity itself, such as the proof from soundness of a quotient, has no
+content at run time, so a branch for reflexivity that names nothing applies to it as it would
+to reflexivity. outside a run, and for every other value, the scrutinee is kept.
+-}
+runScrutinee :: Environment -> Value -> [CaseBranch] -> Value
+runScrutinee env targetVal branches
+    | castsAreErased env && any matchesReflexivity branches && isProofValue = VRefl placeholder placeholder
+    | otherwise = targetVal
+  where
+    placeholder = VNeutral (NHole Nothing)
+    -- | tells whether a branch is the reflexivity pattern that binds nothing.
+    matchesReflexivity (CaseBranch pat _ _) = case pat of
+        PatCon (Identifier "Refl") [] -> True
+        _ -> False
+    -- | tells whether the scrutinee is a proof that is not reflexivity.
+    isProofValue = case unwrapGlued targetVal of
+        VPrimQuotient QuotientSound _ -> True
+        VNeutral _ -> True
+        _ -> False
+
 evalCase :: Environment -> Value -> [CaseBranch] -> Value
 evalCase env targetVal branches =
-    case matchBranches env targetVal branches of
+    case matchBranches env (runScrutinee env targetVal branches) branches of
         Matched res -> res
         _ -> VNeutral (NCase (stuckNeutral targetVal) branches env)
 

@@ -51,6 +51,7 @@ import QuotientTests (testQuotients)
 import ProofErasureTests (testProofErasure)
 import PropertyTests (testProperties)
 import Regressions (testRegressions)
+import RunCastTests (testRunCasts)
 import RuntimeTests (testRuntimeABI)
 import SyntaxTests (testParser, testSyntax)
 
@@ -108,6 +109,7 @@ main = do
     testIdentity preludeContext
     testInjectivity preludeContext
     testQuotients preludeContext
+    testRunCasts preludeContext
     testProofErasure preludeContext
     testModuleMerge
     testPreludeTrust

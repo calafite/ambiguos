@@ -211,6 +211,7 @@ test-suite ambiguos-test
                     , ProofErasureTests
                     , PropertyTests
                     , Regressions
+                    , RunCastTests
                     , RuntimeTests
                     , Repl.Commands
                     , Repl.Completion

@@ -13,6 +13,7 @@ module TypeChecker.Types (
     TypeDiagnostic (..),
     Context (..),
     emptyContext,
+    runtimeEnvironment,
     claimGlobalNames,
     typeConstructorContext,
     weakHeadNormalType,
@@ -79,6 +80,7 @@ import Evaluation (
     evaluateWeakHeadNormalForm,
     insertVar,
  )
+import Evaluation.Value (erasingCasts)
 import Parser (defaultFixityEnv)
 import TypeChecker.Primitives (primitiveTypes, primitiveValues)
 
@@ -309,6 +311,29 @@ weakHeadNormalType context =
   where
     constructorNames = Set.fromList [constructor | info <- Map.elems (contextData context), (constructor, _) <- dataConstructors info]
     typeOnlyNames = filter (`Set.notMember` constructorNames) (Map.keys (contextData context))
+
+{- | the environment that programs are run in.
+
+every definition of the context is evaluated again in an environment that erases identity
+casts, so a value moved along a proof from soundness is computed as the compiled program
+computes it. the environment of the checker is never changed, so conversion keeps such a cast
+stuck. constructors and primitives come from the existing runtime environment.
+-}
+runtimeEnvironment :: Context -> Environment
+runtimeEnvironment context = environment
+  where
+    environment = foldr bind (erasingCasts (contextRuntimeEnv context)) (Map.toList (contextValues context))
+    -- | evaluates one definition in the finished environment, which ties the knot for recursive definitions.
+    bind (name, body)
+        | isSelfReference name body = id
+        | otherwise = insertVar name (evaluate environment body)
+
+-- | tells whether a definition is only its own name, as constructors are, so it has no body to evaluate.
+isSelfReference :: Identifier -> Expression -> Bool
+isSelfReference name body = case body of
+    Located _ inner -> isSelfReference name inner
+    Variable other -> other == name
+    _ -> False
 
 extendContextType :: Identifier -> Expression -> Context -> Context
 extendContextType identifier expressionType context =

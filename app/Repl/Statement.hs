@@ -44,6 +44,7 @@ import TypeChecker (
     renderTypeDiagnostic,
     synthesize
   )
+import TypeChecker.Types (runtimeEnvironment)
 
 processStatement :: IORef ReplState -> Text -> InputT IO ()
 processStatement contextRef input
@@ -108,7 +109,7 @@ processEvaluation contextRef ctx cfg input expression =
         Right (elaboratedExpr, inferredType, _) | Left message <- verifyPropExpression ctx elaboratedExpr inferredType ->
             outputError (coreVerificationFailure message)
         Right (elaboratedExpr, inferredType, goals) -> do
-            let values = contextRuntimeEnv ctx
+            let values = runtimeEnvironment ctx
                 typeEnv = contextEnv ctx
             case evaluateWeakHeadNormalForm typeEnv inferredType of
                 Application Explicit (PrimType PTIO) innerType -> do

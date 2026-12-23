@@ -18,6 +18,9 @@ module Evaluation.Value (
     insertVar,
     deleteVar,
     lookupVar,
+    castErasureKey,
+    erasingCasts,
+    castsAreErased,
     unwrapGlued,
 ) where
 
@@ -126,6 +129,23 @@ lookupVar ident (Environment env) =
         _ -> case Map.lookup (bindingKey ident) env of
             Just val -> val
             Nothing -> VNeutral (NVar ident)
+
+{- | the reserved name whose presence in an environment makes evaluation erase identity casts.
+no source text can spell it, so a program cannot bind or read it.
+-}
+castErasureKey :: Identifier
+castErasureKey = Identifier "run#erase-casts"
+
+{- | marks an environment as the environment of a run.
+a run erases identity casts as compiled code and Lean's evaluator do, while the environment of
+the checker never carries the mark, so conversion keeps a cast along an assumed proof stuck.
+-}
+erasingCasts :: Environment -> Environment
+erasingCasts = insertVar castErasureKey (VLit (LitInt 0))
+
+-- | tells whether an environment is the environment of a run.
+castsAreErased :: Environment -> Bool
+castsAreErased env = maybe False (const True) (environmentLookup castErasureKey env)
 
 {- | unwraps outer glued layers to inspect the unfolded value.
 each step removes one semantic wrapper and terminates at a non-glued value.

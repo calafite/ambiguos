@@ -54,6 +54,7 @@ import TypeChecker (
     renderTypeDiagnostic,
     synthesize,
  )
+import TypeChecker.Types (runtimeEnvironment)
 
 main :: IO ()
 main = do
@@ -359,7 +360,7 @@ runProgramFile filePath = do
                     Right (elabMain, mainType, _) ->
                         case evaluateWeakHeadNormalForm (contextEnv ctx) mainType of
                             Application Explicit (PrimType PTIO) _ ->
-                                void (executeIO (evaluate (contextRuntimeEnv ctx) elabMain))
+                                void (executeIO (evaluate (runtimeEnvironment ctx) elabMain))
                             _ -> do
                                 let normMainType = normalize (contextEnv ctx) mainType
                                 TextIO.putStrLn (errPrefix <> Text.pack filePath <> ": expected 'main' to have type 'IO a', but found: " <> prettyExpression normMainType)
