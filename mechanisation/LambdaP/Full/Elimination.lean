@@ -126,4 +126,11 @@ theorem Presentation.eliminates (d : Presentation S R f F) (sig : Ordered S) :
   change DataRel S (meaningOf S R) f F p (.value j ix s t) at rel
   exact d.claim sig h rel mem inds major.checked.equal
 
+/-- **every checked family has a model** in any interpretation of its prefix. -/
+theorem Family.Checked.model {U : Signature} (h : F.Checked U) (sig : Ordered S)
+    (ext : Extends U S) (ih : Interprets U S R) (found : S.families f = some F) :
+    F.Model S R f := by
+  obtain ⟨d⟩ := h.presentation ext ih found
+  exact d.model sig (d.eliminates sig)
+
 end LambdaP.Full

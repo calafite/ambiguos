@@ -233,39 +233,45 @@ and Linked.selection for the infinitary default premise.
   Presentation.nodeAt and Presentation.node including congruence. These
   discharge the first two fields of Family.Model. Elimination remains.
 
-## Where it stands, 2026-12-23 (second pass)
+## Where it stands, 2026-12-23 (third pass)
 
-The build passes, no sorry, standard axioms only. Full/Fundamental proves the
-induction over every rule given two obligations.
+The build passes, no sorry, standard axioms only (propext, Classical.choice,
+Quot.sound). Full/Fundamental proves the induction over every rule given two
+obligations.
 
-1. `Eliminates` (Full/Eliminator) for families with fields.
-   - Proved: `Presentation.flat` (Full/Flat) for every family whose
-     constructors have no recursive field, whatever their ordinary fields,
-     parameters and indices. It subsumes the field-less case.
-   - Method: `Presentation.walk` (Full/FieldWalk) applies the method pair to
-     related fields one binder at a time. The interpretation of each binder is
-     taken by inversion of the method's own meaning, so no formation judgement
-     for a recursive field type is needed. `Related.tuples` (Full/Tuples)
-     turns related domain tuples into a related function at a marked product
-     telescope. `Agrees` compares the method substitution with the declaration
-     substitution through the renaming `skip`. `methodBody_inst`
-     (Full/MethodResult) computes the body of the method type to the motive
-     applied to the constructed value.
-   - Typing of the recursion hypothesis of one recursive field:
-     `Presentation.hypTyped` (Full/HypothesisTerm), with `Judg.lams` and
-     `Valid.substTele` (Full/TeleSubst).
-   - Not proved: families with recursive fields. Still missing for those:
-     congruence of the p-based and q-based hypothesis abstractions
-     (`lamsCong`, congruence of `apps` over variables), n-ary beta for the
-     hypothesis abstraction, reindexing of `hypotheses` along the field walk
-     (positions and `fieldSub (es.take position)`), the computation of the
-     hypothesis binder type at the final base, the walk over the hypothesis
-     binders, and the induction over `DataRel` whose field mode records that
-     every recursive child already satisfies the eliminator statement
-     (generalised over the right hand parameters, motives and methods: they
-     are the same at every recursive call, so only the index and the
-     right scrutinee vary).
-2. `Primitive.Reads` for signatures with inductive families: not started.
+1. `Eliminates` (Full/Eliminator): **proved for every family**, including
+   recursive fields with domain binders and mutual indexed declarations.
+   - `Presentation.eliminates` and `Family.Checked.model` (Full/Elimination)
+     discharge the `family` obligation of `Ordered.operations`.
+   - `Presentation.claim` is the induction over `DataRel` with the motive
+     `Claim`: value mode is the eliminator statement `ElimAt`, field mode is
+     `Ready` (every recursive child already satisfies `ElimAt`, for every
+     related tuple of its domain arguments).
+   - `Presentation.walk` (FieldWalk) applies the method to related fields,
+     `Presentation.hypWalk` (Recursion) applies it to the recursion
+     hypotheses. `hypotheses_reindex` (Reindex) rewrites the position-indexed
+     hypotheses of the reduct into the order of the walk.
+   - `Presentation.hypRelated` (HypothesisModel) relates the two hypotheses
+     of a recursive field at the product over its domains: typing
+     (`hypBody`), equality across the two parameter instances
+     (`hypEqual`, `Judg.lamsCong`, `apply_domains_equal`), n-ary beta
+     (`Steps.lams_apps`, `Judg.lams_apps_equal`), the binder read at the
+     declaration (`hypBinder_subst`), transfer of a domain tuple between the
+     instantiated and declared telescope (`Tele.ofInstance`), and
+     `Related.tuples` (which now also hands the typed application pair to
+     its test).
+   - Changed definitions: none in the model. `Related.tuples` gained a
+     premise on the test it receives (a typed pair), which only makes it
+     easier to use. `Family.Checked.indexShape` and `ElimAt` moved files.
+2. `Primitive.Reads` for signatures with inductive families: **not proved**.
+   `Ordered.literalModel` still covers signatures without families (and
+   literal-argument tables). What is missing: reading the trees of a related
+   argument tuple at family types. The hereditary `FirstOrder` hypothesis
+   (`DataPaths`) is stated over open contexts, so it has to be instantiated at
+   the closed field values reached by `DataRel`, which needs a substitution
+   lemma for `DataPaths` and an induction over `DataRel` producing a
+   prefix-canonical tree, its shared runtime value and the deep evaluations
+   of both sides.
 
 After these: realisation of erasure, observation types and decoding,
 thm:pure, then the calculus theorems.
