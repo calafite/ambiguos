@@ -608,6 +608,12 @@ What each model theorem covers (any order of declarations unless stated).
 | every table declared before every indexed family (`Early`), tables over any unindexed data | `Early.model`, `Early.kernel`, `Early.pure` | none |
 | indexed family declared before a table which reads data (the paper's order: families, tables, definitions, when some family is indexed) | `modelOfReflection` | `ReflectsIndices U S` at the prefix `U` of each table |
 
+The statement `Interprets S S R` depends on the signature value, not on the order of the
+declarations, so a program of the paper's order (families, tables, definitions) is covered by
+`Early` whenever its declarations can be re-listed with every table before every indexed
+family and each declaration still checks in its smaller prefix. No lemma proves such a
+re-listing; the example `tableThenVec` builds the order by hand.
+
 Not proved.
 
 1. `Realisation` outside plain programs. `Pure.realisation` and `Pure.plain_pure` still
