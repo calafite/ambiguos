@@ -82,3 +82,5 @@ import LambdaP.Full.LamsBeta
 import LambdaP.Full.BinderSubst
 import LambdaP.Full.HypothesisModel
 import LambdaP.Full.Interpretation
+import LambdaP.Full.PlainFamilies
+import LambdaP.Full.PlainModel
