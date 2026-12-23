@@ -1,5 +1,9 @@
 {-# LANGUAGE OverloadedStrings #-}
 
+-- author: Walter Linhares
+-- created: 2026-11-29
+-- modified: 2026-12-23
+
 module PropertyTests (
     testProperties,
     closedLambdaTerm,
@@ -430,6 +434,7 @@ stripLocations expression = case expression of
     Identity -> expression
     Reflexivity -> expression
     J -> expression
+    Quotient _ -> expression
     VoidType -> expression
     Abort -> expression
     Hole _ -> expression

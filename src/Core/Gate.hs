@@ -17,11 +17,12 @@ module Core.Gate (
     verifyCoreContext,
     verifyPropContext,
     verifyPropExpression,
+    axiomUses,
     contextUsesProp,
     expressionUsesProp,
 ) where
 
-import AST (CaseBranch (..), Clause (..), Expression (..), Guard (..), GuardedRhs (..), RecordField (..), RecordInfo (..), Statement (..), UniverseLevel (..))
+import AST (CaseBranch (..), Clause (..), Expression (..), Guard (..), GuardedRhs (..), Identifier, QuotientConstant (..), RecordField (..), RecordInfo (..), Statement (..), UniverseLevel (..))
 import qualified Core.Check as Core
 import Core.Explain (explainCoreError, explainValidationError)
 import Core.Lower (lowerCheckedContext, lowerCheckedTermWithType)
@@ -31,6 +32,7 @@ import qualified Data.Map.Strict as Map
 import qualified Data.Set as Set
 import Data.Text (Text)
 import qualified Data.Text as Text
+import Substitution (freeVariables)
 import TypeChecker.Types (Context (..), DataInfo (..))
 
 {- | verify a whole context with the core when it mentions the proposition sort.
@@ -99,11 +101,39 @@ contextUsesProp context =
             || any (expressionUsesProp . thirdOf) (recordParams info)
             || any (expressionUsesProp . recordFieldType) (recordFields info)
 
--- | find the proposition sort anywhere in an expression tree.
+{- | the definitions of a context that depend on the axiom of quotient soundness.
+
+soundness is the one axiom of the language: it gives a closed proof that two
+different classes are identical, which no computation produces. a definition
+that uses it, directly or through other definitions, keeps its type, but its
+proof does not compute, so the trust footprint of a module lists every
+definition that depends on it. names of the standard prelude are left out, as
+for the proposition gate, and an alias of a definition is listed only under the
+name it stands for.
+-}
+axiomUses :: Context -> [Identifier]
+axiomUses context = Set.toAscList (dependents direct)
+  where
+    values = Map.filterWithKey eligible (contextValues context)
+    eligible name _ = Set.notMember name (contextTrustedNames context) && Map.notMember name (contextAliases context)
+    direct = Set.fromList [name | (name, value) <- Map.toList values, anyExpression isSoundness value]
+    dependents known
+        | Set.null added = known
+        | otherwise = dependents (Set.union known added)
+      where
+        added = Set.fromList [name | (name, value) <- Map.toList values, Set.notMember name known, not (Set.disjoint known (freeVariables value))]
+    isSoundness expression = case expression of
+        Quotient QuotientSound -> True
+        _ -> False
+
+-- | find the proposition sort or a quotient constant anywhere in an expression tree.
+-- a quotient takes a relation into propositions and produces an identity proof,
+-- so a program that uses one is verified by the core even if it never writes the sort.
 expressionUsesProp :: Expression -> Bool
 expressionUsesProp = anyExpression isProp
   where
     isProp (Universe (UFixed (-2))) = True
+    isProp (Quotient _) = True
     isProp _ = False
 
 {- | test a predicate on an expression and all of its subexpressions, including

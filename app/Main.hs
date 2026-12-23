@@ -12,7 +12,7 @@ import qualified Compiler.Driver as Compiler
 import Compiler.LIR.Erase (EraseError, describeProgramLimit)
 import qualified Control.Exception as Exception
 import Control.Monad (unless, void)
-import Core.Gate (verifyCoreContext)
+import Core.Gate (axiomUses, verifyCoreContext)
 import Data.IORef (IORef, newIORef)
 import qualified Data.List as List
 import qualified Data.Map.Strict as Map
@@ -250,7 +250,13 @@ printTrustFootprint :: Context -> IO ()
 printTrustFootprint ctx = do
     let partials = [name | name <- Map.keys (contextPartialWitnesses ctx), Map.notMember name (contextAliases ctx)]
         facts = contextRunFacts ctx
+        axioms = axiomUses ctx
     TextIO.putStrLn "Trust footprint:"
+    if null axioms
+        then TextIO.putStrLn "  axioms: (none)"
+        else do
+            TextIO.putStrLn ("  axioms: Quot.sound, used by " <> Text.pack (show (length axioms)) <> " definition(s):")
+            mapM_ (\name -> TextIO.putStrLn ("    - " <> prettyIdentifier name)) axioms
     if null partials
         then TextIO.putStrLn "  partial constants: (none)"
         else do

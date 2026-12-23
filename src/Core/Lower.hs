@@ -135,6 +135,7 @@ lowerWith resolve = go
         AST.Identity -> Right Core.Identity
         AST.Reflexivity -> Right Core.Reflexivity
         AST.J -> Right Core.J
+        AST.Quotient constant -> Right (Core.Quotient constant)
         AST.VoidType -> Right Core.Void
         AST.Abort -> Right Core.Abort
         AST.ByRun body -> Core.ByRun <$> go locals body
@@ -562,6 +563,7 @@ lowerCheckedTermWith allowAmbiguous coreEnv mode0 context0 locals0 coreLocals0 e
                     AST.Identity -> Right Core.Identity
                     AST.Reflexivity -> Right Core.Reflexivity
                     AST.J -> Right Core.J
+                    AST.Quotient constant -> Right (Core.Quotient constant)
                     AST.VoidType -> Right Core.Void
                     AST.Abort -> Right Core.Abort
                     AST.ByRun body ->
@@ -1198,6 +1200,7 @@ coreToSurface taken0 locals0 = go (Set.union taken0 (Set.fromList disambiguated)
         Core.Identity -> AST.Identity
         Core.Reflexivity -> AST.Reflexivity
         Core.J -> AST.J
+        Core.Quotient constant -> AST.Quotient constant
         Core.Void -> AST.VoidType
         Core.Abort -> AST.Abort
         Core.ByRun body -> AST.ByRun (go taken locals body)

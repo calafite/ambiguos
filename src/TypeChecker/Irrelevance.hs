@@ -23,6 +23,7 @@ import AST (Expression (..), Identifier, Visibility (..))
 import qualified Data.Map.Strict as Map
 import Substitution (substitute)
 import TypeChecker.Meta (orderedMetaIds, stripLocated, unfoldApp)
+import TypeChecker.Primitives (lowestTypeSort, pathSignature)
 import TypeChecker.Types (Context (..), DataInfo (..), extendContextType, resolveAlias, typeConstructorContext, weakHeadNormalType)
 import TypeChecker.Universe (isPropLevel)
 
@@ -55,6 +56,8 @@ isPropConstructor context name = any ownsName (contextData context)
 
 the elaborator may only identify two proofs after it has read the type of the
 first from the context and seen that this type lives in the proposition sort.
+the quotient constants are read through their signatures, so soundness and the
+induction principle give proofs of the types their signatures state.
 nothing is guessed: a form whose type is not read directly, a type with an
 unsolved metavariable, data in a type and a proposition itself all answer
 nothing. the caller must still show that the two types agree.
@@ -83,6 +86,7 @@ knownType context expression = case stripLocated expression of
     Application Explicit function endpoint
         | (Reflexivity, [(Explicit, domain)]) <- unfoldApp function ->
             Just (Application Explicit (Application Explicit (Application Explicit Identity domain) endpoint) endpoint)
+    Quotient constant -> pathSignature (Quotient constant) lowestTypeSort lowestTypeSort
     Application visibility function argument -> do
         functionType <- knownType context function
         instantiate context visibility argument functionType

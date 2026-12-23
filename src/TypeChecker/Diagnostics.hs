@@ -107,6 +107,7 @@ errorMetaIds typeError = case typeError of
     TypeMismatch expected actual -> Set.union (exprMetaIds expected) (exprMetaIds actual)
     DependentEliminationFailed left right -> Set.union (exprMetaIds left) (exprMetaIds right)
     ExpectedFunctionType actual -> exprMetaIds actual
+    QuotientOfProposition carrier -> exprMetaIds carrier
     UnexpectedNonExplicitArgument _ actual -> exprMetaIds actual
     ExpectedUniverse actual -> exprMetaIds actual
     CannotSynthesizeType term -> exprMetaIds term
@@ -199,7 +200,11 @@ renderTypeError rawMetaNames typeError =
                     <> exprText left
                     <> "\n  =\n  "
                     <> exprText right
-                    <> "\nA match solves an equation only by substituting a variable or by the injectivity and disjointness of the constructors of data; a type former is neither injective nor disjoint."
+                    <> "\nA match solves an equation only by substituting a variable or by the injectivity and disjointness of the constructors of data; a type former and the class of an element in a quotient are neither injective nor disjoint."
+            QuotientOfProposition carrier ->
+                "Cannot form a quotient of a proposition:\n  "
+                    <> exprText carrier
+                    <> "\nA quotient ranges over a type; the elements of a proposition are already equal, so there is nothing to identify."
             ExpectedFunctionType actual ->
                 "Expected a function (Pi) type, but encountered:\n  "
                     <> exprText actual

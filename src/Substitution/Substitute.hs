@@ -27,6 +27,7 @@ substitute targetVariable replacementExpression sourceExpression =
         Identity -> Identity
         Reflexivity -> Reflexivity
         J -> J
+        Quotient constant -> Quotient constant
         VoidType -> VoidType
         Abort -> Abort
         ByRun e -> ByRun (substitute targetVariable replacementExpression e)

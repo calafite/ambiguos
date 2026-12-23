@@ -3,7 +3,7 @@
 {-
 author: Walter Linhares
 created: 2026-11-29
-modified: 2026-12-18
+modified: 2026-12-23
 -}
 
 module Evaluation.Quote (
@@ -14,7 +14,7 @@ module Evaluation.Quote (
     normalize,
 ) where
 
-import AST (CaseBranch (..), Clause (..), Expression (..), Guard (..), GuardedRhs (..), Identifier (..), Statement (..), Visibility (..))
+import AST (CaseBranch (..), Clause (..), Expression (..), Guard (..), GuardedRhs (..), Identifier (..), QuotientConstant (..), Statement (..), Visibility (..))
 import Data.Map.Strict (Map)
 import qualified Data.Map.Strict as Map
 import Data.Set (Set)
@@ -90,6 +90,8 @@ quoteAt depth val = case val of
         foldAppExplicit J (map (quoteAt depth) args)
     VPrimAbort args ->
         foldAppExplicit Abort (map (quoteAt depth) args)
+    VPrimQuotient constant args ->
+        foldAppExplicit (Quotient constant) (map (quoteAt depth) args)
     VPrimIdentity args ->
         foldAppExplicit Identity (map (quoteAt depth) args)
     VPrimReflexivity args ->
@@ -174,6 +176,16 @@ quoteNeutralRes depth neutralTerm = case neutralTerm of
             , quoteAt depth d
             , quoteAt depth y
             , quoteNeutralRes depth prf
+            ]
+    NQuotLift carrier relation target function respect quotient ->
+        foldAppExplicit
+            (Quotient QuotientLift)
+            [ quoteAt depth carrier
+            , quoteAt depth relation
+            , quoteAt depth target
+            , quoteAt depth function
+            , quoteAt depth respect
+            , quoteNeutralRes depth quotient
             ]
     NAbort ty v ->
         combineQR
@@ -358,6 +370,7 @@ isEliminatorNeutral :: Neutral -> Bool
 isEliminatorNeutral neu = case neu of
     NCase{} -> True
     NJ{} -> True
+    NQuotLift{} -> True
     NAbort{} -> True
     NPrimOp{} -> True
     NApp fn _ _ -> isEliminatorNeutral fn
@@ -442,6 +455,8 @@ quoteWeakHeadSub outerEnv val = case val of
         foldl (Application Explicit) J (map (quoteWeakHeadSub outerEnv) args)
     VPrimAbort args ->
         foldl (Application Explicit) Abort (map (quoteWeakHeadSub outerEnv) args)
+    VPrimQuotient constant args ->
+        foldl (Application Explicit) (Quotient constant) (map (quoteWeakHeadSub outerEnv) args)
     VPrimIdentity args ->
         foldl (Application Explicit) Identity (map (quoteWeakHeadSub outerEnv) args)
     VPrimReflexivity args ->
@@ -521,6 +536,17 @@ quoteWeakHeadNeutral outerEnv neutralTerm = case neutralTerm of
             , quoteWeakHeadSub outerEnv d
             , quoteWeakHeadSub outerEnv y
             , quoteWeakHeadNeutral outerEnv prf
+            ]
+    NQuotLift carrier relation target function respect quotient ->
+        foldl
+            (Application Explicit)
+            (Quotient QuotientLift)
+            [ quoteWeakHeadSub outerEnv carrier
+            , quoteWeakHeadSub outerEnv relation
+            , quoteWeakHeadSub outerEnv target
+            , quoteWeakHeadSub outerEnv function
+            , quoteWeakHeadSub outerEnv respect
+            , quoteWeakHeadNeutral outerEnv quotient
             ]
     NAbort ty v ->
         Application Explicit (Application Explicit Abort (quoteWeakHeadSub outerEnv ty)) (quoteWeakHeadNeutral outerEnv v)

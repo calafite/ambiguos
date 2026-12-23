@@ -23,6 +23,7 @@ import AST (
     Pattern (..),
     PrimOp (..),
     PrimType (..),
+    QuotientConstant (..),
     RecordField (..),
     RecordInfo (..),
     Statement (..),
@@ -67,6 +68,7 @@ import TypeChecker.PropGuard (guardPropElimination, inspectsConstructors, verify
 import TypeChecker.ProofErasure (strictErasure)
 import TypeChecker.Primitives (
     isPathConstant,
+    isQuotientConstant,
     lowestTypeSort,
     numericOperator,
     pathSignature,
@@ -114,14 +116,19 @@ listCharType = Application Explicit (Variable (Identifier "List")) (PrimType PTC
 the eliminator takes its motive after the type and the left end, and a motive
 that returns a proposition is as valid as one that returns a type or a value of
 a higher universe, because an identity proof is a proof and can move a proof.
-given the eliminator applied to those two arguments and its type, this returns
-the same type with the motive allowed to end in the proposition sort, and
-nothing for any other expression. the caller tries the ordinary type first.
+the lift out of a quotient takes its target after the carrier and the relation
+and may likewise return a proposition. given such a constant applied to those
+two arguments and its type, this returns the same type with the motive or the
+target allowed to be the proposition sort, and nothing for any other
+expression. the caller tries the ordinary type first.
 -}
 propositionMotiveType :: Expression -> Expression -> Maybe Expression
 propositionMotiveType function functionType = case (unfoldApp function, functionType) of
     ((J, [_, _]), Pi visibility parameter motiveType rest) -> do
         proposition <- motiveIntoProposition motiveType
+        pure (Pi visibility parameter proposition rest)
+    ((Quotient QuotientLift, [_, _]), Pi visibility parameter targetType rest) -> do
+        proposition <- motiveIntoProposition targetType
         pure (Pi visibility parameter proposition rest)
     _ -> Nothing
 
@@ -179,6 +186,7 @@ synthesizeElab context expression = case expression of
     Identity -> synthesizeUnappliedConstant expression
     Reflexivity -> synthesizeUnappliedConstant expression
     J -> synthesizeUnappliedConstant expression
+    Quotient _ -> synthesizeUnappliedConstant expression
     Abort -> synthesizeUnappliedConstant expression
     VoidType -> pure (VoidType, Universe (UFixed (-1)))
     ByRun rawBool -> synthesizeByRun context rawBool
@@ -643,6 +651,7 @@ by the caller of the next argument.
 synthesizePathFamily :: Context -> Expression -> Expression -> Elab (Expression, Expression)
 synthesizePathFamily context constant argument = do
     (elaboratedDomain, domainLevel) <- elaboratePathDomain context argument
+    when (isQuotientConstant constant && isPropLevel domainLevel) (throwError (QuotientOfProposition elaboratedDomain))
     resultLevel <- UVar <$> freshUnivVar
     case pathSignature constant domainLevel resultLevel of
         Just (Pi _ parameter _ codomain) ->

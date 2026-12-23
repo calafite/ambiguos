@@ -3,7 +3,7 @@
 {-
 author: Walter Linhares
 created: 2026-11-29
-modified: 2026-12-18
+modified: 2026-12-23
 -}
 
 module Evaluation.Value (
@@ -23,7 +23,7 @@ module Evaluation.Value (
     unwrapGlued,
 ) where
 
-import AST (BindingKey, CaseBranch (..), Expression (..), Identifier (..), Literal (..), PrimOp (..), PrimType (..), UniverseLevel (..), Visibility (..), bindingKey, identifierForBindingKey, isSourceIdentifier)
+import AST (BindingKey, CaseBranch (..), Expression (..), Identifier (..), Literal (..), PrimOp (..), PrimType (..), QuotientConstant, UniverseLevel (..), Visibility (..), bindingKey, identifierForBindingKey, isSourceIdentifier)
 import qualified Data.Map.Lazy as Map
 import Data.Set (Set)
 import qualified Data.Set as Set
@@ -57,6 +57,7 @@ data Value
     | VPrimReflexivity ![Value]
     | VPrimJ ![Value]
     | VPrimAbort ![Value]
+    | VPrimQuotient !QuotientConstant ![Value]
     | VNeutral !Neutral
     | VGlued !Neutral Value
     deriving (Eq, Show)
@@ -70,6 +71,7 @@ data Neutral
     | NApp !Neutral !Visibility !Value
     | NCase !Neutral ![CaseBranch] !Environment
     | NJ !Value !Value !Value !Value !Value !Neutral
+    | NQuotLift !Value !Value !Value !Value !Value !Neutral
     | NAbort !Value !Neutral
     | NStuck !Value
     | NPrimOp !PrimOp ![Value]

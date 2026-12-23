@@ -12,6 +12,7 @@ module TypeChecker.Primitives (
     primitiveTypeArity,
     primitiveOpType,
     isPathConstant,
+    isQuotientConstant,
     pathSignature,
     lowestTypeSort,
     propositionSort,
@@ -26,6 +27,7 @@ import AST (
     Identifier (..),
     PrimOp (..),
     PrimType (..),
+    QuotientConstant (..),
     UniverseLevel (..),
     Visibility (..),
  )
@@ -234,6 +236,13 @@ isPathConstant expression = case expression of
     Reflexivity -> True
     J -> True
     Abort -> True
+    Quotient _ -> True
+    _ -> False
+
+-- | tell whether an expression is one of the quotient constants.
+isQuotientConstant :: Expression -> Bool
+isQuotientConstant expression = case expression of
+    Quotient _ -> True
     _ -> False
 
 {- | the signature of a path constant over a type of the given sort.
@@ -249,6 +258,7 @@ pathSignature constant domainLevel resultLevel = case constant of
     Reflexivity -> Just reflexivitySignature
     J -> Just eliminatorSignature
     Abort -> Just emptySignature
+    Quotient quotientConstant -> Just (quotientSignature quotientConstant domainLevel resultLevel)
     _ -> Nothing
   where
     domainName = Identifier "A"
@@ -285,6 +295,72 @@ pathSignature constant domainLevel resultLevel = case constant of
         resolveExpression $
             Pi Explicit domainName (Universe domainLevel) $
                 Pi Explicit (Identifier "_") VoidType domainVariable
+
+{- | the signature of a quotient constant over a carrier of the given sort.
+
+the carrier is a type of a universe, never a proposition, and a quotient lives
+in the universe of its carrier. the relation returns propositions. a lift
+returns a value of a type of the second sort, given by the caller, and its
+respect proof says that the function sends related elements to identical
+results. the induction principle returns proofs only. soundness identifies the
+classes of two related elements.
+-}
+quotientSignature :: QuotientConstant -> UniverseLevel -> UniverseLevel -> Expression
+quotientSignature constant carrierLevel targetLevel = resolveExpression $ case constant of
+    QuotientType ->
+        Pi Explicit carrierName (Universe carrierLevel) $
+            Pi Explicit relationName relationType (Universe carrierLevel)
+    QuotientMake ->
+        Pi Explicit carrierName (Universe carrierLevel) $
+            Pi Explicit relationName relationType $
+                Pi Explicit elementName carrierVariable (quotientType carrierVariable relationVariable)
+    QuotientLift ->
+        Pi Explicit carrierName (Universe carrierLevel) $
+            Pi Explicit relationName relationType $
+                Pi Explicit targetName (Universe targetLevel) $
+                    Pi Explicit functionName (Pi Explicit (Identifier "_") carrierVariable targetVariable) $
+                        Pi Explicit respectName respectType $
+                            Pi Explicit classVariableName (quotientType carrierVariable relationVariable) targetVariable
+    QuotientInduction ->
+        Pi Explicit carrierName (Universe carrierLevel) $
+            Pi Explicit relationName relationType $
+                Pi Explicit motiveName motiveType $
+                    Pi Explicit functionName inductionCase $
+                        Pi Explicit classVariableName (quotientType carrierVariable relationVariable) (apply (Variable motiveName) (Variable classVariableName))
+    QuotientSound ->
+        Pi Explicit carrierName (Universe carrierLevel) $
+            Pi Explicit relationName relationType $
+                Pi Explicit elementName carrierVariable $
+                    Pi Explicit otherName carrierVariable $
+                        Pi Explicit respectName (apply (apply relationVariable (Variable elementName)) (Variable otherName)) $
+                            identityOf (quotientType carrierVariable relationVariable) (classOf (Variable elementName)) (classOf (Variable otherName))
+  where
+    carrierName = Identifier "A"
+    relationName = Identifier "r"
+    elementName = Identifier "a"
+    otherName = Identifier "b"
+    targetName = Identifier "B"
+    functionName = Identifier "f"
+    respectName = Identifier "h"
+    motiveName = Identifier "P"
+    classVariableName = Identifier "q"
+    carrierVariable = Variable carrierName
+    relationVariable = Variable relationName
+    targetVariable = Variable targetName
+    apply = Application Explicit
+    quotientType carrier relation = apply (apply (Quotient QuotientType) carrier) relation
+    classOf element = apply (apply (apply (Quotient QuotientMake) carrierVariable) relationVariable) element
+    identityOf ty left right = apply (apply (apply Identity ty) left) right
+    relationType =
+        Pi Explicit (Identifier "_") carrierVariable $
+            Pi Explicit (Identifier "_") carrierVariable (Universe propositionSort)
+    respectType =
+        Pi Explicit elementName carrierVariable $
+            Pi Explicit otherName carrierVariable $
+                Pi Explicit (Identifier "p") (apply (apply relationVariable (Variable elementName)) (Variable otherName)) $
+                    identityOf targetVariable (apply (Variable functionName) (Variable elementName)) (apply (Variable functionName) (Variable otherName))
+    motiveType = Pi Explicit (Identifier "_") (quotientType carrierVariable relationVariable) (Universe propositionSort)
+    inductionCase = Pi Explicit elementName carrierVariable (apply (Variable motiveName) (classOf (Variable elementName)))
 
 numericOperator :: Identifier -> Bool
 numericOperator name =

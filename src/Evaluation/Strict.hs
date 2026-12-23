@@ -29,9 +29,12 @@ import AST (
     Literal (..),
     Pattern (..),
     PrimOp (..),
+    QuotientConstant (..),
     Statement (..),
     Visibility (..),
     bindingKey,
+    quotientArity,
+    quotientName,
  )
 import Control.Monad (foldM)
 import Control.Monad.Reader (ReaderT (..), ask, asks, runReaderT)
@@ -57,6 +60,7 @@ data StrictValue
     | SValPrimReflexivity ![StrictValue]
     | SValRefl !StrictValue !StrictValue
     | SValJ ![StrictValue]
+    | SValQuotient !QuotientConstant ![StrictValue]
     | SValArray ![StrictValue]
     | SValErased
     | SValProof
@@ -212,6 +216,7 @@ evalStrict env expression = case unfoldStrictApp expression of
         ByRun boolExpr -> evalStrictByRun env boolExpr
         Abort -> pure SValErased
         J -> pure (SValJ [])
+        Quotient constant -> pure (strictQuotientHead constant)
         Hole _ -> throwStrict (StrictRuntimeError "encountered unsolved hole during strict evaluation")
         MetaVar _ -> throwStrict (StrictRuntimeError "encountered unsolved metavariable during strict evaluation")
         Literal lit -> pure (SValLit lit)
@@ -338,6 +343,7 @@ argumentIsSkipped erasure vis fnVal = case fnVal of
     SValCon con args
         | vis /= Explicit -> True
         | otherwise -> proofFieldAt (erasureConstructorFields erasure con) (length args)
+    SValQuotient constant args -> quotientArgumentErased constant (length args)
     _ -> False
 
 -- | reads the flag at a field position, treating a position past the end as a value.
@@ -380,9 +386,53 @@ applyStrictWithVisibility vis fnVal argVal = case fnVal of
                 tickStep
                 pure (updatedArgs !! 3)
             else pure (SValJ updatedArgs)
+    SValQuotient constant args
+        | vis == Explicit -> applyStrictQuotient constant (args ++ [argVal])
+        | otherwise -> throwStrict (StrictRuntimeError "a quotient constant takes only explicit arguments")
     SValErased -> pure SValErased
     SValProof -> pure SValProof
     _ -> throwStrict (StrictRuntimeError ("cannot apply non-function value: " <> renderStrictValue fnVal))
+
+{- | the value a quotient constant has before it is applied.
+
+the type former is an erased type and the two eliminators into propositions
+are proofs, so none of them is ever run. a class and a lift are functions at
+run time: a class is its element and a lift applies its function to the class,
+which is how the reference compiler treats them.
+-}
+strictQuotientHead :: QuotientConstant -> StrictValue
+strictQuotientHead constant = case constant of
+    QuotientType -> SValErased
+    QuotientInduction -> SValProof
+    QuotientSound -> SValProof
+    _ -> SValQuotient constant []
+
+{- | tells whether the next argument of a quotient function is never evaluated.
+
+the carrier, the relation and the target are types and the respect proof is a
+proof, so a run reads none of them. only the element, the function and the class
+carry values.
+-}
+quotientArgumentErased :: QuotientConstant -> Int -> Bool
+quotientArgumentErased constant position = case constant of
+    QuotientMake -> position < 2
+    QuotientLift -> position < 3 || position == 4
+    _ -> True
+
+{- | adds an argument to a partly applied class or lift and finishes it when it is complete.
+
+a class is its element. a lift applies its function to the class, so a class
+is never taken apart and nothing is read from the respect proof.
+-}
+applyStrictQuotient :: QuotientConstant -> [StrictValue] -> StrictM StrictValue
+applyStrictQuotient constant args
+    | length args < quotientArity constant = pure (SValQuotient constant args)
+    | otherwise = do
+        tickStep
+        case (constant, args) of
+            (QuotientMake, [_, _, element]) -> pure element
+            (QuotientLift, [_, _, _, function, _, quotient]) -> applyStrictValue function quotient
+            _ -> throwStrict (StrictRuntimeError "a quotient constant was applied to too many arguments")
 
 -- | separates a left-associated application into its head and ordered spine.
 unfoldStrictApp :: Expression -> (Expression, [(Visibility, Expression)])
@@ -776,6 +826,7 @@ renderStrictValue val = case val of
     SValPrimReflexivity args -> "Refl " <> Text.unwords (map renderAtom args)
     SValRefl a x -> "Refl " <> renderAtom a <> " " <> renderAtom x
     SValJ _ -> "J"
+    SValQuotient constant _ -> quotientName constant
     SValArray elems -> "[" <> Text.intercalate ", " (map renderStrictValue elems) <> "]"
     SValErased -> "<erased>"
     SValProof -> "<proof>"

@@ -15,7 +15,7 @@ module Core.Syntax
     , globalTypeOf
     ) where
 
-import AST (Identifier, Literal, PrimOp, PrimType, Visibility)
+import AST (Identifier, Literal, PrimOp, PrimType, QuotientConstant, Visibility)
 import Data.Map.Strict (Map)
 import qualified Data.Map.Strict as Map
 
@@ -36,6 +36,7 @@ data Term
     | Identity
     | Reflexivity
     | J
+    | Quotient !QuotientConstant
     | Void
     | Abort
     | ByRun !Term

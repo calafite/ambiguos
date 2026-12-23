@@ -189,6 +189,7 @@ test-suite ambiguos-test
                     , CoreDataTests
                     , CorePropTests
                     , CoreIdentityTests
+                    , CoreQuotientTests
                     , CorePrimitiveTests
                     , CoreIrrelevanceTests
                     , CoreExplainTests
@@ -201,6 +202,7 @@ test-suite ambiguos-test
                     , Generator
                     , InferenceTests
                     , IdentityTests
+                    , QuotientTests
                     , InjectivityTests
                     , IrrelevanceTests
                     , ModuleMergeTests

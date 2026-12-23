@@ -16,7 +16,7 @@ module Core.Check (
     substituteTop,
 ) where
 
-import AST (Identifier (..), Literal (..), PrimOp (..), PrimType (..), Visibility (..))
+import AST (Identifier (..), Literal (..), PrimOp (..), PrimType (..), QuotientConstant (..), Visibility (..))
 import Control.Monad (when)
 import Control.Monad.State.Strict (StateT (..), evalStateT, get, put)
 import Core.Check.Case (CaseOps (..), inferCase, reduceCase, termToStringLiteral)
@@ -116,7 +116,11 @@ contractStuck env scope term = do
     onPath <- contractPath env scope term
     case onPath of
         Just _ -> pure onPath
-        Nothing -> contractPrimitive env scope term
+        Nothing -> do
+            onQuotient <- contractQuotient env scope term
+            case onQuotient of
+                Just _ -> pure onQuotient
+                Nothing -> contractPrimitive env scope term
 
 {- | contract an integer operation applied to all the arguments it takes, as the
 elaborator's evaluator does. the arguments are reduced first and the operation
@@ -171,6 +175,22 @@ contractPath env scope term = case applicationSpine term of
         normalized <- whnf env scope Set.empty proof
         canonical <- if isReflexivityProof normalized then pure True else conv env scope Set.empty Set.empty left right
         pure (if canonical then Just base else Nothing)
+    _ -> pure Nothing
+
+{- | contract a lift applied to all six of its arguments when its class is built.
+
+the function is applied to the element the class was made of, which is the only
+computation rule of a quotient. a class that is a variable, a stuck term or a
+cast along an assumed identity is not built, so the lift stays as it is, and the
+respect proof is never looked at.
+-}
+contractQuotient :: GlobalEnv -> Scope -> Term -> Normalize (Maybe Term)
+contractQuotient env scope term = case applicationSpine term of
+    (Quotient QuotientLift, [(Explicit, _), (Explicit, _), (Explicit, _), (Explicit, function), (Explicit, _), (Explicit, quotient)]) -> do
+        built <- whnf env scope Set.empty quotient
+        pure $ case applicationSpine built of
+            (Quotient QuotientMake, [(Explicit, _), (Explicit, _), (Explicit, element)]) -> Just (Application Explicit function element)
+            _ -> Nothing
     _ -> pure Nothing
 
 -- | tell whether a term is reflexivity applied to its two arguments.
@@ -381,6 +401,7 @@ sameCoreTerm left right = case (left, right) of
     (Identity, Identity) -> True
     (Reflexivity, Reflexivity) -> True
     (J, J) -> True
+    (Quotient a, Quotient b) -> a == b
     (Void, Void) -> True
     (Abort, Abort) -> True
     (ByRun a, ByRun b) -> sameCoreTerm a b
@@ -455,6 +476,7 @@ infer env locals term = case term of
       where
         checkArgument applied domain = case applicationSpine applied of
             (J, [_, _]) -> checkMotive env locals argument domain
+            (Quotient QuotientLift, [_, _]) -> checkLiftTarget env locals argument
             _ -> check env locals argument domain
     Let annotation value body -> do
         _ <- inferSort env locals annotation
@@ -478,6 +500,7 @@ infer env locals term = case term of
     Identity -> Right (identityTypeOver typeSort)
     Reflexivity -> Right (reflexivityTypeOver typeSort)
     J -> Right (jTypeOver typeSort)
+    Quotient constant -> Right (quotientSignature constant typeSort)
     Void -> Right typeSort
     Abort -> Right (abortTypeOver typeSort)
     ByRun body -> do
@@ -515,6 +538,7 @@ isPathConstant term = case term of
     Reflexivity -> True
     J -> True
     Abort -> True
+    Quotient _ -> True
     _ -> False
 
 -- | infer the application of one of these constants to its first argument.
@@ -524,6 +548,7 @@ isPathConstant term = case term of
 inferPathFamily :: GlobalEnv -> [Term] -> Term -> Visibility -> Term -> Either CoreError Term
 inferPathFamily env locals constant visibility argument = do
     domainSort <- inferSort env locals argument
+    when (domainSort == Prop && isQuotientConstant constant) (Left (QuotientOverProposition argument))
     case pathSignature constant domainSort of
         Pi expected _ codomain -> do
             when (expected /= visibility) (Left (VisibilityMismatch expected visibility))
@@ -536,7 +561,23 @@ pathSignature constant domainSort = case constant of
     Identity -> identityTypeOver domainSort
     Reflexivity -> reflexivityTypeOver domainSort
     Abort -> abortTypeOver domainSort
+    Quotient quotientConstant -> quotientSignature quotientConstant domainSort
     _ -> jTypeOver domainSort
+
+-- | tell whether a term is one of the quotient constants.
+isQuotientConstant :: Term -> Bool
+isQuotientConstant term = case term of
+    Quotient _ -> True
+    _ -> False
+
+{- | accept the target of a lift, which may be a type of any universe or a proposition.
+
+the signature of a lift writes its target in the lowest type sort, but the
+target is only required to be a type, so it is checked for having a sort of its
+own and nothing else. the rest of the signature mentions it by name.
+-}
+checkLiftTarget :: GlobalEnv -> [Term] -> Term -> Either CoreError ()
+checkLiftTarget env locals target = () <$ inferSort env locals target
 
 -- | check the motive of the path eliminator against its expected type. the
 -- expected type ends in the lowest type sort, but the eliminator may return a
@@ -674,6 +715,63 @@ jTypeOver domainSort =
             Explicit
             (Application Explicit (Bound 0) (Bound 1))
             (Application Explicit (Application Explicit Reflexivity (Bound 2)) (Bound 1))
+
+{- | the signature of a quotient constant over a carrier of the given sort.
+
+the carrier is a type of a universe and the relation is a function into the
+proposition sort, so a quotient lives in the universe of its carrier. a lift
+names its target in the lowest type sort here and the application rule reads the
+real sort of the target it is given. the induction principle fixes its motive to
+propositions, and soundness is an identity between two classes.
+-}
+quotientSignature :: QuotientConstant -> Term -> Term
+quotientSignature constant domainSort = case constant of
+    QuotientType -> Pi Explicit domainSort (Pi Explicit (relationOver 0) domainSort)
+    QuotientMake ->
+        Pi Explicit domainSort
+            $ Pi Explicit (relationOver 0)
+            $ Pi Explicit (Bound 1)
+            $ classApplied (Bound 2) (Bound 1)
+    QuotientLift ->
+        Pi Explicit domainSort
+            $ Pi Explicit (relationOver 0)
+            $ Pi Explicit typeSort
+            $ Pi Explicit (Pi Explicit (Bound 2) (Bound 1))
+            $ Pi Explicit respect
+            $ Pi Explicit (classApplied (Bound 4) (Bound 3))
+            $ Bound 3
+    QuotientInduction ->
+        Pi Explicit domainSort
+            $ Pi Explicit (relationOver 0)
+            $ Pi Explicit (Pi Explicit (classApplied (Bound 1) (Bound 0)) Prop)
+            $ Pi Explicit (Pi Explicit (Bound 2) (Application Explicit (Bound 1) (elementApplied (Bound 3) (Bound 2) (Bound 0))))
+            $ Pi Explicit (classApplied (Bound 3) (Bound 2))
+            $ Application Explicit (Bound 2) (Bound 0)
+    QuotientSound ->
+        Pi Explicit domainSort
+            $ Pi Explicit (relationOver 0)
+            $ Pi Explicit (Bound 1)
+            $ Pi Explicit (Bound 2)
+            $ Pi Explicit (applyMany (Bound 2) [(Explicit, Bound 1), (Explicit, Bound 0)])
+            $ identityApplied (classApplied (Bound 4) (Bound 3)) (elementApplied (Bound 4) (Bound 3) (Bound 2)) (elementApplied (Bound 4) (Bound 3) (Bound 1))
+  where
+    respect =
+        Pi Explicit (Bound 3)
+            $ Pi Explicit (Bound 4)
+            $ Pi Explicit (applyMany (Bound 4) [(Explicit, Bound 1), (Explicit, Bound 0)])
+            $ identityApplied (Bound 4) (Application Explicit (Bound 3) (Bound 2)) (Application Explicit (Bound 3) (Bound 1))
+
+-- | the type of relations on the type at the given index: two elements and a proposition.
+relationOver :: Int -> Term
+relationOver carrier = Pi Explicit (Bound carrier) (Pi Explicit (Bound (carrier + 1)) Prop)
+
+-- | the quotient of a carrier by a relation.
+classApplied :: Term -> Term -> Term
+classApplied carrier relation = applyMany (Quotient QuotientType) [(Explicit, carrier), (Explicit, relation)]
+
+-- | the class of an element in the quotient of a carrier by a relation.
+elementApplied :: Term -> Term -> Term -> Term
+elementApplied carrier relation element = applyMany (Quotient QuotientMake) [(Explicit, carrier), (Explicit, relation), (Explicit, element)]
 
 -- | the signature of the empty eliminator into a type of the given sort.
 abortTypeOver :: Term -> Term

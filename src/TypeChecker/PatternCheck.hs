@@ -21,6 +21,7 @@ import AST (
     Literal (..),
     Pattern (..),
     PrimType (..),
+    QuotientConstant (..),
     Statement (..),
     UniverseLevel (..),
     Visibility (..),
@@ -382,6 +383,7 @@ isTypeFormer ctx expr = case stripLocated expr of
     PrimType _ -> True
     VoidType -> True
     Identity -> True
+    Quotient QuotientType -> True
     Universe _ -> True
     Pi{} -> True
     Variable v -> isDataTypeName ctx v && not (isDataConstructor ctx v)

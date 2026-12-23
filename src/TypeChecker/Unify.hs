@@ -158,6 +158,7 @@ unify ctx e1 e2 = do
         (Identity, Identity) -> pure ()
         (Reflexivity, Reflexivity) -> pure ()
         (J, J) -> pure ()
+        (Quotient left, Quotient right) | left == right -> pure ()
         (VoidType, VoidType) -> pure ()
         (Abort, Abort) -> pure ()
         (ByRun b1, ByRun b2) -> unify ctx b1 b2

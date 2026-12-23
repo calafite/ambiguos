@@ -15,7 +15,7 @@ module Evaluation.Eval (
     vApp,
 ) where
 
-import AST (CaseBranch (..), Clause (..), Expression (..), Guard (..), GuardedRhs (..), Identifier (..), Literal (..), Pattern (..), PrimOp (..), Statement (..), Visibility (..))
+import AST (CaseBranch (..), Clause (..), Expression (..), Guard (..), GuardedRhs (..), Identifier (..), Literal (..), Pattern (..), PrimOp (..), QuotientConstant (..), Statement (..), Visibility (..), quotientArity)
 import qualified Data.Text as Text
 import qualified Data.Text.IO as TextIO
 import Evaluation.Primitive (applyPrimOp, primitiveArity, valueToText)
@@ -66,6 +66,8 @@ evaluate env expression = case expression of
         VPrimReflexivity []
     J ->
         VPrimJ []
+    Quotient constant ->
+        VPrimQuotient constant []
     VoidType ->
         VVoidType
     Abort ->
@@ -182,6 +184,7 @@ tryMatch (PatCon constructor patterns) value =
             | null patterns -> Matched []
             | length patterns == 2 -> zipWithMatched tryMatch patterns [typeA, x]
             | otherwise -> MatchFailed
+        (Identifier "Refl", _, VPrimQuotient QuotientSound _) -> MatchStuck
         (_, _, VCon actualConstructor args)
             | actualConstructor == constructor ->
                 let explicitArgs = [argument | (Explicit, argument) <- args]
@@ -270,6 +273,7 @@ vApp visibility function argument = case function of
         appendAndApply 2 VPrimReflexivity applyReflexivity args argument
     VPrimAbort args ->
         appendAndApply 2 VPrimAbort applyAbort args argument
+    VPrimQuotient constant args -> applyQuotient constant args argument
     VNeutral neutral -> VNeutral (NApp neutral visibility argument)
     other -> VNeutral (NApp (NStuck other) visibility argument)
   where
@@ -284,6 +288,33 @@ vApp visibility function argument = case function of
     applyReflexivity args = VPrimReflexivity args
     applyAbort [ty, value] = evalAbort ty value
     applyAbort args = VPrimAbort args
+
+{- | applies a quotient constant to one more argument.
+
+a constant that already has all its arguments is a finished term: a class, a
+type or a proof, so a further argument leaves it stuck. only a lift can
+compute, and it does so when it receives its last argument.
+-}
+applyQuotient :: QuotientConstant -> [Value] -> Value -> Value
+applyQuotient constant args argument
+    | length args >= quotientArity constant = VNeutral (NApp (NStuck (VPrimQuotient constant args)) Explicit argument)
+    | constant == QuotientLift && length updated == quotientArity constant = evalQuotientLift updated
+    | otherwise = VPrimQuotient constant updated
+  where
+    updated = args ++ [argument]
+
+{- | computes a lift on a class built by the constructor of classes.
+
+the function is applied to the element the class was made of. a class that is
+not yet built, such as a variable or a stuck term, keeps the lift stuck, and
+the respect proof is carried along but never inspected.
+-}
+evalQuotientLift :: [Value] -> Value
+evalQuotientLift args = case args of
+    [carrier, relation, target, function, respect, quotient] -> case unwrapGlued quotient of
+        VPrimQuotient QuotientMake [_, _, element] -> vApp Explicit function element
+        _ -> VNeutral (NQuotLift carrier relation target function respect (stuckNeutral quotient))
+    _ -> VPrimQuotient QuotientLift args
 
 fuseListConstructor :: Identifier -> [(Visibility, Value)] -> Maybe Value
 fuseListConstructor (Identifier ":") args =

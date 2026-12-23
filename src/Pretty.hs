@@ -38,6 +38,7 @@ import AST
     , UniverseLevel (..)
     , Visibility (..)
     , fieldOfFieldFunction
+    , quotientName
     , recordUpdateBinder
     )
 import Data.Char (isAlphaNum, isUpper, ord)
@@ -317,6 +318,7 @@ prettyWithConfig c p e
         Identity -> "Id"
         Reflexivity -> "Refl"
         J -> "J"
+        Quotient constant -> quotientName constant
         VoidType -> "Void"
         Abort -> "abort"
         ByRun expr -> parenthesizeIf (p > 10) ("byRun " <> prettyWithConfig c 11 expr)

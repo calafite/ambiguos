@@ -96,6 +96,8 @@ equalStructure depth v1 v2 = case (v1, v2) of
         equalValList depth args1 args2
     (VPrimAbort args1, VPrimAbort args2) ->
         equalValList depth args1 args2
+    (VPrimQuotient constant1 args1, VPrimQuotient constant2 args2) ->
+        constant1 == constant2 && equalValList depth args1 args2
     (VNeutral n1, VNeutral n2) -> equalNeutral depth n1 n2
     _ -> False
 
@@ -125,6 +127,13 @@ equalNeutral depth (NJ a1 x1 p1 d1 y1 _) (NJ a2 x2 p2 d2 y2 _) =
         , equalVal depth p1 p2
         , equalVal depth d1 d2
         , equalVal depth y1 y2
+        ]
+equalNeutral depth (NQuotLift a1 r1 b1 f1 _ q1) (NQuotLift a2 r2 b2 f2 _ q2) =
+    and [ equalVal depth a1 a2
+        , equalVal depth r1 r2
+        , equalVal depth b1 b2
+        , equalVal depth f1 f2
+        , equalNeutral depth q1 q2
         ]
 equalNeutral depth (NAbort t1 v1) (NAbort t2 v2) =
     equalVal depth t1 t2 && equalNeutral depth v1 v2

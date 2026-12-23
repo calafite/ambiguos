@@ -102,6 +102,7 @@ parseAtom env = do
         Just (PosToken _ TokenKeywordId) -> Identity <$ consumeToken
         Just (PosToken _ TokenKeywordRefl) -> Reflexivity <$ consumeToken
         Just (PosToken _ TokenKeywordJ) -> J <$ consumeToken
+        Just (PosToken _ (TokenQuotient constant)) -> Quotient constant <$ consumeToken
         Just (PosToken _ TokenKeywordVoid) -> VoidType <$ consumeToken
         Just (PosToken _ TokenKeywordAbort) -> Abort <$ consumeToken
         Just (PosToken _ TokenKeywordByRun) -> consumeToken *> (ByRun <$> parseAtomicExpression env)

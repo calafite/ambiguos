@@ -30,6 +30,7 @@ import CoreCaseTests (testCoreCase)
 import CoreDataTests (testCoreData)
 import CoreExplainTests (testCoreExplain)
 import CoreIdentityTests (testCoreIdentity)
+import CoreQuotientTests (testCoreQuotients)
 import CorePrimitiveTests (testCorePrimitives)
 import CoreIrrelevanceTests (testCoreIrrelevance)
 import CorePropTests (testCoreProp)
@@ -44,6 +45,7 @@ import IrrelevanceTests (testIrrelevance)
 import ModuleMergeTests (testModuleMerge)
 import PreludeTrustTests (testPreludeTrust)
 import PropGuardTests (testPropGuard)
+import QuotientTests (testQuotients)
 import ProofErasureTests (testProofErasure)
 import PropertyTests (testProperties)
 import Regressions (testRegressions)
@@ -81,6 +83,7 @@ main = do
     testCoreCase
     testCoreProp
     testCoreIdentity
+    testCoreQuotients
     testCorePrimitives
     testCoreIrrelevance
     testCoreSpecialCase
@@ -100,6 +103,7 @@ main = do
     testIrrelevance preludeContext
     testIdentity preludeContext
     testInjectivity preludeContext
+    testQuotients preludeContext
     testProofErasure preludeContext
     testModuleMerge
     testPreludeTrust

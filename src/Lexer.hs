@@ -18,7 +18,7 @@ module Lexer (
     isConstructorOperator,
 ) where
 
-import AST (Identifier (..))
+import AST (Identifier (..), QuotientConstant, quotientConstants, quotientName)
 import Automata.DFA (compileNFAToDFA, matchPrefixDFA)
 import Automata.NFA (compileRegexToNFA)
 import Automata.Types (DFA, Regex (..), matchAny)
@@ -79,6 +79,7 @@ data Token
     | TokenKeywordRecord
     | TokenKeywordClass
     | TokenKeywordInstance
+    | TokenQuotient !QuotientConstant
     | TokenKeywordInt
     | TokenKeywordFloat
     | TokenKeywordChar
@@ -221,6 +222,7 @@ prettyOtherToken tok = case tok of
     TokenUnderscore -> "'_'"
     TokenOperator (Identifier op) -> "'" <> op <> "'"
     TokenIdentifier (Identifier ident) -> "'" <> ident <> "'"
+    TokenQuotient constant -> "'" <> quotientName constant <> "'"
     _ -> error "prettyOtherToken: keyword token"
 
 compileRegex :: Regex -> DFA
@@ -344,6 +346,19 @@ classifyIdentifier text =
         [] | text == "_" -> TokenUnderscore
         [] -> TokenIdentifier (Identifier text)
 
+{- | turn the identifier that spells a quotient constant into its own token.
+
+the five names are reserved like the other built-in forms, so a definition
+cannot take one of them and the parser never has to tell a constant from a
+variable. any other qualified name keeps its token.
+-}
+quotientToken :: Token -> Token
+quotientToken token = case token of
+    TokenIdentifier name -> maybe token TokenQuotient (lookup name quotientSpellings)
+    _ -> token
+  where
+    quotientSpellings = [(Identifier (quotientName constant), constant) | constant <- quotientConstants]
+
 -- | a whole run of operator characters: a reserved symbol if all of it is
 -- one, otherwise an operator.
 classifyOperator :: String -> Token
@@ -396,7 +411,7 @@ tokenizeWithEnd sourceText = do
                 _ -> Left (InvalidCharLiteral pos)
         | Just (token, matched, restAfter) <- qualify (matchTokenRules prevNonSpace remaining) =
             let pos' = advancePosString pos matched
-             in ((PosToken pos token, pos') :) <$> scanLoop pos' restAfter (last matched)
+             in ((PosToken pos (quotientToken token), pos') :) <$> scanLoop pos' restAfter (last matched)
         | otherwise =
             Left (UnexpectedCharacter pos headChar)
 

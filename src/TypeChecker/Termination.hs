@@ -1,5 +1,9 @@
 {-# LANGUAGE OverloadedStrings #-}
 
+-- author: Walter Linhares
+-- created: 2026-11-16
+-- modified: 2026-12-23
+
 module TypeChecker.Termination
     ( checkPositive
     , checkPositiveGroup
@@ -243,6 +247,7 @@ recursiveCalls name scope expression = case expression of
     Identity -> []
     Reflexivity -> []
     J -> []
+    Quotient _ -> []
     VoidType -> []
     Abort -> []
     ByRun inner -> recursiveCalls name scope inner

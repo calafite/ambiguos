@@ -3,7 +3,7 @@
 {-
 author: Walter Linhares
 created: 2026-10-31
-modified: 2026-12-18
+modified: 2026-12-23
 -}
 
 module AST (
@@ -27,6 +27,10 @@ module AST (
     CaseBranch (..),
     Clause (..),
     Expression (..),
+    QuotientConstant (..),
+    quotientArity,
+    quotientName,
+    quotientConstants,
     RecordField (..),
     RecordInfo (..),
     ImportSpec (..),
@@ -278,6 +282,7 @@ data Expression
     | Identity
     | Reflexivity
     | J
+    | Quotient !QuotientConstant
     | VoidType
     | Abort
     | ByRun Expression
@@ -288,6 +293,49 @@ data Expression
     | RecordLiteral !Identifier ![(Identifier, Expression)]
     | Tuple ![Expression]
     deriving (Eq, Show)
+
+{- | the five constants that make up quotient types.
+
+the type former, the constructor of a class, the eliminator into any type,
+the eliminator into a proposition and the axiom that identifies related
+elements. each one is written with the fixed name of its spelling and takes the
+type it ranges over as its first explicit argument.
+-}
+data QuotientConstant
+    = QuotientType
+    | QuotientMake
+    | QuotientLift
+    | QuotientInduction
+    | QuotientSound
+    deriving (Eq, Ord, Show, Enum, Bounded)
+
+-- | every quotient constant, in the order of the declaration.
+quotientConstants :: [QuotientConstant]
+quotientConstants = [minBound .. maxBound]
+
+{- | how many explicit arguments a quotient constant takes before it stands for
+its result: the type former takes the carrier and the relation, a class takes
+those and an element, a lift takes the carrier, the relation, the target, the
+function, the respect proof and the class, an induction takes the carrier, the
+relation, the motive, the case for elements and the class, and soundness takes
+the carrier, the relation, two elements and the proof that they are related.
+-}
+quotientArity :: QuotientConstant -> Int
+quotientArity constant = case constant of
+    QuotientType -> 2
+    QuotientMake -> 3
+    QuotientLift -> 6
+    QuotientInduction -> 5
+    QuotientSound -> 5
+
+-- | the name a quotient constant is written with in source text.
+quotientName :: QuotientConstant -> Text
+quotientName constant = case constant of
+    QuotientType -> Text.pack "Quot"
+    QuotientMake -> Text.pack "Quot.mk"
+    QuotientLift -> Text.pack "Quot.lift"
+    QuotientInduction -> Text.pack "Quot.ind"
+    QuotientSound -> Text.pack "Quot.sound"
 
 {- | creates an internal binder for record updates.
 the parser uses it to evaluate the updated value once without source capture.
