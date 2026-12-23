@@ -110,17 +110,16 @@ def toLit : Primitive :=
 theorem bool_typed (Γ : Ctx) : Judg signature Γ (.typed boolType (.sort 0)) :=
   (bool_checked _).form rfl rfl .nil .nil
 
-/-- the booleans are first order at every depth. -/
+/-- the booleans are first order. -/
 theorem bool_first_order (Γ : Ctx) : FirstOrder signature Γ boolType := by
-  intro n
-  cases n with
-  | zero => trivial
-  | succ n =>
-    refine .inr ⟨0, boolFamily, 0, ⟨[], [⟨[], .nil⟩, ⟨[], .nil⟩]⟩, .nil, .nil, rfl, rfl,
-      .reflexive (bool_typed Γ), ?_⟩
-    intro C hC before a after e
-    simp at hC
-    rcases hC with rfl | rfl <;> exact Examples.no_split e
+  refine ⟨fun _ A => A = boolType, ?_, rfl⟩
+  intro Γ' A h
+  subst h
+  refine .inr ⟨0, boolFamily, 0, ⟨[], [⟨[], .nil⟩, ⟨[], .nil⟩]⟩, .nil, .nil, rfl, rfl,
+    .reflexive (bool_typed Γ'), ?_⟩
+  intro C hC before a after e
+  simp at hC
+  rcases hC with rfl | rfl <;> exact Examples.no_split e
 
 /-- a constructor of the booleans is typed. -/
 theorem con_typed (c : Nat) (ctor : c < 2) :
@@ -130,12 +129,9 @@ theorem con_typed (c : Nat) (ctor : c < 2) :
   | 1, _ => exact .con (F := boolFamily) (C := ⟨[], .nil⟩) rfl rfl rfl .nil .nil (bool_typed _)
 
 
-/-- the literal type is first order at every depth. -/
-theorem literal_first_order (S : Signature) (Γ : Ctx) : FirstOrder S Γ .litTy := by
-  intro n
-  cases n with
-  | zero => trivial
-  | succ => exact .inl (.reflexive .litTy)
+/-- the literal type is first order. -/
+theorem literal_first_order (S : Signature) (Γ : Ctx) : FirstOrder S Γ .litTy :=
+  FirstOrderWith.literal S true Γ
 
 /-- the table is total on typed canonical booleans, with typed answers. -/
 theorem toLit_checked : toLit.Checked signature where

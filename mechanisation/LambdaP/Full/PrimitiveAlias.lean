@@ -58,16 +58,14 @@ theorem carrier_typed {S : Signature} (found : S.families 0 = some singleton) :
 
 /-- the parameter is dropped and there are no fields to inspect. -/
 theorem first_order : FirstOrder base [] carrier := by
-  intro n
-  cases n with
-  | zero => trivial
-  | succ =>
-      refine .inr ⟨0, singleton, 0, ⟨[], [⟨[], .nil⟩]⟩, one (.lit 0), .nil,
-        rfl, rfl, .reflexive (carrier_typed rfl), ?_⟩
-      intro C mem before a after split
-      simp at mem
-      subst C
-      exact Examples.no_split split
+  refine ⟨fun Γ A => Γ = [] ∧ A = carrier, ?_, rfl, rfl⟩
+  rintro Γ A ⟨rfl, rfl⟩
+  refine .inr ⟨0, singleton, 0, ⟨[], [⟨[], .nil⟩]⟩, one (.lit 0), .nil,
+    rfl, rfl, .reflexive (carrier_typed rfl), ?_⟩
+  intro C mem before a after split
+  simp at mem
+  subst C
+  exact Examples.no_split split
 
 /-- the exact domain at the time the table is checked. -/
 def Input (a : Tm) : Prop :=

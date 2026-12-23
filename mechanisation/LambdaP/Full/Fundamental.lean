@@ -82,7 +82,7 @@ def NoFamilies (S : Signature) : Prop := ∀ f, S.families f = none
 /-- in a prefix without families the first step of every data path is a literal. -/
 theorem FirstOrder.literal (h : FirstOrder U Γ A) (none : NoFamilies S) (ext : Extends U S) :
     Judg U Γ (.equal A .litTy (.sort 0)) := by
-  rcases h 1 with eq | ⟨f, _, _, _, _, _, found, _⟩
+  rcases h.step with eq | ⟨f, _, _, _, _, _, found, _⟩
   · exact eq
   · have e := ext.families found
     rw [none f] at e

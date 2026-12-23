@@ -88,23 +88,43 @@ def ordinaryContext (p : Tm) (before : List Arg) : Ctx :=
   (substTele (p.spineSub blank) 0
     ((before.filterMap Arg.ordinary?).map fun t => (true, t))).reverse.map Prod.snd
 
-/-- each path of at most this length sees only data and literal types up to
-conversion. for primitive data every field must be retained. -/
-def DataPaths (S : Signature) (allFields : Bool) : Nat → Ctx → Tm → Prop
-  | 0, _, _ => True
-  | n + 1, Γ, A =>
-    Judg S Γ (.equal A .litTy (.sort 0)) ∨
+/-- one step of the first order condition. the type converts to the literals or to a member of a
+family, and every retained field of every constructor of the member is again in the set `P`,
+read in the preceding ordinary context. for primitive data every field must be retained. -/
+def FirstStep (S : Signature) (allFields : Bool) (P : Ctx → Tm → Prop) (Γ : Ctx) (A : Tm) :
+    Prop :=
+  Judg S Γ (.equal A .litTy (.sort 0)) ∨
     ∃ f F j M p ix, S.families f = some F ∧ F.members[j]? = some M ∧
       Judg S Γ (.equal A (.data f j p ix) (.sort F.level)) ∧
       ∀ C ∈ M.ctors, ∀ before a after, C.args = before ++ a :: after →
         (allFields = true → a.kept = true) ∧
-        (a.kept = true → DataPaths S allFields n (ordinaryContext p before ++ Γ)
+        (a.kept = true → P (ordinaryContext p before ++ Γ)
           ((a.type f F.params.length (ordinals before)).subst
             (Sub.upN (ordinals before) (p.spineSub blank))))
 
-/-- a first order type in its preceding argument context. -/
-def FirstOrder (S : Signature) (Γ : Ctx) (A : Tm) : Prop :=
-  ∀ n, DataPaths S true n Γ A
+/-- the first order condition: the largest family of types closed under `FirstStep`. a type is
+first order when some set containing it is closed under the step, so each type on every finite
+path has one head, a literal or a family member, chosen once for that type. -/
+def FirstOrderWith (S : Signature) (allFields : Bool) (Γ : Ctx) (A : Tm) : Prop :=
+  ∃ P : Ctx → Tm → Prop, (∀ Γ A, P Γ A → FirstStep S allFields P Γ A) ∧ P Γ A
+
+/-- a first order type in its preceding argument context: every field is retained. -/
+def FirstOrder (S : Signature) (Γ : Ctx) (A : Tm) : Prop := FirstOrderWith S true Γ A
+
+/-- the step holds of every first order type, and the fields are again first order. -/
+theorem FirstOrderWith.step {S allFields Γ A} (h : FirstOrderWith S allFields Γ A) :
+    FirstStep S allFields (FirstOrderWith S allFields) Γ A := by
+  obtain ⟨P, closed, mem⟩ := h
+  rcases closed _ _ mem with eq | ⟨f, F, j, M, p, ix, found, member, eq, fields⟩
+  · exact .inl eq
+  · refine .inr ⟨f, F, j, M, p, ix, found, member, eq, fun C hC before a after e => ?_⟩
+    obtain ⟨all, kept⟩ := fields C hC before a after e
+    exact ⟨all, fun k => ⟨P, closed, kept k⟩⟩
+
+/-- the literal type is first order, in any context. -/
+theorem FirstOrderWith.literal (S : Signature) (allFields : Bool) (Γ : Ctx) :
+    FirstOrderWith S allFields Γ .litTy :=
+  ⟨fun _ A => A = .litTy, fun _ _ h => .inl (by subst h; exact .reflexive .litTy), rfl⟩
 
 /-- canonical first order trees and tuples, with their runtime representation.
 the flag distinguishes tuples from single trees. -/

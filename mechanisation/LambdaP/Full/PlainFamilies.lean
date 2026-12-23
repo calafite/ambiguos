@@ -461,7 +461,7 @@ theorem FirstOrder.plain (h : FirstOrder U Γ A) (sig : Ordered U) (wf : Formed 
     Judg U Γ (.equal A .litTy (.sort 0)) ∨
     ∃ f F j, U.families f = some F ∧ F.Plain ∧ (∃ M, F.members[j]? = some M) ∧
       Judg U Γ (.equal A (.data f j .nil .nil) (.sort F.level)) := by
-  rcases h 1 with eq | ⟨f, F, j, M, p, ix, foundF, member, eq, _⟩
+  rcases h.step with eq | ⟨f, F, j, M, p, ix, foundF, member, eq, _⟩
   · exact .inl eq
   · right
     have plainF := plain f F foundF

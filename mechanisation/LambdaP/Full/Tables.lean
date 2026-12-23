@@ -18,12 +18,9 @@ def next : Primitive :=
     | .cons (.lit n) .nil => some (.lit (n + 1))
     | _ => none⟩
 
-/-- literals are first order at any depth. -/
-theorem literal (S : Signature) (Γ : Ctx) : FirstOrder S Γ .litTy := by
-  intro n
-  cases n with
-  | zero => trivial
-  | succ => exact .inl (.reflexive .litTy)
+/-- literals are first order. -/
+theorem literal (S : Signature) (Γ : Ctx) : FirstOrder S Γ .litTy :=
+  FirstOrderWith.literal S true Γ
 
 /-- every canonical input receives a typed canonical answer. -/
 theorem checked : next.Checked .empty where
