@@ -100,4 +100,52 @@ theorem FirstStep.no_binders (ih : Interprets U S R) {P : Ctx → Tm → Prop} {
   · exact ih.pi_not_lit eq env
   · exact ih.pi_not_data eq env
 
+/-! ## two spellings of the parameters of an inhabited type -/
+
+/-- a member of a family is interpreted by the relation of its family at its own parameters. -/
+theorem Meaning.dataInv (h : Meaning S R i (.data f j p ix) T) :
+    ∃ F Φ, S.families f = some F ∧ T = dataSem S R Φ f F p j ix := by
+  cases h with
+  | sort r => cases r.1.of_value trivial
+  | void r => cases r.1.of_value trivial
+  | litTy r => cases r.1.of_value trivial
+  | id r _ _ _ => cases r.1.of_value trivial
+  | pi r _ _ _ _ => cases r.1.of_value trivial
+  | data r found _ _ _ _ _ _ _ =>
+    cases r.fixed trivial
+    exact ⟨_, _, found, rfl⟩
+
+variable {y y' q iy : Tm} {f' j' : Nat}
+
+/-- **the law of parameters.** if two members of families are related as types and the first has
+an inhabitant, then both are the same member of the same family, and the parameters of both are
+typed equal to the parameters of the constructor which the inhabitant reduces to. so two
+spellings of the parameters of an inhabited type are convertible, as parameter spines. -/
+theorem Related.dataParams (h : Related S R (.sort i) (.data f j p ix) (.data f' j' q iy))
+    (inhabited : Related S R (.data f j p ix) y y') :
+    f = f' ∧ j = j' ∧ ∃ F M C c p₁ a₁, S.families f = some F ∧ F.members[j]? = some M ∧
+      M.ctors[c]? = some C ∧ Judg S [] (.fieldsEqual p p₁ (bound F.params) blank) ∧
+      Judg S [] (.fieldsEqual q p₁ (bound F.params) blank) ∧
+      Reduces S y (.con f j c p₁ a₁) (.data f j p ix) := by
+  obtain ⟨T, m, n⟩ := h.decode
+  obtain ⟨F, Φ, found, eT⟩ := m.dataInv
+  obtain ⟨F', Ψ, found', eT'⟩ := n.dataInv
+  have rel := (inhabited.atMeaning m).2.2.2
+  subst eT
+  have same : (dataSem S R Φ f F p j ix).rel = (dataSem S R Ψ f' F' q j' iy).rel :=
+    congrArg Sem.rel eT'
+  have rel' : DataRel S Ψ f' F' q (.value j' iy y y') := by
+    have e : DataRel S Φ f F p (.value j ix y y') = DataRel S Ψ f' F' q (.value j' iy y y') :=
+      congrFun (congrFun same y) y'
+    exact Eq.mp e rel
+  cases rel with
+  | value member ctor ep₁ ep₂ r₁ r₂ _ _ _ =>
+    cases rel' with
+    | value member' ctor' ep₁' ep₂' r₁' r₂' _ _ _ =>
+      have e := r₁.unique r₁' trivial trivial
+      cases e
+      rw [found] at found'
+      cases found'
+      refine ⟨rfl, rfl, F, _, _, _, _, _, found, member, ctor, ep₁, ep₁', r₁⟩
+
 end LambdaP.Full
