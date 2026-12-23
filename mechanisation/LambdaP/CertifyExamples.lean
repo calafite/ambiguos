@@ -1,7 +1,7 @@
 /-
 author: Walter Linhares
 created: 2026-12-22
-modified: 2026-12-22
+modified: 2026-12-23
 -/
 
 import LambdaP.Certify
@@ -35,7 +35,7 @@ partial def nonstandard (u : Unit) : LazyNat := .succ fun _ => nonstandard u
 
 theorem three : atLeast 3 (nonstandard ()) = true := by native_decide
 
-#certify three
+#certify_translation three
 
 mutual
 /-- parity by mutual partial recursion. -/
@@ -46,7 +46,7 @@ end
 
 theorem ten : evenish 10 = true := by native_decide
 
-#certify ten
+#certify_translation ten
 
 /-- a partial definition which calls another one. -/
 partial def countEven (n : Nat) : Nat :=
@@ -54,7 +54,7 @@ partial def countEven (n : Nat) : Nat :=
 
 theorem counted : countEven 8 = 4 := by native_decide
 
-#certify counted
+#certify_translation counted
 
 /-- a theorem whose proof uses a run fact without stating a partial
 constant, so its statement survives the translation unchanged. -/
@@ -73,7 +73,7 @@ partial def bounded (n : Nat) : { m : Nat // m ≤ n } :=
 
 theorem bottom : (bounded 6).val = 0 := by native_decide
 
-#certify bottom
+#certify_translation bottom
 
 /-- core's `while` loop, which is compiled from a partial definition. -/
 theorem summed : (Id.run do
@@ -84,7 +84,7 @@ theorem summed : (Id.run do
       total := total + i
     return total) = 15 := by native_decide
 
-#certify summed
+#certify_translation summed
 
 /-- the same loop behind a statement which does not mention it. -/
 def sumTo (bound : Nat) : Nat := Id.run do
@@ -101,7 +101,29 @@ theorem some_bound : ∃ n : Nat, n = 15 :=
 
 #certify some_bound
 
+/-- two facts about one constant, interpreted together. -/
+theorem also_deep : ∃ value : LazyNat, atLeast 9 value = true :=
+  ⟨nonstandard (), by native_decide⟩
+
+#certify exists_deep also_deep
+
 /-! ## what must be rejected -/
+
+/-- a statement which mentions a partial constant is not proved unchanged. -/
+theorem again : evenish 4 = true := by native_decide
+
+#guard_msgs (drop error) in
+#certify again
+
+/-- a user axiom is not allowed in a certificate. -/
+axiom assumed : (false : Bool) = true
+
+theorem from_axiom : False := by
+  have run : true = true := by native_decide
+  exact Bool.noConfusion (assumed.trans run)
+
+#guard_msgs (drop error) in
+#certify from_axiom
 
 /-- the runtime body returns one. -/
 def forged (_ : Unit) : Nat := 1
@@ -113,6 +135,10 @@ def forged (_ : Unit) : Nat := 1
 theorem lie : (honest () == 1) = true := by native_decide
 
 #guard_msgs (drop error) in
+#certify lie
+
+#guard_msgs (drop error) in
+set_option debug.skipKernelTC true in
 #certify lie
 
 /-- the same lie behind a partial definition. -/

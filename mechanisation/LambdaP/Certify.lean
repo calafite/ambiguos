@@ -1,7 +1,7 @@
 /-
 author: Walter Linhares
 created: 2026-12-22
-modified: 2026-12-22
+modified: 2026-12-23
 -/
 
 import Lean
@@ -9,15 +9,24 @@ import Lean
 /-!
 # certificates for run facts
 
-`#certify thm` takes a theorem which rests on `native_decide` facts about
-`partial` definitions and builds a theorem with the same statement which rests
+`#certify thm₁ thm₂ …` takes theorems which rest on `native_decide` facts
+about `partial` definitions and builds proofs of the same statements which rest
 on none of them.
 
-every partial constant which the proof reaches is replaced by a finite
+every partial constant which the proofs reach is replaced by a finite
 unrolling of its body, every constant which mentions a replaced constant is
-copied, and every native axiom becomes a theorem proved by `Eq.refl true`.
-the kernel checks each declaration, so nothing here has to be trusted: if the
-translation or the chosen depth is wrong, the kernel rejects it.
+copied, and every native axiom becomes a theorem proved by `Eq.refl`. the
+kernel checks each declaration, so the translation and the chosen depth need
+not be trusted. all the targets of one command share one depth and one table
+of replacements, so their facts are interpreted together.
+
+`#certify` insists that the statements are unchanged. `#certify_translation`
+also accepts targets whose statements mention a partial constant, and then
+proves only the translated statements.
+
+the only axioms a certificate may rest on are `propext`, `Classical.choice`
+and `Quot.sound`. the command trusts the running kernel and the declarations
+already in the environment; an independent checker is needed for more.
 -/
 
 open Lean Elab Command
@@ -27,13 +36,18 @@ namespace LambdaP.Certify
 /-- the depth and names of one attempt. -/
 structure State where
   depth : Nat
+  scope : Name
   renamed : NameMap Name := {}
   facts : Nat := 0
   unrolled : NameSet := {}
 
 abbrev CertifyM := StateT State CoreM
 
-/-- is this constant an axiom made by `native_decide`. -/
+/-- the axioms of Lean's logic which a certificate may use. -/
+def standardAxioms : List Name := [``propext, ``Classical.choice, ``Quot.sound]
+
+/-- is this constant named like an axiom made by `native_decide`. the name
+only selects what to try to prove; the kernel decides whether it holds. -/
 def isNativeFact (name : Name) : Bool :=
   name.components.any (· == `_native)
 
@@ -44,9 +58,10 @@ def recursiveBody? (env : Environment) (name : Name) : Option DefinitionVal :=
   | some (.defnInfo body) => some body
   | _ => none
 
-/-- the name of the copy of a constant at one depth. -/
-def copyName (depth : Nat) (name : Name) : Name :=
-  (`Certified).str s!"d{depth}" ++ name
+/-- the name of the copy of a constant in the current attempt. -/
+def copyName (name : Name) : CertifyM Name := do
+  let state ← get
+  return (state.scope.str s!"d{state.depth}") ++ name
 
 /-- rewrites every constant through a table of new names. -/
 def rename (table : NameMap Name) (expr : Expr) : Expr :=
@@ -54,15 +69,17 @@ def rename (table : NameMap Name) (expr : Expr) : Expr :=
     | .const name levels => (table.find? name).map (mkConst · levels)
     | _ => none
 
-/-- hands one declaration to the kernel. -/
+/-- hands one declaration to the kernel. checking is forced on, whatever the
+surrounding options say. -/
 def declare (declaration : Declaration) : CertifyM Unit :=
-  (withOptions (fun options => Elab.async.set options false) (addDecl declaration) : CoreM Unit)
+  (withOptions (fun options =>
+    debug.skipKernelTC.set (Elab.async.set options false) false) (addDecl declaration) : CoreM Unit)
 
 /-- records that `old` is to be replaced by `new`. -/
 def bind (old new : Name) : CertifyM Unit :=
   modify fun state => { state with renamed := state.renamed.insert old new }
 
-/-- a copy of a definition under a new name, with constants renamed. -/
+/-- a copy of a definition under a new name. -/
 def defineCopy (name : Name) (levels : List Name) (type value : Expr) : CertifyM Unit :=
   declare <| .defnDecl {
     name, levelParams := levels, type, value
@@ -86,19 +103,13 @@ partial def translate (name : Name) : CertifyM Unit := do
   | .opaqueInfo constant =>
       match recursiveBody? env name with
       | some body => unrollBlock body
-      | none =>
-          translateUsed [constant.type, constant.value]
-          let table := (← get).renamed
-          if rename table constant.type != constant.type ||
-              rename table constant.value != constant.value then
-            throwError "{name} is opaque, mentions a partial constant and has no body"
-          bind name name
+      | none => keepUnchanged name [constant.type, constant.value]
   | .axiomInfo constant =>
-      translateUsed [constant.type]
       if isNativeFact name then
+        translateUsed [constant.type]
         proveFact name constant
       else
-        bind name name
+        keepUnchanged name [constant.type]
   | .defnInfo constant =>
       bind name name
       copyIfChanged name constant.levelParams constant.type constant.value false
@@ -109,10 +120,18 @@ partial def translate (name : Name) : CertifyM Unit := do
   | .ctorInfo constructor =>
       translate constructor.induct
       bind name name
-  | .recInfo recursor =>
-      translateUsed [recursor.type]
-      bind name name
+  | .recInfo recursor => keepUnchanged name [recursor.type]
   | .quotInfo _ => bind name name
+
+/-- keeps a constant which the generator cannot copy, and refuses it if its
+declaration mentions a replaced constant. -/
+partial def keepUnchanged (name : Name) (parts : List Expr) : CertifyM Unit := do
+  bind name name
+  translateUsed parts
+  let table := (← get).renamed
+  if parts.any fun part => rename table part != part then
+    throwError "{name} mentions a partial constant or a native fact, and the generator \
+      cannot copy it"
 
 /-- an inductive family stays as it is. the generator does not copy families,
 so one whose declaration mentions a replaced constant is refused. -/
@@ -137,7 +156,7 @@ partial def copyIfChanged (name : Name) (levels : List Name) (type value : Expr)
   let newType := rename table type
   let newValue := rename table value
   if newType == type && newValue == value then return
-  let fresh := copyName (← get).depth name
+  let fresh ← copyName name
   if isTheorem then
     declare <| .thmDecl { name := fresh, levelParams := levels, type := newType, value := newValue }
   else
@@ -150,7 +169,7 @@ partial def proveFact (name : Name) (fact : AxiomVal) : CertifyM Unit := do
   let type := rename (← get).renamed fact.type
   let some (_, _, expected) := type.eq?
     | throwError "native fact {name} is not an equation"
-  let fresh := copyName (← get).depth name
+  let fresh ← copyName name
   let proof := mkApp2 (mkConst ``Eq.refl [Level.one]) (mkConst ``Bool) expected
   try
     declare <| .thmDecl { name := fresh, levelParams := fact.levelParams, type, value := proof }
@@ -179,62 +198,90 @@ partial def unrollBlock (first : DefinitionVal) : CertifyM Unit := do
       body.value.getUsedConstants).filter fun used => !first.all.contains used
     for used in outside do translate used
   let depth := (← get).depth
-  let level (member : Name) (index : Nat) : Name := (copyName depth member).str s!"level{index}"
-  for (member, constant, _) in constants do
+  let mut bases := []
+  for (member, constant, body) in constants do
+    bases := bases ++ [(member, constant, body, ← copyName member)]
+  let level (base : Name) (index : Nat) : Name := base.str s!"level{index}"
+  for (_, constant, _, base) in bases do
     let table := (← get).renamed
-    defineCopy (level member 0) constant.levelParams (rename table constant.type)
+    defineCopy (level base 0) constant.levelParams (rename table constant.type)
       (rename table constant.value)
   for index in [1:depth + 1] do
-    let below := members.foldl (init := (← get).renamed) fun table member =>
-      table.insert (member ++ `_unsafe_rec) (level member (index - 1))
-    for (member, constant, body) in constants do
-      defineCopy (level member index) constant.levelParams (rename below constant.type)
+    let below := bases.foldl (init := (← get).renamed) fun table (member, _, _, base) =>
+      table.insert (member ++ `_unsafe_rec) (level base (index - 1))
+    for (_, constant, body, base) in bases do
+      defineCopy (level base index) constant.levelParams (rename below constant.type)
         (rename below body.value)
-  for member in members do
-    bind member (level member depth)
+  for (member, _, _, base) in bases do
+    bind member (level base depth)
     modify fun state => { state with unrolled := state.unrolled.insert member }
 
 end
 
-/-- one attempt at one depth. the environment is restored if it fails. -/
-def attempt (target : Name) (depth : Nat) : CoreM State := do
+/-- translates all targets at one depth and audits the results. the
+environment is restored if anything fails. -/
+def attempt (targets : List Name) (unchanged : Bool) (depth : Nat) : CoreM State := do
   let saved ← getEnv
   try
-    let (_, state) ← (translate target).run { depth }
+    let start : State := { depth, scope := `Certified ++ targets.head! }
+    let (_, state) ← (targets.forM translate).run start
+    if state.facts == 0 then throwError "the targets rest on no native fact"
+    for target in targets do
+      let some certified := state.renamed.find? target | throwError "{target} was not translated"
+      let before := (← getConstInfo target).type
+      let after := (← getConstInfo certified).type
+      if unchanged && before != after then
+        throwError "the statement of {target} mentions a partial constant; \
+          #certify_translation proves its translation"
+      let axioms ← collectAxioms certified
+      if let some extra := axioms.find? fun used => !standardAxioms.contains used then
+        throwError "the certificate of {target} rests on {extra}"
     return state
   catch failure =>
     setEnv saved
     throw failure
 
 /-- tries doubling depths up to a bound. -/
-partial def search (target : Name) (depth limit : Nat) : CoreM State := do
+partial def search (targets : List Name) (unchanged : Bool) (depth limit : Nat) :
+    CoreM State := do
   try
-    attempt target depth
+    attempt targets unchanged depth
   catch failure =>
     if depth * 2 > limit then throw failure
-    search target (depth * 2) limit
+    search targets unchanged (depth * 2) limit
 
-/-- `#certify thm` checks that `thm` holds without its native facts, trying
+/-- reports what each target now rests on. -/
+def report (state : State) (target : Name) : CoreM Unit := do
+  let some certified := state.renamed.find? target | return
+  let before := (← getConstInfo target).type
+  let after := (← getConstInfo certified).type
+  let statement := if before == after then m!"the same statement"
+    else m!"the translated statement, not the original: {after}"
+  logInfo m!"{target} certified at depth {state.depth} for {statement}; \
+    unrolled {state.unrolled.toList}; native facts proved: {state.facts}; \
+    axioms: {(← collectAxioms certified).toList}"
+
+/-- the common part of the two commands. -/
+def certify (targets : Array Ident) (bound : Option (TSyntax `num)) (unchanged : Bool) :
+    CoreM Unit := do
+  let names ← (targets.map (·.raw)).toList.mapM fun target => realizeGlobalConstNoOverload target
+  for name in names do
+    let .thmInfo _ := ← getConstInfo name | throwError "{name} is not a theorem"
+  let limit := bound.map (·.getNat) |>.getD 64
+  let state ← search names unchanged 1 limit
+  names.forM (report state)
+
+/-- proves the statements of the targets without their native facts, trying
 unrolling depths up to the optional bound. -/
-syntax (name := certifyCommand) "#certify " ident (num)? : command
+syntax (name := certifyCommand) "#certify " ident+ (num)? : command
+
+/-- the same, for targets whose statements mention partial constants. -/
+syntax (name := certifyTranslationCommand) "#certify_translation " ident+ (num)? : command
 
 elab_rules : command
-  | `(#certify $target:ident $[$bound:num]?) => liftCoreM do
-      let name ← realizeGlobalConstNoOverload target
-      let limit := bound.map (·.getNat) |>.getD 64
-      let state ← search name 1 limit
-      let some certified := state.renamed.find? name | throwError "nothing was translated"
-      if certified == name then throwError "{name} rests on no native fact"
-      let before := (← getConstInfo name).type
-      let after := (← getConstInfo certified).type
-      let statement := if before == after then m!"the same statement"
-        else m!"the translated statement {after}"
-      let axioms ← collectAxioms certified
-      let allowed ← collectAxioms name
-      if let some extra := axioms.find? fun used =>
-          isNativeFact used || used == ``sorryAx || !allowed.contains used && used != ``Classical.choice then
-        throwError "the certificate of {name} rests on {extra}"
-      logInfo m!"{name} certified at depth {state.depth} for {statement}; \
-        unrolled {state.unrolled.toList}; native facts proved: {state.facts}; axioms: {axioms.toList}"
+  | `(#certify $targets:ident* $[$bound:num]?) =>
+      liftCoreM (certify targets bound true)
+  | `(#certify_translation $targets:ident* $[$bound:num]?) =>
+      liftCoreM (certify targets bound false)
 
 end LambdaP.Certify
