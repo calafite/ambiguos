@@ -6,6 +6,7 @@ modified: 2026-12-22
 import LambdaP.Simulation
 import LambdaP.Sharing
 import LambdaP.Run
+import LambdaP.Realisability
 
 /-!
 # Examples
@@ -26,11 +27,6 @@ def trueE : Expr := .con 1 .nil
 def natE : Nat → Expr
   | 0 => .con 0 .nil
   | n + 1 => .con 1 (.pair (natE n) .nil)
-
-/-- a numeral as a value. -/
-def natV : Nat → Val
-  | 0 => .con 0 .nil
-  | n + 1 => .con 1 (.pair (natV n) .nil)
 
 /-- a reference to the thunked number, partial constant zero. -/
 def thunkE : Expr := .glob (.part 0)
@@ -172,5 +168,74 @@ theorem depth_tight (n : Nat) :
   fun env found =>
     ⟨countdown_source n env found,
       countdown_target n n n env (Nat.le_refl n) (Nat.le_refl n) found⟩
+
+/-- the signature of the introduction: the body returns true and the witness
+returns false. -/
+def answer : Program where
+  totals _ := none
+  bodies p := if p = 0 then some trueE else none
+  witnesses p := if p = 0 then some falseE else none
+  block _ := 0
+  delta _ _ := none
+  higher _ := .trap
+
+/-- the run fact about `answer` holds of the depth-one unrolling, although the
+witness says otherwise. this also shows that the hypotheses of the soundness
+theorem are satisfiable. -/
+theorem answer_sound : ∃ b : Bool, b = true ∧
+    Realises (answer.target 1 false) .nil (.glob (.aux 0 1)) .bool b := by
+  have typed : Realises (answer.target 1 false) .nil (.glob (.aux 0 1)) .bool true :=
+    realises_global (body := trueE) rfl (realises_bool true)
+  have ran : Eval answer.source .nil thunkE 1 1 (.con 1 .nil) :=
+    .glob (name := .part 0) (body := trueE) rfl (.con .nil)
+  have formed : answer.WellFormed :=
+    ⟨fun _ _ _ found => (nomatch found), fun _ => trivial⟩
+  exact ⟨true, run_fact_sound formed ran (Nat.le_refl 1) typed, typed⟩
+
+/-- a recursion which returns true by walking down to zero. -/
+def walk : Runtime where
+  globals name :=
+    if name = .total 0 then
+      some (.lam (.case (.var 0) (.alt 0 trueE (.alt 1 (.app (.glob (.total 0)) (.var 0)) .noalt))))
+    else none
+  delta _ _ := none
+  higher _ := .trap
+
+/-- the denotation of the walk: it asks its predecessor, down to zero. -/
+def walkStep : (n : Nat) → ((m : Nat) → Nat.lt m n → Bool) → Bool
+  | 0, _ => true
+  | m + 1, previous => previous m (Nat.lt_succ_self m)
+
+/-- the compiled walk, which recurses on the number alone, realises the
+well-founded definition whose accessibility proof is erased. -/
+theorem walk_realises :
+    Realises walk .nil (.glob (.total 0))
+      (.pi walk .nat fun x => .pi0 fun _ : Acc Nat.lt x => .bool) (accFix walkStep) := by
+  refine realises_wellFounded (A := .nat) (r := Nat.lt) (C := fun _ => .bool)
+    walkStep rfl (fun x previous calls value good => ?_) .nil
+  have shape : value = natV x := good
+  subst shape
+  have test : Realises walk (.pair (natV x) .nil) (.var 0) .nat x := realises_var rfl rfl
+  intro steps unfoldings result ran
+  cases x with
+  | zero =>
+      cases ran with
+      | caseCon ranScrutinee chosen ranBranch =>
+          have found := test _ _ _ ranScrutinee
+          cases found
+          simp [Expr.select] at chosen
+          subst chosen
+          exact realises_bool true _ _ _ ranBranch
+      | caseLit ranScrutinee _ _ => exact nomatch test _ _ _ ranScrutinee
+  | succ m =>
+      cases ran with
+      | caseCon ranScrutinee chosen ranBranch =>
+          have found := test _ _ _ ranScrutinee
+          cases found
+          simp [Expr.select] at chosen
+          subst chosen
+          exact calls m (Nat.lt_succ_self m) _ (.var 0) (realises_var (A := .nat) rfl rfl)
+            _ _ _ ranBranch
+      | caseLit ranScrutinee _ _ => exact nomatch test _ _ _ ranScrutinee
 
 end LambdaP
