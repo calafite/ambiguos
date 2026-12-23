@@ -7,11 +7,12 @@ modified: 2026-12-23
 import LambdaP.Full.HypothesisModel
 
 /-!
-# supplying the recursion hypotheses of finitary families
+# supplying the recursion hypotheses to the method
 
-a recursive field with no domain binders gives a recursion hypothesis which is
-just the eliminator applied to the field. the semantic induction supplies those
-calls, and the hypotheses are applied to the method one binder at a time.
+a recursive field gives a recursion hypothesis, an abstraction over the
+domains of the field whose body is the eliminator at the child. the semantic
+induction supplies those calls, and the hypotheses are applied to the method
+one binder at a time.
 -/
 
 namespace LambdaP.Full
@@ -19,25 +20,15 @@ namespace LambdaP.Full
 variable {S : Signature} {R : Runtime} {F : Family} {f j : Nat} {M : Member} {C : Ctor}
   {p ms hs q mt ht x y a c : Tm} {before rest : List Arg} {l lq σb β : Sub} {k : Bool}
 
-/-- a hypothesis abstraction without binders is the eliminator call. -/
-theorem hypLam_nil (f : Nat) (P MS HS : Tm) (σ : Sub) (j : Nat) (ix x : Tm) :
-    hypLam f P MS HS σ [] j ix x = .elim f j P MS HS (ix.subst σ) x := by
-  unfold hypLam
-  simp [substTele, lams, varSpine, apps, Sub.upN, Tm.rename_id]
-
-/-- the binder of a recursion hypothesis for a field without domains. -/
-theorem hypBinder_nil (mot fields done pos : Nat) (flags : List Bool) (k : Bool) (j : Nat)
-    (ix : Tm) (rest) :
-    hypothesisBinders mot fields done ((pos, flags, k, [], j, ix) :: rest) =
-      (k, .app true (apps (.var (done + fields + (mot - 1 - j))) []
-          (ix.rename fun i => skip flags mot i + (fields - pos) + done))
-        (.var (done + (fields - 1 - pos)))) :: hypothesisBinders mot fields (done + 1) rest := by
-  simp [hypothesisBinders, pis, renameTele, varSpine, apps, Ren.upN]
-
-/-- no recursive field has a domain binder. -/
-def Finitary (F : Family) : Prop :=
-  ∀ M ∈ F.members, ∀ C ∈ M.ctors, ∀ before k ds j ix after,
-    C.args = before ++ .recursive k ds j ix :: after → ds = []
+/-- the binder of the recursion hypothesis of a field with domains. -/
+theorem hypBinder_cons (mot fields done pos : Nat) (flags : List Bool) (k : Bool)
+    (ds : List (Bool × Tm)) (j : Nat) (ix : Tm) (rest) :
+    hypothesisBinders mot fields done ((pos, flags, k, ds, j, ix) :: rest) =
+      (k, pis (renameTele (fun i => skip flags mot i + (fields - pos) + done) 0 ds)
+        (.app true (LambdaP.Full.apps (.var (ds.length + done + fields + (mot - 1 - j))) []
+            (ix.rename (Ren.upN ds.length fun i => skip flags mot i + (fields - pos) + done)))
+          (LambdaP.Full.apps (.var (ds.length + done + (fields - 1 - pos))) (ds.map Prod.fst)
+            (varSpine ds.length 0)))) :: hypothesisBinders mot fields (done + 1) rest := rfl
 
 /-- every recursive child of the fields already satisfies the eliminator statement. -/
 def Ready (S : Signature) (R : Runtime) (f : Nat) (F : Family) (p ms hs q mt ht : Tm) :
@@ -67,46 +58,12 @@ theorem Locals.extend' {x y A : Tm} {before rest : List Arg} {k : Bool} {p q : T
   exact h.env.push ⟨_, ty⟩ (sem h.env.left h.env) e
 
 
-/-- the binder of a recursion hypothesis, read at the base after the fields. -/
-theorem hypBinder_inst {mot fields done pos j' : Nat} {flags : List Bool} {ix motive x : Tm}
-    {n : Nat}
-    (get : ms.get j' = some motive) (spine : ix.IsSpine) (inScope : ix.Scoped n)
-    (atMotive : β (done + fields + (mot - 1 - j')) = motive)
-    (atField : β (done + (fields - 1 - pos)) = x)
-    (agree : ∀ i, i < n → β (skip flags mot i + (fields - pos) + done) = l i) :
-    (Tm.app true (LambdaP.Full.apps (.var (done + fields + (mot - 1 - j'))) []
-      (ix.rename fun i => skip flags mot i + (fields - pos) + done))
-        (.var (done + (fields - 1 - pos)))).subst β =
-      resultAt ms j' (ix.subst l) x := by
-  have renamed := spine.rename fun i => skip flags mot i + (fields - pos) + done
-  simp only [Tm.subst, LambdaP.Full.apps_subst β _ renamed, atMotive, atField, Tm.subst_rename,
-    resultAt, get, Option.getD_some]
-  rw [Tm.subst_scoped ix n _ l inScope agree]
-
-
-/-- the recursive field of a constructor found by the field walk has the expected data type. -/
-theorem Presentation.childData {k' j' ix} {x y : Tm} {before : List Arg} {p' : Tm}
-    (loc : Locals S R F p p' (before.filterMap Arg.ordinary?) l lq)
-    (rel : Related S R ((Arg.recursive k' [] j' ix).type f F.params.length (ordinals before)
-      |>.subst l) x y) :
-    Equal S x y (.data f j' p (ix.subst l)) := by
-  have e := rel.checked.equal
-  have above := loc.left
-  unfold Above at above
-  have same : ((Arg.recursive k' [] j' ix).type f F.params.length (ordinals before)).subst l =
-      .data f j' p (ix.subst l) := by
-    show Tm.subst l (.data f j' (varSpine F.params.length (ordinals before + 0)) ix) = _
-    simp only [Tm.subst]
-    exact congrArg (fun t => Tm.data f j' t (ix.subst l)) above
-  rw [same] at e
-  exact e
-
-/-- **the recursion hypotheses of a finitary constructor are applied to the method.** -/
-theorem Presentation.hypWalk (d : Presentation S R f F) (fin : Finitary F) {fields : Nat}
-    {T : Tm} {τ : Sub}
+/-- **the recursion hypotheses of a constructor are applied to the method.** -/
+theorem Presentation.hypWalk (d : Presentation S R f F) {lv fields : Nat}
+    (h : CasesAt S R f F lv p ms hs q mt ht) {T : Tm} {τ : Sub}
     (hget : ∀ j' N, F.members[j']? = some N → ∃ m, ms.get j' = some m)
     (hmot : ∀ j' m, ms.get j' = some m → τ (fields + (F.members.length - 1 - j')) = m)
-    (rest : List Arg) :
+    (sig : Ordered S) (rest : List Arg) :
     ∀ {before : List Arg} {done : Nat} {l lq σb β : Sub} {a c W W' : Tm},
     fields = before.length + rest.length →
     Inside F before rest →
@@ -157,21 +114,18 @@ theorem Presentation.hypWalk (d : Presentation S R f F) (fin : Finitary F) {fiel
         rw [flagsOf_snoc, List.length_append, List.length_singleton] at out
         exact out
       | recursive k ds j' ix =>
-        have dsnil := fin M mem C ctor before k ds j' ix rest shape
-        subst dsnil
         obtain ⟨child, ready'⟩ := ready
-        have elimAt : ElimAt S R f F p ms hs q mt ht j' (ix.subst l) x a₁ :=
-          child lq .nil .nil l lq .nil
         obtain ⟨N, mj⟩ := d.target mem ctor shape
-        have use : IndexUse F (before.filterMap Arg.ordinary?) N ix := by
-          simpa using IndexUse.child mem ctor shape mj
-        have inds := d.indices use loc.env loc.left
-        have h2' : Related S R (((Arg.recursive k [] j' ix).type f F.params.length
-            (ordinals before)).subst l) x a₁ := h2
-        have rel0 := elimAt mj inds (Presentation.childData loc h2')
-        have getm := hget j' N mj
-        obtain ⟨motive, getm⟩ := getm
+        obtain ⟨motive, getm⟩ := hget j' N mj
+        have use : IndexUse F (before.filterMap Arg.ordinary? ++ ds.map Prod.snd) N ix :=
+          IndexUse.child mem ctor shape mj
         have idx := d.check.indexShape use
+        have hx : Related S R (childType f p ds j' ix l) x a₁ := by
+          have e := loc.left.child f k ds j' ix
+          have h2' : Related S R (((Arg.recursive k ds j' ix).type f F.params.length
+              (before.filterMap Arg.ordinary?).length).subst l) x a₁ := h2
+          rw [e] at h2'
+          exact h2'
         have atMotive : β (done + fields + (F.members.length - 1 - j')) = motive := by
           have e := hβ (fields + (F.members.length - 1 - j'))
           rw [show fields + (F.members.length - 1 - j') + done =
@@ -186,43 +140,64 @@ theorem Presentation.hypWalk (d : Presentation S R f F) (fin : Finitary F) {fiel
             simp [Tm.length, alen', hf]
           rw [size]
           exact Tm.spine_get asp rfl σb
-        have agree : ∀ i, i < ((before.filterMap Arg.ordinary?).reverse ++ F.params.reverse).length →
+        have agree : ∀ i, i < ((before.filterMap Arg.ordinary?).reverse ++
+            F.params.reverse).length →
             β (skip (flagsOf before) F.members.length i + (fields - before.length) + done) =
               l i := by
           intro i hi
           rw [hβ, ← hτ, show fields - before.length = (Tm.cons x z).length by
             simp [Tm.length, alen', hf], Tm.spine_tail asp]
           exact agrees i hi
-        have inst := hypBinder_inst (ms := ms) (β := β) (l := l) (mot := F.members.length)
-          (fields := fields) (done := done) (pos := before.length) (flags := flagsOf before)
-          getm idx.1 idx.2 atMotive atField agree
-        have rel1 : Related S R (resultAt ms j' (ix.subst l) x)
-            (hypLam f p ms hs l [] j' ix x) (hypLam f q mt ht lq [] j' ix a₁) := by
-          rw [hypLam_nil, hypLam_nil]; exact rel0
-        have fn2 := fn
-        simp only [recursives] at fn2
-        rw [hypBinder_nil] at fn2
-        have applied := Related.step fn2 (by rw [inst]; exact rel1)
+        have tsc : TeleScoped ((before.filterMap Arg.ordinary?).reverse ++
+            F.params.reverse).length 0 ds := (d.check.domains mem ctor shape).scoped
+        have inside : ix.Scoped (((before.filterMap Arg.ordinary?).reverse ++
+            F.params.reverse).length + ds.length) := by
+          have e := idx.2
+          rwa [show ((before.filterMap Arg.ordinary? ++ ds.map Prod.snd).reverse ++
+            F.params.reverse).length = ((before.filterMap Arg.ordinary?).reverse ++
+              F.params.reverse).length + ds.length by simp; omega] at e
+        have hmotc : motive.Scoped 0 := Tm.get_scoped h.motives.first.1.fields_scoped getm
+        have fn2 : Related S R (.pi k ((pis (renameTele (fun i => skip (flagsOf before)
+            F.members.length i + (fields - before.length) + done) 0 ds)
+          (.app true (LambdaP.Full.apps (.var (ds.length + done + fields +
+              (F.members.length - 1 - j'))) []
+            (ix.rename (Ren.upN ds.length fun i => skip (flagsOf before) F.members.length i +
+              (fields - before.length) + done)))
+          (LambdaP.Full.apps (.var (ds.length + done + (fields - 1 - before.length)))
+            (ds.map Prod.fst) (varSpine ds.length 0)))).subst β)
+          ((pis (hypothesisBinders F.members.length fields (done + 1)
+            (recursives (flagsOf (before ++ [Arg.recursive k ds j' ix]))
+              (before ++ [Arg.recursive k ds j' ix]).length rest)) T).subst β.up)) W W' := by
+          rw [flagsOf_snoc, List.length_append, List.length_singleton]
+          have g := fn
+          simp only [recursives, hypBinder_cons] at g
+          exact g
+        obtain ⟨i, SB, dom⟩ := Related.domain fn2
+        have binder := hypBinder_subst (β := β) (l := l) (motive := motive) (x := x)
+          (mot := F.members.length) (fields := fields) (done := done) (pos := before.length)
+          (flags := flagsOf before) (j' := j') tsc idx.1 inside hmotc atMotive atField agree
+        rw [binder] at dom fn2
+        have rel1 := d.hypRelated sig mem ctor shape mj h getm loc hx child dom
+        have applied := Related.step fn2 rel1
         rw [Tm.subst_up_inst] at applied
         have more2 : SpineAt S R (entries f F.params.length
-            (ordinals (before ++ [Arg.recursive k [] j' ix])) rest) l z z s' := by
+            (ordinals (before ++ [Arg.recursive k ds j' ix])) rest) l z z s' := by
           simpa [ordinals_snoc, Arg.isOrdinary] using more
-        have hf' : fields = (before ++ [Arg.recursive k [] j' ix]).length + rest.length := by
+        have hf' : fields = (before ++ [Arg.recursive k ds j' ix]).length + rest.length := by
           rw [hf]; simp; omega
         have fn' : Related S R ((pis (hypothesisBinders F.members.length fields (done + 1)
-            (recursives (flagsOf (before ++ [Arg.recursive k [] j' ix]))
-              (before ++ [Arg.recursive k [] j' ix]).length rest)) T).subst
-              (Sub.cons (hypLam f p ms hs l [] j' ix x) β))
-            (.app k W (hypLam f p ms hs l [] j' ix x))
-            (.app k W' (hypLam f q mt ht lq [] j' ix a₁)) := by
-          rw [flagsOf_snoc, List.length_append, List.length_singleton]
+            (recursives (flagsOf (before ++ [Arg.recursive k ds j' ix]))
+              (before ++ [Arg.recursive k ds j' ix]).length rest)) T).subst
+              (Sub.cons (hypLam f p ms hs l ds j' ix x) β))
+            (.app k W (hypLam f p ms hs l ds j' ix x))
+            (.app k W' (hypLam f q mt ht lq ds j' ix a₁)) := by
+          rw [flagsOf_snoc, List.length_append, List.length_singleton] at applied ⊢
           exact applied
-        have out := ih (done := done + 1) (β := Sub.cons (hypLam f p ms hs l [] j' ix x) β) hf'
-          tail loc.recursive (agrees.recursive k [] j' ix x) asp' alen' hτ'
+        have out := ih (done := done + 1) (β := Sub.cons (hypLam f p ms hs l ds j' ix x) β) hf'
+          tail loc.recursive (agrees.recursive k ds j' ix x) asp' alen' hτ'
           (fun m => hβ m) more2 ready' fn'
         rw [flagsOf_snoc, List.length_append, List.length_singleton] at out
         exact out
-
 
 /-- moving the right base of a telescope does not change the tuple relation. -/
 theorem Tele.rebase {Φ : Tm → Sem} {ts b b' s s' c c'}

@@ -75,7 +75,7 @@ import LambdaP.Full.TeleSubst
 import LambdaP.Full.HypothesisTerm
 import LambdaP.Full.Reindex
 import LambdaP.Full.Recursion
-import LambdaP.Full.Finitary
+import LambdaP.Full.Elimination
 import LambdaP.Full.LamsCongruence
 import LambdaP.Full.HypothesisEqual
 import LambdaP.Full.LamsBeta

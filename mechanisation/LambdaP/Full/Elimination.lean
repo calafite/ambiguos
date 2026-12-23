@@ -7,7 +7,7 @@ modified: 2026-12-23
 import LambdaP.Full.Recursion
 
 /-!
-# elimination for finitary families
+# elimination for inductive families
 
 by induction on the relation of the scrutinees. a value is related by a common
 constructor with related fields; the method is applied to the fields and to the
@@ -35,8 +35,7 @@ theorem hypotheses_length (f : Nat) (P MS HS : Tm) (b : Sub) (a : Tm) (es : List
   | cons r rs ih => obtain ⟨_, _, _, _, _, _⟩ := r; simp [hypotheses, Tm.length, ih]
 
 /-- **the eliminator statement holds at every related pair of values.** -/
-theorem Presentation.claim (d : Presentation S R f F) (sig : Ordered S) (fin : Finitary F)
-    (h : CasesAt S R f F lv p ms hs q mt ht) {m : DataMode}
+theorem Presentation.claim (d : Presentation S R f F) (sig : Ordered S) (h : CasesAt S R f F lv p ms hs q mt ht) {m : DataMode}
     (rel : DataRel S (meaningOf S R) f F p m) : Claim S R f F p ms hs q mt ht m := by
   induction rel with
   | @value j ix a b c C M p₁ a₁ p₂ a₂ member ctor ea eb ra rb fieldsRel one two ih =>
@@ -75,8 +74,8 @@ theorem Presentation.claim (d : Presentation S R f F) (sig : Ordered S) (fin : F
       rw [show C.args.length + (F.members.length - 1 - j') =
         (F.members.length - 1 - j') + a₁.length by omega, Tm.spine_tail asp]
       exact key
-    have res := d.hypWalk (p := p) (ms := ms) (hs := hs) (q := q) (mt := mt) (ht := ht) fin
-      hget hmot C.args (before := []) (done := 0) (l := p.spineSub blank)
+    have res := d.hypWalk (p := p) (ms := ms) (hs := hs) (q := q) (mt := mt) (ht := ht) h
+      hget hmot sig C.args (before := []) (done := 0) (l := p.spineSub blank)
       (lq := q.spineSub blank) (σb := ms.spineSub (p.spineSub blank))
       (β := a₁.spineSub (ms.spineSub (p.spineSub blank))) (a := a₁) (c := a₂)
       (W := LambdaP.Full.apps w (C.args.map Arg.kept) a₁)
@@ -118,14 +117,13 @@ theorem Presentation.claim (d : Presentation S R f F) (sig : Ordered S) (fin : F
   | recursive child typed tail ihchild ihtail =>
     exact ⟨fun r z z' c c' w => ihchild z z' c _ (w.rebase _), ihtail⟩
 
-/-- **elimination for finitary families.** every recursive field is a plain
-member of the family, with no domain binders. -/
-theorem Presentation.finitary (d : Presentation S R f F) (sig : Ordered S) (fin : Finitary F) :
+/-- **elimination for every inductive family.** -/
+theorem Presentation.eliminates (d : Presentation S R f F) (sig : Ordered S) :
     Eliminates S R f F := by
   intro j M l p ms hs q mt ht ix iy s t mem h inds major
   have ty := d.meaning mem h.params.self inds.self
   have rel := (major.atMeaning ty).2.2.2
   change DataRel S (meaningOf S R) f F p (.value j ix s t) at rel
-  exact d.claim sig fin h rel mem inds major.checked.equal
+  exact d.claim sig h rel mem inds major.checked.equal
 
 end LambdaP.Full
