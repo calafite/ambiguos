@@ -2,7 +2,7 @@
 
 -- author: Walter Linhares
 -- created: 2026-12-22
--- modified: 2026-12-22
+-- modified: 2026-12-23
 module CorePropTests (testCoreProp) where
 
 import AST (Identifier (..), Visibility (..))

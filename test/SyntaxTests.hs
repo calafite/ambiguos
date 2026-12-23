@@ -1,10 +1,8 @@
 {-# LANGUAGE OverloadedStrings #-}
 
-{-
-author: Walter Linhares
-created: 2026-11-29
-modified: 2026-12-22
--}
+-- author: Walter Linhares
+-- created: 2026-11-29
+-- modified: 2026-12-23
 
 module SyntaxTests (
     testSyntax,
@@ -33,6 +31,7 @@ import System.Exit (exitFailure)
 import Substitution (alphaEquivalent)
 import Support (assert, orFail, parseOrDie, stripExpressionLocations, stripStatementLocations, unwrap)
 
+-- | check lexing, parsing, printing and formatting of the surface syntax.
 testSyntax :: IO ()
 testSyntax = do
     propExpr <- parseOrDie "Prop"
@@ -149,7 +148,7 @@ testSyntax = do
     testCaseBranchWhere
     testUntypedImplicitBinders
 
--- | Parse an expression and compare it, without locations, to a wanted tree.
+-- | parse an expression and compare it, without locations, to a wanted tree.
 expressionParsesAs :: Text.Text -> Expression -> IO ()
 expressionParsesAs source wanted = case parseExpression source of
     Right parsed ->
@@ -157,14 +156,14 @@ expressionParsesAs source wanted = case parseExpression source of
             (Text.unpack source ++ " parses as " ++ show wanted ++ ", got " ++ show (stripExpressionLocations parsed))
     Left err -> assert False (Text.unpack source ++ " should parse: " ++ show err)
 
--- | Format a program with the default fixities and compare the text.
+-- | format a program with the default fixities and compare the text.
 formatsAs :: Text.Text -> Text.Text -> IO ()
 formatsAs source wanted = do
     statements <- orFail ("parse " ++ Text.unpack source) (parseProgram source)
     let formatted = formatProgram defaultFixityEnv statements
     assert (formatted == wanted) (Text.unpack source ++ " formats as " ++ Text.unpack wanted ++ ", got " ++ Text.unpack formatted)
 
--- | A lambda binds implicit @\\{a}@ and instance @\\{{d}}@ parameters
+-- | a lambda binds implicit @\\{a}@ and instance @\\{{d}}@ parameters
 -- without a type, which is inferred like that of an untyped explicit one.
 testUntypedImplicitBinders :: IO ()
 testUntypedImplicitBinders = do
@@ -182,8 +181,8 @@ testUntypedImplicitBinders = do
         Left _ -> pure ()
         Right parsed -> assert False ("an empty implicit binder is rejected, parsed " ++ show parsed)
 
--- | A case branch may end with a @where@ block, which scopes over the
--- branch's guards and bodies, as in Haskell. A @where@ indented less than
+-- | a case branch may end with a @where@ block, which scopes over the
+-- branch's guards and bodies, as in Haskell. a @where@ indented less than
 -- the branches still belongs to the enclosing equation.
 testCaseBranchWhere :: IO ()
 testCaseBranchWhere = do
@@ -214,7 +213,7 @@ testCaseBranchWhere = do
         Right parsed -> assert False ("a malformed branch where block is rejected, parsed " ++ show parsed)
     formatsAs "f x = case x of\n    Just v -> w\n      where w = v\n    Nothing -> 0" "f x = case x of { Just v -> w where { w = v }; Nothing -> 0 }"
 
--- | Function clauses take pattern guards, @f x | Just y <- g x = ...@, like
+-- | function clauses take pattern guards, @f x | Just y <- g x = ...@, like
 -- case branches, and a guard may be a comma-separated list of conditions and
 -- pattern guards, in clauses and case branches alike.
 testClausePatternGuards :: IO ()
@@ -250,8 +249,8 @@ testClausePatternGuards = do
         Right parsed -> assert False ("a pattern guard without its expression is rejected, parsed " ++ show parsed)
     formatsAs "f x | Just y <- g x, y > 0 = y" "f x\n    | Just y <- g x, y > 0 = y"
 
--- | An operator may be defined infix, @a <-> b = ...@, or applied to more
--- arguments, @(a <-> b) c = ...@, as in Haskell. Without @=@ or a guard the
+-- | an operator may be defined infix, @a <-> b = ...@, or applied to more
+-- arguments, @(a <-> b) c = ...@, as in Haskell. without @=@ or a guard the
 -- line stays an expression statement, and a constructor operator (@:@,
 -- @:>@) on the left-hand side is a pattern, not a definition.
 testInfixDefinitions :: IO ()
@@ -303,7 +302,7 @@ testInfixDefinitions = do
     formatsAs "(-) a 1 = a" "(-) a 1 = a"
     formatsAs "(<->) a = a" "(<->) a = a"
 
--- | A fixity declaration lists its operators separated by commas, as in
+-- | a fixity declaration lists its operators separated by commas, as in
 -- Haskell, or by spaces; one separator throughout, like an import list.
 testFixityDeclarationLists :: IO ()
 testFixityDeclarationLists = do
@@ -337,7 +336,7 @@ testFixityDeclarationLists = do
     formatsAs "infixr 5 +++ <:>" "infixr 5 +++, <:>"
     formatsAs "infixl 6 (<->)" "infixl 6 <->"
 
--- | Prefix negation has the precedence of binary minus, as in Haskell: it
+-- | prefix negation has the precedence of binary minus, as in Haskell: it
 -- applies to a whole application and to the operators that bind more
 -- tightly than @-@, so @-f x@ is @-(f x)@ and @- a * b@ is @-(a * b)@, while
 -- @- a + b@ is @(-a) + b@.
@@ -410,7 +409,7 @@ testConsFixity = do
                 ("a cons pattern chain nests to the right like the expression, got " ++ show pattern)
         other -> assert False ("cons pattern chain parses, got " ++ show other)
 
--- | A @deriving@ clause after the constructors of a data declaration (simple
+-- | a @deriving@ clause after the constructors of a data declaration (simple
 -- or GADT-style, on the same or a continuation line) or the fields of a
 -- record lists the classes to derive; @deriving@ stays an ordinary name
 -- elsewhere.
@@ -442,9 +441,9 @@ testDerivingSyntax = do
         Left _ -> pure ()
         Right parsed -> assert False ("an unclosed deriving list is an error, parsed " ++ show parsed)
 
--- | Projection binds tighter than application, as with Haskell's
+-- | projection binds tighter than application, as with Haskell's
 -- @OverloadedRecordDot@, and so does record update: @f p.px@ is
--- @f (p.px)@ and @f r.origin { px = 1 }@ is @f (r.origin { px = 1 })@. A
+-- @f (p.px)@ and @f r.origin { px = 1 }@ is @f (r.origin { px = 1 })@. a
 -- capitalised @R.x@ is one qualified name, a lower-case @r.x@ a projection.
 testProjectionSyntax :: IO ()
 testProjectionSyntax = do
@@ -474,7 +473,7 @@ testProjectionSyntax = do
     parsesAs "f {x.y} z" (Application Implicit (var "f") (proj (var "x") "y") `app` var "z")
     parsesAs "- p.px" (app (PrimOp IntNeg) (proj (var "p") "px"))
 
--- | The formatter must keep explicitly written implicit and instance
+-- | the formatter must keep explicitly written implicit and instance
 -- arguments: dropping them changes what a program means.
 testFormatterKeepsImplicits :: IO ()
 testFormatterKeepsImplicits = do
@@ -485,12 +484,12 @@ testFormatterKeepsImplicits = do
         (formatted == "kUse = kImp {Nat} Zero\n\nshown = show {{showNat}} (identity {Nat} Zero)\n\nlam = \\{a :: Type} -> \\(x :: a) -> x")
         ("the formatter keeps explicit implicit and instance arguments, got " ++ Text.unpack formatted)
 
--- | Formatting must not change what a program means: for every repository
+-- | formatting must not change what a program means: for every repository
 -- program and syntax sample, parsing the formatted program gives back the
 -- same syntax tree, up to source locations.
 testFormatterRoundTrip :: IO ()
 testFormatterRoundTrip = do
-    -- The built-ins print in the spelling the sources use: @Refl@, not the
+    -- the built-ins print in the spelling the sources use: @Refl@, not the
     -- @refl@ alias the lexer also accepts.
     formatsAs "r = refl\ns = Refl Nat Zero\nsym Refl = Refl" "r = Refl\n\ns = Refl Nat Zero\n\nsym Refl = Refl"
     formatsAs "j = J p d x y q\nv = abort Void x\ni = Id Nat Zero Zero" "j = J p d x y q\n\nv = abort Void x\n\ni = Id Nat Zero Zero"
@@ -569,7 +568,7 @@ testFormatterRoundTrip = do
     fileRoundTrip path = do
         parsed <- Module.parseModuleWithImports path
         pure $ case parsed of
-            -- Some fixtures are deliberately broken: they have nothing to
+            -- some fixtures are deliberately broken: they have nothing to
             -- preserve.
             Left _ -> []
             Right (fixities, statements) -> [failure | Just failure <- [sameAfterFormatting path fixities statements]]
@@ -588,7 +587,7 @@ testFormatterRoundTrip = do
                                 Just (label ++ ": formatting changes\n  " ++ show before ++ "\ninto\n  " ++ show after ++ "\nformatted as:\n" ++ Text.unpack formatted)
                             [] -> Nothing
 
--- | The lexer reads the longest run of operator characters and treats it as a
+-- | the lexer reads the longest run of operator characters and treats it as a
 -- reserved symbol only if all of it is one, as in Haskell.
 testMaximalMunch :: IO ()
 testMaximalMunch = do
@@ -614,10 +613,10 @@ testMaximalMunch = do
     lexesAs "a --- comment\nb -- another" [ident "a", ident "b"]
     lexesAs "R.<-> r.x" [op "R.<->", ident "r", TokenDot, ident "x"]
 
--- | Malformed programs must be rejected with an error at the token that is
+-- | malformed programs must be rejected with an error at the token that is
 -- actually wrong, not at a later token left over after the parser backtracked
 -- out of the construct (or after it split the construct into extra statements).
--- Every probe runs before the battery fails, so one run lists every miss.
+-- every probe runs before the battery fails, so one run lists every miss.
 testSyntaxErrorLocations :: IO ()
 testSyntaxErrorLocations = do
     let probes =
@@ -676,9 +675,9 @@ testSyntaxErrorLocations = do
         UnexpectedLayout _ _ pos -> Just (posLine pos, posColumn pos)
         _ -> Nothing
 
--- | Record literals (headed by a capitalised record name) and punning parse
+-- | record literals (headed by a capitalised record name) and punning parse
 -- into record literals; a functional update let-binds the updated expression
--- to `record#` and updates that. Braces holding a single expression stay
+-- to `record#` and updates that. braces holding a single expression stay
 -- implicit arguments.
 testRecordSyntax :: IO ()
 testRecordSyntax = do
@@ -730,7 +729,7 @@ testRecordSyntax = do
         Projection inner field -> Projection (stripSpans inner) field
         other -> other
 
--- | Errors at a token that layout inserted (a virtual '{', ';' or '}') must
+-- | errors at a token that layout inserted (a virtual '{', ';' or '}') must
 -- describe what the user wrote there instead of the invisible token.
 testLayoutErrorMessages :: IO ()
 testLayoutErrorMessages = do
@@ -766,7 +765,7 @@ testLayoutErrorMessages = do
   where
     isInserted token = tokenOrigin token /= Written
 
--- | Operator sections desugar to lambdas over a fresh variable, follow
+-- | operator sections desugar to lambdas over a fresh variable, follow
 -- Haskell's precedence rule, and print back as sections.
 testOperatorSections :: IO ()
 testOperatorSections = do
@@ -838,7 +837,7 @@ testOperatorSections = do
     let formattedText = prettyProgramWith defaultPrettyConfig formatted
     assert (formattedText == "f = map (2 *) xs\n\ng = filter (/= 0) xs") ("the formatter prints sections as sections, got " ++ Text.unpack formattedText)
 
--- | Constructors named by operators: @(op)@ in simple data declarations and
+-- | constructors named by operators: @(op)@ in simple data declarations and
 -- infix @a :> L a@, matched in patterns both ways.
 testOperatorConstructors :: IO ()
 testOperatorConstructors = do
@@ -889,7 +888,7 @@ testOperatorConstructors = do
         FunctionDefinition _ _ _ clauses -> concatMap clausePats clauses
         _ -> []
 
--- | Valid syntax that leans on the parser's intentional ambiguity (an
+-- | valid syntax that leans on the parser's intentional ambiguity (an
 -- expression statement that starts like an equation, a constraint in
 -- parentheses that starts like an instance parameter, a record field called
 -- @constructor@, ...) must keep parsing into the same statements.
@@ -906,7 +905,7 @@ testValidSyntaxSweep = do
   where
     statementKind = takeWhile (/= ' ') . show
 
--- | Valid programs and the kinds of statements they parse into.
+-- | valid programs and the kinds of statements they parse into.
 validSyntaxSamples :: [(Text.Text, [String])]
 validSyntaxSamples =
     [ ("f x :: Int", ["Evaluation"])
