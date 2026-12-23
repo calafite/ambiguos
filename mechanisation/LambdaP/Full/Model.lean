@@ -36,11 +36,25 @@ inductive Shape where
   | data
   | other
 
-/-- a semantic type. -/
+/-- a chain of typed conversions of closed types. each link carries its own universe. -/
+inductive TypePath : Tm → Tm → Prop where
+  | refl {A} : TypePath A A
+  | step {A B C i} : Equal Sg A B (.sort i) → TypePath B C → TypePath A C
+
+/-- the nesting of ordinary declared types. recursive occurrences stay
+within the same node and are handled by induction on the value. -/
+inductive Nest where
+  | leaf
+  | node (below : List Tm → Tm → Tm → Nest)
+
+/-- a semantic type. products also record the conversion classes of the
+domain and the fibres reached at witnessed arguments. -/
 structure Sem where
   rel : Tm → Tm → Prop
   real : Tm → Val → Prop
   shape : Shape := .other
+  parts : Option ((Tm → Prop) × (Tm → Tm → Prop)) := none
+  nest : Nest := .leaf
 
 /-- semantically related terms of a type. -/
 def El (S : Sem) (A a b : Tm) : Prop :=
@@ -190,6 +204,7 @@ def idSem (C : Tm) (SC : Sem) (x y : Tm) : Sem where
 /-- dependent functions. -/
 def piSem (kept : Bool) (B C : Tm) (SB : Sem) (F : Tm → Sem) : Sem where
   shape := .pi
+  parts := some (TypePath Sg B, fun a D => El Sg SB B a a ∧ TypePath Sg (C.inst a) D)
   rel f g := ∀ a b, El Sg SB B a b → El Sg (F a) (C.inst a) (.app kept f a) (.app kept g b)
   real f v :=
     match kept with
@@ -198,10 +213,19 @@ def piSem (kept : Bool) (B C : Tm) (SB : Sem) (F : Tm → Sem) : Sem where
           Realises run (.pair w env) body ((F a).real (.app true f a))
     | false => ∀ a, El Sg SB B a a → (F a).real (.app false f a) v
 
+/-- the ordinary types below a family at a parameter instance, indexed by
+declaration and local argument spine. no choice of a head spelling is needed. -/
+noncomputable def familyNest (Φ : Tm → Sem) (F : Family) (p : Tm) : Nest := by
+  classical
+  exact .node fun Δ t a =>
+    if Declared F Δ t ∧ Spines Sg Φ Δ (p.spineSub blank) a a then
+      (Φ (t.subst (a.spineSub (p.spineSub blank)))).nest
+    else .leaf
+
 /-- a member of a family at parameters and indices. -/
-def dataSem (Φ : Tm → Sem) (f : Nat) (F : Family) (p : Tm) (j : Nat) (ix : Tm) : Sem :=
+noncomputable def dataSem (Φ : Tm → Sem) (f : Nat) (F : Family) (p : Tm) (j : Nat) (ix : Tm) : Sem :=
   ⟨fun a b => DataRel Sg Φ f F p (.value j ix a b),
-    fun a v => DataReal Sg run Φ f F p (.value j ix a v), .data⟩
+    fun a v => DataReal Sg run Φ f F p (.value j ix a v), .data, none, familyNest Sg Φ F p⟩
 
 /-! ## the interpretation of types -/
 
@@ -240,7 +264,7 @@ def universeSem (j : Nat) : Sem :=
   ⟨fun X Y => ∃ S,
       Interp Sg run (fun k => if _ : k < j then universeSem k else voidSem) j X S ∧
       Interp Sg run (fun k => if _ : k < j then universeSem k else voidSem) j Y S,
-    fun _ _ => True, .universe⟩
+    fun _ _ => True, .universe, none, .leaf⟩
 termination_by j
 
 /-- the interpretation of types. -/

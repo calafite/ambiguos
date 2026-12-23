@@ -31,6 +31,31 @@ theorem LinkedFields.atParams {es a b} (h : LinkedFields S R Γ es (p.spineSub b
   rw [spineSub_subst' ρ p shape] at out
   exact out
 
+/-- parameter conversion preserves the nesting of declared types. -/
+theorem Presentation.nest (d : Presentation S R f F)
+    (pars : SpineAt S R (bound F.params) blank p p q) :
+    familyNest S (meaningOf S R) F p = familyNest S (meaningOf S R) F q := by
+  unfold familyNest
+  congr 1
+  funext Δ t a
+  by_cases decl : Declared F Δ t
+  · have e := d.environment pars
+    have types := d.telescope decl.covered
+    have same : Spines S (meaningOf S R) Δ (p.spineSub blank) a a ↔
+        Spines S (meaningOf S R) Δ (q.spineSub blank) a a := by
+      constructor
+      · rintro ⟨_, _, w⟩
+        exact ⟨_, _, ((w.spineAt types e.left).change types e).tele _⟩
+      · rintro ⟨_, _, w⟩
+        exact ⟨_, _, ((w.spineAt types e.symm.left).change types e.symm).tele _⟩
+    by_cases w : Spines S (meaningOf S R) Δ (p.spineSub blank) a a
+    · simp only [decl, w, same.mp w, and_self, ↓reduceIte]
+      obtain ⟨_, _, tele⟩ := w
+      have env := (tele.spineAt types e.left).env types e
+      rw [((d.types _ _ decl).2 env.left env).meanings.2.chosen]
+    · simp [decl, w, mt same.mpr w]
+  · simp [decl]
+
 /-- equal parameters and indices give one relation and one runtime predicate. -/
 theorem Presentation.same (d : Presentation S R f F) (mem : F.members[j]? = some M)
     (pars : SpineAt S R (bound F.params) blank p p q)
@@ -41,7 +66,7 @@ theorem Presentation.same (d : Presentation S R f F) (mem : F.members[j]? = some
   have e := d.environment pars
   have other := (inds.reverse types e.left).change types e
   have eq := d.dataEqual mem pars inds
-  simp only [dataSem, Sem.mk.injEq, and_true]
+  simp only [dataSem, d.nest pars, Sem.mk.injEq, and_true]
   constructor
   · funext a b
     exact propext ⟨fun h => DataRel.move h d pars mem inds,

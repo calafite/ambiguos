@@ -482,3 +482,79 @@ Where the paper's text should change.
 - Thm. pure says canonicity at Bool; the formalisation proves canonicity at every
   member of every family (`Interprets.dataCanonical`).
 
+
+## Realisation, 2026-12-23
+
+- Full/RealLayout defines Real, Extra, Supplies and RealTerm. A layout slot
+  admits code under any number of later runtime binders. Supplies.keep
+  and Supplies.drop prove the two binder extensions. RealTerm.closed,
+  Real.equal and Real.convert use the empty instance and the fundamental
+  lemma in the ambient signature. Successful erasure suffices in these
+  results. No changes to the rules or model.
+- Full/RealProducts proves the closure and dropped product tests in both
+  directions, RealTerm.lam, RealTerm.app and RealTerm.letE. These hold for
+  all interpreted signatures, including arbitrary dependent products.
+- Full/RealCases proves RealTerm.jElim, select_erased and RealTerm.litCase.
+  The proof uses the semantic endpoints of an identity, and the actual
+  runtime literal in the explicit branch and fallback cases.
+- Full/RealSpines gives realised dependent tuples, open field realisation,
+  evaluation of argument tuples and lookup in a nonbinding telescope.
+- Full/RealNodes proves RealTerm.con and PlainWorld.node at plain
+  members. Values.nodeFields handles ordinary fields and direct recursive
+  children of any member of the same mutual family.
+- Full/RealTrees proves Judg.treeTest for canonical outputs and Values.read
+  for dependent argument tuples. The latter uses plain readback at each
+  instantiated argument type, including aliases.
+- Full/RealPrimitive proves Ordered.primitivePrefix, PlainWorld.primitive
+  and RealTerm.prim. Runtime restrictions may omit arbitrary entries.
+  A successful run selects the same output at a typed prefix representative.
+- Full/RealInduction gives Judg.erased for every rule and PlainWorld.closed.
+  This reduces closed realisation for plain programs to two operations,
+  Globals and Recursors. Globals.name uses unfolding in the final model.
+- Full/RuntimeCalls proves inversion of evaluation through generated applications, global lookup and chains of abstractions (Invoke.apps, global and binders), and the tuple and binder lookup equations.
+- Full/RuntimeBranches proves method argument inversion (RealFields.methods), selection and branch entry (select_table and Invoke.branch), and recovery of the fixed arguments and direct child under any fresh extension (RunsTo.child).
+- Full/RealFeed introduces Feed for application to code in a branch. Feed.run uses closure tests at evaluated arguments. calls_plain and fieldSlots_plain compute both layouts for arbitrary plain constructors.
+- Full/RealArguments proves Prepared.fields and Prepared.hyps. The latter reads the motive and the child from their de Bruijn positions under preceding hypotheses, and supplies recursive calls under every extension.
+- Full/RealMethod proves Prepared.method at the actual methodType and elimReduct and Prepared.node by typed iota and congruence. Branches isolates the runtime action of one branch for reuse with structural definitions.
+- Full/RealRecursors proves DataReal.calls by simultaneous induction over realised trees, PlainWorld.recBranches by evaluation of recBody, and PlainWorld.recursors. The Recursors hypothesis of Judg.erased is now discharged, including mutual families with arbitrary motives, methods and result types. Only Globals remains for closed realisation.
+- Model change for structural methods. A method may have been typed through
+  conversion before a lambda is stripped. Sem.parts at products records
+  TypePath (a chain of typed conversions) for the domain and the fibres at
+  witnessed arguments. piSem.convert establishes invariance. The previous
+  tests of terms and runtime values are unchanged. The full build passes
+  all 251 jobs after this change.
+- Full/RealConversion proves TypePath.products for converted products at typed arguments and Judg.lambdaView for abstractions typed through conversion in a prefix.
+- Full/RealStrip proves Feed.strip by peeling the method lambdas, converting the slot realisers using TypePath.products, and applying Judg.erased to the residual body. This handles delayed uses under closures.
+- Full/RealRenaming proves erasure respects layout renamings, including stripped bodies under the extra major premise. plain_marks checks that the block compiler strips precisely the slots used in Feed.
+- Full/RealBlockBranch proves Block.Loaded.branches for the actual compiled branch table in the prefix. It reads the original method derivation under the major premise and inserts all field and recursive slots at the correct depths.
+- Full/RealFixed proves Judg.fixedBinders at mixed retained and dropped fixed arguments and Judg.elimView exposing the method and motive derivations under the major premise.
+- Full/RealBlock proves Block.Loaded.member. Each compiled global realises its checked kernel term at its declared type, by fixed argument introduction and DataReal.calls for the major premise.
+- Full/RealTables proves simultaneous lookup of kernel and runtime bodies in Program.block, preservation of earlier entries, Extends.block and Program.Matches.loaded.
+- **Closed realisation and thm:pure for plain programs are proved.**
+  Full/Realisation proves Pure.globals by induction over prefixes and
+  Pure.realisation and Pure.plain_pure for every Pure P with all families
+  plain and any R. Their conclusions are the original Realisation P R
+  and PureTheorem P R in Full/Statement. The runtime agreement premise
+  is the one inside Realisation and Adequate. No typing, declaration,
+  erasure, evaluation or theorem premises changed.
+- Full/RealExample gives Pure.plain_quote and a nonvacuous test. Computation.sound instantiates PureTheorem and Computation.seven turns the existing six-step recursive execution into a typed equality with literal 7. The main theorem, realisation, global and recursor cases, structural member and product inversion were checked with #print axioms (only propext, Classical.choice and Quot.sound).
+
+## General trees, nesting of ordinary declared types
+
+- Model change. Sem.nest records a well-founded Nest of the declared types
+  instantiated at witnessed local spines. For a family, familyNest is shared
+  by all its members and all indices. Direct recursion is handled separately.
+  Presentation.nest proves invariance under changing the parameters. Interp.unique
+  proves independence of the choice of semantic types. Thus a nested field can
+  be visited at the first-order witness's own spelling by descending in Nest,
+  even when weak head reduction originally used a different spelling. No
+  change to DataRel, the value tests, the calculus, or theorem hypotheses.
+  Full build passed (269 jobs).
+- Full/TreePaths proves Focus.head, Trail.head, Trail.ordinary and Trail.recursive. They instantiate the open first-order path at a closing prefix substitution and extend that substitution by each ordinary field.
+- Full/TreeOrder defines ReflectsIndices for two closed index tuples already typed over the same prefix parameters. DataRel.direct exposes a spelling-independent induction for direct children and Below.field supplies the ordinary-field induction. Focus.no_product excludes functional fields on a first-order path.
+- Full/TreeFields proves Seen.visit for ordinary fields, Presentation.directField for a direct child under two field substitutions, and Trail.direct for eliminating the nonempty domain case.
+- Full/TreeWalk proves Presentation.readFields for arbitrary dependent field telescopes on a first-order path. It builds the prefix spelling, both ambient deep reductions, and comparison with any third witnessed spelling, retaining even the dependent field bases.
+- Full/TreeNode proves Presentation.recompute, linkTree and readNode. TreeWorld.constructor isolates the exact index reflection used to type the new constructor in the prefix. Comparison with any other canonical spelling uses the law of parameters and semantic fields, without reflection.
+- Full/TreeRead proves TreeWorld.read for arbitrary first-order instances via Nest and DataRel.direct. Head determinism permits revisiting the same fields at a different parameter spelling (TreeWorld.revisit). The sole remaining side condition is ReflectsIndices.
+- **Full/TreeTables proves TreeWorld.trees**, exactly Primitive.Reads on the original telescopes under ReflectsIndices, including the comparison with every prefix spelling. Ordered.modelOfReflection reduces the general fundamental lemma to closed index reflection. Ordered.unindexedModel and Ordered.unindexedKernel are unconditional for unindexed signatures. Their families may have arbitrary parameters and arbitrary checked fields, including functional children. No restriction on first-order judgement or signature formation was introduced.
+- Full/TreeSeparation proves Judg.separates. Canonical terms typed in the prefix distinguish runtime trees in any ambient interpretation of that prefix. This uses no reflection assumption.

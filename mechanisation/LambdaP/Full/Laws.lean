@@ -498,7 +498,24 @@ theorem Interp.unique {univ m A S} (first : Interp Sg run univ m A S) :
               Tele Sg Ψ Γ (p.spineSub blank) (p.spineSub blank) s s' c c' →
                 Ψ (t.subst c) = Φ (t.subst c) := fun Γ t s s' c c' d h =>
             (agree Γ t s s' c c' d ((Tele.swap agree d.covered _ _ _ _).2 h)).symm
-          simp only [dataSem, Sem.mk.injEq, and_true]
+          have nest : familyNest Sg Φ F p = familyNest Sg Ψ F p := by
+            unfold familyNest
+            congr 1
+            funext Δ t a
+            by_cases d : Declared F Δ t
+            · have same : Spines Sg Φ Δ (p.spineSub blank) a a ↔
+                  Spines Sg Ψ Δ (p.spineSub blank) a a := by
+                unfold Spines
+                simp only [Tele.swap agree d.covered]
+              by_cases w : Spines Sg Φ Δ (p.spineSub blank) a a
+              · simp only [d, w, same.mp w, and_self, ↓reduceIte]
+                obtain ⟨l, r, tele⟩ := w
+                have key := agree Δ t a a l r d tele
+                rw [tele.extends_.1] at key
+                rw [key]
+              · simp [d, w, mt same.mpr w]
+            · simp [d]
+          simp only [dataSem, nest, Sem.mk.injEq, and_true]
           constructor
           · funext a b
             exact propext ⟨fun h => h.agree agree trivial, fun h => h.agree back trivial⟩

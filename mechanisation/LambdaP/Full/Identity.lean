@@ -38,7 +38,7 @@ theorem idSem.convert (ty : CheckedPair S (.sort i) A A') (a : El S T A x x')
     exact propext ⟨idSem.move ty a b laws,
       idSem.move back ((laws.flip a).convert ty.equal) ((laws.flip b).convert ty.equal)
         (laws.convert ty.equal)⟩
-  exact congrArg (fun r => Sem.mk r (fun _ _ => True) .id) rel
+  exact congrArg (fun r => Sem.mk r (fun _ _ => True) .id none .leaf) rel
 
 /-- interpretation of the identity type former. -/
 theorem Related.identity (pair : CheckedPair S (.sort i) (.id A x y) (.id A' x' y'))

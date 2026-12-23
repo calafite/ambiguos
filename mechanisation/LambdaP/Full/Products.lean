@@ -25,7 +25,18 @@ theorem Reduces.fixed (r : Reduces S x y A) (w : x.IsValue) : x = y := by
 theorem piSem.convert {F : Tm → Sem} (dom : Equal S A A' (.sort i))
     (cod : ∀ a b, El S T A a b → Equal S (B.inst a) (B'.inst a) (.sort j)) :
     piSem S R k A B T F = piSem S R k A' B' T F := by
-  simp only [piSem, Sem.mk.injEq, and_true]
+  have parts : (TypePath S A, fun a D => El S T A a a ∧ TypePath S (B.inst a) D) =
+      (TypePath S A', fun a D => El S T A' a a ∧ TypePath S (B'.inst a) D) := by
+    apply Prod.ext
+    · funext X
+      exact propext ⟨.step (.symm dom), .step dom⟩
+    · funext a D
+      apply propext
+      exact ⟨fun ⟨e, p⟩ => ⟨e.convert dom, .step (.symm (cod a a e)) p⟩,
+        fun ⟨e, p⟩ => ⟨e.convert (.symm dom), .step (cod a a (e.convert (.symm dom))) p⟩⟩
+  unfold piSem
+  rw [parts]
+  simp only [Sem.mk.injEq, and_true]
   constructor
   · funext f g
     apply propext
