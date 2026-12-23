@@ -134,3 +134,5 @@ import LambdaP.Full.LiteralPure
 import LambdaP.Full.DirectExamples
 import LambdaP.Full.ParamExamples
 import LambdaP.Full.VecExamples
+import LambdaP.Full.LazyExamples
+import LambdaP.Full.WExamples
