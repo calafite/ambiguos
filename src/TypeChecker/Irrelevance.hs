@@ -62,10 +62,11 @@ nothing. the caller must still show that the two types agree.
 proofTypes :: Context -> Expression -> Expression -> Maybe (Expression, Expression)
 proofTypes context left right = do
     leftType <- knownType context left
-    rightType <- knownType context right
-    if any hasUnsolved [left, right, leftType, rightType] || not (isProposition context leftType)
+    if hasUnsolved left || hasUnsolved leftType || not (isProposition context leftType)
         then Nothing
-        else Just (leftType, rightType)
+        else do
+            rightType <- knownType context right
+            if hasUnsolved right || hasUnsolved rightType then Nothing else Just (leftType, rightType)
   where
     hasUnsolved = not . null . orderedMetaIds
 
@@ -113,10 +114,13 @@ knownKind context expression = case stripLocated expression of
 
 -- | apply a product type to one argument of the same visibility.
 instantiate :: Context -> Visibility -> Expression -> Expression -> Maybe Expression
-instantiate context visibility argument functionType = case weakHeadNormalType context functionType of
+instantiate context visibility argument functionType = case functionType of
     Pi expected parameter _ codomain
         | expected == visibility -> Just (substitute parameter argument codomain)
-    _ -> Nothing
+    _ -> case weakHeadNormalType context functionType of
+        Pi expected parameter _ codomain
+            | expected == visibility -> Just (substitute parameter argument codomain)
+        _ -> Nothing
 
 {- | bind variables whose types are not known.
 

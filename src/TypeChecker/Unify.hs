@@ -144,26 +144,16 @@ unify ctx e1 e2 = do
                         unifyUnderBinder ctx d1 (p1, c1) (p2, c2)
                     )
                     (unfoldAndRetry z1 z2)
-        (Lambda v1 p1 (Just d1) b1, Lambda v2 p2 (Just d2) b2)
+        (Lambda v1 _ (Just _) _, Lambda v2 _ (Just _) _)
             | v1 == v2
             , null (orderedMetaIds z1)
             , null (orderedMetaIds z2) ->
-                tryElab
-                    ( do
-                        unify ctx d1 d2
-                        unifyUnderBinder ctx d1 (p1, b1) (p2, b2)
-                    )
-                    (unfoldAndRetry z1 z2)
-        (Case s1 _ branches1, Case s2 _ branches2)
+                agreeOrUnfold z1 z2
+        (Case _ _ branches1, Case _ _ branches2)
             | null (orderedMetaIds z1)
             , null (orderedMetaIds z2)
-            , Just aligned <- alignBranches branches1 branches2 ->
-                tryElab
-                    ( do
-                        unify ctx s1 s2
-                        mapM_ (unifyBranch ctx) aligned
-                    )
-                    (unfoldAndRetry z1 z2)
+            , Just _ <- alignBranches branches1 branches2 ->
+                agreeOrUnfold z1 z2
         (Identity, Identity) -> pure ()
         (Reflexivity, Reflexivity) -> pure ()
         (J, J) -> pure ()
@@ -173,6 +163,15 @@ unify ctx e1 e2 = do
         (PrimType p1, PrimType p2) | p1 == p2 -> pure ()
         (Variable x, Variable y) | x == y -> pure ()
         _ -> unfoldAndRetry z1 z2
+
+    {- | compare two functions or two stuck cases that hold no metavariables.
+
+    a comparison that only differs in proofs is settled without unfolding
+    anything, and every other pair is unfolded and compared as before. -}
+    agreeOrUnfold :: Expression -> Expression -> Elab ()
+    agreeOrUnfold z1 z2 = do
+        agreed <- agreeUpToProofs ctx z1 z2
+        if agreed then pure () else unfoldAndRetry z1 z2
 
     {- | unfold definitions on both sides and compare again, solving a
     metavariable head when one side has one. -}
@@ -219,13 +218,70 @@ unifyUnderBinder context domain (leftName, leftBody) (rightName, rightBody)
             (substitute leftName (Variable fresh) leftBody)
             (substitute rightName (Variable fresh) rightBody)
 
-{- | unify the two bodies of a pair of case branches.
+{- | tell whether two expressions are equal once proofs are taken as interchangeable.
 
-the variables the patterns bind have no known type here, so none of them can
-be read as a proof while the bodies are compared.
+the walk goes down both expressions together without unfolding any definition
+and without solving anything. at each pair it accepts identical terms, then two
+proofs of one proposition, then two terms with the same value, and otherwise
+needs both to have the same outer form and agree in every part. a pair of
+binders agrees when their domains agree and their bodies agree under one
+shared name, and a pair of cases when the scrutinees and every branch agree
+under the variables the patterns bind. a pair with different forms does not
+agree, and the caller falls back to unfolding. because the work at a pair never
+repeats the work of its parts, the cost stays small however deep the terms are.
 -}
-unifyBranch :: Context -> AlignedBranch -> Elab ()
-unifyBranch context branch = unify (withUnknownBinders (alignedBinders branch) context) (alignedLeft branch) (alignedRight branch)
+agreeUpToProofs :: Context -> Expression -> Expression -> Elab Bool
+agreeUpToProofs context left right
+    | alphaEquivalent left right = pure True
+    | otherwise = do
+        interchangeable <- interchangeableProofs context left right
+        if interchangeable || sameValue then pure True else agreeInParts context (stripLocated left) (stripLocated right)
+  where
+    sameValue = areDefinitionallyEqual (contextEnv (typeConstructorContext context)) left right
+
+-- | tell whether two expressions of one outer form agree in every part.
+agreeInParts :: Context -> Expression -> Expression -> Elab Bool
+agreeInParts context left right = case (left, right) of
+    (Application leftVisibility leftFunction leftArgument, Application rightVisibility rightFunction rightArgument)
+        | leftVisibility == rightVisibility ->
+            allAgree
+                [ agreeUpToProofs context leftFunction rightFunction
+                , agreeUpToProofs context leftArgument rightArgument
+                ]
+    (Lambda leftVisibility leftName (Just leftDomain) leftBody, Lambda rightVisibility rightName (Just rightDomain) rightBody)
+        | leftVisibility == rightVisibility -> agreeBinders leftDomain rightDomain (leftName, leftBody) (rightName, rightBody)
+    (Pi leftVisibility leftName leftDomain leftBody, Pi rightVisibility rightName rightDomain rightBody)
+        | leftVisibility == rightVisibility -> agreeBinders leftDomain rightDomain (leftName, leftBody) (rightName, rightBody)
+    (Case leftScrutinee _ leftBranches, Case rightScrutinee _ rightBranches)
+        | Just aligned <- alignBranches leftBranches rightBranches ->
+            allAgree (agreeUpToProofs context leftScrutinee rightScrutinee : map agreeBranch aligned)
+    _ -> pure False
+  where
+    agreeBinders leftDomain rightDomain leftBinder rightBinder =
+        allAgree
+            [ agreeUpToProofs context leftDomain rightDomain
+            , agreeUnderBinder context leftDomain leftBinder rightBinder
+            ]
+    agreeBranch branch =
+        agreeUpToProofs (withUnknownBinders (alignedBinders branch) context) (alignedLeft branch) (alignedRight branch)
+
+-- | tell whether the bodies of two binders over one domain agree under one shared name.
+agreeUnderBinder :: Context -> Expression -> (Identifier, Expression) -> (Identifier, Expression) -> Elab Bool
+agreeUnderBinder context domain (leftName, leftBody) (rightName, rightBody)
+    | leftName == rightName = agreeUpToProofs (extendContextType leftName domain context) leftBody rightBody
+    | otherwise = do
+        let fresh = freshIdentifier leftName (Set.union (freeVariables leftBody) (freeVariables rightBody))
+        agreeUpToProofs
+            (extendContextType fresh domain context)
+            (substitute leftName (Variable fresh) leftBody)
+            (substitute rightName (Variable fresh) rightBody)
+
+-- | run comparisons in order and stop at the first one that does not agree.
+allAgree :: [Elab Bool] -> Elab Bool
+allAgree [] = pure True
+allAgree (comparison : rest) = do
+    agreed <- comparison
+    if agreed then allAgree rest else pure False
 
 {- | accept two expressions that need no unfolding to be equal.
 

@@ -18,6 +18,8 @@ import qualified Data.Set as Set
 import Evaluation.Strict (StrictValue (..), evalStrictClosedErased)
 import Parser (parseProgram)
 import Support (assert, orFail)
+import System.Timeout (timeout)
+import Control.Exception (evaluate)
 import TypeChecker (Context, checkStatements, renderTypeDiagnostic)
 import TypeChecker.ProofErasure (strictErasure)
 
@@ -102,6 +104,7 @@ testIdentity preludeContext = do
     mapM_ (assertAccepted base) acceptedProbes
     mapM_ (assertElaborated base) elaboratorOnlyProbes
     mapM_ (assertRejected base) rejectedProbes
+    testConversionCost base
     testStrictMatches base
     testCompiledMatches base
 
@@ -220,3 +223,25 @@ bindsGlobal :: Identifier -> LExpr -> Bool
 bindsGlobal name expression = case expression of
     LLet _ value _ | mentionsGlobal name value -> True
     _ -> any (bindsGlobal name) (subExpressions expression)
+
+-- | the doubling function whose value the conversion check must compare without unfolding it at every level.
+doublingSource :: Int -> Text
+doublingSource depth =
+    Text.unlines
+        [ "big :: Nat -> Nat"
+        , "big Zero = Succ Zero"
+        , "big (Succ n) = addition (big n) (big n)"
+        , ""
+        , "depth :: Nat"
+        , "depth = " <> Text.replicate depth "Succ (" <> "Zero" <> Text.replicate depth ")"
+        , ""
+        , "agree :: Id Nat (big depth) (addition (big depth) Zero)"
+        , "agree = Refl Nat (big depth)"
+        ]
+
+-- | a conversion between two unfoldings of a doubling function finishes in seconds, as it did before proofs were irrelevant.
+testConversionCost :: Context -> IO ()
+testConversionCost base = do
+    statements <- orFail "conversion cost parse" (parseProgram (doublingSource 5))
+    outcome <- timeout 20000000 (evaluate (either (const False) (const True) (checkStatements base statements)))
+    assert (outcome == Just True) "comparing two unfoldings of a doubling function finishes within twenty seconds"
