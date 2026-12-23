@@ -6,7 +6,7 @@
 
 module CoreExplainTests (testCoreExplain) where
 
-import AST (Identifier (..))
+import AST (Identifier (..), Literal (..), PrimOp (..), Visibility (..))
 import Core.Error (CoreError (..))
 import Core.Explain (explainCoreError, explainValidationError)
 import Core.Gate (verifyCoreContext)
@@ -24,6 +24,7 @@ testCoreExplain :: Context -> IO ()
 testCoreExplain preludeContext = do
     testSentences
     testGate preludeContext
+    testUncomputedPrimitive preludeContext
 
 -- | an exhausted budget is explained, and every other failure is printed unchanged.
 testSentences :: IO ()
@@ -55,3 +56,18 @@ testGate preludeContext = do
 -- | two towers of data that are equal only by unfolding both sides, so the budget runs out.
 costlyTypes :: Text
 costlyTypes = sharedTrees "Type" "Leaf" 14 <> "idw :: W p14 -> W q14\nidw w = w\n"
+
+-- | a mismatch that mentions an operation the core does not compute is explained, and one that does not keeps its form.
+testUncomputedPrimitive :: Context -> IO ()
+testUncomputedPrimitive preludeContext = do
+    let name = Identifier "sum"
+        floatSum = Application Explicit (Application Explicit (PrimitiveOp FloatAdd) (Literal (LitFloat 1.0))) (Literal (LitFloat 2.0))
+        explained = explainValidationError (InvalidGlobalDefinition name (TypeMismatch floatSum (Literal (LitFloat 3.0))))
+    assert ("the definition 'sum'" `Text.isInfixOf` explained) "an uncomputed operation names the definition"
+    assert ("does not compute the primitive operation FloatAdd" `Text.isInfixOf` explained) "an uncomputed operation is named"
+    assert (not ("TypeMismatch" `Text.isInfixOf` explained)) "the explanation hides the raw mismatch"
+    statements <- orFail "float sum parse" (parseProgram "floatSum :: Id Float (1.0 + 2.0) 3.0\nfloatSum = Refl Float 3.0\n")
+    (updated, _, _) <- orFail "float sum elaboration" (checkStatements preludeContext statements)
+    case verifyCoreContext updated of
+        Left message -> assert ("does not compute the primitive operation FloatAdd" `Text.isInfixOf` message) ("the gate explains the float sum: " ++ Text.unpack message)
+        Right () -> assert False "the core accepted a float sum it cannot compute"

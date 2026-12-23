@@ -20,8 +20,9 @@ import AST (Identifier (..), Literal (..), PrimOp (..), PrimType (..), Visibilit
 import Control.Monad (when)
 import Control.Monad.State.Strict (StateT (..), evalStateT, get, put)
 import Core.Check.Case (CaseOps (..), inferCase, reduceCase, termToStringLiteral)
+import Core.Check.Primitive (PrimitiveValue (..), integerArity, integerOperation)
 import Core.Error (CoreError (..))
-import Core.Syntax (CaseAlt (..), DataDecl (coreDataType), GlobalEnv (..), GlobalRef (..), Term (..), alternativeBody, globalTypeOf)
+import Core.Syntax (CaseAlt (..), DataDecl (coreDataConstructors, coreDataType), GlobalEnv (..), GlobalRef (..), Term (..), alternativeBody, globalTypeOf)
 import Core.Term (applicationSpine, applyMany, isClosedCore, shift, substituteTop)
 import qualified Data.Map.Strict as Map
 import Data.Maybe (fromMaybe)
@@ -62,7 +63,7 @@ whnf env scope unfolding term =
                 Lambda _ _ body -> whnf env scope unfolding (substituteTop a body)
                 _ -> do
                     let stuck = Application v f' a
-                    contracted <- contractPath env scope stuck
+                    contracted <- contractStuck env scope stuck
                     maybe (pure stuck) (whnf env scope unfolding) contracted
         Let _ value body -> whnf env scope unfolding (substituteTop value body)
         Global (DefinitionRef name)
@@ -90,7 +91,7 @@ whnfNoDelta env scope term =
                     pure (res, True)
                 _ -> do
                     let stuck = Application v f' a
-                    contracted <- contractPath env scope stuck
+                    contracted <- contractStuck env scope stuck
                     case contracted of
                         Just reduced -> do
                             (res, _) <- whnfNoDelta env scope reduced
@@ -108,6 +109,56 @@ whnfNoDelta env scope term =
                     pure (res, True)
                 Nothing -> pure (Case scrutinee' motive alternatives, False)
         _ -> pure (term, False)
+
+-- | contract a stuck application by the rule for the path eliminator, then by the rule for an integer operation.
+contractStuck :: GlobalEnv -> Scope -> Term -> Normalize (Maybe Term)
+contractStuck env scope term = do
+    onPath <- contractPath env scope term
+    case onPath of
+        Just _ -> pure onPath
+        Nothing -> contractPrimitive env scope term
+
+{- | contract an integer operation applied to all the arguments it takes, as the
+elaborator's evaluator does. the arguments are reduced first and the operation
+fires only when every one is an integer literal, so an operation on an unknown
+term, a division by zero and a negative power stay as they are. the comparison
+results are the constructors of the boolean type the environment declares; with
+no such type there is nothing to produce and the operation stays as it is.
+-}
+contractPrimitive :: GlobalEnv -> Scope -> Term -> Normalize (Maybe Term)
+contractPrimitive env scope term = case applicationSpine term of
+    (PrimitiveOp operation, arguments)
+        | Just arity <- integerArity operation
+        , length arguments == arity
+        , all ((== Explicit) . fst) arguments -> do
+            reduced <- traverse (whnf env scope Set.empty . snd) arguments
+            pure (traverse integerLiteral reduced >>= integerOperation operation >>= primitiveTerm env)
+    _ -> pure Nothing
+
+-- | the integer a term is, when it is an integer literal.
+integerLiteral :: Term -> Maybe Integer
+integerLiteral term = case term of
+    Literal (LitInt value) -> Just value
+    _ -> Nothing
+
+-- | the term for a computed value: a literal, or a constructor of the boolean type.
+primitiveTerm :: GlobalEnv -> PrimitiveValue -> Maybe Term
+primitiveTerm env value = case value of
+    IntegerValue number -> Just (Literal (LitInt number))
+    BooleanValue truth -> booleanConstructor env truth
+
+{- | the constructor for a truth value, from the datatype named Bool when the
+environment has one with both constructors, and from no other datatype.
+-}
+booleanConstructor :: GlobalEnv -> Bool -> Maybe Term
+booleanConstructor env truth = do
+    let owner = Identifier "Bool"
+    declaration <- Map.lookup owner (globalDataDeclarations env)
+    let constructors = coreDataConstructors declaration
+        name = Identifier (if truth then "True" else "False")
+    _ <- Map.lookup (Identifier (if truth then "False" else "True")) constructors
+    _ <- Map.lookup name constructors
+    pure (Global (ConstructorRef owner name))
 
 -- | contract the path eliminator applied to all six arguments, as the reference kernel does for
 -- an equality eliminator. it fires on reflexivity, and also on any other proof

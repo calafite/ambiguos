@@ -7,18 +7,22 @@
 {- | readable text for failures of the independent core.
 
 the core reports failures as data. most of them are only useful to a person
-who knows the checker, so they keep their plain printed form. the one failure
-every user can meet and act on is an exhausted conversion budget: it says
-nothing about the program being wrong, only that two terms were too costly to
-compare. it gets a sentence of its own, with the place where it happened.
+who knows the checker, so they keep their plain printed form. two failures
+every user can meet and act on get a sentence of their own. an exhausted
+conversion budget says nothing about the program being wrong, only that two
+terms were too costly to compare. a mismatch between terms that use a primitive
+operation the core does not compute says the checker could not evaluate the
+operation, which the elaborator did. both name the place where they happened.
 -}
 module Core.Explain (
     explainCoreError,
     explainValidationError,
 ) where
 
-import AST (Identifier (..))
+import AST (Identifier (..), PrimOp)
+import Core.Check.Primitive (integerArity)
 import Core.Error (CoreError (..))
+import Core.Syntax (Term (..), alternativeBody)
 import Core.Validate (ValidationError (..))
 import Data.Text (Text)
 import qualified Data.Text as Text
@@ -42,7 +46,9 @@ is printed as it is.
 explainValidationError :: ValidationError -> Text
 explainValidationError validationError = case budgetPlace validationError of
     Just place -> "could not finish checking " <> place <> ": " <> budgetSentence
-    Nothing -> Text.pack (show validationError)
+    Nothing -> case primitivePlace validationError of
+        Just (place, operation) -> "could not finish checking " <> place <> ": " <> primitiveSentence operation
+        Nothing -> Text.pack (show validationError)
 
 -- | the sentence that explains an exhausted conversion budget.
 budgetSentence :: Text
@@ -59,6 +65,44 @@ budgetPlace validationError = case validationError of
     InvalidPartialBody name ConversionFuelExhausted -> Just (quoted "the body of" name)
     InvalidRunFact name ConversionFuelExhausted -> Just (quoted "the run fact" name)
     _ -> Nothing
+
+-- | the sentence that explains a comparison the core cannot finish because it does not compute an operation.
+primitiveSentence :: PrimOp -> Text
+primitiveSentence operation =
+    "the core does not compute the primitive operation "
+        <> Text.pack (show operation)
+        <> ", which the elaborator evaluates, so it cannot tell whether two terms that use it are equal"
+
+{- | the place and the operation of a mismatch that involves an operation the core does not compute.
+
+only a mismatch between two terms is read, and only when one of them uses an
+operation outside the integer family. any other failure answers nothing.
+-}
+primitivePlace :: ValidationError -> Maybe (Text, PrimOp)
+primitivePlace validationError = case validationError of
+    InvalidGlobalType name failure -> (,) (quoted "the type of" name) <$> uncomputedIn failure
+    InvalidGlobalDefinition name failure -> (,) (quoted "the definition" name) <$> uncomputedIn failure
+    InvalidPartialBody name failure -> (,) (quoted "the body of" name) <$> uncomputedIn failure
+    _ -> Nothing
+  where
+    uncomputedIn failure = case failure of
+        TypeMismatch left right -> firstUncomputed (primitiveOperations left ++ primitiveOperations right)
+        _ -> Nothing
+    firstUncomputed operations = case [operation | operation <- operations, integerArity operation == Nothing] of
+        operation : _ -> Just operation
+        [] -> Nothing
+
+-- | every primitive operation a term mentions, in order of appearance.
+primitiveOperations :: Term -> [PrimOp]
+primitiveOperations term = case term of
+    PrimitiveOp operation -> [operation]
+    Lambda _ domain body -> primitiveOperations domain ++ primitiveOperations body
+    Application _ function argument -> primitiveOperations function ++ primitiveOperations argument
+    Pi _ domain codomain -> primitiveOperations domain ++ primitiveOperations codomain
+    Let annotation value body -> concatMap primitiveOperations [annotation, value, body]
+    Case scrutinee motive alternatives -> concatMap primitiveOperations (scrutinee : motive : map alternativeBody alternatives)
+    ByRun body -> primitiveOperations body
+    _ -> []
 
 -- | a label followed by a quoted name.
 quoted :: Text -> Identifier -> Text

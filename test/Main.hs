@@ -30,6 +30,7 @@ import CoreCaseTests (testCoreCase)
 import CoreDataTests (testCoreData)
 import CoreExplainTests (testCoreExplain)
 import CoreIdentityTests (testCoreIdentity)
+import CorePrimitiveTests (testCorePrimitives)
 import CoreIrrelevanceTests (testCoreIrrelevance)
 import CorePropTests (testCoreProp)
 import CoreSpecialCaseTests (testCoreSpecialCase)
@@ -79,6 +80,7 @@ main = do
     testCoreCase
     testCoreProp
     testCoreIdentity
+    testCorePrimitives
     testCoreIrrelevance
     testCoreSpecialCase
     testSyntax
