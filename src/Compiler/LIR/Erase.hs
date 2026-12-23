@@ -23,7 +23,7 @@ module Compiler.LIR.Erase (
     reachableDefinitions,
 ) where
 
-import AST (CaseBranch (..), Expression (..), GuardedRhs (..), Identifier (..), Literal (..), Pattern (..), PrimOp (..), PrimType (..), Statement (..), UniverseLevel (..), Visibility (..))
+import AST (CaseBranch (..), Expression (..), GuardedRhs (..), Identifier (..), Literal (..), Pattern (..), PrimOp (..), PrimType (..), QuotientConstant (..), Statement (..), UniverseLevel (..), Visibility (..))
 import Compiler.LIR (LAlt (..), LConTag (..), LDecl (..), LExpr (..), LModule (..), LPrimOp (..), LVar (..))
 import Compiler.LIR.DesugarCase (caseNeedsDesugaring, desugarCaseBranches)
 import Compiler.LIR.Lint (primRuntimeArity)
@@ -95,6 +95,7 @@ classifyHead :: Context -> Expression -> ErasureClass
 classifyHead context term = case applicationHead term [] of
     (Universe _, _) -> ErasedType
     (Identity, arguments) | length arguments == 3 -> ErasedProof
+    (Quotient QuotientType, [carrier, _]) -> classifyType context carrier
     (VoidType, _) -> ErasedEmpty
     (Variable name, _)
         | Just info <- Map.lookup (resolveAlias context name) (contextData context)
@@ -734,6 +735,7 @@ eraseAgainst context locals expression expected
                     v <- fresh
                     LLet v erasedValue <$> eraseAgainst context' (Map.insert name (RuntimeLocal v) locals) body expected
         Case target motive branches -> eraseCase context locals expression expected target motive branches
+        Quotient constant -> eraseQuotientConstant constant
         ByRun _ -> pure LUnitErased
         MetaVar metaId -> failWith (UnavailableRuntimeMeta (Identifier "<value>") metaId)
         application@(Application{}) ->
@@ -745,6 +747,7 @@ eraseAgainst context locals expression expected
                      in eraseApplicationSpine context locals expression prefixExpression rest expected
              in case (headExpression, arguments) of
                     (Abort, [_, _]) -> pure LUnreachable
+                    (Quotient QuotientMake, [(_, carrier), _, (_, element)]) -> eraseAgainst context locals element carrier
                     (J, [_, _, _, (_, base), _, _]) -> do
                         baseType <- typeOf context base
                         erasedBase <- eraseAgainst context locals base baseType
@@ -762,6 +765,27 @@ eraseAgainst context locals expression expected
     spine term arguments = case unlocated term of
         Application visibility function argument -> spine function ((visibility, argument) : arguments)
         other -> (other, arguments)
+
+{- | the runtime function a quotient constant stands for.
+
+a class is stored as the element it was made of, so the constructor of classes
+is the identity function. a lift applies its function to the class: it takes the
+function, a unit in place of the respect proof and the class, in the order of its
+signature, whose type arguments take no slot. the type former and the two
+eliminators into propositions are erased before this point, so any other
+constant reaching it is refused with an explicit error.
+-}
+eraseQuotientConstant :: QuotientConstant -> EraseM LExpr
+eraseQuotientConstant constant = case constant of
+    QuotientMake -> do
+        element <- fresh
+        pure (LLam element (LVarRef element))
+    QuotientLift -> do
+        function <- fresh
+        respect <- fresh
+        quotient <- fresh
+        pure (LLam function (LLam respect (LLam quotient (LApp (LVarRef function) (LVarRef quotient)))))
+    _ -> failWith (UnsupportedErasureExpression (Quotient constant))
 
 {- | a first-class primitive becomes a runtime lambda over its computational
 operands; the body is built from those operands per operation.

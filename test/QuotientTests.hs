@@ -6,8 +6,13 @@
 module QuotientTests (testQuotients) where
 
 import AST (CaseBranch (..), Expression (..), GuardedRhs (..), Identifier (..), Literal (..), Pattern (..), QuotientConstant (..), Visibility (..))
+import Compiler.LIR (LExpr (..), LModule (..))
+import Compiler.LIR.Erase (eraseSelectedDefinitions)
+import Compiler.LIR.Eval (LValue (..), evalExpression)
+import Compiler.LIR.Lint (lintModule)
 import Core.Gate (axiomUses, verifyCoreContext)
 import Data.Text (Text)
+import qualified Data.Map.Strict as Map
 import qualified Data.Set as Set
 import qualified Data.Text as Text
 import Evaluation (Neutral (..), Value (..), emptyEnvironment, evaluate)
@@ -159,6 +164,7 @@ testQuotients preludeContext = do
     testSpelling
     testSoundnessIsNotReflexivity
     testStrictRuns base
+    testCompiledQuotients base
 
 -- | parse and check source text in a context, stopping the suite on any failure.
 checkText :: String -> Context -> Text -> IO Context
@@ -229,3 +235,20 @@ testStrictRuns base = do
     assert (evaluates (Variable (name "soundProof")) == Right SValProof) "a strict run never evaluates a soundness proof"
     assert (evaluates (applied "partialLift" (Literal (LitInt 9))) == Right (SValLit (LitInt 1))) "a strict run lifts through a partial application"
     assert (evaluates (applied "loopingLift" (Literal (LitInt 9))) == Right (SValLit (LitInt 1))) "a strict run never evaluates a respect proof that loops"
+
+-- | the compiler stores a class as its representative and lifts by calling the function.
+testCompiledQuotients :: Context -> IO ()
+testCompiledQuotients base =
+    case eraseSelectedDefinitions base (map Identifier ["residueOf", "classOfInt", "residueOfInt", "partialMake", "partialLift", "loopNat", "loopingLift"]) of
+        Left errors -> assert False ("the quotient probes failed to erase: " ++ show errors)
+        Right lmodule -> do
+            let call name arguments = evalExpression lmodule (foldl LApp (LGlobal (Identifier name)) arguments)
+                int = LLit . LitInt
+            assert (lintModule lmodule == Right ()) ("the erased quotient probes lint: " ++ show (lintModule lmodule))
+            assert (call "classOfInt" [int 7] == Right (LValLit (LitInt 7))) "a class is stored as its representative"
+            assert (call "residueOfInt" [int 7] == Right (LValLit (LitInt 1))) "a lift applies its function to the representative"
+            assert (call "residueOf" [int 9] == Right (LValLit (LitInt 1))) "a lift on a stored class applies its function"
+            assert (call "partialMake" [int 5] == Right (LValLit (LitInt 5))) "a partly applied maker is the identity"
+            assert (call "partialLift" [int 11] == Right (LValLit (LitInt 1))) "a partly applied lift applies its function"
+            assert (call "loopingLift" [int 13] == Right (LValLit (LitInt 1))) "a compiled lift never evaluates a respect proof that loops"
+            assert (Map.member (Identifier "residueOf") (lmoduleDeclarations lmodule)) "the lifted function is a declaration"
