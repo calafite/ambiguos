@@ -101,6 +101,8 @@ included).
 
 ## Next
 
+0. Started: Full/Generation has Formed, IsType, context conversion of the
+   newest variable, generation for products and IsType under instantiation.
 1. Full/Presupposition: in a formed context, a derivable equality has both
    sides typed at its type, and the type of a typed term is a type. Needed
    because El asks for the typing of both closed instances, and the
