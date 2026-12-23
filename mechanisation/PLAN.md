@@ -969,3 +969,11 @@ not at the translated signature, because the definitions of the target are elimi
   (its extension to signatures with run facts, for depths which cover their recorded runs),
   `adequacy_both` (the same conversion in the presentation Σ'_k), `adequacy_refutes` (the last
   sentence: no closed proof of `Id A t a` when the base refutes `Id A (quote v) a`).
+- Stages/Equivalence: `conservativity_iff` (**cor:iff**, the three statements at a fixed base, for any
+  evaluator with `Simulates`, with the kernel claims of every pure extension as an explicit
+  hypothesis), `covered_iff` (the same without that hypothesis over a covered base),
+  `Extension.staged` (a pure extension is a well-formed signature without partial constants),
+  `Extension.inconsistent` (a wrong boolean run gives one inconsistent run fact), `yesRun` (an
+  evaluator which simulates and is not adequate, so the negative side is not vacuous). The assumption
+  that the unfoldings are at most the cost is not used, only that their number is finite.
+- Next: prop:tight (Stages/Tight), prop:cycle (Stages/Cyclic), README table, paper report.

@@ -159,3 +159,4 @@ import LambdaP.Stages.Observations
 import LambdaP.Stages.Discriminate
 import LambdaP.Stages.Conservativity
 import LambdaP.Stages.Adequacy
+import LambdaP.Stages.Equivalence
