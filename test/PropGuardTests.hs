@@ -35,6 +35,7 @@ testPropGuard preludeContext = do
     testExpressionProbes choiceContext
     testGate preludeContext choiceContext
     testGateBodies choiceContext
+    testGateExpressions preludeContext choiceContext
     testModuleRoutes
 
 -- | programs that only the elaborator should be asked to reject, with the text its diagnostic must contain.
@@ -138,6 +139,14 @@ testGateBodies choiceContext = do
                 Explicit
                 (Lambda Explicit (Identifier "q") (Just (Variable (Identifier "Choice"))) (Variable (Identifier "Zero")))
                 (Application Explicit (Application Implicit (Variable (Identifier "idT")) (Variable (Identifier "Choice"))) (Variable (Identifier "LeftChoice")))
+
+-- | the core gate must check an elaborated expression even when it has no case.
+testGateExpressions :: Context -> Context -> IO ()
+testGateExpressions preludeContext choiceContext = do
+    let natType = Variable (Identifier "Nat")
+        listOfProofs = Application Explicit (Application Implicit (Variable (Identifier "Just")) (Variable (Identifier "Choice"))) (Variable (Identifier "LeftChoice"))
+    assert (isLeft (verifyPropExpression choiceContext listOfProofs (Application Explicit (Variable (Identifier "Maybe")) (Variable (Identifier "Choice"))))) "the gate checks an expression that has no case"
+    assert (verifyPropExpression preludeContext (Variable (Identifier "Zero")) natType == Right ()) "the gate skips an expression without propositions"
 
 -- | the core gate must reject what the elaborator is not asked to see.
 testGate :: Context -> Context -> IO ()

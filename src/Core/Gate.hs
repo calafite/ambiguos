@@ -53,15 +53,14 @@ verifyCoreContext context = do
 
 {- | verify one elaborated expression, given its inferred type, in a context.
 
-the check runs when the context or the expression mentions propositions and the
-expression contains a case, the only form that eliminates a datatype. lowering
+the check runs whenever the context or the expression mentions propositions,
+because an ill kinded application is as unsafe as a bad elimination. lowering
 and type inference failures are reported, so an expression the adapter cannot
 handle is rejected rather than evaluated unchecked.
 -}
 verifyPropExpression :: Context -> Expression -> Expression -> Either Text ()
 verifyPropExpression context expression expressionType
     | not (contextUsesProp context || expressionUsesProp expression) = Right ()
-    | not (expressionHasCase expression) = Right ()
     | otherwise = do
         coreEnvironment <- renderFailure (lowerCheckedContext context)
         coreTerm <- renderFailure (lowerCheckedTermWithType context [] (Just expressionType) expression)
@@ -99,13 +98,6 @@ expressionUsesProp = anyExpression isProp
   where
     isProp (Universe (UFixed (-2))) = True
     isProp _ = False
-
--- | tell whether an expression contains a case anywhere in its tree.
-expressionHasCase :: Expression -> Bool
-expressionHasCase = anyExpression isCase
-  where
-    isCase (Case{}) = True
-    isCase _ = False
 
 {- | test a predicate on an expression and all of its subexpressions, including
 those inside case branches, guards and local statements.
