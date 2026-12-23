@@ -112,43 +112,58 @@ enterBinder :: Term -> Scope -> Scope
 enterBinder domain = fmap (domain :)
 
 -- | compare two terms up to definitional equality and proof irrelevance.
--- the structural comparison runs first; two terms it separates are still
--- equal when both are proofs of one proposition.
+-- the order is the one the reference checker uses: terms equal after reductions
+-- that need no definition are accepted at once, then two proofs of one
+-- proposition are accepted without looking inside them, and only then are
+-- definitions unfolded and the structures compared.
 conv :: GlobalEnv -> Scope -> Set Identifier -> Set Identifier -> Term -> Term -> Normalize Bool
 conv env scope unfoldedL unfoldedR left right = do
-    structurallyEqual <- convStructure env scope unfoldedL unfoldedR left right
-    if structurallyEqual then pure True else sameProposition env scope left right
-
--- | the structural part of conversion: weak head reduction, delta unfolding
--- and a congruence step. every recursive comparison goes back through the
--- proof irrelevance wrapper.
-convStructure :: GlobalEnv -> Scope -> Set Identifier -> Set Identifier -> Term -> Term -> Normalize Bool
-convStructure env scope unfoldedL unfoldedR left right = do
     tick
     (l, reducedL) <- whnfNoDelta env left
     (r, reducedR) <- whnfNoDelta env right
-    let uL = if reducedL then Set.empty else unfoldedL
-        uR = if reducedR then Set.empty else unfoldedR
     if sameCoreTerm l r
         then pure True
-        else case (termToStringLiteral env l, termToStringLiteral env r) of
-            (Just leftText, Just rightText) -> pure (leftText == rightText)
-            _ -> case (applicationSpine l, applicationSpine r) of
-                ((Global (DefinitionRef nL), lArgs), (Global (DefinitionRef nR), rArgs))
-                    | nL == nR
-                    , length lArgs == length rArgs
-                    , map fst lArgs == map fst rArgs -> do
-                        sameArgs <- allM (\((_, a), (_, b)) -> conv env scope Set.empty Set.empty a b) (zip lArgs rArgs)
-                        if sameArgs then pure True else unfoldStep uL uR l r
-                _ -> unfoldStep uL uR l r
+        else do
+            proofs <- sameProposition env scope l r
+            if proofs
+                then pure True
+                else convStructure env scope (unfoldedAfter reducedL unfoldedL) (unfoldedAfter reducedR unfoldedR) l r
   where
-    unfoldStep uL uR l r = case (unfoldHead env uL l, unfoldHead env uR r) of
-        (Just (nL, l'), Nothing) -> conv env scope (Set.insert nL uL) uR l' r
-        (Nothing, Just (nR, r')) -> conv env scope uL (Set.insert nR uR) l r'
-        (Just (nL, l'), Just (nR, r')) -> conv env scope (Set.insert nL uL) (Set.insert nR uR) l' r'
-        (Nothing, Nothing) -> structural uL uR l r
+    unfoldedAfter reduced unfolded = if reduced then Set.empty else unfolded
 
-    structural uL uR l r = case (l, r) of
+-- | the structural part of conversion on terms already reduced without
+-- definitions and already found different: literal text, congruence under one
+-- head definition, delta unfolding and a congruence step. it never tries proof
+-- irrelevance at its own top, since the caller has just done so; every
+-- recursive comparison of a subterm goes back through the full wrapper.
+convStructure :: GlobalEnv -> Scope -> Set Identifier -> Set Identifier -> Term -> Term -> Normalize Bool
+convStructure env scope unfoldedL unfoldedR l r =
+    case (termToStringLiteral env l, termToStringLiteral env r) of
+        (Just leftText, Just rightText) -> pure (leftText == rightText)
+        _ -> case (applicationSpine l, applicationSpine r) of
+            ((Global (DefinitionRef nL), lArgs), (Global (DefinitionRef nR), rArgs))
+                | nL == nR
+                , length lArgs == length rArgs
+                , map fst lArgs == map fst rArgs -> do
+                    sameArgs <- allM (\((_, a), (_, b)) -> conv env scope Set.empty Set.empty a b) (zip lArgs rArgs)
+                    if sameArgs then pure True else unfoldStep
+            _ -> unfoldStep
+  where
+    unfoldStep = case (unfoldHead env unfoldedL l, unfoldHead env unfoldedR r) of
+        (Just (nameL, l'), Nothing) -> unfolded (Set.insert nameL unfoldedL) unfoldedR l' r
+        (Nothing, Just (nameR, r')) -> unfolded unfoldedL (Set.insert nameR unfoldedR) l r'
+        (Just (nameL, l'), Just (nameR, r')) -> unfolded (Set.insert nameL unfoldedL) (Set.insert nameR unfoldedR) l' r'
+        (Nothing, Nothing) -> structural
+
+    unfolded nextL nextR l' r' = do
+        tick
+        (l'', reducedL) <- whnfNoDelta env l'
+        (r'', reducedR) <- whnfNoDelta env r'
+        if sameCoreTerm l'' r''
+            then pure True
+            else convStructure env scope (if reducedL then Set.empty else nextL) (if reducedR then Set.empty else nextR) l'' r''
+
+    structural = case (l, r) of
         (Lambda v1 d1 b1, Lambda v2 d2 b2) ->
             pure (v1 == v2) &&^ conv env scope Set.empty Set.empty d1 d2 &&^ conv env (enterBinder d1 scope) Set.empty Set.empty b1 b2
         (Pi v1 d1 b1, Pi v2 d2 b2) ->
@@ -161,18 +176,18 @@ convStructure env scope unfoldedL unfoldedR left right = do
             pure (length alts1 == length alts2)
                 &&^ conv env scope Set.empty Set.empty s1 s2
                 &&^ conv env scope Set.empty Set.empty m1 m2
-                &&^ allM (uncurry (sameAlt uL uR)) (zip alts1 alts2)
+                &&^ allM (uncurry sameAlt) (zip alts1 alts2)
         _ -> pure (sameCoreTerm l r)
 
-    sameAlt uL uR alt1 alt2 = case (alt1, alt2) of
+    sameAlt alt1 alt2 = case (alt1, alt2) of
         (ConstructorAlt r1 c1 b1, ConstructorAlt r2 c2 b2)
-            | r1 == r2 && c1 == c2 -> conv env Nothing uL uR b1 b2
+            | r1 == r2 && c1 == c2 -> conv env Nothing unfoldedL unfoldedR b1 b2
         (LiteralAlt (LitFloat a) b1, LiteralAlt (LitFloat b) b2)
-            | sameFloat a b -> conv env scope uL uR b1 b2
+            | sameFloat a b -> conv env scope unfoldedL unfoldedR b1 b2
         (LiteralAlt l1 b1, LiteralAlt l2 b2)
-            | l1 == l2 -> conv env scope uL uR b1 b2
-        (DefaultAlt b1, DefaultAlt b2) -> conv env scope uL uR b1 b2
-        (ReflAlt b1, ReflAlt b2) -> conv env scope uL uR b1 b2
+            | l1 == l2 -> conv env scope unfoldedL unfoldedR b1 b2
+        (DefaultAlt b1, DefaultAlt b2) -> conv env scope unfoldedL unfoldedR b1 b2
+        (ReflAlt b1, ReflAlt b2) -> conv env scope unfoldedL unfoldedR b1 b2
         _ -> pure False
 
 -- | decide whether two terms are proofs of one proposition.

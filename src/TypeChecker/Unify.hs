@@ -117,38 +117,47 @@ unify ctx e1 e2 = do
             _ -> do
                 addUnivConstraint (ULeq l1 l2)
                 addUnivConstraint (ULeq l2 l1)
-        _ -> case (z1, z2) of
-            (Application v1 f1 a1, Application v2 f2 a2)
-                | v1 == v2 ->
-                    tryElab
-                        ( do
-                            unify ctx f1 f2
-                            unify ctx a1 a2
-                        )
-                        (unfoldAndRetry z1 z2)
-            (Pi v1 p1 d1 c1, Pi v2 p2 d2 c2)
-                | v1 == v2 ->
-                    tryElab
-                        ( do
-                            unify ctx d1 d2
-                            if p1 == p2
-                                then unify (extendContextType p1 d1 ctx) c1 c2
-                                else do
-                                    let fresh = freshIdentifier p1 (Set.union (freeVariables c1) (freeVariables c2))
-                                        extCtx = extendContextType fresh d1 ctx
-                                    unify extCtx (substitute p1 (Variable fresh) c1) (substitute p2 (Variable fresh) c2)
-                        )
-                        (unfoldAndRetry z1 z2)
-            (Identity, Identity) -> pure ()
-            (Reflexivity, Reflexivity) -> pure ()
-            (J, J) -> pure ()
-            (VoidType, VoidType) -> pure ()
-            (Abort, Abort) -> pure ()
-            (ByRun b1, ByRun b2) -> unify ctx b1 b2
-            (PrimType p1, PrimType p2) | p1 == p2 -> pure ()
-            (Variable x, Variable y) | x == y -> pure ()
-            _ -> unfoldAndRetry z1 z2
+        _ -> do
+            settled <- settledWithoutUnfolding ctx z1 z2
+            if settled then pure () else unifyStructure z1 z2
   where
+    {- | compare two expressions that differ after the quick checks, by their
+    outermost structure, falling back to unfolding definitions. -}
+    unifyStructure :: Expression -> Expression -> Elab ()
+    unifyStructure z1 z2 = case (z1, z2) of
+        (Application v1 f1 a1, Application v2 f2 a2)
+            | v1 == v2 ->
+                tryElab
+                    ( do
+                        unify ctx f1 f2
+                        unify ctx a1 a2
+                    )
+                    (unfoldAndRetry z1 z2)
+        (Pi v1 p1 d1 c1, Pi v2 p2 d2 c2)
+            | v1 == v2 ->
+                tryElab
+                    ( do
+                        unify ctx d1 d2
+                        if p1 == p2
+                            then unify (extendContextType p1 d1 ctx) c1 c2
+                            else do
+                                let fresh = freshIdentifier p1 (Set.union (freeVariables c1) (freeVariables c2))
+                                    extCtx = extendContextType fresh d1 ctx
+                                unify extCtx (substitute p1 (Variable fresh) c1) (substitute p2 (Variable fresh) c2)
+                    )
+                    (unfoldAndRetry z1 z2)
+        (Identity, Identity) -> pure ()
+        (Reflexivity, Reflexivity) -> pure ()
+        (J, J) -> pure ()
+        (VoidType, VoidType) -> pure ()
+        (Abort, Abort) -> pure ()
+        (ByRun b1, ByRun b2) -> unify ctx b1 b2
+        (PrimType p1, PrimType p2) | p1 == p2 -> pure ()
+        (Variable x, Variable y) | x == y -> pure ()
+        _ -> unfoldAndRetry z1 z2
+
+    {- | unfold definitions on both sides and compare again, solving a
+    metavariable head when one side has one. -}
     unfoldAndRetry :: Expression -> Expression -> Elab ()
     unfoldAndRetry t1 t2 = do
         let env = contextEnv (typeConstructorContext ctx)
@@ -162,9 +171,7 @@ unify ctx e1 e2 = do
                     else
                         if areDefinitionallyEqual env w1 w2
                             then pure ()
-                            else do
-                                interchangeable <- interchangeableProofs ctx t1 t2
-                                if interchangeable then pure () else throwError (TypeMismatch t2 t1)
+                            else throwError (TypeMismatch t2 t1)
         reg <- gets metaRegistry
         case (wh1, wsp1, wh2, wsp2) of
             (MetaVar i, _, _, _)
@@ -179,6 +186,18 @@ unify ctx e1 e2 = do
                 addUnivConstraint (ULeq l1 l2)
                 addUnivConstraint (ULeq l2 l1)
             _ -> fallbackDefEq
+
+{- | accept two expressions that need no unfolding to be equal.
+
+this runs before any definition is unfolded, in the order the reference checker
+uses: identical terms first, then two proofs of one proposition. it keeps a
+comparison of large proofs from walking their definitions. it solves nothing,
+so a term holding an unsolved metavariable is left to the structural rules.
+-}
+settledWithoutUnfolding :: Context -> Expression -> Expression -> Elab Bool
+settledWithoutUnfolding context left right
+    | alphaEquivalent left right = pure True
+    | otherwise = interchangeableProofs context left right
 
 {- | tell whether two expressions are proofs of one proposition.
 

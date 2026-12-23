@@ -24,6 +24,7 @@ testCoreIrrelevance = do
     testFailsClosed
     testEliminatorsStayStrict
     testIndexedFamilies
+    testSharedProofs
 
 -- | proofs of one proposition are interchangeable wherever the core compares terms.
 testProofsConvert :: IO ()
@@ -98,6 +99,71 @@ testIndexedFamilies = do
             scrutinee
             (Lambda Explicit (dataRef "Two") (Lambda Explicit (famOf (Bound 0)) natType))
             [ConstructorAlt (constructorRef "Fam" "FamFirst") 0 zero, ConstructorAlt (constructorRef "Fam" "FamSecond") 0 (succ' zero)]
+
+-- | proofs built by sharing one definition twice per level are compared without unfolding them, while the same shape of data is still told apart.
+testSharedProofs :: IO ()
+testSharedProofs = do
+    let depth = 40
+        deep = chainEnv depth
+    assert (validateGlobalEnv deep == Right ()) "the chain fixture is a valid global environment"
+    assert (convertible deep (chainTerm "left" depth) (chainTerm "right" depth) == Right True) "large proofs of one proposition are interchangeable"
+    assert (convertible deep (wrapOf (chainTerm "left" depth)) (wrapOf (chainTerm "right" depth)) == Right True) "large proofs index one family without unfolding"
+    assert (check deep [] (constructor "Wrap" "MkWrap") (wrapOf (chainTerm "right" depth)) == Right ()) "a member of a family checks at a large proof"
+    assert (convertible deep (idxOf (chainTerm "total" 3)) (idxOf (chainTerm "other" 3)) == Right False) "large data stays distinct"
+
+-- | the fixture environment extended by four chains of definitions of one depth.
+-- each level applies an opaque function to the previous level twice, so full unfolding is exponential.
+-- the left and right chains are proofs of the two constructor proposition, the total and other chains are numbers.
+chainEnv :: Int -> GlobalEnv
+chainEnv depth =
+    env
+        { globalTypes = Map.union (Map.fromList (opaqueTypes ++ chainTypes)) (globalTypes env)
+        , globalDefinitions = Map.fromList chainBodies
+        }
+  where
+    opaqueTypes =
+        [ (ident "joinTwo", Pi Explicit (dataRef "Two") (Pi Explicit (dataRef "Two") (dataRef "Two")))
+        , (ident "plusNat", Pi Explicit natType (Pi Explicit natType natType))
+        ]
+    chainTypes = [(chainName prefix level, chainType prefix) | level <- [0 .. depth], prefix <- chainPrefixes]
+    chainBodies = [(chainName prefix level, chainBody prefix level) | level <- [0 .. depth], prefix <- chainPrefixes]
+
+-- | the four chain prefixes: two chains of proofs and two chains of numbers.
+chainPrefixes :: [String]
+chainPrefixes = ["left", "right", "total", "other"]
+
+-- | the type of every level of a chain.
+chainType :: String -> Term
+chainType prefix = if isProofChain prefix then dataRef "Two" else natType
+
+-- | tell whether a chain holds proofs rather than numbers.
+isProofChain :: String -> Bool
+isProofChain prefix = prefix == "left" || prefix == "right"
+
+-- | the body of one level: a fixed start, then the opaque function on the previous level twice.
+chainBody :: String -> Int -> Term
+chainBody prefix level
+    | level == 0 = chainStart prefix
+    | otherwise = apply (apply (Global (DefinitionRef (ident joiner))) previous) previous
+  where
+    joiner = if isProofChain prefix then "joinTwo" else "plusNat"
+    previous = chainTerm prefix (level - 1)
+
+-- | the first level of a chain, so that paired chains start at different values.
+chainStart :: String -> Term
+chainStart prefix = case prefix of
+    "left" -> first
+    "right" -> second
+    "total" -> zero
+    _ -> succ' zero
+
+-- | the identifier of one level of a chain.
+chainName :: String -> Int -> Identifier
+chainName prefix level = ident (prefix ++ show level)
+
+-- | refer to one level of a chain.
+chainTerm :: String -> Int -> Term
+chainTerm prefix level = Global (DefinitionRef (chainName prefix level))
 
 -- | the fixture environment: numbers, two propositions, families over them and an opaque function.
 env :: GlobalEnv
