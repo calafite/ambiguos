@@ -45,15 +45,20 @@ import TypeChecker.Types
     , weakHeadNormalType
     )
 
+-- | allocate a fresh universe level variable.
 freshUnivVar :: Elab Int
 freshUnivVar = do
     idx <- gets nextUnivVar
     modify (\s -> s{nextUnivVar = idx + 1})
     pure idx
 
+-- | record a universe constraint to be solved when elaboration finishes.
 addUnivConstraint :: UnivConstraint -> Elab ()
 addUnivConstraint c = modify (\s -> s{univConstraints = c : univConstraints s})
 
+{- | read the sort a type lives in, looking through function types so that a
+kind returning a sort reports that sort. unsolved metas get a fresh level.
+-}
 extractUniverse :: Context -> Expression -> Elab UniverseLevel
 extractUniverse context expr = do
     z <- zonk expr
@@ -83,9 +88,11 @@ extractSort context expr = do
             pure (UVar u)
         w -> throwError (ExpectedUniverse w)
 
+-- | like the sort reader, but returns the numeric rank of the level.
 extractUniverseLevel :: Context -> Expression -> Elab Int
 extractUniverseLevel context expr = universeLevelToInt <$> extractUniverse context expr
 
+-- | combine two levels into their maximum, dropping redundant operands.
 simplifyUMax :: UniverseLevel -> UniverseLevel -> UniverseLevel
 simplifyUMax (UFixed a) (UFixed b) = UFixed (max a b)
 simplifyUMax (UFixed (-1)) l = l
@@ -96,12 +103,14 @@ simplifyUMax l1 l2
     | USucc l1 == l2 = l2
     | otherwise = UMax l1 l2
 
+-- | evaluate a level to a number when it contains no variables.
 levelValue :: UniverseLevel -> Maybe Int
 levelValue (UFixed n) = Just n
 levelValue (UVar _) = Nothing
 levelValue (UMax l1 l2) = max <$> levelValue l1 <*> levelValue l2
 levelValue (USucc l) = (+ 1) <$> levelValue l
 
+-- | approximate a level as a number, treating variables as the lowest type universe.
 universeLevelToInt :: UniverseLevel -> Int
 universeLevelToInt level = case level of
     UFixed n -> n
@@ -122,8 +131,9 @@ comparable even though its numeric rank is lower.
 sortsComparable :: UniverseLevel -> UniverseLevel -> Bool
 sortsComparable left right = isPropLevel left == isPropLevel right
 
--- | A constructor may only store fields that live in the universe of the type
--- it constructs; otherwise a small type could contain a larger universe.
+{- | a constructor may only store fields that live in the universe of the type
+it constructs; otherwise a small type could contain a larger universe.
+-}
 checkConstructorUniverse :: Context -> Identifier -> Identifier -> UniverseLevel -> Expression -> Elab ()
 checkConstructorUniverse context typeName constructorName declaredLevel constructorUniverse = do
     conLvl <- extractUniverse context constructorUniverse
@@ -149,8 +159,9 @@ checkConstructorUniverse context typeName constructorName declaredLevel construc
     levelName (-1) = "Type"
     levelName n = "Type " <> Text.pack (show n)
 
--- | Peel Pi binders from a data's declared universe until reaching `Universe lvl`,
--- returning the index binders and the universe level.
+{- | peel function binders from the declared universe of a datatype until a
+sort is reached, returning the index binders and the universe level.
+-}
 peelIndexTelescope :: Context -> Expression -> Elab ([(Visibility, Identifier, Expression)], UniverseLevel)
 peelIndexTelescope ctx expr = go expr []
   where
@@ -161,9 +172,10 @@ peelIndexTelescope ctx expr = go expr []
             Universe lvl -> pure (reverse acc, lvl)
             other -> throwError (ExpectedUniverse other)
 
--- | Solve universe level constraints. Collects all constraints from the
--- elaboration state, flattens UMax/USucc into difference constraints, and
--- checks for inconsistencies (e.g., Type : Type would create 0 <= -1).
+{- | solve universe level constraints. collects all constraints from the
+elaboration state, flattens maximum and successor levels into difference
+constraints, and reports inconsistencies such as a type living inside itself.
+-}
 solveUnivConstraints :: Elab ()
 solveUnivConstraints = do
     constraints <- gets univConstraints
@@ -171,11 +183,15 @@ solveUnivConstraints = do
         Left msg -> throwError (UniverseInconsistency msg)
         Right uSubst -> modify (\s -> s{univSubst = uSubst, univSolved = True})
 
--- | Check a list of universe constraints. Returns Left with an error message
--- if any constraint is violated.
+{- | check a list of universe constraints. fails with a message when any
+constraint is violated.
+-}
 checkConstraints :: [UnivConstraint] -> Either Text ()
 checkConstraints constraints = void (solveConstraints constraints)
 
+{- | solve constraints into an assignment of numbers to level variables, or
+report why no assignment exists.
+-}
 solveConstraints :: [UnivConstraint] -> Either Text (Map.Map Int Int)
 solveConstraints rawConstraints = do
     let normalized = map normalizeConstraint rawConstraints
@@ -298,7 +314,7 @@ solveConstraints rawConstraints = do
             distances
             edges
 
-    -- | Pretty-print a universe level for error messages.
+    -- render a universe level for error messages.
     prettyUnivLevel :: UniverseLevel -> Text
     prettyUnivLevel (UFixed n) = Text.pack (show n)
     prettyUnivLevel (UVar u) = "?u" <> Text.pack (show u)
