@@ -558,3 +558,81 @@ Where the paper's text should change.
 - Full/TreeRead proves TreeWorld.read for arbitrary first-order instances via Nest and DataRel.direct. Head determinism permits revisiting the same fields at a different parameter spelling (TreeWorld.revisit). The sole remaining side condition is ReflectsIndices.
 - **Full/TreeTables proves TreeWorld.trees**, exactly Primitive.Reads on the original telescopes under ReflectsIndices, including the comparison with every prefix spelling. Ordered.modelOfReflection reduces the general fundamental lemma to closed index reflection. Ordered.unindexedModel and Ordered.unindexedKernel are unconditional for unindexed signatures. Their families may have arbitrary parameters and arbitrary checked fields, including functional children. No restriction on first-order judgement or signature formation was introduced.
 - Full/TreeSeparation proves Judg.separates. Canonical terms typed in the prefix distinguish runtime trees in any ambient interpretation of that prefix. This uses no reflection assumption.
+
+## Readback at every observation type, staged models (sixth pass, 2026-12-23)
+
+Standard axioms only (propext, Classical.choice, Quot.sound). No rule, model definition or
+theorem premise of an earlier result was changed.
+
+Proved.
+
+- Full/ObsPaths. `Obs S A`: a closed instance of `FirstOrderWith S false`, the observation
+  condition of the paper (retained fields only). `ObsTrail` is `Trail` for it, with
+  `Obs.head`, `ObsTrail.head`, `ObsTrail.ordinary`, `ObsTrail.recursive`.
+- Full/Readback. `Interprets.readback`: in any ordered signature with a model
+  (`Interprets S S R`), a runtime value which realises a closed term at an observation type
+  is the retained tree of a typed constructor tree convertible to the term. The family may
+  have parameters, indices, omitted fields (kept as the terms they are), mutual members and
+  functional children which are omitted. Proof: strong induction on the size of the value
+  (`Readback.out`), with `DataReal.read` (induction on the realisation of a field tuple,
+  building `Sides` and `fieldsEqual` over the dependent telescope), and `DataReal.readValue`
+  (typing and conversion of the rebuilt constructor through `con_right`, `conCong`,
+  `dataCong`; the parameters of the reduct are kept, the indices are converted through the
+  relation `Spines` recorded in the model). A retained recursive field with binders is
+  excluded by `Obs.not_pi` (no product is an observation type), as the paper says.
+- Full/Adequacy. `Ordered.adequate_of_model`: `Realisation P R` implies `Adequate P R` for
+  every program with a model, at every observation type and for every decoding.
+  `Ordered.unindexed_adequate`, `Ordered.unindexed_pure`: the same with the model of
+  `Ordered.unindexedModel`, so only `Realisation` is assumed.
+- Full/Staged. Models with no hypothesis on indices:
+  `Ordered.literalTablesModel` (every table has only literal arguments, any families, indexed
+  or not, any definitions, any order), `Ordered.noPrimitivesModel`, their kernels and
+  `literalTables_pure`, `noPrimitives_pure` (kernel plus adequacy given `Realisation`).
+- Full/IndexedExamples. The length indexed lists form an `Ordered` signature, not
+  `Unindexed`, whose `PureKernel` holds (`vec_kernel`, `vec_consistent`).
+
+What each model theorem covers (any order of declarations unless stated).
+
+| class | theorem | hypothesis left |
+| --- | --- | --- |
+| all families unindexed, any tables | `unindexedModel`, `unindexedKernel` | none |
+| any families, tables with literal arguments only | `literalTablesModel` | none |
+| any families, no tables | `noPrimitivesModel` | none |
+| indexed families and a table over data | `modelOfReflection` | `ReflectsIndices U S` at the prefix `U` of each table |
+
+Not proved.
+
+1. `Realisation` outside plain programs. `Pure.realisation` and `Pure.plain_pure` still
+   need every family plain (no parameters, no indices, all fields retained, no functional
+   field). The proofs of Full/RealNodes, RealMethod, RealArguments, RealRecursors, RealFeed,
+   RealBlock*, RealStrip, RealRenaming, RealTrees and RealPrimitive use `.nil` parameters,
+   closed field types and the plain shape of every constructor. So the closed form of thm:pure
+   for a pure program with a parameterised or indexed family is: kernel claims unconditional
+   for the classes above, adequacy conditional on `Realisation P R`
+   (`Ordered.adequate_of_model`, `unindexed_adequate`, `literalTables_adequate`).
+2. A decoding for families other than the plain ones. `Adequate` quantifies over every
+   decoding, so nothing is assumed, but only `plain_decoding` constructs one. The paper claims
+   a decoding for Bool and Nat, which are plain. For lists and pairs a decoding is a uniqueness
+   theorem (two typed constructor trees with one retained tree are convertible); it is false
+   with omitted fields, as the paper says, and was not proved for dependent fields.
+3. `ReflectsIndices` for indexed families together with a table over data.
+   Definition elimination is not the missing step. For the prefix `U` of a table `o` in the
+   ambient signature `S`, the reflection says that a closed conversion between `U` terms in
+   `S` is a conversion in `U`, and `S` contains `o` itself and every later family and table.
+   Eliminating definitions removes only definitions. The conservativity needed is that of the
+   whole tail of the signature, tables included, over closed index conversions of the prefix.
+   For index types which are first order it follows from reading the indices as trees; for
+   other index types (functions) it is a conservativity theorem for the calculus with tables.
+   Not mechanised. The paper's text on tables ("ordinary first-order data") is met by the
+   unindexed and literal classes above.
+4. Definition elimination (the first assertion of lem:substitution) is not mechanised.
+
+Where the paper's text should change.
+
+- Sec. Adequacy: the decoding is needed only to state the theorem. Say that adequacy holds
+  for every decoding, and that the retained tree of a constructor tree determines it exactly
+  for families with all fields retained (a statement about uniqueness of constructor trees),
+  as for Bool and Nat.
+- Thm. pure and App. pure: the proof of the kernel claims uses no tables on indexed data.
+  State the tables as ranging over literals and unindexed algebraic data, or add the
+  conservativity of the later declarations over the indices of the prefix.

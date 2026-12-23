@@ -125,3 +125,5 @@ import LambdaP.Full.TreeSeparation
 import LambdaP.Full.ObsPaths
 import LambdaP.Full.Readback
 import LambdaP.Full.Adequacy
+import LambdaP.Full.Staged
+import LambdaP.Full.IndexedExamples
