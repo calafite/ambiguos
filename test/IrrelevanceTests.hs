@@ -56,8 +56,13 @@ acceptedProbes =
     , ("a function between families over two proofs", "retag :: Wrap LeftChoice -> Wrap RightChoice\nretag w = w\n")
     , ("two stuck proofs index the same family", "relabel :: (a :: Choice) -> (b :: Choice) -> Wrap a -> Wrap b\nrelabel a b w = w\n")
     , ("a record with a proof field ignores the proof it holds", "sameSig :: Id Sig (MkSig Zero LeftChoice) (MkSig Zero RightChoice)\nsameSig = Refl\n")
+    , ("evidence from a run for one proof serves the other", byRunPrelude <> "okLeft :: Id Bool (keep LeftChoice Zero) True\nokLeft = byRun (keep LeftChoice Zero)\n\nokRight :: Id Bool (keep RightChoice Zero) True\nokRight = okLeft\n")
     , ("an applied function ignores which proof it receives", "keep :: Choice -> Nat -> Nat\nkeep c n = n\n\nsameCall :: Id Nat (keep LeftChoice Zero) (keep RightChoice Zero)\nsameCall = Refl\n")
     ]
+
+-- | a function over a proof and a number, used to run code beside proof arguments.
+byRunPrelude :: Text
+byRunPrelude = "isZeroNat :: Nat -> Bool\nisZeroNat n = case n of\n    Zero -> True\n    Succ k -> False\n\nkeep :: Choice -> Nat -> Bool\nkeep c n = isZeroNat n\n\n"
 
 -- | programs that must be rejected, each with text its diagnostic must contain.
 rejectedProbes :: [(String, Text, Text)]
@@ -66,6 +71,8 @@ rejectedProbes =
     , ("a record with different data is not interchangeable", "bad :: Id Sig (MkSig Zero LeftChoice) (MkSig (Succ Zero) LeftChoice)\nbad = Refl\n", "Type mismatch")
     , ("the proposition itself is not a proof of anything", "bad :: Tag Other\nbad = MkTag\n", "Type mismatch")
     , ("proofs of different propositions are not interchangeable", "bad :: Wrap OnlyOther\nbad = MkWrap\n", "Type mismatch")
+    , ("evidence from a run does not cover different data", byRunPrelude <> "okLeft :: Id Bool (keep LeftChoice Zero) True\nokLeft = byRun (keep LeftChoice Zero)\n\nbad :: Id Bool (keep RightChoice (Succ Zero)) True\nbad = okLeft\n", "Type mismatch")
+    , ("a run that returns false stays rejected beside a proof argument", byRunPrelude <> "bad :: Id Bool (keep LeftChoice (Succ Zero)) True\nbad = byRun (keep LeftChoice (Succ Zero))\n", "did not evaluate to True")
     , ("two family members stay distinct", "bad :: Id (Fam RightChoice) FamLeft FamRight\nbad = Refl\n", "Type mismatch")
     ]
 
