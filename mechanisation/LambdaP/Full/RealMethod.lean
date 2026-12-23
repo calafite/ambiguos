@@ -27,7 +27,6 @@ theorem Prepared.method (world : FlatWorld S R) (found : S.families f = some F)
       (resultAt ms j (resultIndices f F C p a) (.con f j c p a)) (elimReduct f F C p ms hs a t) := by
   have inM := List.mem_of_getElem? mem
   have inC := List.mem_of_getElem? ctor
-  have flat := world.flat f F found M inM C inC
   obtain ⟨d⟩ := world.presentation found
   obtain ⟨size, asp, alen⟩ := ready.lengths
   have msp := h.motives.first.1.isSpine
@@ -59,12 +58,12 @@ theorem Prepared.method (world : FlatWorld S R) (found : S.families f = some F)
     (Agrees.start msp mlen (p.spineSub blank))
     (by intro i w g; rw [Nat.zero_add]; exact pack_field _ g)
   rw [methodInner_eq] at first
-  have last := ready.hyps d (label := tag f j c) (T := methodResult f F j c C)
+  have last := ready.hyps world d h (label := tag f j c) (T := methodResult f F j c C)
     (t := apps t (C.args.map Arg.kept) a) (xs := xs) (rs := 0) (done := 0) (n := C.args.length)
     (σb := ms.spineSub (p.spineSub blank)) (β := a.spineSub (ms.spineSub (p.spineSub blank)))
     (τ := a.spineSub (ms.spineSub (p.spineSub blank))) (before := [])
-    (by simp) ⟨M, inM, C, inC, rfl⟩ (Agrees.start msp mlen (p.spineSub blank)) rfl
-    (fun _ => rfl) (by intro i w g; rwa [Nat.zero_add])
+    (by simp) ⟨M, inM, C, inC, rfl⟩ (Agrees.start msp mlen (p.spineSub blank))
+    (d.locals h.params) rfl (fun _ => rfl) (by intro i w g; rwa [Nat.zero_add])
     (by
       intro k u g
       have key := Tm.spine_get msp g (p.spineSub blank)
@@ -75,7 +74,7 @@ theorem Prepared.method (world : FlatWorld S R) (found : S.families f = some F)
     (fun k u g => Tm.get_scoped h.motives.first.1.fields_scoped g)
   rw [size] at last
   rw [final] at last
-  rw [methodType_eq, fieldSlots_keptSlots, calls_reqSlots flat]
+  rw [methodType_eq, fieldSlots_keptSlots, calls_reqSlots]
   unfold elimReduct
   change Feed _ _ _ _ _ _ _ (apps _ _ (hypotheses f p ms hs (p.spineSub blank) a _ _))
   rw [reidx]

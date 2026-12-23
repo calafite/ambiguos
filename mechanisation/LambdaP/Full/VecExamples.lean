@@ -4,7 +4,7 @@ created: 2026-12-23
 modified: 2026-12-23
 -/
 
-import LambdaP.Full.FlatPure
+import LambdaP.Full.LiteralPure
 import LambdaP.Full.IndexedExamples
 import LambdaP.Run
 
@@ -210,7 +210,7 @@ theorem fold : Reduces program.sig body (.lit 7) .litTy := by
   have erasable : Erasable program.sig body := erasable
   have er : erase program.sig body = some code := erased
   obtain ⟨_, _, ev⟩ := execution
-  have real := pure_program.flat_realisation flat_program no_tables.literal machine runs ty
+  have real := pure_program.literal_realisation no_tables.literal machine runs ty
     erasable er ev
   obtain ⟨n, eq, red⟩ := Real.literal real
   cases eq
@@ -218,6 +218,6 @@ theorem fold : Reduces program.sig body (.lit 7) .litTy := by
 
 /-- the pure theorem for the example: kernel claims and adequacy at every observation type. -/
 theorem sound : PureTheorem program machine :=
-  pure_program.flat_pure flat_program no_tables.literal machine
+  pure_program.pure no_tables.literal machine
 
 end LambdaP.Full.VecExamples

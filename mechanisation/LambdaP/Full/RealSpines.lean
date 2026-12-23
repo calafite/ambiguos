@@ -17,18 +17,17 @@ structure PlainWorld (S : Signature) (R : Runtime) : Prop where
   sig : Ordered S
   plain : ∀ f F, S.families f = some F → F.Plain
 
-/-- the kernel and model facts available when every family is flat: recursive fields without
-binders, any parameters, indices, constructor results, dependent field types and marks. a model of
-the ambient signature is assumed. -/
+/-- the kernel and model facts available for an ambient signature with a model: any families,
+with any parameters, indices, constructor results, dependent field types, marks and recursive
+fields, with or without binders. -/
 structure FlatWorld (S : Signature) (R : Runtime) : Prop where
   sig : Ordered S
   model : Interprets S S R
-  flat : ∀ f F, S.families f = some F → F.Flat
 
 /-- a plain world is a flat world. -/
 theorem PlainWorld.toFlat {S : Signature} {R : Runtime} (h : PlainWorld S R) :
     FlatWorld S R :=
-  ⟨h.sig, h.sig.plainModel h.plain R, fun f F found => (h.plain f F found).shallow.flat⟩
+  ⟨h.sig, h.sig.plainModel h.plain R⟩
 
 /-- the fundamental lemma for a closed field judgement. -/
 theorem Interprets.fields {S : Signature} {R : Runtime} {a : Tm} {es : List Entry} {b : Sub}

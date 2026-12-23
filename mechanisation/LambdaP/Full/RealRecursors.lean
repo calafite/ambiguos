@@ -14,28 +14,24 @@ namespace LambdaP.Full
 
 /-- the assertion for the three modes of the data realisation relation, at parameters `p`. the
 semantic relation of the term to itself supplies the typing of every field, omitted or not, over
-the parameters of the type. -/
+the parameters of the type. a function field is asserted through the realised arguments of its
+domains and the closures which its runtime value applies to them. -/
 def RealClaim (S : Signature) (R : Runtime) (f : Nat) (F : Family) (p ms hs : Tm)
     (names : Nat → Name) (fixed : List Val) : RealMode → Prop
   | .value j ix a v => DataRel S (meaningOf S R) f F p (.value j ix a a) →
       Works S R f ms hs names fixed p j ix a v
-  | .fields args b a v => (∀ arg ∈ args, arg.Flat) →
+  | .fields args b a v =>
       (∀ m, (∃ k ds ix, Arg.recursive k ds m ix ∈ args) → ∃ N, F.members[m]? = some N) →
       DataRel S (meaningOf S R) f F p (.fields args b b a a) →
       ∃ xs, v = pack xs ∧ Prepared S R f ms hs names fixed p b args a xs
-  | .function ds b j ix x v => ds = [] →
-      DataRel S (meaningOf S R) f F p (.value j (ix.subst b) x x) →
-      (∃ m, ms.get j = some m) ∧ Typed S x (.data f j p (ix.subst b)) ∧
-        Real S R (.data f j p (ix.subst b)) x v ∧ Works S R f ms hs names fixed p j (ix.subst b) x v
+  | .function ds b j ix x v =>
+      (∀ z z' c c', Tele S (meaningOf S R) (ds.map Prod.snd) b b z z' c c' →
+        DataRel S (meaningOf S R) f F p (.value j (ix.subst c) (apps x (ds.map Prod.fst) z)
+          (apps x (ds.map Prod.fst) z'))) →
+      ChildLeaf S R f ms hs names fixed p ds j ix b x v
 
 variable {S U : Signature} {R : Runtime} {F : Family} {M : Member} {C : Ctor}
   {f j c l : Nat} {ms hs s p : Tm} {names : Nat → Name} {fixed : List Val} {P : Program}
-
-/-- a recursive field without binders has the type of the member at the substituted indices. -/
-theorem childType_flat {b : Sub} {ix : Tm} :
-    childType f p [] j ix b = .data f j p (ix.subst b) := by
-  simp only [LambdaP.Full.childType, pis, substTele, List.length_nil, Nat.add_zero, Tm.rename_id,
-    Sub.upN]
 
 /-- the semantic relation of a member of a family at typed parameters and indices is the data
 relation. -/
@@ -87,8 +83,7 @@ theorem DataReal.calls {mode} (world : FlatWorld S R) (found : S.families f = so
       subst hc hp ha
       rw [ctor] at ctorR
       cases ctorR
-      obtain ⟨xs, rfl, ready⟩ := ih (fun x g => world.flat f F found M (List.mem_of_getElem? mem) C
-        (List.mem_of_getElem? ctor) x g)
+      obtain ⟨xs, rfl, ready⟩ := ih
         (by
           rintro n ⟨b, ds, ix, slot⟩
           cases chk with
@@ -98,59 +93,61 @@ theorem DataReal.calls {mode} (world : FlatWorld S R) (found : S.families f = so
       have args := ready.typed (Δ := []) rfl (Parameters.above h.params)
       exact ready.node world found h mem ctor
         (world.conEqual found mem ctor dp args pe sp red) sp branches
-  | done => intro _ _ _; exact ⟨[], rfl, .nil⟩
+  | done => intro _ _; exact ⟨[], rfl, .nil⟩
   | @kept t rest b x s w v ty real _ ih =>
-    intro flat targets rel
+    intro targets rel
     cases rel with
     | ordinary el more =>
-      obtain ⟨ws, rfl, ready⟩ := ih (fun a g => flat a (List.mem_cons_of_mem _ g))
+      obtain ⟨ws, rfl, ready⟩ := ih
         (fun m ⟨k, ds, ix, g⟩ => targets m ⟨k, ds, ix, List.mem_cons_of_mem _ g⟩) more
       exact ⟨w :: ws, rfl, .ordinary ty.1 real ready⟩
   | @dropped t rest b x s v ty _ ih =>
-    intro flat targets rel
+    intro targets rel
     cases rel with
     | ordinary el more =>
-      obtain ⟨ws, rfl, ready⟩ := ih (fun a g => flat a (List.mem_cons_of_mem _ g))
+      obtain ⟨ws, rfl, ready⟩ := ih
         (fun m ⟨k, ds, ix, g⟩ => targets m ⟨k, ds, ix, List.mem_cons_of_mem _ g⟩) more
       exact ⟨ws, rfl, .erased ty.1 ready⟩
-  | @keptRec ds j ix rest b x s w v _ _ child ih =>
-    intro flat targets rel
-    obtain rfl := flat _ (List.mem_cons_self ..)
-    cases rel with
-    | recursive node el more =>
-      obtain ⟨get, ty, real, recur⟩ := child rfl (node _ _ _ _ .nil)
-      obtain ⟨ws, rfl, ready⟩ := ih (fun a g => flat a (List.mem_cons_of_mem _ g))
-        (fun m ⟨k, ds, ix, g⟩ => targets m ⟨k, ds, ix, List.mem_cons_of_mem _ g⟩) more
-      exact ⟨w :: ws, rfl, .child get ty real recur ready⟩
-  | @droppedRec ds j ix rest b x s v _ ih =>
-    intro flat targets rel
-    obtain rfl := flat _ (List.mem_cons_self ..)
+  | @keptRec ds j ix rest b x s w v hfun _ child ih =>
+    intro targets rel
     obtain ⟨N, mem⟩ := targets j ⟨_, _, _, List.mem_cons_self ..⟩
     cases rel with
     | recursive node el more =>
-      obtain ⟨ws, rfl, ready⟩ := ih (fun a g => flat a (List.mem_cons_of_mem _ g))
-        (fun m ⟨k, ds, ix, g⟩ => targets m ⟨k, ds, ix, List.mem_cons_of_mem _ g⟩) more
-      have tx : Typed S x (.data f j p (ix.subst b)) := by
-        have := el.1
-        rwa [childType_flat] at this
+      have tx : Typed S x (childType f p ds j ix b) := el.1
+      have real := DataReal.function world found dp hfun tx
       obtain ⟨m, _, get, _⟩ := h.motives.motive mem
-      exact ⟨ws, rfl, .erasedChild ⟨m, get⟩ tx (h.elimTyped world found mem tx) ready⟩
+      obtain ⟨ws, rfl, ready⟩ := ih
+        (fun m ⟨k, ds, ix, g⟩ => targets m ⟨k, ds, ix, List.mem_cons_of_mem _ g⟩) more
+      exact ⟨w :: ws, rfl, .child ⟨m, get⟩ tx real (child node) ready⟩
+  | @droppedRec ds j ix rest b x s v _ ih =>
+    intro targets rel
+    obtain ⟨N, mem⟩ := targets j ⟨_, _, _, List.mem_cons_self ..⟩
+    cases rel with
+    | recursive node el more =>
+      obtain ⟨ws, rfl, ready⟩ := ih
+        (fun m ⟨k, ds, ix, g⟩ => targets m ⟨k, ds, ix, List.mem_cons_of_mem _ g⟩) more
+      have tx : Typed S x (childType f p ds j ix b) := el.1
+      obtain ⟨m, _, get, _⟩ := h.motives.motive mem
+      exact ⟨ws, rfl, .erasedChild ⟨m, get⟩ tx ready⟩
   | @child b j indices x v data ih =>
-    intro _ rel
-    have shape := ih rel
-    refine ⟨?_, ?_, ?_, shape⟩
-    · cases data with
-      | value mem =>
-        obtain ⟨m, _, get, _⟩ := h.motives.motive mem
-        exact ⟨m, get⟩
-    · cases data with
-      | value _ _ red => exact (red.2.2.endpoints world.sig .nil).1
-    · cases data with
-      | @value _ _ _ _ _ M₀ _ _ _ mem ctor red rest =>
-        obtain ⟨_, tyD⟩ := (red.2.2.endpoints world.sig .nil).1.regular world.sig .nil
-        obtain ⟨_, di⟩ := tyD.dataInv found mem
-        exact (world.data found mem dp di).mpr (.value mem ctor red rest)
-  | keptArg | droppedArg => intro eq; cases eq
+    intro rel s ws c y args applied
+    cases args
+    cases applied
+    exact ih (rel _ _ _ _ .nil)
+  | @keptArg t rest b j indices x env body step ih =>
+    intro rel s ws c y args applied
+    cases args with
+    | keep arel real tail =>
+      cases applied with
+      | cons ev more =>
+        exact ih _ _ arel.chosen real _ _ _ ev
+          (fun z z' c c' w => rel (.cons _ z) (.cons _ z') c c' (.cons arel.chosen w)) tail more
+  | @droppedArg t rest b j indices x v step ih =>
+    intro rel s ws c y args applied
+    cases args with
+    | drop arel tail =>
+      exact ih _ arel.chosen
+        (fun z z' c c' w => rel (.cons _ z) (.cons _ z') c c' (.cons arel.chosen w)) tail applied
 
 /-- substituting in the result of a motive. -/
 theorem resultAt_subst (σ : Sub) {ms ix s m : Tm} {j : Nat} (get : ms.get j = some m)

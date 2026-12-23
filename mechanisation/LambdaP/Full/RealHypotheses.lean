@@ -40,12 +40,13 @@ theorem Extra.pushAll (env : Val) (zs : List Val) : Extra env zs.length (pushAll
 /-- **the generated call of a recursive field is an application of the child to its arguments.**
 under the arguments the branch environment is extended; the call evaluates the child at the
 runtime arguments and then calls the recursor on the result. -/
-theorem Invoke.leaf {names : Nat → Name} {xs fixed : List Val} {label n i j : Nat} {env₀ : Val}
-    (ext : Extra (branchEnv fixed label (pack xs)) n env₀) (get : xs[i]? = some w)
+theorem Invoke.leaf {names : Nat → Name} {xs fixed : List Val} {label n i j k : Nat}
+    {env₀ : Val} (ext : Extra (branchEnv fixed label (pack xs)) n env₀) (get : xs[i]? = some w)
+    (size : zs.length = k)
     (run : RunsTo R (pushAll env₀ zs) (.app (applyVars (.glob (names j))
-      (n + zs.length + xs.length + 1) fixed.length) (applyVars (.var (i + (n + zs.length))) 0
-        zs.length)) v) :
+      (n + k + xs.length + 1) fixed.length) (applyVars (.var (i + (n + k))) 0 k)) v) :
     ∃ y, Applied R w zs y ∧ Invoke R (pushAll env₀ zs) (.glob (names j)) (fixed ++ [y]) v := by
+  subst size
   have more := ext.append (Extra.pushAll env₀ zs)
   have app : Invoke R (pushAll env₀ zs) (.app (applyVars (.glob (names j))
       (n + zs.length + xs.length + 1) fixed.length) (applyVars (.var (i + (n + zs.length))) 0

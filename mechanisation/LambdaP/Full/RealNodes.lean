@@ -19,18 +19,10 @@ namespace LambdaP.Full
 variable {U S : Signature} {R : Runtime} {F : Family} {M : Member} {C : Ctor}
   {f j c k : Nat} {p ix a : Tm} {v : Val} {σ : Sub} {Γ : Ctx}
 
-/-- a recursive field without binders has the type of the member at the parameters and the
-indices of the field. -/
-theorem Flat.fieldType {Δ : Ctx} {b : Bool} {ix : Tm} (above : Above F p Δ σ) :
-    ((Arg.recursive b [] j ix).type f F.params.length Δ.length).subst σ =
-      .data f j p (ix.subst σ) := by
-  rw [above.child f b [] j ix]
-  unfold LambdaP.Full.childType
-  simp only [pis, substTele, List.length_nil, Nat.add_zero, Tm.rename_id, Sub.upN]
-
-/-- every entry of a flat field telescope supplies its part of the node test. -/
+/-- every entry of a field telescope supplies its part of the node test. a function field is
+realised by closures, whose applications are read by the model. -/
 theorem Fielded.nodeFields {args : List Arg} {Δ : Ctx} {k : Nat} (hlen : Δ.length = k)
-    (world : FlatWorld S R) (found : S.families f = some F) (flat : ∀ x ∈ args, x.Flat)
+    (world : FlatWorld S R) (found : S.families f = some F)
     (target : ∀ m, (∃ b ds ix, Arg.recursive b ds m ix ∈ args) → ∃ N, F.members[m]? = some N)
     (dp : Judg S [] (.fields p (bound F.params) blank)) (above : Above F p Δ σ)
     (h : Fielded S R (entries f F.params.length k args) σ a v) :
@@ -38,8 +30,6 @@ theorem Fielded.nodeFields {args : List Arg} {Δ : Ctx} {k : Nat} (hlen : Δ.len
   induction args generalizing σ a v Δ k with
   | nil => cases h; exact .done
   | cons x xs ih =>
-    have direct := flat x (by simp)
-    have rest := fun y hy => flat y (List.mem_cons_of_mem _ hy)
     have targets : ∀ m, (∃ b ds ix, Arg.recursive b ds m ix ∈ xs) → ∃ N, F.members[m]? = some N := by
       rintro m ⟨b, ds, ix, mem⟩
       exact target m ⟨b, ds, ix, List.mem_cons_of_mem _ mem⟩
@@ -51,35 +41,32 @@ theorem Fielded.nodeFields {args : List Arg} {Δ : Ctx} {k : Nat} (hlen : Δ.len
         have kb : b = true := hk
         subst kb
         exact .kept (Interprets.term world.model ty).chosen real
-          (ih (Δ := Δ ++ [t]) (k := k + 1) (by simp [hlen]) rest targets
+          (ih (Δ := Δ ++ [t]) (k := k + 1) (by simp [hlen]) targets
             (next _ t) tail)
       | dropped hk ty tail =>
         have kb : b = false := hk
         subst kb
         exact .dropped (Interprets.term world.model ty).chosen
-          (ih (Δ := Δ ++ [t]) (k := k + 1) (by simp [hlen]) rest targets
+          (ih (Δ := Δ ++ [t]) (k := k + 1) (by simp [hlen]) targets
             (next _ t) tail)
     | recursive b ds m ix =>
-      obtain rfl := direct
       obtain ⟨N, mem⟩ := target m ⟨_, _, _, List.mem_cons_self ..⟩
       cases h with
       | @kept e es b₀ x₀ s₀ w₀ v₀ hk ty real tail =>
         have kb : b = true := hk
         subst kb
-        have ty' : Typed S x₀ (.data f m p (ix.subst σ)) := by
+        have ty' : Typed S x₀ (childType f p ds m ix σ) := by
           have := ty
           rw [← hlen] at this
-          simpa only [Entry.type, entries, Flat.fieldType above] using this
-        have real' : Real S R (.data f m p (ix.subst σ)) x₀ w₀ := by
-          rw [← Flat.fieldType (f := f) (j := m) (b := true) above, hlen]; exact real
-        obtain ⟨_, tyD⟩ := ty'.regular world.sig .nil
-        obtain ⟨_, di⟩ := tyD.dataInv found mem
-        exact .keptRec (.child ((world.data found mem dp di).mp real'))
-          (ih hlen rest targets above tail)
+          simpa only [Entry.type, entries, above.child f true ds m ix] using this
+        have real' : Real S R (childType f p ds m ix σ) x₀ w₀ := by
+          rw [← above.child f true ds m ix, hlen]; exact real
+        exact .keptRec (Real.function world found dp ⟨N, mem⟩ ds ty' real')
+          (ih hlen targets above tail)
       | dropped hk ty tail =>
         have kb : b = false := hk
         subst kb
-        exact .droppedRec (ih hlen rest targets above tail)
+        exact .droppedRec (ih hlen targets above tail)
 
 /-- introduce a constructor from a realised field tuple. -/
 theorem FlatWorld.node (h : FlatWorld S R) (found : S.families f = some F)
@@ -95,7 +82,7 @@ theorem FlatWorld.node (h : FlatWorld S R) (found : S.families f = some F)
   have typed := Judg.con found mem ctor dp args.typed ty
   have ps : Parameters S R F p := Interprets.fields h.model dp
   refine (h.data found mem dp di).mpr (.value mem ctor (.refl typed)
-    (args.nodeFields (Δ := []) (k := 0) rfl h found (fun x g => h.flat f F found M m C t x g) ?_
+    (args.nodeFields (Δ := []) (k := 0) rfl h found ?_
       dp ps.above))
   rintro n ⟨b, ds, ix, slot⟩
   cases chk with

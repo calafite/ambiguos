@@ -80,13 +80,15 @@ def keptSlots (start : Nat) : List Arg → List Slot
     cond a.kept (fun depth => some (Expr.var (start + depth))) (fun _ => none) ::
       keptSlots (cond a.kept (start + 1) start) rest
 
-/-- the slots of the recursion hypotheses of a direct constructor. `start` is the position of
-the next retained field in the runtime tuple. -/
+/-- the slots of the recursion hypotheses of a constructor. `start` is the position of the next
+retained field in the runtime tuple. a hypothesis over binders is the call of its function field
+with one abstraction for each retained domain. -/
 def reqSlots (names : Nat → Name) (fixed fields : Nat) : Nat → List Arg → List Slot
   | _, [] => []
   | start, .ordinary k _ :: rest => reqSlots names fixed fields (cond k (start + 1) start) rest
-  | start, .recursive k _ j _ :: rest =>
-    cond k (fun depth => some (childCall names fixed fields start j 0 depth)) (fun _ => none) ::
+  | start, .recursive k ds j _ :: rest =>
+    cond k (fun depth => some (childCall names fixed fields start j (ds.filter Prod.fst).length
+      depth)) (fun _ => none) ::
       reqSlots names fixed fields (cond k (start + 1) start) rest
 
 variable {args : List Arg} {names : Nat → Name} {fixed fields : Nat}
@@ -145,34 +147,31 @@ theorem keptSlots_marks (start : Nat) (args : List Arg) :
   | cons a rest ih =>
     cases h : a.kept <;> simp [keptSlots, Slot.mark, h, ih]
 
-/-- generated calls for a flat constructor read the runtime position of each retained child. -/
-theorem calls_reqSlots (all : ∀ a ∈ args, a.Flat) :
+/-- generated calls for a constructor read the runtime position of each retained child. -/
+theorem calls_reqSlots :
     calls names fixed args = reqSlots names fixed (retained args) 0 args := by
   unfold calls
-  suffices ∀ (pre rest : List Arg) (flags : List Bool), (∀ a ∈ rest, a.Flat) →
+  suffices ∀ (pre rest : List Arg) (flags : List Bool),
       (recursives flags pre.length rest).map (fun (pos, _, k, ds, j, _) depth =>
         if k then some (childCall names fixed (retained (pre ++ rest)) (retained ((pre ++ rest).take pos))
           j (ds.filter Prod.fst).length depth) else none) =
         reqSlots names fixed (retained (pre ++ rest)) (retained pre) rest by
-    exact this [] args [] all
+    exact this [] args []
   intro pre rest
   induction rest generalizing pre with
-  | nil => intro _ _; rfl
+  | nil => intro _; rfl
   | cons a rest ih =>
-    intro flags h
-    have direct := h a (by simp)
+    intro flags
     have next := ih (pre ++ [a]) (a.isOrdinary :: flags)
-      (fun x hx => h x (List.mem_cons_of_mem _ hx))
     rw [List.length_append, List.length_singleton, List.append_assoc, List.singleton_append,
       retained_snoc] at next
     cases a with
     | ordinary k t =>
       cases k <;> simpa [reqSlots, recursives, Arg.kept, Arg.isOrdinary] using next
     | recursive k ds j ix =>
-      obtain rfl := direct
-      have take : (pre ++ Arg.recursive k [] j ix :: rest).take pre.length = pre := by simp
+      have take : (pre ++ Arg.recursive k ds j ix :: rest).take pre.length = pre := by simp
       simp only [Arg.isOrdinary, Arg.kept] at next
-      simp only [recursives, List.map_cons, take, reqSlots, List.filter_nil, List.length_nil]
+      simp only [recursives, List.map_cons, take, reqSlots]
       cases k <;> simp_all
 
 /-- the marks of the hypothesis slots are the marks of the recursive fields. -/
