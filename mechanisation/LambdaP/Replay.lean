@@ -12,7 +12,7 @@ import LambdaP.Basic
 a sharing runtime which stores with each cached value the unfolding count of
 its unshared evaluation, and adds the stored number at a hit, computes exactly
 the count of the unshared run without ever performing that run. so sharing does
-not lose the depth bound, though the runtime has to record it on purpose.
+not lose the depth bound when the runtime records it.
 -/
 
 namespace LambdaP

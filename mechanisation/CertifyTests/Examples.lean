@@ -128,7 +128,7 @@ theorem also_deep : ∃ value : LazyNat, atLeast 9 value = true :=
 /-- a statement which mentions a partial constant is not proved unchanged. -/
 theorem again : evenish 4 = true := by native_decide
 
-#refused "mentions a partial constant" #certify again
+#refused "changes the statement" #certify again
 
 /-- a user axiom is not allowed in a certificate. -/
 axiom assumed : (false : Bool) = true

@@ -227,8 +227,9 @@ partial def unrollBlock (first : DefinitionVal) : CertifyM Unit := do
 
 end
 
-/-- the axioms reached from the given constants. every constant is visited
-once, so auditing a long unrolling stays linear in its length. -/
+/-- the axioms and the missing constants reached from the given constants.
+every constant is visited once, so auditing a long unrolling stays linear in
+its length. -/
 partial def usedAxioms (env : Environment) (roots : List Name) : List Name :=
   visit roots {} []
 where
@@ -237,7 +238,7 @@ where
     | name :: rest, seen, found =>
       if seen.contains name then visit rest seen found else
       match env.find? name with
-      | none => visit rest (seen.insert name) found
+      | none => visit rest (seen.insert name) (name :: found)
       | some (.axiomInfo _) =>
           visit (info name ++ rest) (seen.insert name) (name :: found)
       | some _ => visit (info name ++ rest) (seen.insert name) found
@@ -248,7 +249,7 @@ where
 partial def freshScope (env : Environment) (target : Name) (depth : Nat) (index : Nat := 0) :
     Name :=
   let scope := (`Certified ++ target).str s!"run{index}"
-  let taken := env.constants.map₂.foldl (init := false) fun found name _ =>
+  let taken := env.constants.fold (init := false) fun found name _ =>
     found || scope.isPrefixOf (privateToUserName name)
   if taken then freshScope env target depth (index + 1) else scope
 
@@ -265,8 +266,8 @@ def attempt (targets : List Name) (unchanged : Bool) (depth : Nat) : CoreM State
       let before := (← getConstInfo target).type
       let after := (← getConstInfo certified).type
       if unchanged && before != after then
-        throwError "the statement of {target} mentions a partial constant; \
-          #certify_translation proves its translation"
+        throwError "the translation changes the statement of {target}; \
+          #certify_translation proves the translated statement"
     let results := targets.filterMap state.renamed.find?
     let reached := usedAxioms (← getEnv) (state.declared.toList ++ results)
     if let some extra := reached.find? fun used => !standardAxioms.contains used then
@@ -303,6 +304,7 @@ def certify (targets : Array Ident) (bound : Option (TSyntax `num)) (unchanged :
   for name in names do
     let .thmInfo _ := ← getConstInfo name | throwError "{name} is not a theorem"
   let limit := bound.map (·.getNat) |>.getD 64
+  if limit == 0 then throwError "the depth bound must be positive"
   let state ← search names unchanged 1 limit
   names.forM (report state)
 

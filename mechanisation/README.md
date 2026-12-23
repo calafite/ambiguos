@@ -43,17 +43,16 @@ theorem: what it produces is checked by the kernel, and nothing is claimed
 about when it succeeds. `CertifyTests/Examples.lean` lists what it accepts and
 what it must refuse, and `CertifyTests/Stress.lean` holds the larger cases.
 
-It refuses inductive families which mention a partial constant, facts which
-the kernel cannot compute (opaque primitives such as `mixHash`, `Float` aside,
-and definitions by well-founded recursion on a measure which is not a natural
-number), and any axiom besides the three standard ones.
+It refuses inductive families which mention a partial constant and any axiom
+besides the three standard ones. It fails on facts whose evaluation needs a
+step the kernel cannot take, as in the examples with the opaque `mixHash`.
 
 ## What is not proved
 
 - `Derives` has no rule for general inductive families. Accessibility
   recursion and the thunked trees are proved rule by rule in
   `Realisability.lean` but are not constructors of `Derives`.
-- There are no universe variables, and types are Lean types in `Type`.
+- `Derives` has no universe variables, and its types are Lean types in `Type`.
 - A derivation is given in Lean; nothing translates the concrete syntax of λP
   or of Ambiguos into derivations.
 - The model gives the denotation of a boolean. It does not give the paper's
