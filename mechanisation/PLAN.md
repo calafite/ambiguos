@@ -982,4 +982,9 @@ not at the translated signature, because the definitions of the target are elimi
   `check_runs` (the run takes 7 n + 6 steps). The body of the paper is a source case; here the case
   is a structural block whose hypothesis is not used, and the recursive call is passed as a thunk.
   Its text on a vector of counts is not mechanised.
-- Next: prop:cycle (Stages/Cyclic), README table, paper report.
+- Stages/Cyclic: `cyclic_inconsistent` (**prop:cycle**, typed: the block and the later run fact are
+  well-formed in the relaxed calculus, the run of `π₁ p` takes 11 steps and one unfolding, and a
+  closed term has the empty type), `not_stratified` (the same signature is not well-formed in the
+  calculus of the paper), `kept_diverges` and `kept_rejected` (the other orientation has no run).
+  The relaxed rule is `cyclicScope`: only the scope of T-ByRun changes.
+- Next: README table, axiom audit, paper report.
