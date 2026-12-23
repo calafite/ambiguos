@@ -5,11 +5,11 @@ modified: 2026-12-22
 -/
 
 /-!
-# The erased language of λP and its strict, step-counted evaluation
+# the erased language of λP and its strict, step-counted evaluation
 
-Everything that could be a list (environments, constructor fields, branch
+everything that could be a list (environments, constructor fields, branch
 tables, argument tuples) is encoded with binary formers inside `Val` or
-`Expr`. This keeps every judgement a single inductive type, so each proof
+`Expr`. this keeps every judgement a single inductive type, so each proof
 is one induction on a derivation.
 -/
 

@@ -6,11 +6,11 @@ modified: 2026-12-22
 import LambdaP.Basic
 
 /-!
-# Runtimes which share global values
+# runtimes which share global values
 
-A runtime may evaluate each global once and reuse its value, as Lean does for
-closed terms. Such a run is matched by an unshared run with the same value,
-so conservativity carries over. The unfolding count of the shared run is not
+a runtime may evaluate each global once and reuse its value, as Lean does for
+closed terms. such a run is matched by an unshared run with the same value,
+so conservativity carries over. the unfolding count of the shared run is not
 a depth bound; see the counterexample in the examples.
 -/
 

@@ -6,9 +6,9 @@ modified: 2026-12-22
 import LambdaP.Basic
 
 /-!
-# The simulation with step counts
+# the simulation with step counts
 
-The paper's lemma: a run with `u` partial unfoldings is followed, step for
+the paper's lemma: a run with `u` partial unfoldings is followed, step for
 step and at equal cost, by the run over the unrolled program at any depth
 `k ≥ u`, and the unrolled run never reaches a depth-zero auxiliary global.
 -/

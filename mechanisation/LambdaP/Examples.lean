@@ -9,9 +9,9 @@ import LambdaP.Run
 import LambdaP.Realisability
 
 /-!
-# Examples
+# examples
 
-The thunked natural number with the paper's step counts, the failure of the
+the thunked natural number with the paper's step counts, the failure of the
 shared unfolding count as a depth bound, and tightness of the unshared bound.
 -/
 

@@ -7,15 +7,15 @@ import LambdaP.Simulation
 import LambdaP.Sharing
 
 /-!
-# Realisability over Lean's own logic
+# realisability over Lean's own logic
 
-A semantic type pairs a Lean type with the set of runtime values realising
-each of its elements. Each typing rule, paired with its erasure, is a lemma
+a semantic type pairs a Lean type with the set of runtime values realising
+each of its elements. each typing rule, paired with its erasure, is a lemma
 preserving realisation. Lean's `Prop` is impredicative and proof irrelevant,
 and `Eq`, `Acc` and `Quot` are Lean's own, so the lemmas cover those features
 without a separate model.
 
-This is semantic typing, rule by rule. It does not formalise a syntax of
+this is semantic typing, rule by rule. it does not formalise a syntax of
 typing derivations, and general inductive families are represented only by
 booleans, naturals and W-types.
 -/

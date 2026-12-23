@@ -7,10 +7,10 @@ import LambdaP.Basic
 import LambdaP.Sharing
 
 /-!
-# Executable evaluators
+# executable evaluators
 
-Fuel-bounded functions for the unshared and the sharing semantics, each with
-a soundness proof into its relation. They serve only to compute concrete
+fuel-bounded functions for the unshared and the sharing semantics, each with
+a soundness proof into its relation. they serve only to compute concrete
 examples.
 -/
 
