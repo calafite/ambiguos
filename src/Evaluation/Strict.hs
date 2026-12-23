@@ -10,6 +10,7 @@ module Evaluation.Strict (
     StrictErasure (..),
     ParameterRelevance (..),
     noStrictErasure,
+    proofBinderMarker,
     defaultByRunStepLimit,
     evalStrictClosed,
     evalStrictClosedErased,
@@ -38,6 +39,7 @@ import Control.Monad.State.Strict (StateT (..), get, put, runStateT)
 import Control.Monad.Trans (lift)
 import Data.Char (chr)
 import Data.Map.Strict (Map)
+import qualified Data.Map.Lazy as LazyMap
 import qualified Data.Map.Strict as Map
 import Data.Set (Set)
 import qualified Data.Set as Set
@@ -69,15 +71,23 @@ data ParameterRelevance
     deriving (Eq, Show)
 
 {- | what the checker knows about proofs, decided by the sort of each type.
-the evaluator never reads a type itself: it only asks these questions about
-names and written types, and an unknown answer is always no.
+the evaluator never reads a type itself. it asks about names and constructors,
+and it lets the checker rewrite an expression so that every binder whose written
+type is a proposition carries the proof marker instead of that type. an unknown
+answer is always no.
 -}
 data StrictErasure = StrictErasure
     { erasureNameIsProof :: Identifier -> Bool
-    , erasureTypeIsProof :: Expression -> Bool
+    , erasureMarkProofs :: Expression -> Expression
     , erasureConstructorFields :: Identifier -> [Bool]
     , erasureProofConstructor :: Identifier -> Bool
     }
+
+{- | the written type of a binder that holds a proof.
+the checker puts it in place of a proposition and no source text can spell it.
+-}
+proofBinderMarker :: Expression
+proofBinderMarker = Variable (Identifier "proof#")
 
 data StrictEvalError
     = StrictStepLimitExceeded !Int
@@ -125,7 +135,7 @@ noStrictErasure :: StrictErasure
 noStrictErasure =
     StrictErasure
         { erasureNameIsProof = const False
-        , erasureTypeIsProof = const False
+        , erasureMarkProofs = id
         , erasureConstructorFields = const []
         , erasureProofConstructor = const False
         }
@@ -144,8 +154,9 @@ evalStrictClosedErased ::
     Either StrictEvalError (StrictValue, Int)
 evalStrictClosedErased erasure stepLimit defs ctorNames expr = do
     let allCtors = Set.union ctorNames (Set.fromList [Identifier "[]", Identifier ":"])
-        cfg = StrictConfig stepLimit defs allCtors erasure
-    (val, remaining) <- runStateT (runReaderT (evalStrict Map.empty expr) cfg) stepLimit
+        markedDefs = LazyMap.map (erasureMarkProofs erasure) defs
+        cfg = StrictConfig stepLimit markedDefs allCtors erasure
+    (val, remaining) <- runStateT (runReaderT (evalStrict Map.empty (erasureMarkProofs erasure expr)) cfg) stepLimit
     pure (val, stepLimit - remaining)
 
 {- | consumes one unit of the configured evaluation budget.
@@ -203,9 +214,7 @@ evalStrict env expression = case unfoldStrictApp expression of
         PrimOp op
             | isIOPrimOp op -> throwStrict (StrictImpureIO op)
             | otherwise -> pure (SValPrimOp op [])
-        Lambda vis param domain body -> do
-            relevance <- parameterRelevance domain
-            pure (SValClosure vis param relevance body env)
+        Lambda vis param domain body -> pure (SValClosure vis param (parameterRelevance domain) body env)
         Let param annotation defExpr body -> do
             defVal <- evalLetDefinition env annotation defExpr
             evalStrict (insertStrictLocal param defVal env) body
@@ -230,26 +239,22 @@ evalStrict env expression = case unfoldStrictApp expression of
             tickStep
             evalStrictCase env targetVal branches
 
-{- | reads whether a written parameter type is a proposition.
-a missing type, or one whose sort the checker cannot show to be a proposition,
-keeps its argument computational.
+{- | reads whether a written parameter type is the proof marker.
+a missing type, or one the checker did not show to be a proposition, keeps its
+argument computational.
 -}
-parameterRelevance :: Maybe Expression -> StrictM ParameterRelevance
-parameterRelevance domain = do
-    erasure <- asks strictErasure
-    pure $ case domain of
-        Just written | erasureTypeIsProof erasure written -> ProofParameter
-        _ -> RelevantParameter
+parameterRelevance :: Maybe Expression -> ParameterRelevance
+parameterRelevance domain
+    | domain == Just proofBinderMarker = ProofParameter
+    | otherwise = RelevantParameter
 
 {- | evaluates the definition of a let binding unless its written type is a proposition.
 a proof definition is not run: the name is bound to the proof value.
 -}
 evalLetDefinition :: StrictEnv -> Maybe Expression -> Expression -> StrictM StrictValue
-evalLetDefinition env annotation definition = do
-    erasure <- asks strictErasure
-    case annotation of
-        Just written | erasureTypeIsProof erasure written -> pure SValProof
-        _ -> evalStrict env definition
+evalLetDefinition env annotation definition
+    | annotation == Just proofBinderMarker = pure SValProof
+    | otherwise = evalStrict env definition
 
 {- | applies a reflexivity spine without evaluating its erased type argument.
 the endpoint and any later arguments still follow ordinary strict evaluation.
@@ -410,13 +415,11 @@ to the proof value. a function declaration keeps the relevance of its parameter.
 -}
 bindStrictWheres :: StrictEnv -> [Statement] -> StrictM StrictEnv
 bindStrictWheres env [] = pure env
-bindStrictWheres env stmts = do
-    erasure <- asks strictErasure
-    go erasure env stmts
+bindStrictWheres env stmts = go env stmts
   where
-    go _ curEnv [] = pure curEnv
-    go erasure curEnv remaining =
-        let (fnItems, restAfterFns) = spanFunctionWheres erasure remaining
+    go curEnv [] = pure curEnv
+    go curEnv remaining =
+        let (fnItems, restAfterFns) = spanFunctionWheres remaining
          in if not (null fnItems)
                 then
                     let knottedEnv =
@@ -424,44 +427,36 @@ bindStrictWheres env stmts = do
                                 (\acc (n, vis, relevance, p, b) -> insertStrictLocal n (SValClosure vis p relevance b knottedEnv) acc)
                                 curEnv
                                 fnItems
-                     in go erasure knottedEnv restAfterFns
+                     in go knottedEnv restAfterFns
                 else case remaining of
                     Definition _ name annotation defExpr : rest -> do
                         val <- evalLetDefinition curEnv annotation defExpr
-                        go erasure (insertStrictLocal name val curEnv) rest
+                        go (insertStrictLocal name val curEnv) rest
                     FunctionDefinition _ name mType clauses : rest -> do
                         val <- evalLetDefinition curEnv mType (compileClauses mType clauses)
-                        go erasure (insertStrictLocal name val curEnv) rest
+                        go (insertStrictLocal name val curEnv) rest
                     FunctionClause clause : rest -> do
                         val <- evalStrict curEnv (compileClauses Nothing [clause])
-                        go erasure (insertStrictLocal (clauseName clause) val curEnv) rest
-                    _ : rest -> go erasure curEnv rest
+                        go (insertStrictLocal (clauseName clause) val curEnv) rest
+                    _ : rest -> go curEnv rest
 
-    spanFunctionWheres _ [] = ([], [])
-    spanFunctionWheres erasure (stmt : rest) = case asFunctionWhere erasure stmt of
+    spanFunctionWheres [] = ([], [])
+    spanFunctionWheres (stmt : rest) = case asFunctionWhere stmt of
         Just item ->
-            let (more, tailStmts) = spanFunctionWheres erasure rest
+            let (more, tailStmts) = spanFunctionWheres rest
              in (item : more, tailStmts)
         Nothing -> ([], stmt : rest)
 
-    asFunctionWhere erasure (Definition _ name annotation defExpr)
-        | not (isProofAnnotation erasure annotation) = lambdaItem erasure name defExpr
-    asFunctionWhere erasure (FunctionDefinition _ name mType clauses)
-        | not (isProofAnnotation erasure mType) = lambdaItem erasure name (compileClauses mType clauses)
-    asFunctionWhere erasure (FunctionClause clause) = lambdaItem erasure (clauseName clause) (compileClauses Nothing [clause])
-    asFunctionWhere _ _ = Nothing
+    asFunctionWhere (Definition _ name annotation defExpr)
+        | annotation /= Just proofBinderMarker = lambdaItem name defExpr
+    asFunctionWhere (FunctionDefinition _ name mType clauses)
+        | mType /= Just proofBinderMarker = lambdaItem name (compileClauses mType clauses)
+    asFunctionWhere (FunctionClause clause) = lambdaItem (clauseName clause) (compileClauses Nothing [clause])
+    asFunctionWhere _ = Nothing
 
-    lambdaItem erasure name defExpr = case stripAnnLoc defExpr of
-        Lambda vis param domain body -> Just (name, vis, relevanceOf erasure domain, param, body)
+    lambdaItem name defExpr = case stripAnnLoc defExpr of
+        Lambda vis param domain body -> Just (name, vis, parameterRelevance domain, param, body)
         _ -> Nothing
-
-    relevanceOf erasure domain = case domain of
-        Just written | erasureTypeIsProof erasure written -> ProofParameter
-        _ -> RelevantParameter
-
-    isProofAnnotation erasure annotation = case annotation of
-        Just written -> erasureTypeIsProof erasure written
-        Nothing -> False
 
 {- | checks guarded right-hand sides in order and returns the first result.
 pattern guards use the same fail-closed erased-value rules as case branches.

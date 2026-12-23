@@ -9,21 +9,26 @@
 a value is a proof when its type lives in the proposition sort, and such a value
 has no content at run time. this module reads the checked context once and
 answers the questions the evaluator asks: which global names are proofs, which
-written types are propositions, which constructor fields hold proofs, and which
-constructors build a proposition whose fields are all proofs. the answer for a
-name or type comes from its declared sort and never from the shape of a term, so
-an unknown name, an unsolved sort or a local binder answers no.
+constructor fields hold proofs, and which constructors build a proposition whose
+fields are all proofs. it also rewrites an expression so that every binder whose
+written type is a proposition carries the proof marker, reading each type in the
+scope of the binders around it. the answer for a name or type comes from its
+declared sort and never from the shape of a term, so an unknown name, an unsolved
+sort or a binder whose type is not known answers no.
 -}
 module TypeChecker.ProofErasure (
     strictErasure,
     explicitFieldFlags,
+    markProofBinders,
 ) where
 
-import AST (Expression (..), Identifier, Visibility (..))
+import AST (CaseBranch (..), Clause (..), Expression (..), Guard (..), GuardedRhs (..), Identifier, Statement (..), Visibility (..))
 import qualified Data.Map.Lazy as Map
 import qualified Data.Set as Set
-import Evaluation.Strict (StrictErasure (..))
-import TypeChecker.Irrelevance (declaresProposition, isProposition)
+import Evaluation.Strict (StrictErasure (..), proofBinderMarker)
+import PatternMatch (compileClauses)
+import Substitution (patternBindings)
+import TypeChecker.Irrelevance (declaresProposition, isProposition, withUnknownBinders)
 import TypeChecker.Meta (stripLocated)
 import TypeChecker.Types (Context (..), DataInfo (..), extendContextType, resolveAlias, weakHeadNormalType)
 
@@ -36,7 +41,7 @@ strictErasure :: Context -> StrictErasure
 strictErasure context =
     StrictErasure
         { erasureNameIsProof = \name -> lookupFlag proofNames name
-        , erasureTypeIsProof = isProposition context
+        , erasureMarkProofs = markProofBinders context
         , erasureConstructorFields = \name -> Map.findWithDefault [] (resolveAlias context name) fieldFlags
         , erasureProofConstructor = \name -> Set.member (resolveAlias context name) proofConstructors
         }
@@ -90,3 +95,106 @@ explicitFieldFlags context declared = case stripLocated (weakHeadNormalType cont
         let rest = explicitFieldFlags (extendContextType binder domain context) codomain
          in if visibility == Explicit then isProposition context domain : rest else rest
     _ -> []
+
+{- | puts the proof marker in place of every written type that is a proposition.
+lambda parameters, let bindings and local definitions are rewritten, each type
+read in the scope of the binders before it. a name bound by a pattern has no
+known type and so hides whatever the context says about it. a local function
+written as clauses is rewritten as a definition of its compiled lambda, which is
+what the evaluator would run, so that its parameters are marked too. types and
+other forms that hold no run time code are left alone.
+-}
+markProofBinders :: Context -> Expression -> Expression
+markProofBinders context expression = case expression of
+    Located location inner -> Located location (markProofBinders context inner)
+    Annotation term annotation -> Annotation (markProofBinders context term) annotation
+    Lambda visibility parameter domain body ->
+        Lambda
+            visibility
+            parameter
+            (fmap (markType context) domain)
+            (markProofBinders (bindWritten parameter domain context) body)
+    Let name annotation definition body ->
+        Let
+            name
+            (fmap (markType context) annotation)
+            (markProofBinders context definition)
+            (markProofBinders (bindWritten name annotation context) body)
+    Application visibility function argument ->
+        Application visibility (markProofBinders context function) (markProofBinders context argument)
+    Case target motive branches ->
+        Case (markProofBinders context target) motive (map (markBranch context) branches)
+    Projection target field -> Projection (markProofBinders context target) field
+    RecordLiteral name fields -> RecordLiteral name [(field, markProofBinders context value) | (field, value) <- fields]
+    Tuple elements -> Tuple (map (markProofBinders context) elements)
+    ByRun inner -> ByRun (markProofBinders context inner)
+    other -> other
+
+{- | replaces a written type by the proof marker when it is a proposition.
+the type is read in the scope where it is written, so a proposition variable
+bound by an earlier parameter counts.
+-}
+markType :: Context -> Expression -> Expression
+markType context written
+    | isProposition context written = proofBinderMarker
+    | otherwise = written
+
+{- | enters a binder in scope: its written type when there is one, else unknown.
+an unwritten type hides the name, so it is never read as a proof.
+-}
+bindWritten :: Identifier -> Maybe Expression -> Context -> Context
+bindWritten name written context = case written of
+    Just declared -> extendContextType name declared context
+    Nothing -> withUnknownBinders [name] context
+
+{- | rewrites one alternative: the names its pattern binds have no known type, and
+its local definitions and guards see the names bound before them.
+-}
+markBranch :: Context -> CaseBranch -> CaseBranch
+markBranch context (CaseBranch pattern alternatives wheres) =
+    let patternScope = withUnknownBinders (patternBindings pattern) context
+        (whereScope, markedWheres) = markStatements patternScope wheres
+     in CaseBranch pattern (map (markAlternative whereScope) alternatives) markedWheres
+
+-- | rewrites one guarded right-hand side, each guard seeing the names bound by those before it.
+markAlternative :: Context -> GuardedRhs -> GuardedRhs
+markAlternative context (GuardedRhs guards body) =
+    let (scope, markedGuards) = markGuards context guards
+     in GuardedRhs markedGuards (markProofBinders scope body)
+
+-- | rewrites guards in order, hiding the names a pattern guard binds from then on.
+markGuards :: Context -> [Guard] -> (Context, [Guard])
+markGuards context [] = (context, [])
+markGuards context (guard : rest) =
+    let (scope, markedGuard) = case guard of
+            BoolGuard condition -> (context, BoolGuard (markProofBinders context condition))
+            PatGuard pattern source -> (withUnknownBinders (patternBindings pattern) context, PatGuard pattern (markProofBinders context source))
+        (finalScope, markedRest) = markGuards scope rest
+     in (finalScope, markedGuard : markedRest)
+
+{- | rewrites local statements in order and returns the scope they leave.
+a definition with a written type enters that type, as a function signature does.
+-}
+markStatements :: Context -> [Statement] -> (Context, [Statement])
+markStatements context [] = (context, [])
+markStatements context (statement : rest) =
+    let (scope, markedStatement) = markStatement context statement
+        (finalScope, markedRest) = markStatements scope rest
+     in (finalScope, markedStatement : markedRest)
+
+{- | rewrites one local statement.
+a function written as clauses becomes a definition of its compiled lambda.
+-}
+markStatement :: Context -> Statement -> (Context, Statement)
+markStatement context statement = case statement of
+    Definition partial name written definition ->
+        let scope = bindWritten name written context
+         in (scope, Definition partial name (fmap (markType context) written) (markProofBinders scope definition))
+    FunctionDefinition partial name written clauses ->
+        let scope = bindWritten name written context
+            compiled = markProofBinders scope (compileClauses written clauses)
+         in (scope, Definition partial name (fmap (markType context) written) compiled)
+    FunctionClause clause ->
+        let scope = withUnknownBinders [clauseName clause] context
+         in (scope, Definition False (clauseName clause) Nothing (markProofBinders scope (compileClauses Nothing [clause])))
+    other -> (context, other)
