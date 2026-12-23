@@ -254,46 +254,46 @@ theorem Ordered.plainBack (sig : Ordered U) :
     exact ih (e.trans ext) (fun d => ih' (d.extend e)) (fun g G h => plain g G (e.families h))
       g G j M found member
 
-/-- **adequacy of erasure for plain signatures, given the realisation of erasure.** a closed
+/-- **adequacy of erasure for plain programs, given the realisation of erasure.** a closed
 erasable term at an observation type, whose erasure runs to a value, is convertible to the
 decoding of the value. the realisation lemma is the only assumption: it says that the model
 accounts for the runs of erased code. -/
-theorem Ordered.plain_adequate (sig : Ordered S)
-    (plain : ∀ f F, S.families f = some F → F.Plain) (R : Runtime) (real : Realisation S R) :
-    Adequate S R := by
-  intro A u v e steps unfoldings obs ty erasable he ev quote dec
-  have model : Interprets S S R := sig.plainModel plain R
-  have rl := real ty erasable he ev
+theorem Ordered.plain_adequate {P : Program} (sig : Ordered P.sig)
+    (plain : ∀ f F, P.sig.families f = some F → F.Plain) (R : Runtime)
+    (real : Realisation P R) : Adequate P R := by
+  intro hR A u v e steps unfoldings obs ty erasable he ev quote dec
+  have model : Interprets P.sig P.sig R := sig.plainModel plain R
+  have rl := real hR ty erasable he ev
   obtain ⟨⟨i, tyA⟩, fo⟩ := obs
   rcases fo.plain sig .nil plain with eq | ⟨g, G, j, foundG, plainG, ⟨M, member⟩, eq⟩
-  · have sorts : Related S R (.sort 0) A .litTy := model.equality eq
+  · have sorts : Related P.sig R (.sort 0) A .litTy := model.equality eq
     obtain ⟨T, m, n⟩ := sorts.decode
-    have eT : meaningOf S R A = litSem S := by
+    have eT : meaningOf P.sig R A = litSem P.sig := by
       rw [m.chosen]
-      exact (n.unique (lit_meaning S R))
+      exact (n.unique (lit_meaning P.sig R))
     rw [eT] at rl
     obtain ⟨n, ru, rfl⟩ := rl
-    have tC : Typed S (.lit n) A := .conv .lit (.symm eq)
-    have eqC : Equal S u (.lit n) A := .convEq ru.2.2 (.symm eq)
-    have tree : retainedTree S (.lit n) = some (.lit n) := rfl
+    have tC : Typed P.sig (.lit n) A := .conv .lit (.symm eq)
+    have eqC : Equal P.sig u (.lit n) A := .convEq ru.2.2 (.symm eq)
+    have tree : retainedTree P.sig (.lit n) = some (.lit n) := rfl
     exact .trans eqC (.symm (dec (.lit n) (.lit n) .lit tC tree))
-  · have sorts : Related S R (.sort G.level) A (.data g j .nil .nil) := model.equality eq
+  · have sorts : Related P.sig R (.sort G.level) A (.data g j .nil .nil) := model.equality eq
     obtain ⟨T, m, n⟩ := sorts.decode
-    have same : meaningOf S R A = meaningOf S R (.data g j .nil .nil) := by
+    have same : meaningOf P.sig R A = meaningOf P.sig R (.data g j .nil .nil) := by
       rw [m.chosen, n.chosen]
-    have tD : Typed S u (.data g j .nil .nil) := .conv ty eq
+    have tD : Typed P.sig u (.data g j .nil .nil) := .conv ty eq
     rw [same] at rl
-    obtain ⟨T', cT, tT, eT, rT⟩ := sig.plainBack (Extends.refl S) model plain g G j M foundG member
-      u v tD rl
-    have tA : Typed S T' A := .conv tT (.symm eq)
-    have eA : Equal S u T' A := .convEq eT (.symm eq)
+    obtain ⟨T', cT, tT, eT, rT⟩ :=
+      sig.plainBack (Extends.refl P.sig) model plain g G j M foundG member u v tD rl
+    have tA : Typed P.sig T' A := .conv tT (.symm eq)
+    have eA : Equal P.sig u T' A := .convEq eT (.symm eq)
     exact .trans eA (.symm (dec T' v cT tA rT))
 
-/-- **the theorem of the paper for plain signatures**, given the realisation of erasure: the
-kernel claims hold, and so does adequacy. -/
-theorem Ordered.plain_pure (sig : Ordered S)
-    (plain : ∀ f F, S.families f = some F → F.Plain) (R : Runtime) (real : Realisation S R) :
-    PureTheorem S R :=
+/-- **the theorem of the paper for plain programs**, given the realisation of erasure: the kernel
+claims hold, and so does adequacy. -/
+theorem Ordered.plain_pure {P : Program} (sig : Ordered P.sig)
+    (plain : ∀ f F, P.sig.families f = some F → F.Plain) (R : Runtime)
+    (real : Realisation P R) : PureTheorem P R :=
   ⟨sig.plain_pureKernel plain R, sig.plain_adequate plain R real⟩
 
 end LambdaP.Full

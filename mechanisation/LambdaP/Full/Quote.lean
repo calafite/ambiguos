@@ -111,14 +111,15 @@ theorem plain_decoding (plain : ∀ f F, S.families f = some F → F.Plain) (A :
   rw [tree.quote plain ⟨A, ty⟩ v rt]
   exact .reflexive ty
 
-/-- **adequacy of erasure for plain signatures with the decoding of their runtime values**, given
+/-- **adequacy of erasure for plain programs with the decoding of their runtime values**, given
 the realisation of erasure: a closed erasable term at an observation type, whose erasure runs to
 a value, is convertible to the constructor tree which the value is the retained tree of. -/
-theorem Ordered.plain_adequate_quote (sig : Ordered S)
-    (plain : ∀ f F, S.families f = some F → F.Plain) (R : Runtime) (real : Realisation S R)
-    {A u v e steps unfoldings} (obs : Observation S A) (ty : Typed S u A)
-    (erasable : Erasable S u) (he : erase S u = some e)
-    (ev : Eval R .nil e steps unfoldings v) : Equal S u (quoteVal false v) A :=
-  sig.plain_adequate plain R real obs ty erasable he ev _ (plain_decoding plain A)
+theorem Ordered.plain_adequate_quote {P : Program} (sig : Ordered P.sig)
+    (plain : ∀ f F, P.sig.families f = some F → F.Plain) (R : Runtime)
+    (real : Realisation P R) (runs : P.Runs R) {A u v e steps unfoldings}
+    (obs : Observation P.sig A) (ty : Typed P.sig u A) (erasable : Erasable P.sig u)
+    (he : erase P.sig u = some e) (ev : Eval R .nil e steps unfoldings v) :
+    Equal P.sig u (quoteVal false v) A :=
+  sig.plain_adequate plain R real runs obs ty erasable he ev _ (plain_decoding plain A)
 
 end LambdaP.Full

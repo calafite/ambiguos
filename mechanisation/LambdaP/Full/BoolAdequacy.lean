@@ -69,13 +69,24 @@ theorem bool_decoding : Decoding signature boolType boolQuote := by
 theorem bool_observation : Observation signature boolType :=
   ⟨⟨0, bool_typed []⟩, bool_first_order_with false []⟩
 
+/-- the program of the booleans: the family, no definitions. -/
+def program : Program := ⟨signature, fun _ => none⟩
+
+/-- the runtime environment of the program of the booleans, with no atomic tables. -/
+def machine : Runtime := program.machine fun _ _ => none
+
+/-- the runtime environment runs the program. -/
+theorem machine_runs : program.Runs machine :=
+  program.runs _ fun o p h => by
+    simp [program, signature, Signature.family, Signature.empty] at h
+
 /-- **adequacy of erasure at the booleans**, given the realisation of erasure: a closed erasable
 boolean whose erasure runs to a value is convertible to the decoding of the value. -/
-theorem bool_adequate (real : Realisation signature emptyRun) {u v e steps unfoldings}
+theorem bool_adequate (real : Realisation program machine) {u v e steps unfoldings}
     (ty : Typed signature u boolType) (erasable : Erasable signature u)
-    (he : erase signature u = some e) (ev : Eval emptyRun .nil e steps unfoldings v) :
+    (he : erase signature u = some e) (ev : Eval machine .nil e steps unfoldings v) :
     Equal signature u (boolQuote v) boolType :=
-  ordered.plain_adequate plain_signature emptyRun real bool_observation ty erasable he ev _
-    bool_decoding
+  ordered.plain_adequate (P := program) plain_signature machine real machine_runs
+    bool_observation ty erasable he ev _ bool_decoding
 
 end LambdaP.Full.PlainExamples

@@ -59,25 +59,28 @@ convertible to that tree. -/
 def Decoding (S : Signature) (A : Tm) (quote : Val → Tm) : Prop :=
   ∀ C v, CtorTree S none C → Typed S C A → retainedTree S C = some v → Equal S (quote v) C A
 
-/-- **adequacy of erasure**: a closed erasable term at an observation type, whose erasure runs to
-a value, is convertible to the decoding of the value. -/
-def Adequate (S : Signature) (R : Runtime) : Prop :=
-  ∀ {A u v e steps unfoldings}, Observation S A → Typed S u A → Erasable S u →
-    erase S u = some e → Eval R .nil e steps unfoldings v →
-    ∀ quote, Decoding S A quote → Equal S u (quote v) A
+/-- **adequacy of erasure** for a program with a runtime environment which runs it: a closed
+erasable term at an observation type, whose erasure runs to a value, is convertible to the
+decoding of the value. -/
+def Adequate (P : Program) (R : Runtime) : Prop :=
+  P.Runs R → ∀ {A u v e steps unfoldings}, Observation P.sig A → Typed P.sig u A →
+    Erasable P.sig u → erase P.sig u = some e → Eval R .nil e steps unfoldings v →
+    ∀ quote, Decoding P.sig A quote → Equal P.sig u (quote v) A
 
 /-- **realisation of erasure**: a successful run of the erasure of a closed erasable term returns
-a realiser of the term at its interpretation. this is the lemma on realisation of the paper. -/
-def Realisation (S : Signature) (R : Runtime) : Prop :=
-  ∀ {A u e steps unfoldings v}, Typed S u A → Erasable S u → erase S u = some e →
-    Eval R .nil e steps unfoldings v → (meaningOf S R A).real u v
+a realiser of the term at its interpretation. this is the closed case of the lemma on realisation
+of the paper, for a runtime environment which runs the program. -/
+def Realisation (P : Program) (R : Runtime) : Prop :=
+  P.Runs R → ∀ {A u e steps unfoldings v}, Typed P.sig u A → Erasable P.sig u →
+    erase P.sig u = some e → Eval R .nil e steps unfoldings v →
+    (meaningOf P.sig R A).real u v
 
-/-- **the theorem of the paper on the pure target** for a signature with a runtime: the kernel
-claims and adequacy of erasure. -/
-structure PureTheorem (S : Signature) (R : Runtime) : Prop where
+/-- **the theorem of the paper on the pure target** for a program with a runtime environment: the
+kernel claims and adequacy of erasure. -/
+structure PureTheorem (P : Program) (R : Runtime) : Prop where
   /-- consistency, disjoint constructors and canonicity at data types. -/
-  kernel : PureKernel S
+  kernel : PureKernel P.sig
   /-- adequacy of erasure at observation types. -/
-  adequacy : Adequate S R
+  adequacy : Adequate P R
 
 end LambdaP.Full
