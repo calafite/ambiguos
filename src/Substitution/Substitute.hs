@@ -1,7 +1,12 @@
 {-# LANGUAGE OverloadedStrings #-}
 
+-- author: Walter Linhares
+-- created: 2026-11-29
+-- modified: 2026-12-23
+
 module Substitution.Substitute
     ( substitute
+    , substituteBranch
     , substituteRhs
     , substituteStmt
     , substituteClause
@@ -104,6 +109,7 @@ substituteUnderBinder target replacement binder additionalFreeVariables body reb
     replacementFreeVariables = freeVariables replacement
     bodyFreeVariables = freeVariables body
 
+-- | substitutes in a case branch, leaving it alone when the branch rebinds the name and renaming its binders that would capture a free name of the replacement.
 substituteBranch :: Identifier -> Expression -> CaseBranch -> CaseBranch
 substituteBranch target replacement (CaseBranch pat rhss wheres)
     | target `elem` patternBindings pat || target `elem` concatMap statementBindings wheres =

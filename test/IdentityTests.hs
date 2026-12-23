@@ -6,7 +6,7 @@
 module IdentityTests (testIdentity) where
 
 import AST (CaseBranch (..), Expression (..), GuardedRhs (..), Identifier (..), Literal (..), Pattern (..))
-import Compiler.LIR (LExpr (..))
+import Compiler.LIR (LAlt (..), LDecl (..), LExpr (..), LModule (..))
 import Compiler.LIR.Erase (eraseSelectedDefinitions)
 import Compiler.LIR.Eval (LValue (..), evalExpression)
 import Compiler.LIR.Lint (lintModule)
@@ -169,13 +169,54 @@ testCompiledMatches base = do
                 , ""
                 , "endRead :: Id Int 7 7 -> Int"
                 , "endRead p = case p of { Refl _ v -> v }"
+                , ""
+                , "partial spinNat :: Nat -> Nat"
+                , "spinNat n = spinNat n"
+                , ""
+                , "deadEnd :: Id Nat (spinNat Zero) (spinNat Zero) -> Nat"
+                , "deadEnd p = case p of { Refl _ v -> Zero }"
+                , ""
+                , "lazyEnd :: Id Nat (spinNat Zero) (spinNat Zero) -> Bool -> Nat"
+                , "lazyEnd p flag = case p of { Refl _ v -> if flag then Zero else v }"
                 ]
-    case eraseSelectedDefinitions context (map Identifier ["agreeing", "differing", "endRead"]) of
+    case eraseSelectedDefinitions context (map Identifier ["agreeing", "differing", "endRead", "spinNat", "deadEnd", "lazyEnd"]) of
         Left errors -> assert False ("the identity probes failed to erase: " ++ show errors)
         Right lmodule -> do
             let call name arguments = evalExpression lmodule (foldl LApp (LGlobal (Identifier name)) arguments)
                 five = LLit (LitInt 5)
-            assert (lintModule lmodule == Right ()) "the erased identity probes lint"
+            assert (lintModule lmodule == Right ()) ("the erased identity probes lint: " ++ show (lintModule lmodule))
             assert (call "agreeing" [LUnitErased, five] == Right (LValLit (LitInt 5))) "a match on a proof between equal ends runs its branch"
             assert (call "differing" [LUnitErased, LUnitErased, LUnitErased, five] == Right (LValLit (LitInt 5))) "a match on a proof between variables runs its branch"
             assert (call "endRead" [LUnitErased] == Right (LValLit (LitInt 7))) "the end named by a pattern comes from the type"
+            let bodyOf name = maybe LUnreachable ldeclBody (Map.lookup (Identifier name) (lmoduleDeclarations lmodule))
+            assert (not (bindsGlobal (Identifier "spinNat") (bodyOf "deadEnd"))) "an unused end of an identity proof is not bound by a strict let"
+            assert (not (mentionsGlobal (Identifier "spinNat") (bodyOf "deadEnd"))) "an unused end of an identity proof is never computed"
+            assert (not (bindsGlobal (Identifier "spinNat") (bodyOf "lazyEnd"))) "a used end of an identity proof is computed where it is used"
+            assert (mentionsGlobal (Identifier "spinNat") (bodyOf "lazyEnd")) "a used end of an identity proof is still computed"
+
+-- | the direct subexpressions of an erased expression.
+subExpressions :: LExpr -> [LExpr]
+subExpressions expression = case expression of
+    LLam _ body -> [body]
+    LApp function argument -> [function, argument]
+    LCon _ arguments -> arguments
+    LPrim _ arguments -> arguments
+    LLet _ value body -> [value, body]
+    LLetRec bindings body -> map snd bindings ++ [body]
+    LCase scrutinee alternatives -> scrutinee : map alternativeBody alternatives
+    _ -> []
+  where
+    alternativeBody alternative = case alternative of
+        LAltCon _ _ body -> body
+        LAltLit _ body -> body
+        LAltDefault body -> body
+
+-- | tells whether an erased expression refers to a global anywhere.
+mentionsGlobal :: Identifier -> LExpr -> Bool
+mentionsGlobal name expression = expression == LGlobal name || any (mentionsGlobal name) (subExpressions expression)
+
+-- | tells whether an erased expression has a let whose value refers to a global, which a strict run computes on entry.
+bindsGlobal :: Identifier -> LExpr -> Bool
+bindsGlobal name expression = case expression of
+    LLet _ value _ | mentionsGlobal name value -> True
+    _ -> any (bindsGlobal name) (subExpressions expression)

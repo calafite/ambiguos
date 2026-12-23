@@ -34,7 +34,7 @@ import Evaluation (Environment, Neutral (..), Value (..), areDefinitionallyEqual
 import Evaluation.Value (insertVar)
 import PatternMatch (normalizePattern)
 import Pretty (prettyPrimType)
-import Substitution (alphaEquivalent, freeVariables, freshLocalIdentifier, patternBindings, statementBindings, substitute)
+import Substitution (alphaEquivalent, freeVariables, freshLocalIdentifier, patternBindings, statementBindings, substitute, substituteBranch)
 import TypeChecker.Irrelevance (isPropConstructor, isProposition)
 import TypeChecker.Meta (freshNamedMeta, stripLocated, unfoldApp, zonk)
 import TypeChecker.Types (
@@ -579,23 +579,44 @@ isIdentityReflPossible context typeA lhs rhs = do
 
 an identity proof has no content at run time, so a match must never read the
 type or the end from it. both are the arguments of the identity type being
-matched, and a pattern variable for either is therefore defined by that
-argument in the branch, while the pattern itself becomes a wildcard. a pattern
-that matches deeper than a variable or a wildcard keeps its form, and the
-evaluator refuses to read what it cannot see.
+matched, and a pattern variable for either stands for that argument in the
+branch, while the pattern itself becomes a wildcard. the argument is written
+into the branch where the variable is used, so an end that is never read is
+never computed and one that is read is computed where it is read, as the
+reference checker does. a pattern that matches deeper than a variable or a
+wildcard keeps its form, and the evaluator refuses to read what it cannot see.
 -}
-bindReflexivityFields :: [Pattern] -> (Expression, Expression) -> Expression -> CaseBranch -> CaseBranch
-bindReflexivityFields patterns (kindA, typeA) endpoint branch = case patterns of
+bindReflexivityFields :: [Pattern] -> Expression -> Expression -> CaseBranch -> CaseBranch
+bindReflexivityFields patterns typeA endpoint branch = case patterns of
     [typePattern, endPattern]
-        | Just typeDefinitions <- fieldDefinition kindA typeA typePattern
-        , Just endDefinitions <- fieldDefinition typeA endpoint endPattern ->
-            branch{branchPattern = PatWild, branchWhere = typeDefinitions ++ endDefinitions ++ branchWhere branch}
+        | Just typeName <- fieldName typePattern
+        , Just endName <- fieldName endPattern ->
+            writeField typeSlot typeA (writeField endSlot endpoint (renamed typeName endName))
     _ -> branch
   where
-    fieldDefinition annotation value pattern = case pattern of
-        PatWild -> Just []
-        PatVar name -> Just [Definition False name (Just annotation) value]
+    typeSlot = Identifier "type#"
+    endSlot = Identifier "end#"
+    wildcardBranch = branch{branchPattern = PatWild}
+    renamed typeName endName = renameField typeName typeSlot (renameField endName endSlot wildcardBranch)
+
+    fieldName pattern = case pattern of
+        PatWild -> Just Nothing
+        PatVar name -> Just (Just name)
         _ -> Nothing
+
+{- | renames the pattern variable of a field to a slot name no program can write.
+
+both fields are renamed before either is written, so a name that the written
+value mentions is never replaced twice. a field matched by a wildcard has no name.
+-}
+renameField :: Maybe Identifier -> Identifier -> CaseBranch -> CaseBranch
+renameField fieldVariable slot branch = case fieldVariable of
+    Nothing -> branch
+    Just name -> substituteBranch name (Variable slot) branch
+
+-- | writes the value of a field into every place its slot name is read.
+writeField :: Identifier -> Expression -> CaseBranch -> CaseBranch
+writeField = substituteBranch
 
 {- | make a match on reflexivity compute on every proof when the two ends agree.
 
@@ -704,7 +725,7 @@ checkIdentityCaseBranches synthesizeElab' checkElab' checkWheres' context elabTa
                                     _ ->
                                         (refinedCtx, applyRefinements refinements expType)
                         rebuilt <- rebuildWith origPat refContext branchExpected rhss wheres
-                        pure (bindReflexivityFields argPatterns (kindA, unifiedA) unifiedX rebuilt)
+                        pure (bindReflexivityFields argPatterns unifiedA unifiedX rebuilt)
         PatCon other _ ->
             throwError (UnknownConstructor (Identifier "Id") other)
         PatLit literal -> do
