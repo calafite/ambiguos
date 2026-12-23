@@ -232,3 +232,20 @@ and Linked.selection for the infinitary default premise.
   and Presentation.fields for a complete argument tuple. Full/Node proves
   Presentation.nodeAt and Presentation.node including congruence. These
   discharge the first two fields of Family.Model. Elimination remains.
+
+## Where it stands, 2026-12-23 05:20
+
+The build passes (175 jobs), no sorry, standard axioms only. Full/Fundamental
+proves the induction over every rule, given two obligations:
+
+1. Eliminates (Full/Eliminator) for families whose constructors have fields.
+   Proved for nullary constructors (Full/Enumeration). Induct on DataRel,
+   generalised over the right side parameters, motives and methods: get the
+   method pair from SpineAt.method, apply it to the fields (the field binder
+   types are the entry types renamed by skip), then to the hypotheses, each a
+   lambda over the child telescope whose body is an eliminator call related by
+   the induction hypothesis; finish with CasesAt.iota.
+2. Primitive.Reads for signatures with inductive families.
+
+After these: realisation of erasure, observation types and decoding,
+thm:pure, then the calculus theorems.
