@@ -45,7 +45,7 @@ import Evaluation.Strict (
     StrictEvalError (..),
     StrictValue (..),
     defaultByRunStepLimit,
-    evalStrictClosed,
+    evalStrictClosedErased,
     renderStrictError,
     renderStrictValue,
  )
@@ -65,6 +65,7 @@ import TypeChecker.Mutual (ElabOps (..), checkWhereBlockElab)
 import TypeChecker.Operators (numericBinary, numericNegation)
 import TypeChecker.PatternCheck (checkCaseBranches)
 import TypeChecker.PropGuard (guardPropElimination, inspectsConstructors, verifyPropCase)
+import TypeChecker.ProofErasure (strictErasure)
 import TypeChecker.Primitives (
     numericOperator,
     primitiveOpType,
@@ -394,7 +395,7 @@ synthesizeByRun context rawBool = do
                 , (con, _) <- dataConstructors info
                 ]
     existingFacts <- gets elabRunFacts
-    case evalStrictClosed defaultByRunStepLimit (contextValues context) ctorNames zonkedBool of
+    case evalStrictClosedErased (strictErasure context) defaultByRunStepLimit (contextValues context) ctorNames zonkedBool of
         Right (SValCon (Identifier "True") [], stepsUsed) -> do
             let usedFactNames = Set.fromList [n | (n, _, _) <- contextRunFacts context ++ existingFacts]
                 baseIdx = length (contextRunFacts context) + length existingFacts

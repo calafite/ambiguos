@@ -108,6 +108,7 @@ library
                     , TypeChecker.PatternCheck
                     , TypeChecker.PropGuard
                     , TypeChecker.Irrelevance
+                    , TypeChecker.ProofErasure
                     , TypeChecker.CaseCongruence
                     , TypeChecker.CaseSplit
                     , TypeChecker.Elaboration

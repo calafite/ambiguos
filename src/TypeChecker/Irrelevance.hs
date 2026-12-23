@@ -13,6 +13,7 @@ never guess, so an unknown name or an unsolved sort answers no.
 -}
 module TypeChecker.Irrelevance (
     declaresProposition,
+    isProposition,
     isPropConstructor,
     proofTypes,
     withUnknownBinders,

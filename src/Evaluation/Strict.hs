@@ -7,8 +7,12 @@
 module Evaluation.Strict (
     StrictValue (..),
     StrictEvalError (..),
+    StrictErasure (..),
+    ParameterRelevance (..),
+    noStrictErasure,
     defaultByRunStepLimit,
     evalStrictClosed,
+    evalStrictClosedErased,
     renderStrictValue,
     renderStrictError,
 ) where
@@ -29,7 +33,7 @@ import AST (
     bindingKey,
  )
 import Control.Monad (foldM)
-import Control.Monad.Reader (ReaderT (..), ask, runReaderT)
+import Control.Monad.Reader (ReaderT (..), ask, asks, runReaderT)
 import Control.Monad.State.Strict (StateT (..), get, put, runStateT)
 import Control.Monad.Trans (lift)
 import Data.Char (chr)
@@ -46,14 +50,34 @@ import PatternMatch (compileClauses)
 data StrictValue
     = SValLit !Literal
     | SValCon !Identifier ![StrictValue]
-    | SValClosure !Visibility !Identifier !Expression (Map BindingKey StrictValue)
+    | SValClosure !Visibility !Identifier !ParameterRelevance !Expression (Map BindingKey StrictValue)
     | SValPrimOp !PrimOp ![StrictValue]
     | SValPrimReflexivity ![StrictValue]
     | SValRefl !StrictValue !StrictValue
     | SValJ ![StrictValue]
     | SValArray ![StrictValue]
     | SValErased
+    | SValProof
     deriving (Eq, Show)
+
+{- | whether a function parameter carries a value or a proof.
+a proof parameter is never given an evaluated argument.
+-}
+data ParameterRelevance
+    = RelevantParameter
+    | ProofParameter
+    deriving (Eq, Show)
+
+{- | what the checker knows about proofs, decided by the sort of each type.
+the evaluator never reads a type itself: it only asks these questions about
+names and written types, and an unknown answer is always no.
+-}
+data StrictErasure = StrictErasure
+    { erasureNameIsProof :: Identifier -> Bool
+    , erasureTypeIsProof :: Expression -> Bool
+    , erasureConstructorFields :: Identifier -> [Bool]
+    , erasureProofConstructor :: Identifier -> Bool
+    }
 
 data StrictEvalError
     = StrictStepLimitExceeded !Int
@@ -67,6 +91,7 @@ data StrictConfig = StrictConfig
     { strictStepLimit :: !Int
     , strictGlobals :: !(Map Identifier Expression)
     , strictConstructors :: !(Set Identifier)
+    , strictErasure :: StrictErasure
     }
 
 type StrictEnv = Map BindingKey StrictValue
@@ -91,9 +116,35 @@ evalStrictClosed ::
     Set Identifier ->
     Expression ->
     Either StrictEvalError (StrictValue, Int)
-evalStrictClosed stepLimit defs ctorNames expr = do
+evalStrictClosed = evalStrictClosedErased noStrictErasure
+
+{- | the erasure that knows no proofs, so every value is evaluated.
+callers without a checked context use it and keep the plain behaviour.
+-}
+noStrictErasure :: StrictErasure
+noStrictErasure =
+    StrictErasure
+        { erasureNameIsProof = const False
+        , erasureTypeIsProof = const False
+        , erasureConstructorFields = const []
+        , erasureProofConstructor = const False
+        }
+
+{- | evaluates a closed expression and never evaluates what the erasure calls a proof.
+a proof named by a global, written as a parameter or let type, or stored in a
+constructor field becomes the proof value, so a proof that loops or fails is
+never run. every other rule is the one of the plain entry point.
+-}
+evalStrictClosedErased ::
+    StrictErasure ->
+    Int ->
+    Map Identifier Expression ->
+    Set Identifier ->
+    Expression ->
+    Either StrictEvalError (StrictValue, Int)
+evalStrictClosedErased erasure stepLimit defs ctorNames expr = do
     let allCtors = Set.union ctorNames (Set.fromList [Identifier "[]", Identifier ":"])
-        cfg = StrictConfig stepLimit defs allCtors
+        cfg = StrictConfig stepLimit defs allCtors erasure
     (val, remaining) <- runStateT (runReaderT (evalStrict Map.empty expr) cfg) stepLimit
     pure (val, stepLimit - remaining)
 
@@ -152,22 +203,22 @@ evalStrict env expression = case unfoldStrictApp expression of
         PrimOp op
             | isIOPrimOp op -> throwStrict (StrictImpureIO op)
             | otherwise -> pure (SValPrimOp op [])
-        Lambda vis param _ body -> pure (SValClosure vis param body env)
-        Let param _ defExpr body -> do
-            defVal <- evalStrict env defExpr
+        Lambda vis param domain body -> do
+            relevance <- parameterRelevance domain
+            pure (SValClosure vis param relevance body env)
+        Let param annotation defExpr body -> do
+            defVal <- evalLetDefinition env annotation defExpr
             evalStrict (insertStrictLocal param defVal env) body
         Variable ident -> evalStrictVariable env ident
         Application vis fn arg -> do
             fnVal <- evalStrict env fn
             evalArgAndApply env vis fnVal arg
         Projection term field -> do
-            targetVal <- evalStrict env term
             fnVal <- evalStrictVariable env field
-            applyStrictValue fnVal targetVal
+            evalArgAndApply env Explicit fnVal term
         RecordLiteral name fields -> do
             conVal <- evalStrictVariable env (Identifier ("mk" <> unIdentifier name))
-            argVals <- mapM (evalStrict env . snd) fields
-            foldM applyStrictValue conVal argVals
+            foldM (\fnVal (_, field) -> evalArgAndApply env Explicit fnVal field) conVal fields
         Tuple [] -> pure (SValCon (Identifier "Unit") [])
         Tuple [single] -> evalStrict env single
         Tuple (firstExpr : restExprs) -> do
@@ -178,6 +229,27 @@ evalStrict env expression = case unfoldStrictApp expression of
             targetVal <- evalStrict env target
             tickStep
             evalStrictCase env targetVal branches
+
+{- | reads whether a written parameter type is a proposition.
+a missing type, or one whose sort the checker cannot show to be a proposition,
+keeps its argument computational.
+-}
+parameterRelevance :: Maybe Expression -> StrictM ParameterRelevance
+parameterRelevance domain = do
+    erasure <- asks strictErasure
+    pure $ case domain of
+        Just written | erasureTypeIsProof erasure written -> ProofParameter
+        _ -> RelevantParameter
+
+{- | evaluates the definition of a let binding unless its written type is a proposition.
+a proof definition is not run: the name is bound to the proof value.
+-}
+evalLetDefinition :: StrictEnv -> Maybe Expression -> Expression -> StrictM StrictValue
+evalLetDefinition env annotation definition = do
+    erasure <- asks strictErasure
+    case annotation of
+        Just written | erasureTypeIsProof erasure written -> pure SValProof
+        _ -> evalStrict env definition
 
 {- | applies a reflexivity spine without evaluating its erased type argument.
 the endpoint and any later arguments still follow ordinary strict evaluation.
@@ -215,21 +287,52 @@ evalStrictVariable env ident = case Map.lookup (bindingKey ident) env of
     Just val -> pure val
     Nothing -> do
         cfg <- ask
-        if Set.member ident (strictConstructors cfg)
-            then pure (SValCon ident [])
-            else case Map.lookup ident (strictGlobals cfg) of
-                Just defExpr -> do
-                    tickStep
-                    evalStrict Map.empty defExpr
-                Nothing -> throwStrict (StrictUnboundVariable ident)
+        if erasureNameIsProof (strictErasure cfg) ident
+            then pure SValProof
+            else
+                if Set.member ident (strictConstructors cfg)
+                    then pure (SValCon ident [])
+                    else case Map.lookup ident (strictGlobals cfg) of
+                        Just defExpr -> do
+                            tickStep
+                            evalStrict Map.empty defExpr
+                        Nothing -> throwStrict (StrictUnboundVariable ident)
 
--- | evaluates an argument according to visibility and applies its function.
+{- | evaluates an argument according to visibility and applies its function.
+an argument the function cannot use is never evaluated: a proof parameter, a
+proof field of a constructor, an implicit argument of a constructor, and any
+argument of an erased function. the proof value stands in for it instead.
+-}
 evalArgAndApply :: StrictEnv -> Visibility -> StrictValue -> Expression -> StrictM StrictValue
 evalArgAndApply env vis fnVal arg = do
-    argVal <- case vis of
-        Implicit -> catchStrictUnbound (evalStrict env arg) (pure SValErased)
-        _ -> evalStrict env arg
-    applyStrictWithVisibility vis fnVal argVal
+    erasure <- asks strictErasure
+    if argumentIsSkipped erasure vis fnVal
+        then applyStrictWithVisibility vis fnVal SValProof
+        else do
+            argVal <- case vis of
+                Implicit -> catchStrictUnbound (evalStrict env arg) (pure SValErased)
+                _ -> evalStrict env arg
+            applyStrictWithVisibility vis fnVal argVal
+
+{- | tells whether the next argument of a function value is never evaluated.
+constructors drop implicit arguments and keep explicit ones by position, so
+the position of an explicit argument is the number of fields given so far.
+-}
+argumentIsSkipped :: StrictErasure -> Visibility -> StrictValue -> Bool
+argumentIsSkipped erasure vis fnVal = case fnVal of
+    SValErased -> True
+    SValProof -> True
+    SValClosure _ _ ProofParameter _ _ -> True
+    SValCon con args
+        | vis /= Explicit -> True
+        | otherwise -> proofFieldAt (erasureConstructorFields erasure con) (length args)
+    _ -> False
+
+-- | reads the flag at a field position, treating a position past the end as a value.
+proofFieldAt :: [Bool] -> Int -> Bool
+proofFieldAt flags position = case drop position flags of
+    flag : _ -> flag
+    [] -> False
 
 -- | applies a value with explicit visibility.
 applyStrictValue :: StrictValue -> StrictValue -> StrictM StrictValue
@@ -240,7 +343,7 @@ closure environments are extended by the parameter's typed local key.
 -}
 applyStrictWithVisibility :: Visibility -> StrictValue -> StrictValue -> StrictM StrictValue
 applyStrictWithVisibility vis fnVal argVal = case fnVal of
-    SValClosure _ param body closureEnv -> do
+    SValClosure _ param _ body closureEnv -> do
         tickStep
         evalStrict (insertStrictLocal param argVal closureEnv) body
     SValCon con args
@@ -266,6 +369,7 @@ applyStrictWithVisibility vis fnVal argVal = case fnVal of
                 pure (updatedArgs !! 3)
             else pure (SValJ updatedArgs)
     SValErased -> pure SValErased
+    SValProof -> pure SValProof
     _ -> throwStrict (StrictRuntimeError ("cannot apply non-function value: " <> renderStrictValue fnVal))
 
 -- | separates a left-associated application into its head and ordered spine.
@@ -300,51 +404,64 @@ evalStrictCase env targetVal (CaseBranch pat rhss wheres : rest) = do
                 Just result -> pure result
                 Nothing -> evalStrictCase env targetVal rest
 
--- | evaluates local declarations and ties recursive function groups.
+{- | evaluates local declarations and ties recursive function groups.
+a declaration whose written type is a proposition is not run: its name is bound
+to the proof value. a function declaration keeps the relevance of its parameter.
+-}
 bindStrictWheres :: StrictEnv -> [Statement] -> StrictM StrictEnv
 bindStrictWheres env [] = pure env
-bindStrictWheres env stmts = go env stmts
+bindStrictWheres env stmts = do
+    erasure <- asks strictErasure
+    go erasure env stmts
   where
-    go curEnv [] = pure curEnv
-    go curEnv remaining =
-        let (fnItems, restAfterFns) = spanFunctionWheres remaining
+    go _ curEnv [] = pure curEnv
+    go erasure curEnv remaining =
+        let (fnItems, restAfterFns) = spanFunctionWheres erasure remaining
          in if not (null fnItems)
                 then
                     let knottedEnv =
                             foldl
-                                (\acc (n, vis, p, b) -> insertStrictLocal n (SValClosure vis p b knottedEnv) acc)
+                                (\acc (n, vis, relevance, p, b) -> insertStrictLocal n (SValClosure vis p relevance b knottedEnv) acc)
                                 curEnv
                                 fnItems
-                     in go knottedEnv restAfterFns
+                     in go erasure knottedEnv restAfterFns
                 else case remaining of
-                    Definition _ name _ defExpr : rest -> do
-                        val <- evalStrict curEnv defExpr
-                        go (insertStrictLocal name val curEnv) rest
+                    Definition _ name annotation defExpr : rest -> do
+                        val <- evalLetDefinition curEnv annotation defExpr
+                        go erasure (insertStrictLocal name val curEnv) rest
                     FunctionDefinition _ name mType clauses : rest -> do
-                        val <- evalStrict curEnv (compileClauses mType clauses)
-                        go (insertStrictLocal name val curEnv) rest
+                        val <- evalLetDefinition curEnv mType (compileClauses mType clauses)
+                        go erasure (insertStrictLocal name val curEnv) rest
                     FunctionClause clause : rest -> do
                         val <- evalStrict curEnv (compileClauses Nothing [clause])
-                        go (insertStrictLocal (clauseName clause) val curEnv) rest
-                    _ : rest -> go curEnv rest
+                        go erasure (insertStrictLocal (clauseName clause) val curEnv) rest
+                    _ : rest -> go erasure curEnv rest
 
-    spanFunctionWheres [] = ([], [])
-    spanFunctionWheres (stmt : rest) = case asFunctionWhere stmt of
+    spanFunctionWheres _ [] = ([], [])
+    spanFunctionWheres erasure (stmt : rest) = case asFunctionWhere erasure stmt of
         Just item ->
-            let (more, tailStmts) = spanFunctionWheres rest
+            let (more, tailStmts) = spanFunctionWheres erasure rest
              in (item : more, tailStmts)
         Nothing -> ([], stmt : rest)
 
-    asFunctionWhere (Definition _ name _ defExpr) = case stripAnnLoc defExpr of
-        Lambda vis param _ body -> Just (name, vis, param, body)
+    asFunctionWhere erasure (Definition _ name annotation defExpr)
+        | not (isProofAnnotation erasure annotation) = lambdaItem erasure name defExpr
+    asFunctionWhere erasure (FunctionDefinition _ name mType clauses)
+        | not (isProofAnnotation erasure mType) = lambdaItem erasure name (compileClauses mType clauses)
+    asFunctionWhere erasure (FunctionClause clause) = lambdaItem erasure (clauseName clause) (compileClauses Nothing [clause])
+    asFunctionWhere _ _ = Nothing
+
+    lambdaItem erasure name defExpr = case stripAnnLoc defExpr of
+        Lambda vis param domain body -> Just (name, vis, relevanceOf erasure domain, param, body)
         _ -> Nothing
-    asFunctionWhere (FunctionDefinition _ name mType clauses) = case stripAnnLoc (compileClauses mType clauses) of
-        Lambda vis param _ body -> Just (name, vis, param, body)
-        _ -> Nothing
-    asFunctionWhere (FunctionClause clause) = case stripAnnLoc (compileClauses Nothing [clause]) of
-        Lambda vis param _ body -> Just (clauseName clause, vis, param, body)
-        _ -> Nothing
-    asFunctionWhere _ = Nothing
+
+    relevanceOf erasure domain = case domain of
+        Just written | erasureTypeIsProof erasure written -> ProofParameter
+        _ -> RelevantParameter
+
+    isProofAnnotation erasure annotation = case annotation of
+        Just written -> erasureTypeIsProof erasure written
+        Nothing -> False
 
 {- | checks guarded right-hand sides in order and returns the first result.
 pattern guards use the same fail-closed erased-value rules as case branches.
@@ -371,13 +488,19 @@ evalStrictGuards env (GuardedRhs guards body : rest) = do
             Just bindings -> evalGuards (foldr (uncurry insertStrictLocal) curEnv bindings) gs
             Nothing -> pure Nothing
 
-{- | rejects matching an absent top-level value and delegates known values to
-the recursive matcher. ignored erased fields remain legal inside real data.
+{- | matches one pattern against a value, reading proofs only where it is safe.
+an absent value selects no branch at all. a proof is matched by a variable or
+wildcard pattern, and by the constructor of a proposition whose fields are all
+proofs; every other pattern on a proof fails, so a proof never picks a branch.
+ignored erased fields remain legal inside real data.
 -}
 matchStrictPattern :: Pattern -> StrictValue -> StrictM (Maybe [(Identifier, StrictValue)])
 matchStrictPattern _ SValErased = throwStrict strictErasedMatchError
-matchStrictPattern pat value = either throwStrict pure (tryMatchStrict pat value)
+matchStrictPattern pat value = do
+    erasure <- asks strictErasure
+    either throwStrict pure (tryMatchStrict erasure pat value)
 
+-- | the failure reported when a pattern would have to inspect an erased value.
 strictErasedMatchError :: StrictEvalError
 strictErasedMatchError = StrictRuntimeError "cannot inspect an erased value during strict evaluation"
 
@@ -385,70 +508,86 @@ strictErasedMatchError = StrictRuntimeError "cannot inspect an erased value duri
 constructor and literal checks on erased fields fail instead of enabling a
 later fallback branch to observe absence as a data mismatch.
 -}
-tryMatchStrict :: Pattern -> StrictValue -> Either StrictEvalError (Maybe [(Identifier, StrictValue)])
-tryMatchStrict pat value = case pat of
+tryMatchStrict :: StrictErasure -> Pattern -> StrictValue -> Either StrictEvalError (Maybe [(Identifier, StrictValue)])
+tryMatchStrict erasure pat value = case pat of
     PatWild -> pure (Just [])
     PatVar name -> pure (Just [(name, value)])
     PatAs name inner -> do
-        matchResult <- tryMatchStrict inner value
+        matchResult <- tryMatchStrict erasure inner value
         pure (((name, value) :) <$> matchResult)
     PatLit (LitString expectedText) -> case value of
-        SValErased -> Left strictErasedMatchError
+        _ | isAbsent value -> Left strictErasedMatchError
         _ -> case strictValueToText value of
             Just actualText | expectedText == actualText -> pure (Just [])
             _ -> pure Nothing
     PatLit lit -> case value of
-        SValErased -> Left strictErasedMatchError
+        _ | isAbsent value -> Left strictErasedMatchError
         SValLit actualLit | literalPatternMatches lit actualLit -> pure (Just [])
         _ -> pure Nothing
     PatCon con pats -> case (con, pats, value) of
         (_, _, SValErased) -> Left strictErasedMatchError
+        (_, _, SValProof) -> matchProofConstructor erasure con pats
         (Identifier "[]", [], SValLit (LitString s))
             | Text.null s -> pure (Just [])
             | otherwise -> pure Nothing
         (Identifier ":", [headPat, tailPat], SValLit (LitString s)) ->
             case Text.uncons s of
                 Just (c, rest) ->
-                    zipMatchStrict [headPat, tailPat] [SValLit (LitChar c), SValLit (LitString rest)]
+                    zipMatchStrict erasure [headPat, tailPat] [SValLit (LitChar c), SValLit (LitString rest)]
                 Nothing -> pure Nothing
         (Identifier "Refl", _, SValRefl typeA x)
             | null pats -> pure (Just [])
-            | length pats == 2 -> zipMatchStrict pats [typeA, x]
+            | length pats == 2 -> zipMatchStrict erasure pats [typeA, x]
             | otherwise -> pure Nothing
         (_, _, SValCon actualCon args)
-            | actualCon == con && length args == length pats -> zipMatchStrict pats args
+            | actualCon == con && length args == length pats -> zipMatchStrict erasure pats args
             | otherwise -> pure Nothing
         _ -> pure Nothing
     PatTuple [] -> case value of
-        SValErased -> Left strictErasedMatchError
+        _ | isAbsent value -> Left strictErasedMatchError
         SValCon (Identifier "Unit") [] -> pure (Just [])
         _ -> pure Nothing
-    PatTuple [single] -> tryMatchStrict single value
+    PatTuple [single] -> tryMatchStrict erasure single value
     PatTuple (firstPat : restPats) ->
         let tailPat = case restPats of
                 [nextPat] -> nextPat
                 _ -> PatTuple restPats
          in case value of
-                SValErased -> Left strictErasedMatchError
-                SValCon (Identifier "Pair") [firstValue, tailValue] -> zipMatchStrict [firstPat, tailPat] [firstValue, tailValue]
+                _ | isAbsent value -> Left strictErasedMatchError
+                SValCon (Identifier "Pair") [firstValue, tailValue] -> zipMatchStrict erasure [firstPat, tailPat] [firstValue, tailValue]
                 _ -> pure Nothing
-    PatList [] -> tryMatchStrict (PatCon (Identifier "[]") []) value
+    PatList [] -> tryMatchStrict erasure (PatCon (Identifier "[]") []) value
     PatList (firstPat : restPats) ->
-        tryMatchStrict (PatCon (Identifier ":") [firstPat, PatList restPats]) value
+        tryMatchStrict erasure (PatCon (Identifier ":") [firstPat, PatList restPats]) value
+
+-- | tells whether a value has no content a pattern may read.
+isAbsent :: StrictValue -> Bool
+isAbsent value = value == SValErased || value == SValProof
+
+{- | matches a constructor pattern against a proof.
+only the constructor of a proposition whose fields are all proofs can match: the
+kernel picks its single branch from the type, never from the proof, and each
+field is again a proof. any other constructor fails closed.
+-}
+matchProofConstructor :: StrictErasure -> Identifier -> [Pattern] -> Either StrictEvalError (Maybe [(Identifier, StrictValue)])
+matchProofConstructor erasure con pats
+    | erasureProofConstructor erasure con && length pats == length (erasureConstructorFields erasure con) =
+        zipMatchStrict erasure pats (map (const SValProof) pats)
+    | otherwise = Left strictErasedMatchError
 
 {- | matches parallel pattern and value lists when their lengths agree.
 recursive erased-field failures propagate without trying sibling branches.
 -}
-zipMatchStrict :: [Pattern] -> [StrictValue] -> Either StrictEvalError (Maybe [(Identifier, StrictValue)])
-zipMatchStrict [] [] = pure (Just [])
-zipMatchStrict (firstPattern : restPatterns) (firstValue : restValues) = do
-    firstResult <- tryMatchStrict firstPattern firstValue
+zipMatchStrict :: StrictErasure -> [Pattern] -> [StrictValue] -> Either StrictEvalError (Maybe [(Identifier, StrictValue)])
+zipMatchStrict _ [] [] = pure (Just [])
+zipMatchStrict erasure (firstPattern : restPatterns) (firstValue : restValues) = do
+    firstResult <- tryMatchStrict erasure firstPattern firstValue
     case firstResult of
         Nothing -> pure Nothing
         Just firstBindings -> do
-            restResult <- zipMatchStrict restPatterns restValues
+            restResult <- zipMatchStrict erasure restPatterns restValues
             pure ((firstBindings ++) <$> restResult)
-zipMatchStrict _ _ = pure Nothing
+zipMatchStrict _ _ _ = pure Nothing
 
 -- | executes a saturated primitive operation or rejects unsupported input.
 applyStrictPrimOp :: PrimOp -> [StrictValue] -> StrictM StrictValue
@@ -617,6 +756,7 @@ renderStrictValue val = case val of
     SValJ _ -> "J"
     SValArray elems -> "[" <> Text.intercalate ", " (map renderStrictValue elems) <> "]"
     SValErased -> "<erased>"
+    SValProof -> "<proof>"
   where
     renderAtom v@(SValCon _ (_ : _)) = "(" <> renderStrictValue v <> ")"
     renderAtom v@(SValRefl{}) = "(" <> renderStrictValue v <> ")"
