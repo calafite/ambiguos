@@ -854,3 +854,60 @@ Proved.
 Classes covered by the closed theorem: tables on literals or no tables (`Pure.pure`), no indices
 (`Pure.pure_unindexed`), early order (`Pure.pure_early`). Not covered: a table over data declared
 after an indexed family. It needs `ReflectsIndices`, item 3 of the list above.
+
+# The source calculus with stages and run facts
+
+Files in `LambdaP/Stages/`, on the terms and tables of `Full/`. Standard axioms only. No rule or
+definition of `Full/` is changed. Order of work: A definitions, B `lem:witness` and `lem:typing`,
+C auxiliary globals, `eq:square`, `lem:simulation`, `thm:adequacy`, D `thm:conservativity`,
+`cor:iff`, `prop:tight`, `prop:cycle`.
+
+## A. Definitions (done, 2026-12-23)
+
+- Stages/Closing: `Closing` sends constants and run facts to closed terms, `Tm.close` applies it.
+  It commutes with renaming, substitution and the operations of a signature. Every translation of
+  the paper (by witnesses, by unrolling, by auxiliary globals, elimination of definitions) is one.
+- Stages/Fixed: `Family.Fixed`, `Primitive.Fixed`, declarations which a closing leaves alone, and the
+  computed types and reducts of such declarations (`methodTele_close`, `elimReduct_close`).
+- Stages/Source: `Stage`, `Stages` (a list, newest first), `Base`, `load`, `opaques`, `machine`,
+  `HasFact`, `Judge`, `WellFormed`, `Conservative`. The evaluator and the scope of facts are
+  parameters (`Calculus`), and `strict` is the calculus of the paper.
+- Stages/Names: `Judge.named` (a typed term mentions only declared names), `Judge.scoped`,
+  `Tm.close_congr`, `eraseWith_congr`, `Judg.source` (every pure judgement is a source judgement).
+- Stages/Translation: `Translates` (the condition at each kind of declaration) and
+  `Translates.judg` (then the closing preserves every judgement of the source calculus).
+- Stages/Example: `Example.stages_formed`, a well-formed signature with two partial blocks and two
+  run facts. The type of the second partial constant mentions the first, and the second run uses the
+  proof given by the first run fact.
+
+### Rules and side conditions of the paper
+
+| Paper, sec:calculus | Lean clause |
+| --- | --- |
+| signature (D, total, partial, run facts) | `Base` (D, primitives, initial definitions) and `Stages` |
+| rules of the pure calculus | constructors of `Judge`, the same text as `Judg` over `(load B r).sig` |
+| T-Partial: (p : A_p, w_p, F_p) in the signature gives p : A_p | `Judge.partialConst`, premise `opaques r p = some d` |
+| T-ByRun: (b_i, N_i) is a run fact | `Judge.byRun`, premise `K.scope r i earlier b budget`, for `strict` this is `HasFact` |
+| T-ByRun: i < j, the stage of the declaration being checked | `HasFact` in the prefix `r` of that declaration (`HasFact.lt`) |
+| T-ByRun: b_i is a boolean in the prefix of i, empty context | premise `Judge earlier [] (.typed b boolType)` |
+| T-ByRun: FV(b_i) is empty | premise `b.Scoped 0` (follows from the previous one, `Judge.scoped`) |
+| T-ByRun: eval within N_i of the erasure in E of the prefix returns (True, s_i) | premises `sourceCode B earlier b = some e`, `K.run (machine B earlier) e steps unfoldings trueValue`, `steps ≤ budget` |
+| no unfolding of partial constants, no reduction of byRun to reflexivity | no constructor of `Judge` concludes an equality at `.const p` for partial p or at `.byRun i` |
+| stages: base, total, structural block, partial block, one run fact | `WellFormed.base`, `.total`, `.block`, `.partials`, `.fact` |
+| all dependencies of a stage lie in its prefix | every check of a stage is a `Judge` over its prefix |
+| A_p a type and w_p : A_p in the prefix | `WellFormed.partials`, premise `Checked K B r d.type d.witness` |
+| F_p : A_p in the prefix with opaque placeholders for the block | `WellFormed.partials`, premise `Judge K B (.partials M :: r) [] (.typed d.body d.type)` |
+| a run in a body does not depend on its block | `HasFact` gives only stages below the block |
+| every body, witness and run boolean is erasable | `Runnable` in `.total` and `.partials`, `Erasable` in `.block` and `.fact` |
+| a recorded run for every fact | `WellFormed.fact`, premise `Succeeds` |
+| E maps partial p to the erasure of F_p, a total global to its runtime body | `machine`, `partialCode`, `Program.addTotal`, `Program.addBlock` |
+| erasure of p is p, of byRun is () | `eraseWith` with `runtimeName`, `.byRun` clause of `eraseWith` |
+| conservative over the base | `Conservative` |
+
+Representation choices. A run proof is named by the number of its stage (`Tm.byRun i`) and not by its
+boolean, so two facts with one boolean have two proofs. The placeholders of a block are constants
+without an unfolding rule, not context variables. The booleans are family 0 of the base. Erasure is
+a partial function on raw syntax, so a stage also records that the code exists, as `Pure` does.
+Higher-order primitives with their own cost, and a source case without recursion lowered to a
+runtime case, are absent from `Full/` and so from here (a structural block whose hypotheses are not used
+gives the runtime case).

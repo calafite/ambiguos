@@ -141,3 +141,9 @@ import LambdaP.Full.ParamExamples
 import LambdaP.Full.VecExamples
 import LambdaP.Full.LazyExamples
 import LambdaP.Full.WExamples
+import LambdaP.Stages.Closing
+import LambdaP.Stages.Fixed
+import LambdaP.Stages.Source
+import LambdaP.Stages.Names
+import LambdaP.Stages.Translation
+import LambdaP.Stages.Example
