@@ -16,4 +16,4 @@ import LambdaP.Full.Erasure
 import LambdaP.Full.Structural
 import LambdaP.Full.Computation
 import LambdaP.Full.Tables
-import LambdaP.Full.Per
+import LambdaP.Full.InterpLaws

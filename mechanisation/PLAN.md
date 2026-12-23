@@ -95,13 +95,13 @@ uniqueness of the interpretation) build with no sorry.
   of substitution are still open. There is no derivation of Ordered from
   Pure yet. No claim about runs follows just from generating bodies.
 
+Done since: Full/Families, DataLaws, InterpLaws (every interpreted type is a
+partial equivalence closed under typed head expansion, telescopes and families
+included).
+
 ## Next
 
-1. Partial equivalence laws (symmetry, transitivity, head expansion,
-   realisers closed under equality) for every interpreted type, then for
-   telescopes. Two additions to the model are needed for symmetry of families:
-   `DataRel.value` must state the index condition for both field spines, and
-   the data case of `Interp` must ask that declared recursive indices respect
-   related substitutions.
-2. The fundamental lemma over `Judg`, one case per rule.
-3. thm:pure from it; then plan items 7 to 11.
+1. The fundamental lemma over `Judg`, one case per rule. Choose the semantic
+   type of a closed type canonically (it is unique), so that telescope
+   hypotheses need no existential family of semantic types.
+2. thm:pure from it; then plan items 7 to 11.
