@@ -2,7 +2,7 @@
 
 -- author: Walter Linhares
 -- created: 2026-12-08
--- modified: 2026-12-22
+-- modified: 2026-12-23
 
 {- | typing and reduction of @case@ on constructors, literals and equality
 proofs. it sits beside the generic kernel and reaches it only through the
@@ -336,6 +336,9 @@ mutuallyDefined env dataName = any containsOther (stronglyConnComp nodes)
                 CyclicSCC members -> members
          in dataName `elem` names && any (/= dataName) names
 
+-- | check the alternatives of a constructor case: each must be a distinct
+-- constructor of the scrutinee datatype, none may be missing, and every body must
+-- have the motive applied to the constructor's own indices and value.
 checkAlternatives :: CaseOps -> GlobalEnv -> [Term] -> Identifier -> DataDecl -> [Term] -> Term -> [CaseAlt] -> Either CoreError ()
 checkAlternatives ops env locals dataName declaration parameters motive alternatives = do
     foldM_ checkForm [] alternatives

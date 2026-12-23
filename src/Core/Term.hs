@@ -1,6 +1,6 @@
 -- author: Walter Linhares
 -- created: 2026-12-08
--- modified: 2026-12-22
+-- modified: 2026-12-23
 
 -- | de bruijn operations on core terms: shifting, substitution and application
 -- spines. case alternatives bind as many variables as their binder count.
@@ -82,6 +82,7 @@ applicationSpine = go []
         Application visibility function argument -> go ((visibility, argument) : arguments) function
         _ -> (term, arguments)
 
+-- | apply a head term to arguments from left to right, keeping each visibility.
 applyMany :: Term -> [(Visibility, Term)] -> Term
 applyMany = foldl (\function (visibility, argument) -> Application visibility function argument)
 

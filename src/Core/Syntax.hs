@@ -1,6 +1,6 @@
 -- author: Walter Linhares
 -- created: 2026-12-07
--- modified: 2026-12-22
+-- modified: 2026-12-23
 module Core.Syntax
     ( Term (..)
     , CaseAlt (..)
@@ -63,6 +63,7 @@ alternativeBody alternative = case alternative of
     DefaultAlt body -> body
     ReflAlt body -> body
 
+-- | replace the body of a case alternative and keep its form and binder count.
 withAlternativeBody :: CaseAlt -> Term -> CaseAlt
 withAlternativeBody alternative body = case alternative of
     ConstructorAlt reference count _ -> ConstructorAlt reference count body
@@ -88,6 +89,7 @@ data GlobalEnv = GlobalEnv
     }
     deriving (Eq, Show)
 
+-- | the environment with no declarations, definitions or facts.
 emptyGlobalEnv :: GlobalEnv
 emptyGlobalEnv = GlobalEnv Map.empty Map.empty Map.empty Map.empty Map.empty
 

@@ -1,10 +1,8 @@
 {-# LANGUAGE OverloadedStrings #-}
 
-{-
-author: Walter Linhares
-created: 2026-12-07
-modified: 2026-12-23
--}
+-- author: Walter Linhares
+-- created: 2026-12-07
+-- modified: 2026-12-23
 
 {- | the untrusted adapter from elaborated surface expressions into core terms.
 
@@ -109,6 +107,8 @@ primitiveTerm context primitiveNames name
         _ -> Nothing
     | otherwise = Nothing
 
+-- | lower an expression under the given scope, resolving free names with the
+-- supplied resolver. forms the core cannot represent fail with a lowering error.
 lowerWith :: (Identifier -> Either LowerError (Either Core.GlobalRef Term)) -> [Identifier] -> Expression -> Either LowerError Term
 lowerWith resolve = go
   where
@@ -377,6 +377,9 @@ initialCoreLocalsWith allowAmbiguous env context locals = case locals of
             entry = Map.lookup name (contextTypes context) >>= either (const Nothing) Just . lowerCheckedTermWith allowAmbiguous env TypeMode context rest outer Nothing
          in entry : outer
 
+-- | lower an elaborated term in value or type mode, tracking local binders with
+-- their core types and the expected type when known. every unsupported form is a
+-- lowering error, so nothing is silently dropped.
 lowerCheckedTermWith ::
     Bool ->
     GlobalEnv ->
@@ -1096,6 +1099,8 @@ peelCorePis env n term = case fromMaybe term (whnfMaybe env term) of
          in ((vis, dom) : rest, res)
     other -> ([], other)
 
+-- | apply a substitution function to the annotation and body of a local definition.
+-- other statements are returned unchanged.
 substWhereStmt :: (Expression -> Expression) -> Statement -> Statement
 substWhereStmt f stmt = case stmt of
     AST.Definition isP name mTy val -> AST.Definition isP name (fmap f mTy) (f val)

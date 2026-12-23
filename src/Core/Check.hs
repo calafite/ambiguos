@@ -1,10 +1,8 @@
 {-# LANGUAGE OverloadedStrings #-}
 
-{-
-author: Walter Linhares
-created: 2026-12-07
-modified: 2026-12-22
--}
+-- author: Walter Linhares
+-- created: 2026-12-07
+-- modified: 2026-12-23
 
 module Core.Check (
     CoreError (..),
@@ -157,6 +155,7 @@ conv env unfoldedL unfoldedR left right = do
         (ReflAlt b1, ReflAlt b2) -> conv env uL uR b1 b2
         _ -> pure False
 
+-- | compare two floats exactly as definitional equality does, bit for bit.
 sameFloat :: Double -> Double -> Bool
 sameFloat = sameFloatForConversion
 
@@ -370,9 +369,9 @@ reflexivityType =
         $ identityApplied (Bound 1) (Bound 0) (Bound 0)
 jType =
     Pi Explicit typeSort
-        $ Pi Explicit (Bound 0) -- A
+        $ Pi Explicit (Bound 0) -- a
         $ Pi Explicit motive -- x
-        $ Pi Explicit base -- P
+        $ Pi Explicit base -- p
         $ Pi Explicit (Bound 3) -- d
         $ Pi Explicit (identityApplied (Bound 4) (Bound 3) (Bound 0)) -- y
         $ Application Explicit (Application Explicit (Bound 3) (Bound 1)) (Bound 0) -- p
@@ -439,7 +438,7 @@ primitiveOpType operation = case operation of
     ArraySet -> Pi Implicit typeSort (Pi Explicit (arrayOf (Bound 0)) (Pi Explicit int (Pi Explicit (Bound 2) (arrayOf (Bound 3)))))
     IntFold ->
         Pi Implicit typeSort
-            $ Pi Explicit int -- A
+            $ Pi Explicit int -- a
             $ Pi Explicit (Bound 1) -- n
             $ Pi Explicit (Pi Explicit int (Pi Explicit (Bound 3) (Bound 4))) -- z
             $ Bound 3 -- step
