@@ -31,8 +31,8 @@ testPropGuard preludeContext = do
     choiceContext <- checkSource "Choice declaration" preludeContext choiceSource
     mapM_ (assertElaboratorRejects choiceContext) elaboratorProbes
     mapM_ (assertAccepted choiceContext) acceptedProbes
-    mapM_ (assertGateRejects choiceContext) gateProbes
     testApplicationProbes choiceContext
+    testExpressionProbes choiceContext
     testGate preludeContext choiceContext
     testModuleRoutes
 
@@ -60,19 +60,14 @@ elaboratorProbes =
         , "Prop"
         )
     ,
+        ( "a proposition passed for an implicit type argument"
+        , "idT :: {A :: Type} -> A -> A\nidT x = x\n\nuse :: Choice\nuse = idT LeftChoice\n"
+        , "Expected: Type  |  Actual: Prop"
+        )
+    ,
         ( "a proposition stored in an option type"
         , "wrapped :: Maybe Choice\nwrapped = Just LeftChoice\n"
         , "Expected: Type  |  Actual: Prop"
-        )
-    ]
-
--- | programs the elaborator lets through but the core gate must refuse, with the text its message must contain.
-gateProbes :: [(String, Text, Text)]
-gateProbes =
-    [
-        ( "a proposition passed for a type argument"
-        , "Truth :: Prop\nTruth = (p :: Prop) -> p -> p\n\ntruth :: Truth\ntruth = \\p x -> x\n\nidT :: {A :: Type} -> A -> A\nidT x = x\n\nuse :: Truth\nuse = idT truth\n"
-        , "TypeMismatch"
         )
     ]
 
@@ -109,6 +104,19 @@ testApplicationProbes choiceContext = do
         Right (elaborated, expressionType, _) ->
             assert (isLeft (verifyPropExpression choiceContext elaborated expressionType)) "the core gate fails closed on a case it cannot lower"
         Left diagnostic -> assert False ("a lambda that returns proofs checks: " ++ show diagnostic)
+
+-- | expressions without a case that the repl must reject as readably as a declaration.
+testExpressionProbes :: Context -> IO ()
+testExpressionProbes choiceContext = mapM_ assertExpressionRejected ["[LeftChoice]", "Just LeftChoice"]
+  where
+    assertExpressionRejected source = do
+        expression <- orFail ("expression parse " ++ Text.unpack source) (parseExpression source)
+        case synthesize choiceContext expression of
+            Left diagnostic ->
+                assert
+                    ("Expected: Type  |  Actual: Prop" `Text.isInfixOf` renderTypeDiagnostic Nothing Nothing diagnostic)
+                    (Text.unpack source ++ ": the diagnostic names the sorts: " ++ show diagnostic)
+            Right _ -> assert False (Text.unpack source ++ ": a proposition cannot be stored in a type former")
 
 -- | the core gate must reject what the elaborator is not asked to see.
 testGate :: Context -> Context -> IO ()
@@ -158,15 +166,6 @@ assertAccepted :: Context -> (String, Text) -> IO ()
 assertAccepted context (label, source) = do
     updated <- checkSource label context source
     assert (verifyPropContext updated == Right ()) (label ++ ": the core gate rejected the program")
-
--- | assert that the elaborator accepts a program but the core gate rejects it with the given text.
-assertGateRejects :: Context -> (String, Text, Text) -> IO ()
-assertGateRejects context (label, source, expected) = do
-    updated <- checkSource label context source
-    case verifyPropContext updated of
-        Left message ->
-            assert (expected `Text.isInfixOf` message) (label ++ ": gate message does not mention " ++ Text.unpack expected ++ ": " ++ Text.unpack message)
-        Right () -> assert False (label ++ ": the core gate accepted the program")
 
 {- | module loading reports local and imported eliminations as readable type
 diagnostics, so the user never sees a raw core failure for them.

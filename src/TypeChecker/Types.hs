@@ -97,6 +97,7 @@ data MetaInfo = MetaInfo
     , metaIsUserHole :: !Bool
     , metaInfoExpected :: !Expression
     , metaInfoContext :: !Context
+    , metaIsDeclared :: !Bool
     }
     deriving (Eq, Show)
 

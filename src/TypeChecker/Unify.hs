@@ -22,7 +22,7 @@ import AST
     , Visibility (..)
     )
 import Control.Monad.State.Strict (get, gets, modify, put)
-import Control.Monad (foldM)
+import Control.Monad (foldM, when)
 import qualified Data.Map.Strict as Map
 import qualified Data.Set as Set
 import Evaluation (areDefinitionallyEqual)
@@ -30,7 +30,8 @@ import Substitution (alphaEquivalent, freeVariables, freshIdentifier, substitute
 import TypeChecker.Meta
     ( checkPatternSpine
     , freshMeta
-    , freshNamedMeta
+    , freshDeclaredMeta
+    , markMetaDeclared
     , isLinear
     , pruneMetas
     , solvePattern
@@ -93,6 +94,9 @@ unify ctx e1 e2 = do
                                                 Just escaped -> throwError (ScopeEscapeFailed i escaped (MetaVar j))
                                                 Nothing -> do
                                                     kExpr <- freshMeta prunedCtx zPrunedExp
+                                                    case kExpr of
+                                                        MetaVar kId -> when (metaIsDeclared infoI || metaIsDeclared infoJ) (markMetaDeclared kId)
+                                                        _ -> pure ()
                                                     solvePattern ctx i [] kExpr
                                                     solvePattern ctx j [] kExpr
                     _ -> solvePattern ctx i [] (MetaVar j)
@@ -202,7 +206,7 @@ instantiateLeadingImplicits context expr exprType = do
     let whnfType = weakHeadNormalType context zonkedType
     case whnfType of
         Pi Implicit param domain codomain -> do
-            meta <- freshNamedMeta (Just param) context domain
+            meta <- freshDeclaredMeta (Just param) context domain
             let newExpr = Application Implicit expr meta
                 newType = substitute param meta codomain
             instantiateLeadingImplicits context newExpr newType
@@ -392,7 +396,7 @@ findLocalOrSuperclass context depth dom = do
         let whnf = weakHeadNormalType context normalized
         case whnf of
             Pi Implicit param domain codomain -> do
-                meta <- freshMeta context domain
+                meta <- freshDeclaredMeta Nothing context domain
                 instantiateImplicit (Application Implicit expr meta) (substitute param meta codomain)
             _ -> pure (expr, whnf)
 
@@ -416,7 +420,7 @@ tryCandidate context depth name dom = do
         let whnf = weakHeadNormalType context normalized
         case whnf of
             Pi Implicit param domain codomain -> do
-                meta <- freshNamedMeta (Just param) context domain
+                meta <- freshDeclaredMeta (Just param) context domain
                 instantiateCandidate (Application Implicit expr meta) (substitute param meta codomain)
             _ -> pure (expr, whnf)
 

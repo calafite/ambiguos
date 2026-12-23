@@ -8,6 +8,8 @@ module TypeChecker.Meta (
     freshMetaId,
     freshMeta,
     freshNamedMeta,
+    freshDeclaredMeta,
+    markMetaDeclared,
     recordMeta,
     collectUnsolvedGoals,
     zonk,
@@ -37,7 +39,7 @@ import AST (
     Visibility (..),
     bindingKey,
  )
-import Control.Monad (foldM)
+import Control.Monad (foldM, when)
 import Control.Monad.State.Strict (gets, modify)
 import qualified Data.List as List
 import qualified Data.Map.Strict as Map
@@ -78,6 +80,23 @@ freshNamedMeta mName ctx expType = do
         | ident == Identifier "_" = Nothing
         | Text.isPrefixOf "_instance" name = Nothing
         | otherwise = Just ident
+
+{- | create a meta for an argument the signature of a callee declares at a
+fixed sort. its solution must live in a comparable sort, so a proposition can
+never fill a slot that asks for a type.
+-}
+freshDeclaredMeta :: Maybe Identifier -> Context -> Expression -> Elab Expression
+freshDeclaredMeta mName ctx expType = do
+    meta <- freshNamedMeta mName ctx expType
+    case meta of
+        MetaVar mId -> markMetaDeclared mId
+        _ -> pure ()
+    pure meta
+
+-- | record that a meta stands for an argument declared at a fixed sort.
+markMetaDeclared :: Int -> Elab ()
+markMetaDeclared mId =
+    modify (\s -> s{metaRegistry = Map.adjust (\info -> info{metaIsDeclared = True}) mId (metaRegistry s)})
 
 {- | the kind a generalised meta is bound at. a type variable whose universe
 still floats, such as the binder type of an unannotated lambda, lives in
@@ -312,7 +331,7 @@ orderedMetaIds expression = case expression of
 
 recordMeta :: Bool -> Int -> Maybe Identifier -> Context -> Expression -> Elab ()
 recordMeta isUserHole mId mName context expType = do
-    let info = MetaInfo mName isUserHole expType context
+    let info = MetaInfo mName isUserHole expType context False
     modify (\s -> s{metaRegistry = Map.insert mId info (metaRegistry s)})
 
 collectUnsolvedGoals :: Elab [Goal]
@@ -464,6 +483,7 @@ pruneMetas rootMetaId validVars expr = case expr of
                                                         }
                                             k'Id <- freshMetaId
                                             recordMeta (metaIsUserHole info) k'Id (metaInfoName info) prunedCtx zPrunedExp
+                                            when (metaIsDeclared info) (markMetaDeclared k'Id)
                                             let k'Expr = MetaVar k'Id
                                             modify (\s -> s{metaSubst = Map.insert k k'Expr (metaSubst s)})
                                             pure k'Expr
