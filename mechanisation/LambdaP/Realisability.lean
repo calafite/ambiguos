@@ -222,6 +222,24 @@ theorem realises_quot_lift {A B : SemType} {r : A.carrier → A.carrier → Prop
       obtain ⟨a, rfl, good⟩ := second _ _ _ ranArgument
       exact each a _ good _ _ _ ranBody
 
+/-- the zero constructor. -/
+theorem realises_zero : Realises run env (.con 0 .nil) nat (0 : Nat) := by
+  intro _ _ _ ran
+  cases ran with
+  | con fields => cases fields; rfl
+
+/-- the successor constructor. -/
+theorem realises_succ {e : Expr} {n : Nat} (good : Realises run env e nat n) :
+    Realises run env (.con 1 (.pair e .nil)) nat (n + 1 : Nat) := by
+  intro _ _ _ ran
+  cases ran with
+  | con fields =>
+      cases fields with
+      | pair head tail =>
+          cases tail
+          have shape := good _ _ _ head
+          exact congrArg (fun value => Val.con 1 (.pair value .nil)) shape
+
 /-- case analysis on a natural number, with a dependent motive. -/
 theorem realises_natCase {C : Nat → SemType} {n : Nat} {x : (C 0).carrier}
     {y : (m : Nat) → (C (m + 1)).carrier} {scrutinee zero succ}
