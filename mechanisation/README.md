@@ -27,7 +27,7 @@ a false axiom. Never import it.
 | Nor is the number of all references of a sharing run, hits included | `SharedHits.too_shallow` | `SharedHits.lean` |
 | Thunked natural number: 28 steps and 5 unfoldings at three; depth one false, depth three true | `lazy_counts`, `lazy_shallow`, `lazy_three` | `Examples.lean` |
 | Tightness of the depth bound, for every count | `depth_tight` | `Examples.lean` |
-| The two runs behind the cyclic run fact | `dropped_runs`, `kept_diverges` | `Cycle.lean` |
+| The successful run behind the cyclic run fact, and no run for the other orientation | `dropped_runs`, `kept_diverges` | `Cycle.lean` |
 | An analogue over a Lean datatype of the thunked-natural theorem | `finite_facts`, `not_uniform` | `Thunked.lean` |
 
 Realisation is a partial-correctness predicate: it speaks of successful runs
