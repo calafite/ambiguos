@@ -67,6 +67,9 @@ acceptedProbes =
     , ("two proofs under the eliminator give equal results", "sameTransport :: {n m :: Nat} -> (p q :: Id Nat n m) -> (f :: Nat -> Type) -> (x :: f n) -> Id (f m) (transport f p x) (transport f q x)\nsameTransport p q f x = Refl (f m) (transport f p x)\n")
     , ("a function over proofs accepts an identity", "useProof :: Nat\nuseProof = ignoreProof (Refl Nat Zero)\n")
     , ("an identity inside a container goes through a lift", "boxed :: Maybe (Lift (Id Nat Zero Zero))\nboxed = Just (Lift (Refl Nat Zero))\n")
+    , ("a hole for the type of a reflexivity proof", "holeRefl :: Id Nat Zero Zero\nholeRefl = Refl _ Zero\n\nholeVariable :: (n :: Nat) -> Id Nat n n\nholeVariable n = Refl _ n\n")
+    , ("a hole for the type of the eliminator", "holeEliminator :: (x y :: Nat) -> Id Nat x y -> Id Nat y x\nholeEliminator x y p = J _ x (\\z _ -> Id Nat z x) (Refl _ x) y p\n")
+    , ("a hole for the type of the empty eliminator", "holeNumber :: Void -> Nat\nholeNumber v = abort _ v\n\nholeProof :: Void -> Id Nat Zero (Succ Zero)\nholeProof v = abort _ v\n")
     , ("a run ignores a looping identity proof", "okSpin :: Id Bool (useId (spinId (Refl Nat Zero)) Zero) True\nokSpin = byRun (useId (spinId (Refl Nat Zero)) Zero)\n")
     ]
 

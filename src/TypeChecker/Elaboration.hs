@@ -642,13 +642,36 @@ by the caller of the next argument.
 -}
 synthesizePathFamily :: Context -> Expression -> Expression -> Elab (Expression, Expression)
 synthesizePathFamily context constant argument = do
-    (elaboratedDomain, domainUniverse) <- checkIsType context argument
-    domainLevel <- extractSort (typeConstructorContext context) domainUniverse
+    (elaboratedDomain, domainLevel) <- elaboratePathDomain context argument
     resultLevel <- UVar <$> freshUnivVar
     case pathSignature constant domainLevel resultLevel of
         Just (Pi _ parameter _ codomain) ->
             pure (Application Explicit constant elaboratedDomain, substitute parameter elaboratedDomain codomain)
         _ -> throwError (ExpectedFunctionType constant)
+
+{- | elaborates the type a path constant ranges over and reads its sort.
+
+a hole has no type to read the sort from, and inventing a level variable for it
+leaves a constraint that no solution satisfies once the hole is solved by a
+type of the lowest universe. a hole is therefore checked against that universe,
+as a type written without a level always was, and any other type is read for the
+sort it lives in.
+-}
+elaboratePathDomain :: Context -> Expression -> Elab (Expression, UniverseLevel)
+elaboratePathDomain context argument
+    | isHoleExpression argument = do
+        elaboratedHole <- checkElab context argument (Universe lowestTypeSort)
+        pure (elaboratedHole, lowestTypeSort)
+    | otherwise = do
+        (elaboratedDomain, domainUniverse) <- checkIsType context argument
+        domainLevel <- extractSort (typeConstructorContext context) domainUniverse
+        pure (elaboratedDomain, domainLevel)
+
+-- | tells whether an expression is a hole, looking through source locations.
+isHoleExpression :: Expression -> Bool
+isHoleExpression expression = case stripLocated expression of
+    Hole _ -> True
+    _ -> False
 
 {- | applies an elaborated function to an explicit argument checked against its
 domain.
