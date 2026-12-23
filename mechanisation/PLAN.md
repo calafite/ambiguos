@@ -233,19 +233,39 @@ and Linked.selection for the infinitary default premise.
   Presentation.nodeAt and Presentation.node including congruence. These
   discharge the first two fields of Family.Model. Elimination remains.
 
-## Where it stands, 2026-12-23 05:20
+## Where it stands, 2026-12-23 (second pass)
 
-The build passes (175 jobs), no sorry, standard axioms only. Full/Fundamental
-proves the induction over every rule, given two obligations:
+The build passes, no sorry, standard axioms only. Full/Fundamental proves the
+induction over every rule given two obligations.
 
-1. Eliminates (Full/Eliminator) for families whose constructors have fields.
-   Proved for nullary constructors (Full/Enumeration). Induct on DataRel,
-   generalised over the right side parameters, motives and methods: get the
-   method pair from SpineAt.method, apply it to the fields (the field binder
-   types are the entry types renamed by skip), then to the hypotheses, each a
-   lambda over the child telescope whose body is an eliminator call related by
-   the induction hypothesis; finish with CasesAt.iota.
-2. Primitive.Reads for signatures with inductive families.
+1. `Eliminates` (Full/Eliminator) for families with fields.
+   - Proved: `Presentation.flat` (Full/Flat) for every family whose
+     constructors have no recursive field, whatever their ordinary fields,
+     parameters and indices. It subsumes the field-less case.
+   - Method: `Presentation.walk` (Full/FieldWalk) applies the method pair to
+     related fields one binder at a time. The interpretation of each binder is
+     taken by inversion of the method's own meaning, so no formation judgement
+     for a recursive field type is needed. `Related.tuples` (Full/Tuples)
+     turns related domain tuples into a related function at a marked product
+     telescope. `Agrees` compares the method substitution with the declaration
+     substitution through the renaming `skip`. `methodBody_inst`
+     (Full/MethodResult) computes the body of the method type to the motive
+     applied to the constructed value.
+   - Typing of the recursion hypothesis of one recursive field:
+     `Presentation.hypTyped` (Full/HypothesisTerm), with `Judg.lams` and
+     `Valid.substTele` (Full/TeleSubst).
+   - Not proved: families with recursive fields. Still missing for those:
+     congruence of the p-based and q-based hypothesis abstractions
+     (`lamsCong`, congruence of `apps` over variables), n-ary beta for the
+     hypothesis abstraction, reindexing of `hypotheses` along the field walk
+     (positions and `fieldSub (es.take position)`), the computation of the
+     hypothesis binder type at the final base, the walk over the hypothesis
+     binders, and the induction over `DataRel` whose field mode records that
+     every recursive child already satisfies the eliminator statement
+     (generalised over the right hand parameters, motives and methods: they
+     are the same at every recursive call, so only the index and the
+     right scrutinee vary).
+2. `Primitive.Reads` for signatures with inductive families: not started.
 
 After these: realisation of erasure, observation types and decoding,
 thm:pure, then the calculus theorems.
