@@ -49,6 +49,16 @@ It refuses inductive families which mention a partial constant and any axiom
 besides the three standard ones. It fails on facts whose evaluation needs a
 step the kernel cannot take, as in the examples with the opaque `mixHash`.
 
+## The calculus in the paper's own terms (in progress)
+
+`Full/` states the pure target as the paper does: typed judgemental equality,
+arbitrary mutual indexed families, marks, primitives, literals and definitions.
+Checked so far: renaming, substitution and functionality of the judgements,
+deterministic weak head reduction, a closed-term model, closure of the model
+under typed reduction, and uniqueness of the interpretation. The fundamental
+lemma, and with it canonicity and adequacy for this system, is not yet proved.
+`Full/Examples.lean` types the thunked natural numbers. See `PLAN.md`.
+
 ## What is not proved
 
 The pure target in `Pure/` differs from the paper's:

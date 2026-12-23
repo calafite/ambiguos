@@ -10,3 +10,4 @@ import LambdaP.Countdown
 import LambdaP.Replay
 import LambdaP.Pure.Theorems
 import LambdaP.Full.Examples
+import LambdaP.Full.Laws

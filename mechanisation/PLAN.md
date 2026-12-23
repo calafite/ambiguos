@@ -58,3 +58,18 @@ types and reduct checked).
 - DataRel and DataReal are inductives with a mode index (value, field list,
   function over a domain telescope), so recursion stays strictly positive.
 - Then: uniqueness, PER and head-expansion laws, fundamental lemma, thm:pure.
+
+Since then: Full/Model (interpretation, strictly positive) and Full/Laws
+(closure under typed reduction, dependence on lower universes only, and
+uniqueness of the interpretation) build with no sorry.
+
+## Next
+
+1. Partial equivalence laws (symmetry, transitivity, head expansion,
+   realisers closed under equality) for every interpreted type, then for
+   telescopes. Two additions to the model are needed for symmetry of families:
+   `DataRel.value` must state the index condition for both field spines, and
+   the data case of `Interp` must ask that declared recursive indices respect
+   related substitutions.
+2. The fundamental lemma over `Judg`, one case per rule.
+3. thm:pure from it; then plan items 7 to 11.
