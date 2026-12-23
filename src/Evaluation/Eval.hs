@@ -1,11 +1,9 @@
 {-# LANGUAGE DeriveFunctor #-}
 {-# LANGUAGE OverloadedStrings #-}
 
-{-
-author: Walter Linhares
-created: 2026-11-29
-modified: 2026-12-23
--}
+-- author: Walter Linhares
+-- created: 2026-11-29
+-- modified: 2026-12-23
 
 module Evaluation.Eval (
     instantiateClosure,
