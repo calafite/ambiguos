@@ -965,3 +965,7 @@ not at the translated signature, because the definitions of the target are elimi
   `conservativity` (**thm:conservativity**, with `PureTheorem` at every pure extension of the base as
   an explicit hypothesis), `conservative` and `consistent` (no hypothesis besides `Covered`: tables on
   literals or no tables, no indexed family, or tables before indexed families).
+- Stages/Adequacy: `adequacy_without_facts` (**thm:adequacy**, the statement of the paper), `adequacy`
+  (its extension to signatures with run facts, for depths which cover their recorded runs),
+  `adequacy_both` (the same conversion in the presentation Σ'_k), `adequacy_refutes` (the last
+  sentence: no closed proof of `Id A t a` when the base refutes `Id A (quote v) a`).
