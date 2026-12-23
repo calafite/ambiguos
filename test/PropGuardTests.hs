@@ -71,6 +71,16 @@ elaboratorProbes =
         , "wrapped :: Maybe Choice\nwrapped = Just LeftChoice\n"
         , "Expected: Type  |  Actual: Prop"
         )
+    ,
+        ( "an unapplied type family used as a type"
+        , "g :: List -> Nat\ng xs = Zero\n"
+        , "Expected a Type universe"
+        )
+    ,
+        ( "an unapplied proposition family used as a type"
+        , "data Ev :: Nat -> Prop where\n    EvZero :: Ev Zero\n\nh :: Ev -> Nat\nh e = Zero\n"
+        , "Expected a Type universe"
+        )
     ]
 
 -- | programs that must keep checking, so the guard is not over strict.

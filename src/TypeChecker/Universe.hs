@@ -9,6 +9,7 @@ module TypeChecker.Universe
     , addUnivConstraint
     , extractUniverse
     , extractUniverseLevel
+    , extractSort
     , simplifyUMax
     , levelValue
     , universeLevelToInt
@@ -65,6 +66,22 @@ extractUniverse context expr = do
             pure (UVar u)
         Pi _ _ _ codom -> extractUniverse context codom
         _ -> throwError (ExpectedUniverse w)
+
+{- | read the sort a type lives in without looking through function types.
+the type of a type must itself be a sort, so an unapplied family, whose type is
+a function into a sort, is not a type. an unsolved meta is given a fresh level.
+failure reports the offending kind as an expected universe error.
+-}
+extractSort :: Context -> Expression -> Elab UniverseLevel
+extractSort context expr = do
+    z <- zonk expr
+    case weakHeadNormalType context z of
+        Universe lvl -> pure lvl
+        MetaVar i -> do
+            u <- freshUnivVar
+            solvePattern context i [] (Universe (UVar u))
+            pure (UVar u)
+        w -> throwError (ExpectedUniverse w)
 
 extractUniverseLevel :: Context -> Expression -> Elab Int
 extractUniverseLevel context expr = universeLevelToInt <$> extractUniverse context expr

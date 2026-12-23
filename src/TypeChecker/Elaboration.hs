@@ -92,6 +92,7 @@ import TypeChecker.Types (
 import TypeChecker.Unify (instantiateLeadingImplicits, solvePendingInstances, unify, unifySubtype)
 import TypeChecker.Universe (
     addUnivConstraint,
+    extractSort,
     extractUniverse,
     extractUniverseLevel,
     freshUnivVar,
@@ -211,7 +212,7 @@ checkIsType context expression =
                     if headsConstructorNamedType context expression
                         then synthesizeConstructorNamedType context expression
                         else synthesizeElab context expression
-                _ <- extractUniverse typeCtx universe
+                _ <- extractSort typeCtx universe
                 pure (elab, universe)
 
 synthesizeElab :: Context -> Expression -> Elab (Expression, Expression)
