@@ -105,7 +105,28 @@ partial def translate (name : Name) : CertifyM Unit := do
   | .thmInfo constant =>
       bind name name
       copyIfChanged name constant.levelParams constant.type constant.value true
-  | _ => bind name name
+  | .inductInfo family => keepFamily family.all
+  | .ctorInfo constructor =>
+      translate constructor.induct
+      bind name name
+  | .recInfo recursor =>
+      translateUsed [recursor.type]
+      bind name name
+  | .quotInfo _ => bind name name
+
+/-- an inductive family stays as it is. the generator does not copy families,
+so one whose declaration mentions a replaced constant is refused. -/
+partial def keepFamily (members : List Name) : CertifyM Unit := do
+  for member in members do bind member member
+  for member in members do
+    let some (.inductInfo family) := (← getEnv).find? member | throwError "{member} is no family"
+    for part in member :: family.ctors do
+      let type := (← getConstInfo part).type
+      translateUsed [type]
+      if rename (← get).renamed type != type then
+        throwError "the inductive type {member} mentions a partial constant, which the \
+          generator does not translate"
+    for constructor in family.ctors do bind constructor constructor
 
 /-- copies a definition or theorem whose type or proof mentions a replaced
 constant. -/
@@ -131,7 +152,11 @@ partial def proveFact (name : Name) (fact : AxiomVal) : CertifyM Unit := do
     | throwError "native fact {name} is not an equation"
   let fresh := copyName (← get).depth name
   let proof := mkApp2 (mkConst ``Eq.refl [Level.one]) (mkConst ``Bool) expected
-  declare <| .thmDecl { name := fresh, levelParams := fact.levelParams, type, value := proof }
+  try
+    declare <| .thmDecl { name := fresh, levelParams := fact.levelParams, type, value := proof }
+  catch failure =>
+    throwError "the kernel does not compute {name} to {expected} at depth {(← get).depth}\n\
+      {failure.toMessageData}"
   bind name fresh
   modify fun state => { state with facts := state.facts + 1 }
 

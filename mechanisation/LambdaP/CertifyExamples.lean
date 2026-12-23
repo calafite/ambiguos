@@ -68,7 +68,7 @@ instance : Nonempty { m : Nat // m ≤ n } := ⟨⟨0, Nat.zero_le _⟩⟩
 /-- a partial constant whose type carries its specification, as in core's
 `while`. the unrolling must rebuild the proof at every level. -/
 partial def bounded (n : Nat) : { m : Nat // m ≤ n } :=
-  if h : n = 0 then ⟨0, Nat.zero_le _⟩
+  if n = 0 then ⟨0, Nat.zero_le _⟩
   else ⟨(bounded (n - 1)).val, Nat.le_trans (bounded (n - 1)).property (Nat.sub_le _ _)⟩
 
 theorem bottom : (bounded 6).val = 0 := by native_decide
@@ -122,5 +122,20 @@ theorem partial_lie : (lies 3 == 1) = true := by native_decide
 
 #guard_msgs (drop error) in
 #certify partial_lie
+
+/-- an opaque primitive has no equations, so the kernel cannot run it. -/
+theorem hashed_value : (mixHash 1 2 != 0) = true := by native_decide
+
+#guard_msgs (drop error) in
+#certify hashed_value
+
+/-- a family indexed by a partial value is refused. -/
+inductive Indexed : Fin (countEven 0 + 1) → Type where
+  | first : Indexed 0
+
+theorem indexed : (match Indexed.first with | .first => true) = true := by native_decide
+
+#guard_msgs (drop error) in
+#certify indexed
 
 end LambdaP.CertifyExamples
