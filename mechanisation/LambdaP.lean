@@ -11,3 +11,9 @@ import LambdaP.Replay
 import LambdaP.Pure.Theorems
 import LambdaP.Full.Examples
 import LambdaP.Full.Laws
+import LambdaP.Full.Declarations
+import LambdaP.Full.Erasure
+import LambdaP.Full.Structural
+import LambdaP.Full.Computation
+import LambdaP.Full.Tables
+import LambdaP.Full.Per

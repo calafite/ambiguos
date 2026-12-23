@@ -4,7 +4,7 @@ created: 2026-12-23
 modified: 2026-12-23
 -/
 
-import LambdaP.Full.Reduction
+import LambdaP.Full.Declarations
 
 /-!
 # the rules are inhabited
@@ -34,8 +34,7 @@ abbrev lazyType : Tm := .data 1 0 .nil .nil
 
 /-- the signature with the two families. -/
 def signature : Signature :=
-  ⟨fun n => if n = 0 then some unitFamily else if n = 1 then some lazyFamily else none,
-    fun _ => none, fun _ => none⟩
+  (Signature.empty.family 0 unitFamily).family 1 lazyFamily
 
 /-- the method type of `LZ`. -/
 theorem zero_method :
@@ -62,25 +61,6 @@ theorem no_split {α : Type} {before after : List α} {x : α} {P : Prop}
     (h : ([] : List α) = before ++ x :: after) : P := by
   cases before <;> cases h
 
-/-- the unit type is a type. -/
-theorem unit_typed (Γ : Ctx) : Judg signature Γ (.typed unitType (.sort 0)) := by
-  have only : ∀ M' ∈ unitFamily.members, M' = ⟨[], [⟨[], .nil⟩]⟩ := by
-    intro M' h; simpa [unitFamily] using h
-  refine .data (F := unitFamily) (M := ⟨[], [⟨[], .nil⟩]⟩) (level := fun _ => 0) rfl rfl .nil .nil
-    (fun _ _ _ h => no_split h) ?_ ?_ ?_ ?_ ?_ ?_ ?_ ?_
-  · intro M' m before t after h; rw [only M' m] at h; exact no_split h
-  · intro M' m before t after h; rw [only M' m] at h; exact no_split h
-  all_goals
-    intro M' m C c
-    rw [only M' m, List.mem_singleton] at c
-    subst c
-  · intro before k t after h; exact no_split h
-  · intro before k t after h; exact no_split h
-  · intro before k tele j idx after h; exact no_split h
-  · intro before k tele j idx after h; exact no_split h
-  · intro before k tele j idx after h; exact no_split h
-  · rw [only M' m]; exact .nil
-
 /-- a list with one member splits in one way. -/
 theorem split_one {α : Type} {before after : List α} {x y : α}
     (h : [y] = before ++ x :: after) : before = [] ∧ x = y ∧ after = [] := by
@@ -88,50 +68,70 @@ theorem split_one {α : Type} {before after : List α} {x y : α}
   | nil => cases h; exact ⟨rfl, rfl, rfl⟩
   | cons a rest => cases rest <;> cases h
 
-/-- **the thunked naturals are a type.** -/
-theorem lazy_typed (Γ : Ctx) : Judg signature Γ (.typed lazyType (.sort 0)) := by
-  have only : ∀ M' ∈ lazyFamily.members, M' = ⟨[], [⟨[], .nil⟩,
-      ⟨[.recursive true [(true, unitType)] 0 .nil], .nil⟩]⟩ := by
-    intro M' h; simpa [lazyFamily] using h
-  have ctors : ∀ C ∈ [(⟨[], .nil⟩ : Ctor),
-      ⟨[.recursive true [(true, unitType)] 0 .nil], .nil⟩],
-      C = ⟨[], .nil⟩ ∨ C = ⟨[.recursive true [(true, unitType)] 0 .nil], .nil⟩ := by
-    intro C h; simpa using h
-  have recursive : ∀ C ∈ [(⟨[], .nil⟩ : Ctor),
-        ⟨[.recursive true [(true, unitType)] 0 .nil], .nil⟩],
-      ∀ before k tele j idx after, C.args = before ++ .recursive k tele j idx :: after →
-        before = [] ∧ tele = [(true, unitType)] ∧ j = 0 ∧ idx = .nil := by
-    intro C c before k tele j idx after h
-    rcases ctors C c with rfl | rfl
-    · exact no_split h
-    · obtain ⟨empty, same, _⟩ := split_one h
-      cases same
-      exact ⟨empty, rfl, rfl, rfl⟩
-  refine .data (F := lazyFamily) (M := ⟨[], [⟨[], .nil⟩,
-      ⟨[.recursive true [(true, unitType)] 0 .nil], .nil⟩]⟩) (level := fun _ => 0) rfl rfl
-    .nil .nil (fun _ _ _ h => no_split h) ?_ ?_ ?_ ?_ ?_ ?_ ?_ ?_
-  · intro M' m before t after h; rw [only M' m] at h; exact no_split h
-  · intro M' m before t after h; rw [only M' m] at h; exact no_split h
-  · intro _ _ _ _ _ _ _ _ _; exact Nat.le_refl 0
-  · intro M' m C c before k t after h
-    rw [only M' m] at c
-    rcases ctors C c with rfl | rfl
-    · exact no_split h
-    · obtain ⟨_, same, _⟩ := split_one h; cases same
-  · intro _ _ _ _ _ _ _ _ _ _ _ _ _ _ _; exact Nat.le_refl 0
-  · intro M' m C c before k tele j idx after h earlier d later split
-    rw [only M' m] at c
-    obtain ⟨rfl, rfl, _, _⟩ := recursive C c _ _ _ _ _ _ h
-    obtain ⟨rfl, rfl, _⟩ := split_one split
-    exact unit_typed _
-  · intro M' m C c before k tele j idx after h M'' found
-    rw [only M' m] at c
-    obtain ⟨rfl, rfl, rfl, rfl⟩ := recursive C c _ _ _ _ _ _ h
-    cases found
-    exact .nil
-  · intro M' m C c
-    rw [only M' m] at c ⊢
-    rcases ctors C c with rfl | rfl <;> exact .nil
+/-- unit needs no earlier declarations. -/
+theorem unit_checked (S : Signature) : unitFamily.Checked S := by
+  refine .intro (level := fun _ _ => 0) ?_ (fun _ _ _ h => no_split h)
+    (fun _ _ _ => Nat.le_refl _) ?_ ?_
+  · simp [Family.Targets, unitFamily]
+  · intro Δ t d
+    cases d with
+    | index m h => simp [unitFamily] at m; subst m; exact no_split h
+    | ordinary m c h | domain m c h _ =>
+        simp [unitFamily] at m; subst m; simp at c; subst c; exact no_split h
+  · intro Δ N ix d
+    cases d with
+    | child m c h _ =>
+        simp [unitFamily] at m; subst m; simp at c; subst c; exact no_split h
+    | result m c =>
+        simp [unitFamily] at m; subst m; simp at c; subst c; exact .nil
+
+/-- the unit type is a type. -/
+theorem unit_typed (Γ : Ctx) : Judg signature Γ (.typed unitType (.sort 0)) :=
+  (unit_checked _).form rfl rfl .nil .nil
+
+/-- the thunked naturals need only unit. -/
+theorem lazy_checked {S : Signature} (unit : S.families 0 = some unitFamily) :
+    lazyFamily.Checked S := by
+  refine .intro (level := fun _ _ => 0) ?_ (fun _ _ _ h => no_split h)
+    (fun _ _ _ => Nat.le_refl _) ?_ ?_
+  · simp [Family.Targets, lazyFamily]; intros; assumption
+  · intro Δ t d
+    cases d with
+    | index m h => simp [lazyFamily] at m; subst m; exact no_split h
+    | ordinary m c h =>
+        simp [lazyFamily] at m; subst m; simp at c
+        rcases c with rfl | rfl
+        · exact no_split h
+        · obtain ⟨_, eq, _⟩ := split_one h; cases eq
+    | domain m c h split =>
+        simp [lazyFamily] at m; subst m; simp at c
+        rcases c with rfl | rfl
+        · exact no_split h
+        · obtain ⟨rfl, eq, _⟩ := split_one h
+          cases eq
+          obtain ⟨rfl, rfl, _⟩ := split_one split
+          exact (unit_checked _).form unit rfl .nil .nil
+  · intro Δ N ix d
+    cases d with
+    | child m c h found =>
+        simp [lazyFamily] at m; subst m; simp at c
+        rcases c with rfl | rfl
+        · exact no_split h
+        · obtain ⟨rfl, eq, _⟩ := split_one h
+          cases eq
+          cases found
+          exact .nil
+    | result m c =>
+        simp [lazyFamily] at m; subst m; simp at c
+        rcases c with rfl | rfl <;> exact .nil
+
+/-- a finite ordered signature with functional recursion. -/
+theorem ordered : Ordered signature :=
+  .family (.family .empty rfl (unit_checked _)) rfl (lazy_checked rfl)
+
+/-- the thunked naturals are a type. -/
+theorem lazy_typed (Γ : Ctx) : Judg signature Γ (.typed lazyType (.sort 0)) :=
+  (lazy_checked rfl).form rfl rfl .nil .nil
 
 /-- `LZ` is a thunked natural. -/
 theorem zero_typed (Γ : Ctx) : Judg signature Γ (.typed (.con 1 0 0 .nil .nil) lazyType) :=

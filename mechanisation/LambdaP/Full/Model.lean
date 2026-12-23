@@ -4,8 +4,7 @@ created: 2026-12-23
 modified: 2026-12-23
 -/
 
-import LambdaP.Basic
-import LambdaP.Full.Reduction
+import LambdaP.Full.Declarations
 
 /-!
 # the model
@@ -56,21 +55,31 @@ inductive Tele (Φ : Tm → Sem) : List Tm → Sub → Sub → Tm → Tm → Sub
       Tele Φ ts (Sub.cons x b) (Sub.cons y b') s s' c c' →
       Tele Φ (t :: ts) b b' (.cons x s) (.cons y s') c c'
 
-/-- the types which a declaration mentions below its parameters, each with its
-closed telescope over them. parameter types are not interpreted: they may live
-above the level of the family. -/
-inductive Declared (F : Family) : List Tm → Tm → Prop where
-  | index {M before t after} : M ∈ F.members → M.indices = before ++ t :: after →
-      Declared F before t
-  | ordinary {M C before k t after} : M ∈ F.members → C ∈ M.ctors →
-      C.args = before ++ .ordinary k t :: after →
-      Declared F (before.filterMap Arg.ordinary?) t
-  | domain {M C before k tele member indices after earlier d later} : M ∈ F.members →
-      C ∈ M.ctors → C.args = before ++ .recursive k tele member indices :: after →
-      tele = earlier ++ d :: later →
-      Declared F (before.filterMap Arg.ordinary? ++ earlier.map Prod.snd) d.2
-
 /-! ## families -/
+
+/-- the type of a recursive field after closing its ordinary context.
+the parameters are already closed and do not belong to that context. -/
+def childType (f : Nat) (p : Tm) (tele : List (Bool × Tm)) (j : Nat)
+    (ix : Tm) (b : Sub) : Tm :=
+  pis (substTele b 0 tele)
+    (.data f j (p.rename (· + tele.length)) (ix.subst (Sub.upN tele.length b)))
+
+/-- related spines with the same base. -/
+def Spines (Φ : Tm → Sem) (Γ : List Tm) (base : Sub) (a b : Tm) : Prop :=
+  ∃ l r, Tele Sg Φ Γ base base a b l r
+
+/-- field types convert and the recursive indices respect related closing
+substitutions. these obligations come from typing the declaration. -/
+def Children (Φ : Tm → Sem) (f : Nat) (F : Family) (p : Tm) : Prop :=
+  ∀ M ∈ F.members, ∀ C ∈ M.ctors, ∀ before k tele j ix rest,
+    C.args = before ++ .recursive k tele j ix :: rest →
+    ∀ s s' l r, Tele Sg Φ (before.filterMap Arg.ordinary?)
+      (p.spineSub blank) (p.spineSub blank) s s' l r →
+    Equal Sg (childType f p tele j ix l) (childType f p tele j ix r) (.sort F.level) ∧
+    ∀ z z' b b', Tele Sg Φ (tele.map Prod.snd) l r z z' b b' →
+      Equal Sg (.data f j p (ix.subst b)) (.data f j p (ix.subst b')) (.sort F.level) ∧
+      ∃ N, F.members[j]? = some N ∧
+        Spines Sg Φ N.indices (p.spineSub blank) (ix.subst b) (ix.subst b')
 
 /-- what a judgement of the relation on values says. -/
 inductive DataMode where
@@ -82,13 +91,13 @@ inductive DataMode where
 /-- the relation which interprets the members of a family at fixed
 parameters. -/
 inductive DataRel (Φ : Tm → Sem) (f : Nat) (F : Family) (p : Tm) : DataMode → Prop where
-  | value {j ix a b c C M p₁ a₁ p₂ a₂ d d'} : F.members[j]? = some M →
+  | value {j ix a b c C M p₁ a₁ p₂ a₂} : F.members[j]? = some M →
       M.ctors[c]? = some C →
       Reduces Sg a (.con f j c p₁ a₁) (.data f j p ix) →
       Reduces Sg b (.con f j c p₂ a₂) (.data f j p ix) →
       DataRel Φ f F p (.fields C.args (p.spineSub blank) (p.spineSub blank) a₁ a₂) →
-      Tele Sg Φ M.indices (p.spineSub blank) (p.spineSub blank)
-        (resultIndices f F C p a₁) ix d d' →
+      Spines Sg Φ M.indices (p.spineSub blank) (resultIndices f F C p a₁) ix →
+      Spines Sg Φ M.indices (p.spineSub blank) (resultIndices f F C p a₂) ix →
       DataRel Φ f F p (.value j ix a b)
   | done {l r} : DataRel Φ f F p (.fields [] l r .nil .nil)
   | ordinary {k t rest l r x y s s'} : El Sg (Φ (t.subst l)) (t.subst l) x y →
@@ -99,7 +108,7 @@ inductive DataRel (Φ : Tm → Sem) (f : Nat) (F : Family) (p : Tm) : DataMode �
         DataRel Φ f F p (.value j (indices.subst c)
           (apps x (tele.map Prod.fst) z) (apps y (tele.map Prod.fst) z'))) →
       El Sg ⟨fun _ _ => True, fun _ _ => True⟩
-        ((pis tele (.data f j p indices)).subst l) x y →
+        (childType f p tele j indices l) x y →
       DataRel Φ f F p (.fields rest l r s s') →
       DataRel Φ f F p (.fields (.recursive k tele j indices :: rest) l r (.cons x s) (.cons y s'))
 
@@ -117,7 +126,7 @@ inductive DataReal (Φ : Tm → Sem) (f : Nat) (F : Family) (p : Tm) : RealMode 
   | value {j ix a c C M p₁ a₁ v} : F.members[j]? = some M → M.ctors[c]? = some C →
       Reduces Sg a (.con f j c p₁ a₁) (.data f j p ix) →
       DataReal Φ f F p (.fields C.args (p.spineSub blank) a₁ v) →
-      DataReal Φ f F p (.value j ix a (.con c v))
+      DataReal Φ f F p (.value j ix a (.con (tag f j c) v))
   | done {b} : DataReal Φ f F p (.fields [] b .nil .nil)
   | kept {t rest b x s w v} : El Sg (Φ (t.subst b)) (t.subst b) x x → (Φ (t.subst b)).real x w →
       DataReal Φ f F p (.fields rest (Sub.cons x b) s v) →
@@ -156,7 +165,9 @@ def litSem : Sem where
 /-- identity: the endpoints are related and both proofs reduce to
 reflexivity. -/
 def idSem (C : Tm) (SC : Sem) (x y : Tm) : Sem where
-  rel p q := El Sg SC C x y ∧ (∃ C' x', Reduces Sg p (.refl C' x') (.id C x y)) ∧
+  rel p q := El Sg SC C x y ∧
+    Equal Sg p (.refl C x) (.id C x y) ∧ Equal Sg q (.refl C x) (.id C x y) ∧
+    (∃ C' x', Reduces Sg p (.refl C' x') (.id C x y)) ∧
     ∃ C' x', Reduces Sg q (.refl C' x') (.id C x y)
   real _ _ := True
 
@@ -183,26 +194,27 @@ inductive Interp (univ : Nat → Sem) : Nat → Tm → Sem → Prop where
   | void {A} : Reduces Sg A .void (.sort 0) → Interp univ 0 A voidSem
   | litTy {A} : Reduces Sg A .litTy (.sort 0) → Interp univ 0 A (litSem Sg)
   | id {A C x y m SC} : Reduces Sg A (.id C x y) (.sort m) → Interp univ m C SC →
-      El Sg SC C x y → Interp univ m A (idSem Sg C SC x y)
+      El Sg SC C x x → El Sg SC C y y → Interp univ m A (idSem Sg C SC x y)
   | pi {A k B C m n SB F} : Reduces Sg A (.pi k B C) (.sort (max m n)) → Interp univ m B SB →
       (∀ a b, El Sg SB B a b → Interp univ n (C.inst a) (F a)) →
       (∀ a b, El Sg SB B a b → Interp univ n (C.inst b) (F a)) →
       (∀ a b, El Sg SB B a b → Equal Sg (C.inst a) (C.inst b) (.sort n)) →
       Interp univ (max m n) A (piSem Sg run k B C SB F)
-  | data {A f F j M p ix e e'} {Φ : Tm → Sem} {level : Tm → Nat} :
+  | data {A f F j M p ix e e'} {Φ : Tm → Sem} {level : List Tm → Tm → Nat} :
       Reduces Sg A (.data f j p ix) (.sort F.level) → Sg.families f = some F →
       F.members[j]? = some M →
       Tele Sg Φ M.indices (p.spineSub blank) (p.spineSub blank) ix ix e e' →
-      (∀ Γ t, Declared F Γ t → level t ≤ F.level) →
+      (∀ Γ t, Declared F Γ t → level Γ t ≤ F.level) →
       (∀ Γ t c c' s s', Declared F Γ t →
         Tele Sg Φ Γ (p.spineSub blank) (p.spineSub blank) s s' c c' →
-        Interp univ (level t) (t.subst c) (Φ (t.subst c))) →
+        Interp univ (level Γ t) (t.subst c) (Φ (t.subst c))) →
       (∀ Γ t c c' s s', Declared F Γ t →
         Tele Sg Φ Γ (p.spineSub blank) (p.spineSub blank) s s' c c' →
-        Interp univ (level t) (t.subst c') (Φ (t.subst c))) →
+        Interp univ (level Γ t) (t.subst c') (Φ (t.subst c))) →
       (∀ Γ t c c' s s', Declared F Γ t →
         Tele Sg Φ Γ (p.spineSub blank) (p.spineSub blank) s s' c c' →
-        Equal Sg (t.subst c) (t.subst c') (.sort (level t))) →
+        Equal Sg (t.subst c) (t.subst c') (.sort (level Γ t))) →
+      Children Sg Φ f F p →
       Interp univ F.level A (dataSem Sg run Φ f F p j ix)
 
 /-- the universe of a level: two types are related when one semantic type

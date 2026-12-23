@@ -40,9 +40,9 @@ theorem Interp.expand {univ m A S A'} (h : Interp Sg run univ m A S)
   | sort r => exact .sort (red.trans r)
   | void r => exact .void (red.trans r)
   | litTy r => exact .litTy (red.trans r)
-  | id r c e => exact .id (red.trans r) c e
+  | id r c x y => exact .id (red.trans r) c x y
   | pi r d f g q => exact .pi (red.trans r) d f g q
-  | data r a b c d e f g => exact .data (red.trans r) a b c d e f g
+  | data r a b c d e f g h => exact .data (red.trans r) a b c d e f g h
 
 /-- interpretation only consults the universes below its level. -/
 theorem Interp.universes {univ univ' m A S} (h : Interp Sg run univ m A S) :
@@ -54,7 +54,7 @@ theorem Interp.universes {univ univ' m A S} (h : Interp Sg run univ m A S) :
       exact .sort r
   | void r => intro _; exact .void r
   | litTy r => intro _; exact .litTy r
-  | id r _ e ih => intro agree; exact .id r (ih agree) e
+  | id r _ x y ih => intro agree; exact .id r (ih agree) x y
   | pi r _ _ _ q ihB ihF ihG =>
       intro agree
       exact .pi r
@@ -62,20 +62,20 @@ theorem Interp.universes {univ univ' m A S} (h : Interp Sg run univ m A S) :
         (fun a b e => ihF a b e fun k h => agree k (Nat.lt_of_lt_of_le h (Nat.le_max_right _ _)))
         (fun a b e => ihG a b e fun k h => agree k (Nat.lt_of_lt_of_le h (Nat.le_max_right _ _)))
         q
-  | data r family member ix bound _ _ q ihF ihG =>
+  | data r family member ix bound _ _ q children ihF ihG =>
       intro agree
       exact .data r family member ix bound
         (fun Γ t c c' s s' d tele => ihF Γ t c c' s s' d tele fun k h =>
           agree k (Nat.lt_of_lt_of_le h (bound Γ t d)))
         (fun Γ t c c' s s' d tele => ihG Γ t c c' s s' d tele fun k h =>
-          agree k (Nat.lt_of_lt_of_le h (bound Γ t d))) q
+          agree k (Nat.lt_of_lt_of_le h (bound Γ t d))) q children
 
 /-- the universe relates two types which one semantic type interprets. -/
 theorem universe_rel {j X Y} : (universeSem Sg run j).rel X Y ↔
     ∃ S, Meaning Sg run j X S ∧ Meaning Sg run j Y S := by
   have agree : ∀ k, k < j →
       (if _ : k < j then universeSem Sg run k else voidSem) = universeSem Sg run k := by
-    intro k h; rw [dif_pos h]
+    intro k h; rw [dite_eq_left h]
   rw [universeSem]
   constructor
   · rintro ⟨S, a, b⟩
@@ -183,7 +183,7 @@ theorem ordinary_split {args : List Arg} {before : List Tm} {t : Tm} {after : Li
               subst head
               obtain ⟨earlier, k', later, shape, same⟩ := ih tail
               exact ⟨.ordinary k u :: earlier, k', later, by rw [shape]; rfl,
-                by simp [List.filterMap_cons, Arg.ordinary?, same]⟩
+                by simp [Arg.ordinary?, same]⟩
 
 /-- the ordinary types before an argument are covered. -/
 theorem covered_ordinary {F : Family} {M C before after} (member : M ∈ F.members)
@@ -301,14 +301,15 @@ theorem DataRel.agree {f F p} {Φ Ψ : Tm → Sem}
         Φ (t.subst c) = Ψ (t.subst c))
     {m} (d : DataRel Sg Φ f F p m) : m.Invariant Sg Φ F p → DataRel Sg Ψ f F p m := by
   induction d with
-  | @value j ix a b c C M p₁ a₁ p₂ a₂ e e' member ctor ra rb _ indices ih =>
+  | @value j ix a b c C M p₁ a₁ p₂ a₂ member ctor ra rb _ left right ih =>
       intro _
       have inM := List.mem_of_getElem? member
       have inC := List.mem_of_getElem? ctor
       have covered : Covered F M.indices := fun before t after split => .index inM split
       exact .value member ctor ra rb
         (ih ⟨M, inM, C, inC, [], rfl, _, _, .nil⟩)
-        ((Tele.swap agree covered _ _ _ _).1 indices)
+        (left.imp fun _ h => h.imp fun _ t => (Tele.swap agree covered _ _ _ _).1 t)
+        (right.imp fun _ h => h.imp fun _ t => (Tele.swap agree covered _ _ _ _).1 t)
   | done => intro _; exact .done
   | @ordinary k t rest l r x y s s' e _ ih =>
       rintro ⟨M, inM, C, inC, before, shape, w, w', reach⟩
@@ -424,38 +425,38 @@ theorem Interp.unique {univ m A S} (first : Interp Sg run univ m A S) :
       | sort r' => cases Reduces.unique r r' trivial trivial; rfl
       | void r' => cases Reduces.unique r r' trivial trivial
       | litTy r' => cases Reduces.unique r r' trivial trivial
-      | id r' _ _ => cases Reduces.unique r r' trivial trivial
+      | id r' _ _ _ => cases Reduces.unique r r' trivial trivial
       | pi r' _ _ _ _ => cases Reduces.unique r r' trivial trivial
-      | data r' _ _ _ _ _ _ _ => cases Reduces.unique r r' trivial trivial
+      | data r' _ _ _ _ _ _ _ _ => cases Reduces.unique r r' trivial trivial
   | void r =>
       intro m' S' second
       cases second with
       | void _ => rfl
       | sort r' => cases Reduces.unique r r' trivial trivial
       | litTy r' => cases Reduces.unique r r' trivial trivial
-      | id r' _ _ => cases Reduces.unique r r' trivial trivial
+      | id r' _ _ _ => cases Reduces.unique r r' trivial trivial
       | pi r' _ _ _ _ => cases Reduces.unique r r' trivial trivial
-      | data r' _ _ _ _ _ _ _ => cases Reduces.unique r r' trivial trivial
+      | data r' _ _ _ _ _ _ _ _ => cases Reduces.unique r r' trivial trivial
   | litTy r =>
       intro m' S' second
       cases second with
       | litTy _ => rfl
       | sort r' => cases Reduces.unique r r' trivial trivial
       | void r' => cases Reduces.unique r r' trivial trivial
-      | id r' _ _ => cases Reduces.unique r r' trivial trivial
+      | id r' _ _ _ => cases Reduces.unique r r' trivial trivial
       | pi r' _ _ _ _ => cases Reduces.unique r r' trivial trivial
-      | data r' _ _ _ _ _ _ _ => cases Reduces.unique r r' trivial trivial
-  | id r _ _ ih =>
+      | data r' _ _ _ _ _ _ _ _ => cases Reduces.unique r r' trivial trivial
+  | id r _ _ _ ih =>
       intro m' S' second
       cases second with
-      | id r' c' _ =>
+      | id r' c' _ _ =>
           cases Reduces.unique r r' trivial trivial
           rw [ih c']
       | sort r' => cases Reduces.unique r r' trivial trivial
       | void r' => cases Reduces.unique r r' trivial trivial
       | litTy r' => cases Reduces.unique r r' trivial trivial
       | pi r' _ _ _ _ => cases Reduces.unique r r' trivial trivial
-      | data r' _ _ _ _ _ _ _ => cases Reduces.unique r r' trivial trivial
+      | data r' _ _ _ _ _ _ _ _ => cases Reduces.unique r r' trivial trivial
   | @pi A k B C m n SB F r _ _ _ _ ihB ihF _ =>
       intro m' S' second
       cases second with
@@ -482,12 +483,12 @@ theorem Interp.unique {univ m A S} (first : Interp Sg run univ m A S) :
       | sort r' => cases Reduces.unique r r' trivial trivial
       | void r' => cases Reduces.unique r r' trivial trivial
       | litTy r' => cases Reduces.unique r r' trivial trivial
-      | id r' _ _ => cases Reduces.unique r r' trivial trivial
-      | data r' _ _ _ _ _ _ _ => cases Reduces.unique r r' trivial trivial
-  | @data A f F j M p ix e e' Φ level r family member indices _ types _ _ ih _ =>
+      | id r' _ _ _ => cases Reduces.unique r r' trivial trivial
+      | data r' _ _ _ _ _ _ _ _ => cases Reduces.unique r r' trivial trivial
+  | @data A f F j M p ix e e' Φ level r family member indices _ types _ _ _ ih _ =>
       intro m' S' second
       cases second with
-      | @data _ _ F' _ M' _ _ _ _ Ψ level' r' family' member' _ _ types' _ _ =>
+      | @data _ _ F' _ M' _ _ _ _ Ψ level' r' family' member' _ _ types' _ _ _ =>
           cases Reduces.unique r r' trivial trivial
           rw [family] at family'; cases family'
           have agree := Declared.agree (Sg := Sg) (F := F) (Φ := Φ) (Ψ := Ψ)
@@ -506,7 +507,7 @@ theorem Interp.unique {univ m A S} (first : Interp Sg run univ m A S) :
       | sort r' => cases Reduces.unique r r' trivial trivial
       | void r' => cases Reduces.unique r r' trivial trivial
       | litTy r' => cases Reduces.unique r r' trivial trivial
-      | id r' _ _ => cases Reduces.unique r r' trivial trivial
+      | id r' _ _ _ => cases Reduces.unique r r' trivial trivial
       | pi r' _ _ _ _ => cases Reduces.unique r r' trivial trivial
 
 end LambdaP.Full

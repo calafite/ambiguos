@@ -45,6 +45,36 @@ before it, innermost first. -/
 def argContext (F : Family) (before : List Arg) : Ctx :=
   (before.filterMap Arg.ordinary?).reverse ++ F.params.reverse
 
+/-- the types which a declaration mentions below its parameters, each with its
+closed telescope over them. parameter types may live above the level of the family. -/
+inductive Declared (F : Family) : List Tm → Tm → Prop where
+  | index {M before t after} : M ∈ F.members → M.indices = before ++ t :: after →
+      Declared F before t
+  | ordinary {M C before k t after} : M ∈ F.members → C ∈ M.ctors →
+      C.args = before ++ .ordinary k t :: after →
+      Declared F (before.filterMap Arg.ordinary?) t
+  | domain {M C before k tele member indices after earlier d later} : M ∈ F.members →
+      C ∈ M.ctors → C.args = before ++ .recursive k tele member indices :: after →
+      tele = earlier ++ d :: later →
+      Declared F (before.filterMap Arg.ordinary? ++ earlier.map Prod.snd) d.2
+
+/-- every recursive occurrence names a member of this block. -/
+def Family.Targets (F : Family) : Prop :=
+  ∀ M ∈ F.members, ∀ C ∈ M.ctors, ∀ k tele j ix,
+    Arg.recursive k tele j ix ∈ C.args → j < F.members.length
+
+/-- the two places where the declaration must supply well typed indices. -/
+inductive IndexUse (F : Family) : List Tm → Member → Tm → Prop where
+  | child {M C before k tele j ix after N} : M ∈ F.members → C ∈ M.ctors →
+      C.args = before ++ .recursive k tele j ix :: after → F.members[j]? = some N →
+      IndexUse F (before.filterMap Arg.ordinary? ++ tele.map Prod.snd) N ix
+  | result {M C} : M ∈ F.members → C ∈ M.ctors →
+      IndexUse F (C.args.filterMap Arg.ordinary?) M C.result
+
+/-- the parameters in scope under the local telescope of a declaration. -/
+def Family.base (F : Family) (Δ : List Tm) : Sub :=
+  (varSpine F.params.length Δ.length).spineSub blank
+
 variable (Sg : Signature)
 
 /-- the typing and conversion judgements. -/
@@ -94,38 +124,18 @@ inductive Judg : Ctx → Form → Prop where
       Judg [] (.typed body A) → Judg Γ (.typed (.const g) A)
   -- families. the premises type only what precedes the family: a recursive
   -- field is checked through its domains and indices, never as a whole.
-  | data {Γ f F j M p ix} {level : Tm → Nat} : Sg.families f = some F → F.members[j]? = some M →
+  | data {Γ f F j M p ix} {level : Ctx → Tm → Nat} :
+      Sg.families f = some F → F.members[j]? = some M →
       Judg Γ (.fields p (bound F.params) blank) →
       Judg Γ (.fields ix (bound M.indices) (p.spineSub blank)) →
+      F.Targets →
       (∀ before t after, F.params = before ++ t :: after →
-        Judg before.reverse (.typed t (.sort (level t)))) →
-      (∀ M' ∈ F.members, ∀ before t after, M'.indices = before ++ t :: after →
-        level t ≤ F.level) →
-      (∀ M' ∈ F.members, ∀ before t after, M'.indices = before ++ t :: after →
-        Judg (before.reverse ++ F.params.reverse) (.typed t (.sort (level t)))) →
-      (∀ M' ∈ F.members, ∀ C ∈ M'.ctors, ∀ before k t after,
-        C.args = before ++ .ordinary k t :: after → level t ≤ F.level) →
-      (∀ M' ∈ F.members, ∀ C ∈ M'.ctors, ∀ before k t after,
-        C.args = before ++ .ordinary k t :: after →
-          Judg (argContext F before) (.typed t (.sort (level t)))) →
-      (∀ M' ∈ F.members, ∀ C ∈ M'.ctors, ∀ before k tele member indices after,
-        C.args = before ++ .recursive k tele member indices :: after →
-          ∀ earlier d later, tele = earlier ++ d :: later → level d.2 ≤ F.level) →
-      (∀ M' ∈ F.members, ∀ C ∈ M'.ctors, ∀ before k tele member indices after,
-        C.args = before ++ .recursive k tele member indices :: after →
-          ∀ earlier d later, tele = earlier ++ d :: later →
-            Judg ((earlier.map Prod.snd).reverse ++ argContext F before)
-              (.typed d.2 (.sort (level d.2)))) →
-      (∀ M' ∈ F.members, ∀ C ∈ M'.ctors, ∀ before k tele member indices after,
-        C.args = before ++ .recursive k tele member indices :: after →
-          ∀ M'', F.members[member]? = some M'' →
-            Judg ((tele.map Prod.snd).reverse ++ argContext F before)
-              (.fields indices (bound M''.indices)
-                ((varSpine F.params.length (ordinals before + tele.length)).spineSub blank))) →
-      (∀ M' ∈ F.members, ∀ C ∈ M'.ctors,
-        Judg (argContext F C.args)
-          (.fields C.result (bound M'.indices)
-            ((varSpine F.params.length (ordinals C.args)).spineSub blank))) →
+        Judg before.reverse (.typed t (.sort (level before.reverse t)))) →
+      (∀ Δ t, Declared F Δ t → level (Δ.reverse ++ F.params.reverse) t ≤ F.level) →
+      (∀ Δ t, Declared F Δ t → Judg (Δ.reverse ++ F.params.reverse)
+        (.typed t (.sort (level (Δ.reverse ++ F.params.reverse) t)))) →
+      (∀ Δ N is, IndexUse F Δ N is → Judg (Δ.reverse ++ F.params.reverse)
+        (.fields is (bound N.indices) (F.base Δ))) →
       Judg Γ (.typed (.data f j p ix) (.sort F.level))
   | con {Γ f F j M c C p a} : Sg.families f = some F → F.members[j]? = some M →
       M.ctors[c]? = some C →

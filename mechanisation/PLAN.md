@@ -63,6 +63,38 @@ Since then: Full/Model (interpretation, strictly positive) and Full/Laws
 (closure under typed reduction, dependence on lower universes only, and
 uniqueness of the interpretation) build with no sorry.
 
+## Audit of the pure rules, 2026-12-23
+
+- Family formation now checks the existence of every recursive target. The
+  old implication was vacuous at an out of bounds member. Sort levels are
+  indexed by context as well as syntax. Two occurrences of variable zero in
+  different constructor contexts can have different levels. Declared and
+  IndexUse describe precisely the obligations over the preceding signature.
+- Literal tables have distinct labels. An unchecked duplicate could hide an
+  open term. A default abbreviates a branch at every missing literal, so the
+  rule retains its infinitary premise. Finiteness of dependencies for the
+  union in thm:omega cannot simply be inferred by finite branching here.
+  The kernel uses explicit closure and spine premises for substitution.
+  Method types and computation already agree on fields then hypotheses.
+- Full/Declarations gives ordered kernel signatures, first order paths,
+  canonical inputs, typed total tables and their runtime restrictions.
+  Full/Erasure and Full/Structural define the retained code, local absence
+  checks, simultaneous kernel terms and calls inserted at uses of induction
+  variables. Pure checks the runtime and kernel together in prefix order.
+  Program.runs constructs the runtime from table restrictions.
+- Examples.ordered checks the thunked family. Computation.iota is a typed
+  recursive computation. Computation.pure_program and execution check a
+  structural block and its six step run. Tables.checked, kernel and execution
+  exercise a unary total table with a strict runtime restriction.
+- Representation choices include natural literals, globally coded tags,
+  consecutive block names, one motive level per elimination, and method
+  lambdas with explicit field and hypothesis binders. The raw judgements
+  allow arbitrary contexts and signatures. Use a checked signature and a
+  formed context in metatheorems. Separate source cases without recursion,
+  higher order primitive calls with their own costs, and the erasure part
+  of substitution are still open. There is no derivation of Ordered from
+  Pure yet. No claim about runs follows just from generating bodies.
+
 ## Next
 
 1. Partial equivalence laws (symmetry, transitivity, head expansion,

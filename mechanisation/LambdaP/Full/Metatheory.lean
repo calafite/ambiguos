@@ -44,21 +44,6 @@ theorem Tm.IsSpine.rename {s : Tm} (h : s.IsSpine) (r : Ren) : (s.rename r).IsSp
   | cons a t _ ih => exact ih h
   | _ => exact h.elim
 
-/-- renaming keeps a branch list a branch list. -/
-theorem Tm.IsBranches.rename {s : Tm} (h : s.IsBranches) (r : Ren) :
-    (s.rename r).IsBranches := by
-  induction s with
-  | nil => trivial
-  | branch v b t _ ih => exact ih h
-  | _ => exact h.elim
-
-/-- substitution keeps a branch list a branch list. -/
-theorem Tm.IsBranches.subst {s : Tm} (h : s.IsBranches) (σ : Sub) : (s.subst σ).IsBranches := by
-  induction s with
-  | nil => trivial
-  | branch v b t _ ih => exact ih h
-  | _ => exact h.elim
-
 /-- the branch of a literal after renaming. -/
 theorem find_rename (r : Ren) (s : Tm) (h : s.IsBranches) (v : Nat) :
     (s.rename r).find v = (s.find v).map (·.rename r) := by
@@ -68,7 +53,7 @@ theorem find_rename (r : Ren) (s : Tm) (h : s.IsBranches) (v : Nat) :
       simp only [Tm.rename, Tm.find]
       split
       · rfl
-      · exact ih h
+      · exact ih h.2
   | _ => exact h.elim
 
 /-- the branch of a literal after substitution. -/
@@ -80,14 +65,31 @@ theorem find_subst (σ : Sub) (s : Tm) (h : s.IsBranches) (v : Nat) :
       simp only [Tm.subst, Tm.find]
       split
       · rfl
-      · exact ih h
+      · exact ih h.2
+  | _ => exact h.elim
+
+/-- renaming keeps a branch list a branch list. -/
+theorem Tm.IsBranches.rename {s : Tm} (h : s.IsBranches) (r : Ren) :
+    (s.rename r).IsBranches := by
+  induction s with
+  | nil => trivial
+  | branch v b t _ ih =>
+      exact ⟨by rw [find_rename r _ h.2, h.1]; rfl, ih h.2⟩
+  | _ => exact h.elim
+
+/-- substitution keeps a branch list a branch list. -/
+theorem Tm.IsBranches.subst {s : Tm} (h : s.IsBranches) (σ : Sub) : (s.subst σ).IsBranches := by
+  induction s with
+  | nil => trivial
+  | branch v b t _ ih =>
+      exact ⟨by rw [find_subst σ _ h.2, h.1]; rfl, ih h.2⟩
   | _ => exact h.elim
 
 /-- renaming is substitution by variables. -/
 theorem rename_eq_subst (t : Tm) : ∀ r : Ren, t.rename r = t.subst (fun n => .var (r n)) := by
   have up : ∀ r : Ren, Sub.up (fun n => .var (r n)) = fun n => .var (r.up n) := by
     intro r; funext n; cases n <;> rfl
-  induction t <;> intro r <;> simp [Tm.rename, Tm.subst, up, *]
+  induction t <;> intro r <;> simp [Tm.rename, Tm.subst, *]
 
 /-- a closed term is fixed by substitution. -/
 theorem closed_subst {t : Tm} (h : t.Scoped 0) (σ : Sub) : t.subst σ = t :=
@@ -237,7 +239,7 @@ theorem weaken_subst (t : Tm) (σ : Sub) (n : Nat) :
           have e : ∀ (v : Tm), v.rename (fun j => j) = v := by
             intro v
             have up : Ren.up (fun j => j) = fun j => j := by funext j; cases j <;> rfl
-            induction v <;> simp [Tm.rename, up, *]
+            induction v <;> simp [Tm.rename, *]
           exact e u
         exact (identity _ _ fun _ => rfl).symm
     | succ n ih =>
@@ -407,7 +409,7 @@ theorem hypotheses_subst (σ : Sub) (f : Nat) (p ms hs : Tm) (b : Sub) (a : Tm)
 
 /-- renaming the reduct of the eliminator. -/
 theorem elimReduct_rename (r : Ren) (f : Nat) (F : Family) (C : Ctor) (p ms hs a method : Tm)
-    (ps : p.IsSpine) (as_ : a.IsSpine) :
+    (_ps : p.IsSpine) (as_ : a.IsSpine) :
     (elimReduct f F C p ms hs a method).rename r =
       elimReduct f F C (p.rename r) (ms.rename r) (hs.rename r) (a.rename r)
         (method.rename r) := by

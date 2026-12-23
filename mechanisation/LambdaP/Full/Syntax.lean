@@ -346,10 +346,10 @@ abbrev blank : Sub := fun _ => .void
 /-- instantiates a term over a telescope with the members of a spine. -/
 abbrev Tm.instSpine (t spine : Tm) : Tm := t.subst (spine.spineSub blank)
 
-/-- a branch list built from its members. -/
+/-- a finite branch table with a single entry for each explicit label. -/
 def Tm.IsBranches : Tm → Prop
   | .nil => True
-  | .branch _ _ rest => rest.IsBranches
+  | .branch v _ rest => rest.find v = none ∧ rest.IsBranches
   | _ => False
 
 /-- the members of a spine as a list, outermost first. -/
