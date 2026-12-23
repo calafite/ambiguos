@@ -418,6 +418,16 @@ Shared globals and the unrolling bound. The strict evaluator behind `byRun` eval
 | `src/AST.hs`, `src/Diagnostics.hs`, `src/Pretty.hs`, `src/Module.hs` | Surface AST, source spans, fixity-aware pretty-printer/formatter, and transitive module loader (`qualified`, `as`, selective, `hiding`). |
 | `app/Main.hs`, `app/Repl/` | CLI entrypoint (`check`, `compile`, `format`, `run`, REPL) and interactive Haskeline shell (`Commands.hs`, `Completion.hs`, `Display.hs`, `Input.hs`, `Load.hs`, `State.hs`, `Statement.hs`). |
 
+### Known limits of the kernel and the Core
+
+These are refusals where Lean accepts the program; none of them makes the checker accept a false statement.
+
+- No unit eta: `unitEta :: (u :: Unit) -> Id Unit u Unit` is refused, because `u` and `Unit` are not definitionally equal for a variable `u`.
+- No positivity through another datatype: `data Rose = Node (List Rose)` is refused as not strictly positive (a nested inductive type), because the check unfolds definitions but does not look into the arguments of other datatypes.
+- The Core cannot lower a match on a family whose index is not a variable: `vtail :: Vec (Succ n) a -> Vec n a` passes `check` and fails `check --core`, and the written order `case x of Succ k -> case acc of AccIntro _ h -> ...` is refused by `check` itself, because the elaborator asks the Core about a `case` on a proposition. A clause list is matched in an order that keeps the index a variable when the type of a column mentions an earlier column, which covers `accDepth (Succ k) (AccIntro _ h)`.
+- The Core cannot lower a recursive `where` or `let` function (`where go Zero = ...; go (Succ m) = go m`): the Core has no recursive `let`, and lifting the function to a global needs the types of the variables it captures, which the lowering reads from the matches around it. The elaborator checks the termination of such a function, so `check` accepts it and `check --core` reports `the core cannot read this branch of a match`.
+- A recursive method of an instance with parameters (`instance Depth a => Depth (List a)`) is not shown to terminate by the Core: only a constant that builds the dictionary of a class has its fields read as definitions of their own, and an instance with parameters is a function.
+
 ---
 
 ## Included Examples & Test Suite

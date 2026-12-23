@@ -22,6 +22,7 @@ import Control.Monad (forM_, unless, when)
 import Control.Monad.State.Strict (StateT (..), evalStateT, get, put)
 import Core.Check (CoreError, check, convertible, inferSort, weakHeadNormalize)
 import Core.Check.Case (reduceCase)
+import Core.Dictionary (analysedDefinitions)
 import Core.Error (CoreError (ByRunNotClosed, ConversionFuelExhausted, ExpectedSort))
 import Core.Syntax (CaseAlt (..), DataDecl (..), GlobalEnv (..), GlobalRef (..), Term (..), alternativeBody)
 import Core.Term (applicationSpine, isClosedCore, substituteTop)
@@ -545,7 +546,7 @@ argumentRelation env depth sizeMap conSizes bounded functionFields argument = ca
 validateTermination :: GlobalEnv -> Either ValidationError ()
 validateTermination env = mapM_ checkComponent components
   where
-    definitions = globalDefinitions env
+    definitions = analysedDefinitions env
     defNames = Map.keysSet definitions
     components =
         stronglyConnComp

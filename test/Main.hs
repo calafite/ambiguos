@@ -29,6 +29,7 @@ import CompilerTests (testCompiler)
 import CoreCaseTests (testCoreCase)
 import CoreDataTests (testCoreData)
 import CoreExplainTests (testCoreExplain)
+import CoreDictionaryTests (testCoreDictionaries)
 import CoreFunctionFieldTests (testCoreFunctionFields)
 import CoreIdentityTests (testCoreIdentity)
 import CoreQuotientTests (testCoreQuotients)
@@ -100,6 +101,7 @@ main = do
     testSyntax
     preludeContext <- testInference
     testRunProofs preludeContext
+    testCoreDictionaries preludeContext
     testExploitProbes
     testGuardedUnfolding preludeContext
     testEta preludeContext
