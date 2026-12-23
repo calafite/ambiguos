@@ -36,6 +36,7 @@ import TypeChecker.Meta
     , isLinear
     , pruneMetas
     , solvePattern
+    , orderedMetaIds
     , stripLocated
     , unfoldApp
     , zonk
@@ -138,12 +139,17 @@ unify ctx e1 e2 = do
                 tryElab
                     ( do
                         unify ctx d1 d2
-                        if p1 == p2
-                            then unify (extendContextType p1 d1 ctx) c1 c2
-                            else do
-                                let fresh = freshIdentifier p1 (Set.union (freeVariables c1) (freeVariables c2))
-                                    extCtx = extendContextType fresh d1 ctx
-                                unify extCtx (substitute p1 (Variable fresh) c1) (substitute p2 (Variable fresh) c2)
+                        unifyUnderBinder ctx d1 (p1, c1) (p2, c2)
+                    )
+                    (unfoldAndRetry z1 z2)
+        (Lambda v1 p1 (Just d1) b1, Lambda v2 p2 (Just d2) b2)
+            | v1 == v2
+            , null (orderedMetaIds z1)
+            , null (orderedMetaIds z2) ->
+                tryElab
+                    ( do
+                        unify ctx d1 d2
+                        unifyUnderBinder ctx d1 (p1, b1) (p2, b2)
                     )
                     (unfoldAndRetry z1 z2)
         (Identity, Identity) -> pure ()
@@ -186,6 +192,20 @@ unify ctx e1 e2 = do
                 addUnivConstraint (ULeq l1 l2)
                 addUnivConstraint (ULeq l2 l1)
             _ -> fallbackDefEq
+
+{- | unify the bodies of two binders over one domain.
+
+the bound names may differ, so both bodies are renamed to one fresh name.
+-}
+unifyUnderBinder :: Context -> Expression -> (Identifier, Expression) -> (Identifier, Expression) -> Elab ()
+unifyUnderBinder context domain (leftName, leftBody) (rightName, rightBody)
+    | leftName == rightName = unify (extendContextType leftName domain context) leftBody rightBody
+    | otherwise = do
+        let fresh = freshIdentifier leftName (Set.union (freeVariables leftBody) (freeVariables rightBody))
+        unify
+            (extendContextType fresh domain context)
+            (substitute leftName (Variable fresh) leftBody)
+            (substitute rightName (Variable fresh) rightBody)
 
 {- | accept two expressions that need no unfolding to be equal.
 

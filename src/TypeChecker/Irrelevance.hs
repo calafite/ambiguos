@@ -69,9 +69,10 @@ proofTypes context left right = do
 
 {- | read the type of an expression straight from the context.
 
-only variables and applications of them are understood: an application needs
-its function type to be a product with the same visibility. every other form
-answers nothing.
+variables and applications of them are understood: an application needs its
+function type to be a product with the same visibility. a function whose
+parameter type is written has the product type of that parameter over the type
+of its body. every other form answers nothing.
 -}
 knownType :: Context -> Expression -> Maybe Expression
 knownType context expression = case stripLocated expression of
@@ -79,6 +80,9 @@ knownType context expression = case stripLocated expression of
     Application visibility function argument -> do
         functionType <- knownType context function
         instantiate context visibility argument functionType
+    Lambda visibility parameter (Just domain) body -> do
+        bodyType <- knownType (extendContextType parameter domain context) body
+        pure (Pi visibility parameter domain bodyType)
     _ -> Nothing
 
 {- | read the kind of a type expression straight from the context.

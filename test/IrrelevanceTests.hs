@@ -62,6 +62,8 @@ acceptedProbes =
     , ("a record with a proof field ignores the proof it holds", "sameSig :: Id Sig (MkSig Zero LeftChoice) (MkSig Zero RightChoice)\nsameSig = Refl\n")
     , ("evidence from a run for one proof serves the other", byRunPrelude <> "okLeft :: Id Bool (keep LeftChoice Zero) True\nokLeft = byRun (keep LeftChoice Zero)\n\nokRight :: Id Bool (keep RightChoice Zero) True\nokRight = okLeft\n")
     , ("an applied function ignores which proof it receives", "keep :: Choice -> Nat -> Nat\nkeep c n = n\n\nsameCall :: Id Nat (keep LeftChoice Zero) (keep RightChoice Zero)\nsameCall = Refl\n")
+    , ("a function into a proposition is a proof", functionFamilies <> "movedFunction :: ProofFun (\\(n :: Nat) -> RightChoice)\nmovedFunction = MkProofFun\n")
+    , ("a function from numbers to types ignores the proof it mentions", functionFamilies <> "movedTypes :: TypeFun (\\(n :: Nat) -> Wrap RightChoice)\nmovedTypes = MkTypeFun\n")
     , ("large proofs are compared before their definitions are unfolded", sharedTrees "Prop" 14 <> "idw :: W p14 -> W q14\nidw w = w\n")
     ]
 
@@ -91,6 +93,22 @@ sharedTrees sort depth =
         , name <> Text.pack (show index) <> " = Node " <> name <> Text.pack (show (index - 1)) <> " " <> name <> Text.pack (show (index - 1))
         ]
 
+-- | families of functions: one indexed by a proof valued function, one by a type valued
+-- function and one by a number valued function.
+functionFamilies :: Text
+functionFamilies =
+    Text.unlines
+        [ "data ProofFun :: (Nat -> Choice) -> Type where"
+        , "    MkProofFun :: ProofFun (\\(n :: Nat) -> LeftChoice)"
+        , ""
+        , "data TypeFun :: (Nat -> Type) -> Type where"
+        , "    MkTypeFun :: TypeFun (\\(n :: Nat) -> Wrap LeftChoice)"
+        , ""
+        , "data DataFun :: (Nat -> Nat) -> Type where"
+        , "    MkDataFun :: DataFun (\\(n :: Nat) -> Zero)"
+        , ""
+        ]
+
 -- | a function over a proof and a number, used to run code beside proof arguments.
 byRunPrelude :: Text
 byRunPrelude = "isZeroNat :: Nat -> Bool\nisZeroNat n = case n of\n    Zero -> True\n    Succ k -> False\n\nkeep :: Choice -> Nat -> Bool\nkeep c n = isZeroNat n\n\n"
@@ -105,6 +123,8 @@ rejectedProbes =
     , ("evidence from a run does not cover different data", byRunPrelude <> "okLeft :: Id Bool (keep LeftChoice Zero) True\nokLeft = byRun (keep LeftChoice Zero)\n\nbad :: Id Bool (keep RightChoice (Succ Zero)) True\nbad = okLeft\n", "Type mismatch")
     , ("a run that returns false stays rejected beside a proof argument", byRunPrelude <> "bad :: Id Bool (keep LeftChoice (Succ Zero)) True\nbad = byRun (keep LeftChoice (Succ Zero))\n", "did not evaluate to True")
     , ("two family members stay distinct", "bad :: Id (Fam RightChoice) FamLeft FamRight\nbad = Refl\n", "Type mismatch")
+    , ("functions into data stay apart", functionFamilies <> "bad :: DataFun (\\(n :: Nat) -> Succ Zero)\nbad = MkDataFun\n", "Type mismatch")
+    , ("functions into different types stay apart", functionFamilies <> "bad :: TypeFun (\\(n :: Nat) -> Nat)\nbad = MkTypeFun\n", "Type mismatch")
     , ("trees of data stay apart however they are shared", sharedTrees "Type" 3 <> "bad :: W p3 -> W q3\nbad w = w\n", "Type mismatch")
     ]
 
