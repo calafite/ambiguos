@@ -583,7 +583,9 @@ Proved.
 - Full/Adequacy. `Ordered.adequate_of_model`: `Realisation P R` implies `Adequate P R` for
   every program with a model, at every observation type and for every decoding.
   `Ordered.unindexed_adequate`, `Ordered.unindexed_pure`: the same with the model of
-  `Ordered.unindexedModel`, so only `Realisation` is assumed.
+  `Ordered.unindexedModel`, so only `Realisation` is assumed. Wrappers over `Pure P` in
+  Full/Staged: `Pure.pure_of_model`, `Pure.unindexed_pure`, `Pure.literalTables_pure`,
+  `Pure.plain_adequate` (the plain case, no premise, through the general theorem).
 - Full/Staged. Models with no hypothesis on indices:
   `Ordered.literalTablesModel` (every table has only literal arguments, any families, indexed
   or not, any definitions, any order), `Ordered.noPrimitivesModel`, their kernels and
@@ -621,10 +623,8 @@ Not proved.
    `S` is a conversion in `U`, and `S` contains `o` itself and every later family and table.
    Eliminating definitions removes only definitions. The conservativity needed is that of the
    whole tail of the signature, tables included, over closed index conversions of the prefix.
-   For index types which are first order it follows from reading the indices as trees; for
-   other index types (functions) it is a conservativity theorem for the calculus with tables.
-   Not mechanised. The paper's text on tables ("ordinary first-order data") is met by the
-   unindexed and literal classes above.
+   Not mechanised, and no proof or counterexample is given here. The paper's text on tables
+   ("ordinary first-order data") is met by the unindexed and literal classes above.
 4. Definition elimination (the first assertion of lem:substitution) is not mechanised.
 
 Where the paper's text should change.

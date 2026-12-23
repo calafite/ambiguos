@@ -62,19 +62,25 @@ signatures without families and for plain families (`Full/PlainFamilies.lean`,
 no parameters or indices, fields literals, earlier plain members or binder free
 recursion), so there `Ordered.plainModel` is unconditional and gives
 consistency, disjoint constructors and canonicity at data types
-(`Full/PureKernel.lean`). The tree condition for families with parameters or
-indices is not proved: `PLAN.md` records the two obstructions (a semantic
-relation between spellings of parameters which the model does not record, and
-conservativity of a later signature over the prefix of a primitive, for
-indexed families).
+(`Full/PureKernel.lean`). Closed realisation of erasure and `Pure.plain_pure` are proved for plain
+programs. The tree condition is also proved for unindexed families with any
+parameters (`Ordered.unindexedModel`, `Full/TreeTables.lean`), for tables with
+literal arguments only and for signatures without tables, with indexed families
+allowed (`Ordered.literalTablesModel`, `Full/Staged.lean`). For indexed families
+together with a table over data it reduces to `ReflectsIndices`, a conservativity
+of the rest of the signature over the prefix of the table, which is not proved
+and is not the elimination of definitions (see `PLAN.md`).
 `Full/Statement.lean` states the theorem of the paper on the pure target in
 full (`PureTheorem`: the kernel claims and `Adequate`, with `Observation`,
-`Decoding` at constructor trees and `Realisation`). `Full/ReadBack.lean` and
-`Full/Quote.lean` prove, for plain programs, that adequacy follows from
-`Realisation`, the realisation lemma of the paper for closed terms, which is
-not proved (`Ordered.plain_adequate`, `Ordered.plain_pure`,
-`Ordered.plain_adequate_quote`), and `Full/BoolAdequacy.lean` instantiates it
-at the booleans. Realisation of erasure is the open part of the theorem.
+`Decoding` at constructor trees and `Realisation`). `Full/Readback.lean` proves
+for every signature with a model that a runtime value realising a term at an
+observation type is the retained tree of a typed constructor tree convertible
+to the term (families with parameters, indices and omitted fields included), so
+`Full/Adequacy.lean` gives adequacy for every decoding from `Realisation` alone
+(`Ordered.adequate_of_model`). `Realisation` itself is proved only for plain
+programs (`Pure.plain_pure`, `Pure.realisation`); for other programs it is the
+open part of the theorem. `Full/Quote.lean` constructs the decoding of plain
+signatures and `Full/BoolAdequacy.lean` instantiates it at the booleans.
 `Full/Shapes.lean` separates products, families and literals in the model.
 `Full/Examples.lean` types the thunked natural numbers and
 `Full/PlainExamples.lean` checks a table over the booleans. See `PLAN.md`.

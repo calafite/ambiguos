@@ -90,4 +90,26 @@ theorem Ordered.noPrimitives_pure (sig : Ordered P.sig) (h : NoPrimitives P.sig)
     (real : Realisation P R) : PureTheorem P R :=
   ⟨sig.noPrimitivesKernel h R, sig.noPrimitives_adequate h real⟩
 
+/-- **the theorem of the paper for a pure program with a model**, with the realisation lemma as
+the one premise. -/
+theorem Pure.pure_of_model (pure : Pure P) (model : Interprets P.sig P.sig R)
+    (real : Realisation P R) : PureTheorem P R :=
+  ⟨Interprets.pureKernel model, pure.ordered.adequate_of_model model real⟩
+
+/-- the theorem of the paper for a pure program whose families are unindexed. -/
+theorem Pure.unindexed_pure (pure : Pure P) (h : Unindexed P.sig) (real : Realisation P R) :
+    PureTheorem P R :=
+  pure.ordered.unindexed_pure h real
+
+/-- the theorem of the paper for a pure program whose tables take literals only. -/
+theorem Pure.literalTables_pure (pure : Pure P) (h : LiteralTables P.sig)
+    (real : Realisation P R) : PureTheorem P R :=
+  pure.ordered.literalTables_pure h real
+
+/-- the new adequacy theorem contains the plain one: for a plain program the realisation lemma is
+proved, so adequacy holds with no premise. -/
+theorem Pure.plain_adequate (pure : Pure P) (plain : ∀ f F, P.sig.families f = some F → F.Plain)
+    (R : Runtime) : Adequate P R :=
+  pure.ordered.adequate_of_model (pure.ordered.plainModel plain R) (pure.realisation plain R)
+
 end LambdaP.Full
