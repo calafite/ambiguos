@@ -10,22 +10,25 @@ import LambdaP.Full.Interpretation
 # the tree condition for plain families
 
 a plain family has no parameters and no indices, its ordinary fields are literals and its
-recursive fields have no binders. such families cover enumerations, the natural numbers and
-lists or trees of literals. for them every related pair of elements evaluates to one canonical
-tree, and that tree has a single spelling in the prefix, because the parameters are empty. this
-discharges the tree condition of atomic tables over literals and plain families. the general
-case with parameters, indices and nested families is not treated here.
+recursive fields have no binders. a field may also be a member of an earlier plain family.
+such families cover enumerations, the natural numbers, records of them and lists or trees of
+literals. for them every related pair of elements evaluates to one canonical tree, and that tree
+has a single spelling in the prefix, because the parameters are empty. this discharges the tree
+condition of atomic tables over literals and plain families. the general case with parameters,
+indices or other kinds of fields is not treated here.
 -/
 
 namespace LambdaP.Full
 variable {S U : Signature} {Γ : Ctx} {f j c : Nat} {p a ix T : Tm} {F : Family} {M : Member} {C : Ctor}
 
-/-- an argument which keeps its value: a literal, or a recursive field without binders. -/
+/-- an argument which keeps its value: a literal or a member of a plain family without
+parameters and indices, or a recursive field without binders. -/
 def Arg.Plain : Arg → Prop
-  | .ordinary kept t => kept = true ∧ t = .litTy
+  | .ordinary kept t => kept = true ∧ (t = .litTy ∨ ∃ g j, t = .data g j .nil .nil)
   | .recursive kept tele _ indices => kept = true ∧ tele = [] ∧ indices = .nil
 
-/-- a family without parameters or indices, whose fields are literals or recursive occurrences. -/
+/-- a family without parameters or indices, whose fields are literals, members of other
+plain families or recursive occurrences. -/
 def Family.Plain (F : Family) : Prop :=
   F.params = [] ∧ ∀ M ∈ F.members, M.indices = [] ∧
     ∀ C ∈ M.ctors, C.result = .nil ∧ ∀ a ∈ C.args, a.Plain
@@ -135,6 +138,44 @@ theorem Arg.Plain.kept {a : Arg} (h : a.Plain) : a.kept = true := by
   | ordinary k t => exact h.1
   | recursive k tele j ix => exact h.1
 
+/-- a related pair at a plain member reads as one canonical tree of the prefix. -/
+def ReadsAt (U S : Signature) (R : Runtime) (g j : Nat) : Prop :=
+  ∀ y y', Related S R (.data g j .nil .nil) y y' →
+    ∃ u w, Red S .deep y u ∧ Red S .deep y' u ∧ Canonical U false u w ∧
+      Typed U u (.data g j .nil .nil) ∧ Related S R (.data g j .nil .nil) y u
+
+/-- a field whose nested plain type can be read. -/
+def Arg.Reads (U S : Signature) (R : Runtime) : Arg → Prop
+  | .ordinary _ t => ∀ g j, t = .data g j .nil .nil → ReadsAt U S R g j
+  | .recursive _ _ _ _ => True
+
+/-- reading is kept in every extension of the prefix. -/
+theorem ReadsAt.extend {U' g j} (h : ReadsAt U S R g j) (ext : Extends U U') :
+    ReadsAt U' S R g j := by
+  intro y y' rel
+  obtain ⟨u, w, dy, dy', cu, tu, ru⟩ := h y y' rel
+  exact ⟨u, w, dy, dy', cu.extend ext, tu.extend ext, ru⟩
+
+/-- a semantic test at the chosen interpretation is a related pair. -/
+theorem El.related {A x y : Tm} (h : El S (meaningOf S R A) A x y) : Related S R A x y := by
+  by_cases hm : ∃ T, ∃ i, Meaning S R i A T
+  · obtain ⟨T, i, m⟩ := hm
+    rw [Interp.chosen m] at h
+    exact ⟨i, T, m, h⟩
+  · unfold meaningOf at h
+    rw [dite_eq_right hm] at h
+    exact h.2.2.2.elim
+
+/-- a typed member names a family and a member of it. -/
+theorem Judg.dataHead (h : Judg S Γ (.typed (.data f j p ix) T)) :
+    ∃ F M, S.families f = some F ∧ F.members[j]? = some M := by
+  generalize shape : Form.typed (.data f j p ix) T = J at h
+  induction h generalizing T <;> cases shape
+  case data =>
+    rename_i hfam hmem _ _ _ _
+    exact ⟨_, _, hfam, hmem⟩
+  case conv => solve_by_elim
+
 /-- no indices means the index spines are empty. -/
 theorem Spines.nil_eq {Φ : Tm → Sem} {b a a'} (h : Spines S Φ [] b a a') : a = .nil ∧ a' = .nil := by
   obtain ⟨l, r, t⟩ := h
@@ -154,7 +195,7 @@ def ReadClaim (U S : Signature) (R : Runtime) (f : Nat) (F : Family) : DataMode 
       Canonical U false u w ∧ Typed U u (.data f j .nil .nil) ∧
       Equal S a u (.data f j .nil .nil) ∧
       DataRel S (meaningOf S R) f F .nil (.value j .nil a u)
-  | .fields args l _ s s' => (∀ a ∈ args, a.Plain) → ∀ k, ∃ us v, Red S .deep s us ∧
+  | .fields args l _ s s' => (∀ a ∈ args, a.Plain ∧ a.Reads U S R) → ∀ k, ∃ us v, Red S .deep s us ∧
       Red S .deep s' us ∧ Canonical U true us v ∧
       (∀ base, Judg U [] (.fields us (entries f F.params.length k args) base)) ∧
       (∀ base, Judg S [] (.fieldsEqual s us (entries f F.params.length k args) base)) ∧
@@ -165,7 +206,8 @@ variable {f : Nat}
 
 /-- **reading**: related elements of a plain family evaluate to one canonical tree of the prefix. -/
 theorem DataRel.read (ext : Extends U S) (foundU : U.families f = some F) (chk : F.Checked U)
-    (plainF : F.Plain) {m} (h : DataRel S (meaningOf S R) f F .nil m) : ReadClaim U S R f F m := by
+    (plainF : F.Plain) (nested : ∀ M ∈ F.members, ∀ C ∈ M.ctors, ∀ a ∈ C.args, a.Reads U S R)
+    {m} (h : DataRel S (meaningOf S R) f F .nil m) : ReadClaim U S R f F m := by
   have hp : F.params = [] := plainF.1
   have hl : F.params.length = 0 := by rw [hp]; rfl
   induction h with
@@ -183,7 +225,9 @@ theorem DataRel.read (ext : Extends U S) (foundU : U.families f = some F) (chk :
     rw [hM.1] at idx₁
     have hix : ix = .nil := (Spines.nil_eq idx₁).2
     subst hix
-    obtain ⟨us, v, d1, d2, cu, tU, eS, rl⟩ := ihf hC.2 0
+    obtain ⟨us, v, d1, d2, cu, tU, eS, rl⟩ :=
+      ihf (fun a ha => ⟨hC.2 a ha, nested M (List.mem_of_getElem? member) C
+        (List.mem_of_getElem? ctor) a ha⟩) 0
     have nilU : Judg U [] (.fields .nil (bound F.params) blank) := by rw [hp]; exact .nil
     have nilS : Judg S [] (.fieldsEqual .nil .nil (bound F.params) blank) := by
       rw [hp]; exact .nilEq
@@ -212,29 +256,39 @@ theorem DataRel.read (ext : Extends U S) (foundU : U.families f = some F) (chk :
     exact ⟨.nil, .nil, .deepNil, .deepNil, .nil, fun _ => .nil, fun _ => .nilEq, fun _ => .done⟩
   | @ordinary k t rest l r x y s s' el tail ihr =>
     intro plain k'
-    have head : (Arg.ordinary k t).Plain := plain _ (List.mem_cons_self ..)
-    obtain ⟨rfl, rfl⟩ := head
-    obtain ⟨tx, ty, eq, rel⟩ := el
-    simp only [Tm.subst] at tx ty eq rel
-    rw [Interp.chosen (lit_meaning S R)] at rel
-    obtain ⟨n, rx, ry⟩ := rel
-    obtain ⟨us, v, d1, d2, cu, tU, eS, rl⟩ :=
-      ihr (fun a ha => plain a (List.mem_cons_of_mem _ ha)) (k' + 1)
-    refine ⟨.cons (.lit n) us, .pair (.lit n) v, .deepCons (rx.1.deep .deepLit) d1,
-      .deepCons (ry.1.deep .deepLit) d2, .cons .lit cu, ?_, ?_, ?_⟩
-    · intro base
-      exact .cons .lit (tU _)
-    · intro base
-      exact .consEq rx.2.2 (eS _)
-    · intro r'
-      refine .ordinary ⟨tx, .lit, rx.2.2, ?_⟩ (rl _)
-      simp only [Tm.subst]
-      rw [Interp.chosen (lit_meaning S R)]
-      exact ⟨n, rx, Reduces.refl .lit⟩
+    obtain ⟨⟨rfl, shape⟩, reads⟩ := plain _ (List.mem_cons_self ..)
+    rcases shape with rfl | ⟨g, j', rfl⟩
+    · obtain ⟨tx, ty, eq, rel⟩ := el
+      simp only [Tm.subst] at tx ty eq rel
+      rw [Interp.chosen (lit_meaning S R)] at rel
+      obtain ⟨n, rx, ry⟩ := rel
+      obtain ⟨us, v, d1, d2, cu, tU, eS, rl⟩ :=
+        ihr (fun a ha => plain a (List.mem_cons_of_mem _ ha)) (k' + 1)
+      refine ⟨.cons (.lit n) us, .pair (.lit n) v, .deepCons (rx.1.deep .deepLit) d1,
+        .deepCons (ry.1.deep .deepLit) d2, .cons .lit cu, ?_, ?_, ?_⟩
+      · intro base
+        exact .cons .lit (tU _)
+      · intro base
+        exact .consEq rx.2.2 (eS _)
+      · intro r'
+        refine .ordinary ⟨tx, .lit, rx.2.2, ?_⟩ (rl _)
+        simp only [Tm.subst]
+        rw [Interp.chosen (lit_meaning S R)]
+        exact ⟨n, rx, Reduces.refl .lit⟩
+    · have el' : El S (meaningOf S R (.data g j' .nil .nil)) (.data g j' .nil .nil) x y := el
+      obtain ⟨u, w, dx, dy, cu, tu, ru⟩ := reads g j' rfl _ _ el'.related
+      obtain ⟨us, v, d1, d2, cs, tU, eS, rl⟩ :=
+        ihr (fun a ha => plain a (List.mem_cons_of_mem _ ha)) (k' + 1)
+      refine ⟨.cons u us, .pair w v, .deepCons dx d1, .deepCons dy d2, .cons cu cs, ?_, ?_, ?_⟩
+      · intro base
+        exact .cons tu (tU _)
+      · intro base
+        exact .consEq ru.checked.equal (eS _)
+      · intro r'
+        exact .ordinary ru.chosen (rl _)
   | @recursive k tele j indices rest l r x y s s' child typed tail ihc ihr =>
     intro plain k'
-    have head : (Arg.recursive k tele j indices).Plain := plain _ (List.mem_cons_self ..)
-    obtain ⟨rfl, rfl, rfl⟩ := head
+    obtain ⟨⟨rfl, rfl, rfl⟩, -⟩ := plain _ (List.mem_cons_self ..)
     obtain ⟨-, u, w, dx, dy, cu, tu, eu, relu⟩ := ihc .nil .nil l r .nil
     obtain ⟨us, v, d1, d2, cs, tU, eS, rl⟩ :=
       ihr (fun a ha => plain a (List.mem_cons_of_mem _ ha)) k'
@@ -255,9 +309,11 @@ theorem DataRel.read (ext : Extends U S) (foundU : U.families f = some F) (chk :
       exact relu
 
 
-/-- a related pair at a plain member reads as one canonical tree of the prefix. -/
+/-- a related pair at a plain member reads as one canonical tree of the prefix, given reading at
+the families of its fields. -/
 theorem Related.plainRead {y y'} (ext : Extends U S) (ih : Interprets U S R)
     (foundU : U.families f = some F) (chk : F.Checked U) (plainF : F.Plain)
+    (nested : ∀ M ∈ F.members, ∀ C ∈ M.ctors, ∀ a ∈ C.args, a.Reads U S R)
     (member : F.members[j]? = some M) (h : Related S R (.data f j .nil .nil) y y') :
     ∃ u w, Red S .deep y u ∧ Red S .deep y' u ∧ Canonical U false u w ∧
       Typed U u (.data f j .nil .nil) ∧ Related S R (.data f j .nil .nil) y u := by
@@ -269,9 +325,57 @@ theorem Related.plainRead {y y'} (ext : Extends U S) (ih : Interprets U S R)
     rw [hM.1]; exact .nil
   have m := d.meaning member params indices
   have rel := (h.atMeaning m).2.2.2
-  obtain ⟨-, u, w, dy, dy', cu, tu, eu, ru⟩ := DataRel.read ext foundU chk plainF rel
+  obtain ⟨-, u, w, dy, dy', cu, tu, eu, ru⟩ := DataRel.read ext foundU chk plainF nested rel
   exact ⟨u, w, dy, dy', cu, tu, CheckedPair.related ⟨h.checked.left, tu.extend ext, eu⟩ m ru⟩
 
+
+/-- **reading at every plain member of the prefix**, by induction on the declarations: the
+fields of a family only mention earlier families. -/
+theorem Ordered.plainReads (sig : Ordered U) :
+    ∀ {S : Signature} {R : Runtime}, Extends U S → Interprets U S R →
+      (∀ f F, U.families f = some F → F.Plain) →
+      ∀ g G j M, U.families g = some G → G.members[j]? = some M → ReadsAt U S R g j := by
+  induction sig with
+  | empty =>
+    intro S R _ _ _ g G j M found
+    cases found
+  | @family V f F prev fresh chk ih =>
+    intro S R ext ih' plain g G j M found member
+    have e : Extends V (V.family f F) := Extends.family F fresh
+    have ihV := ih (e.trans ext) (fun d => ih' (d.extend e)) fun g G h => plain g G (e.families h)
+    by_cases hg : g = f
+    · subst hg
+      have same : (V.family g F).families g = some F := by simp [Signature.family, insertAt]
+      rw [same] at found
+      cases found
+      intro y y' rel
+      refine Related.plainRead ext ih' same (chk.extend e) (plain _ _ same) ?_ member rel
+      intro M' hM C hC a ha
+      cases a with
+      | recursive => trivial
+      | ordinary k t =>
+        intro g' j' ht
+        subst ht
+        obtain ⟨before, after, split⟩ := List.append_of_mem ha
+        obtain ⟨i, ty⟩ : ∃ i, Judg V ((before.filterMap Arg.ordinary?).reverse ++ F.params.reverse)
+            (.typed (.data g' j' .nil .nil) (.sort i)) := by
+          cases chk with
+          | intro _ _ _ types _ => exact ⟨_, types _ _ (Declared.ordinary hM hC split)⟩
+        obtain ⟨G', M'', hG', hM''⟩ := ty.dataHead
+        exact (ihV g' G' j' M'' hG' hM'').extend e
+    · have foundV : V.families g = some G := by
+        simpa [Signature.family, insertAt, hg] using found
+      exact (ihV g G j M foundV member).extend e
+  | @operation V o p prev fresh check ih =>
+    intro S R ext ih' plain g G j M found member
+    have e : Extends V (V.operation o p) := Extends.operation p fresh
+    exact (ih (e.trans ext) (fun d => ih' (d.extend e)) (fun g G h => plain g G (e.families h))
+      g G j M found member).extend e
+  | @define V g₀ A body prev fresh check ih =>
+    intro S R ext ih' plain g G j M found member
+    have e : Extends V (V.define g₀ A body) := Extends.define A body fresh
+    exact (ih (e.trans ext) (fun d => ih' (d.extend e)) (fun g G h => plain g G (e.families h))
+      g G j M found member).extend e
 
 /-- every argument type converts, in its preceding context, to the literals or to a member of a
 plain family. -/
@@ -284,8 +388,10 @@ def PlainArgs (U : Signature) (Γ : Ctx) (ts : List Tm) : Prop :=
 variable {a b c : Tm} {σ τ : Sub} {ts : List Tm}
 
 /-- plain arguments have one canonical spelling in the prefix. -/
-theorem PlainArgs.read (ext : Extends U S) (sig : Ordered U)
-    (plain : ∀ f F, U.families f = some F → F.Plain) (h : PlainArgs U Γ ts)
+theorem PlainArgs.read (ext : Extends U S)
+    (plain : ∀ f F, U.families f = some F → F.Plain)
+    (reads : ∀ g G j M, U.families g = some G → G.members[j]? = some M → ReadsAt U S R g j)
+    (h : PlainArgs U Γ ts)
     (ih : Interprets U S R) (types : Telescope S R Γ ts) (base : Env S R Γ σ τ)
     (typed : SubTyped U τ Γ []) (args : SpineAt S R (bound ts) σ a b c) :
     ∃ t w, Canonical U true t w ∧ Canonical S true t w ∧
@@ -331,9 +437,7 @@ theorem PlainArgs.read (ext : Extends U S) (sig : Ordered U)
         have ty := m base.left base
         have l' : Related S R (.data f j .nil .nil) x y := l.convert ty
         have r' : Related S R (.data f j .nil .nil) x z := r.convert ty
-        obtain ⟨u, w₀, dy, dz, cu, tu, ru⟩ :=
-          Related.plainRead ext ih foundF (sig.checked.family foundF) plainF member
-            (l'.symm.trans r')
+        obtain ⟨u, w₀, dy, dz, cu, tu, ru⟩ := reads f F j M foundF member _ _ (l'.symm.trans r')
         have arg := (l'.trans ru).convert ty.symm
         have hu : Typed U u (A.subst τ) := .conv tu (.symm (eq.subst typed))
         obtain ⟨t, w, cu', cs, dt, db, dc, rel, uniq⟩ :=
@@ -405,7 +509,8 @@ theorem Primitive.Checked.readPlain {p : Primitive} (h : p.Checked U) (sig : Ord
     (plain : ∀ f F, U.families f = some F → F.Plain) : p.Reads U S R := by
   intro a b c args
   obtain ⟨t, w, cu, cs, dt, l, r, rel, unique⟩ :=
-    PlainArgs.read ext sig plain (h.plainArgs sig plain) ih (h.telescope ext ih)
+    PlainArgs.read ext plain (sig.plainReads ext ih plain) (h.plainArgs sig plain) ih
+      (h.telescope ext ih)
       (.nil (τ := blank)) .empty args
   exact ⟨t, t, t, w, cu, dt, l, r, cs, cs, fun z e tz => (unique z e tz).symm ▸ rel⟩
 

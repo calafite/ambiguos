@@ -8,9 +8,10 @@ import LambdaP.Full.PureKernel
 import LambdaP.Full.Examples
 
 /-!
-# the booleans and a table over them
+# the booleans, a table over them and a record
 
-a signature with a plain family and an atomic table on its elements. the tree condition is not
+a signature with a plain family and an atomic table on its elements, and a record family whose
+field is a member of the booleans. the tree condition is not
 assumed: it is the plain case proved in `PlainFamilies`. the table is checked using the
 interpretation of the signature before it, which excludes a literal at a boolean argument.
 -/
@@ -203,5 +204,113 @@ theorem toLit_related (R : Runtime) :
 /-- the kernel claims for the booleans with the table. -/
 theorem extended_kernel : PureKernel extended :=
   extended_ordered.plain_pureKernel extended_plain emptyRun
+
+/-- a record holding a boolean and a literal. -/
+def flagFamily : Family :=
+  ⟨[], 0, [⟨[], [⟨[.ordinary true boolType, .ordinary true .litTy], .nil⟩]⟩]⟩
+
+/-- the record type. -/
+abbrev flagType : Tm := .data 1 0 .nil .nil
+
+/-- the signature with the booleans and the record. -/
+def signature₂ : Signature := signature.family 1 flagFamily
+
+/-- a list with two members splits in three ways. -/
+theorem split_two {α : Type} {before after : List α} {x y z : α}
+    (h : [y, z] = before ++ x :: after) :
+    (before = [] ∧ x = y ∧ after = [z]) ∨ (before = [y] ∧ x = z ∧ after = []) := by
+  cases before with
+  | nil => cases h; exact .inl ⟨rfl, rfl, rfl⟩
+  | cons a rest =>
+    cases rest with
+    | nil => cases h; exact .inr ⟨rfl, rfl, rfl⟩
+    | cons b rest' =>
+      exfalso
+      have := congrArg List.length h
+      simp at this
+
+/-- the record is plain. -/
+theorem flag_plain : flagFamily.Plain := by
+  refine ⟨rfl, ?_⟩
+  intro M hM
+  simp [flagFamily] at hM
+  subst hM
+  refine ⟨rfl, ?_⟩
+  intro C hC
+  simp at hC
+  subst hC
+  refine ⟨rfl, ?_⟩
+  intro a ha
+  simp at ha
+  rcases ha with rfl | rfl
+  · exact ⟨rfl, .inr ⟨0, 0, rfl⟩⟩
+  · exact ⟨rfl, .inl rfl⟩
+
+/-- the record needs the booleans. -/
+theorem flag_checked {S : Signature} (bool : S.families 0 = some boolFamily) :
+    flagFamily.Checked S := by
+  refine .intro (level := fun _ _ => 0) ?_ (fun _ _ _ h => Examples.no_split h)
+    (fun _ _ _ => Nat.le_refl _) ?_ ?_
+  · simp [Family.Targets, flagFamily]
+  · intro Δ t d
+    cases d with
+    | index m h => simp [flagFamily] at m; subst m; exact Examples.no_split h
+    | ordinary m c h =>
+        simp [flagFamily] at m; subst m; simp at c; subst c
+        rcases split_two h with ⟨hb, hx, -⟩ | ⟨hb, hx, -⟩
+        · subst hb; cases hx; exact (bool_checked S).form bool rfl .nil .nil
+        · subst hb; cases hx; exact .litTy
+    | domain m c h _ =>
+        simp [flagFamily] at m; subst m; simp at c; subst c
+        rcases split_two h with ⟨-, hx, -⟩ | ⟨-, hx, -⟩ <;> cases hx
+  · intro Δ N ix d
+    cases d with
+    | child m c h _ =>
+        simp [flagFamily] at m; subst m; simp at c; subst c
+        rcases split_two h with ⟨-, hx, -⟩ | ⟨-, hx, -⟩ <;> cases hx
+    | result m c =>
+        simp [flagFamily] at m; subst m; simp at c; subst c
+        exact .nil
+
+
+/-- the record is a type. -/
+theorem flag_typed (Γ : Ctx) : Judg signature₂ Γ (.typed flagType (.sort 0)) :=
+  (flag_checked rfl).form rfl rfl .nil .nil
+
+/-- both families are declared in order. -/
+theorem ordered₂ : Ordered signature₂ := .family ordered rfl (flag_checked rfl)
+
+/-- both families are plain. -/
+theorem plain₂ : ∀ f F, signature₂.families f = some F → F.Plain := by
+  intro f F h
+  by_cases hf : f = 1
+  · subst hf
+    simp [signature₂, Signature.family, insertAt] at h
+    subst h
+    exact flag_plain
+  · have h' : signature.families f = some F := by
+      simpa [signature₂, Signature.family, insertAt, hf] using h
+    exact plain_signature f F h'
+
+/-- a record holding `true` and the literal five. -/
+abbrev flagValue : Tm := .con 1 0 0 .nil (.cons (.con 0 0 1 .nil .nil) (.cons (.lit 5) .nil))
+
+/-- the record value is typed. -/
+theorem flag_value_typed : Typed signature₂ flagValue flagType := by
+  have bool : Typed signature₂ (.con 0 0 1 .nil .nil) boolType :=
+    (con_typed 1 (by decide)).extend (.family _ rfl)
+  exact .con (F := flagFamily) (C := ⟨[.ordinary true boolType, .ordinary true .litTy], .nil⟩)
+    rfl rfl rfl .nil (.cons bool (.cons .lit .nil)) (flag_typed _)
+
+/-- **reading a nested member**: the record value evaluates to a canonical tree of the
+signature. the boolean field is read through the family of booleans. -/
+theorem flag_reads : ∃ u w, Red signature₂ .deep flagValue u ∧ Canonical signature₂ false u w ∧
+    Typed signature₂ u flagType := by
+  have model : Interprets signature₂ signature₂ emptyRun := ordered₂.plainModel plain₂ emptyRun
+  have rel := Interprets.term model flag_value_typed
+  obtain ⟨u, w, d, -, c, t, -⟩ :=
+    ordered₂.plainReads (Extends.refl _) model plain₂ 1 flagFamily 0
+      ⟨[], [⟨[.ordinary true boolType, .ordinary true .litTy], .nil⟩]⟩ rfl rfl _ _ rel
+  exact ⟨u, w, d, c, t⟩
 
 end LambdaP.Full.PlainExamples
