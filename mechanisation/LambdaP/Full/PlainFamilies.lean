@@ -85,6 +85,24 @@ theorem Family.Direct.shallow {F : Family} (h : F.Direct) : F.Shallow :=
 /-- a plain family is shallow. -/
 theorem Family.Plain.shallow {F : Family} (h : F.Plain) : F.Shallow := h.direct.shallow
 
+/-- an argument of a flat family: any ordinary field, or a recursive field without binders. its
+indices are arbitrary. -/
+def Arg.Flat : Arg → Prop
+  | .ordinary _ _ => True
+  | .recursive _ tele _ _ => tele = []
+
+/-- a family whose recursive fields have no binders. parameters, indices, constructor results and
+field types are arbitrary, and every field may be omitted. -/
+def Family.Flat (F : Family) : Prop :=
+  ∀ M ∈ F.members, ∀ C ∈ M.ctors, ∀ a ∈ C.args, a.Flat
+
+/-- a shallow family is flat. -/
+theorem Family.Shallow.flat {F : Family} (h : F.Shallow) : F.Flat :=
+  fun M m C c a g => by
+    cases a with
+    | ordinary k t => trivial
+    | recursive k tele j ix => exact (((h M m).2 C c).2 _ g).1
+
 /-- a canonical tree of a prefix is canonical in every extension. -/
 theorem Canonical.extend {k a v} (h : Canonical U k a v) (ext : Extends U S) : Canonical S k a v := by
   induction h with

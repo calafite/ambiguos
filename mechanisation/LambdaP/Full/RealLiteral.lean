@@ -24,9 +24,9 @@ def RealTree (S : Signature) (R : Runtime) : Form → Prop
   | .fields a es b => ∀ v, Canonical S true a v → Values S R es b a v
   | _ => True
 
-/-- canonical syntax of a direct signature is realised by its runtime tree. the conversion case
+/-- canonical syntax of a flat signature is realised by its runtime tree. the conversion case
 transports the realiser to the stated type. -/
-theorem Judg.realTree {J} (d : Judg S Γ J) (world : ShallowWorld S R) :
+theorem Judg.realTree {J} (d : Judg S Γ J) (world : FlatWorld S R) :
     Γ = [] → RealTree S R J := by
   induction d <;> intro ctx <;> subst_vars <;> simp only [RealTree] <;> try trivial
   case nil => intro v h; cases h; exact .nil
@@ -51,12 +51,7 @@ theorem Judg.realTree {J} (d : Judg S Γ J) (world : ShallowWorld S R) :
       rw [ctor] at ctor'
       cases ctor'
       have args := fields rfl _ tree
-      have res := ((world.shallow f F found M (List.mem_of_getElem? mem)).2 C
-        (List.mem_of_getElem? ctor)).1
-      have idx : resultIndices f F C p a = .nil := by rw [resultIndices, res]; rfl
-      have node := world.node found mem ctor params (args.fielded (entries_all_kept kept))
-      rw [idx] at node ⊢
-      exact node
+      exact world.node found mem ctor params (args.fielded (entries_all_kept kept))
   case conv _ eq head _ =>
     intro v tree
     exact (head rfl v tree).convert world.model eq
@@ -102,7 +97,7 @@ variable {P : Program} {o : Nat} {p : Primitive}
 
 /-- **tables on literals are read.** the arguments are literal tuples with one canonical
 spelling, and the answer is a canonical tree of a direct family or a literal. -/
-theorem Literal.reads (sig : Ordered P.sig) (world : ShallowWorld P.sig R)
+theorem Literal.reads (sig : Ordered P.sig) (world : FlatWorld P.sig R)
     (lit : ∀ {o p}, P.sig.primitives o = some p → ∀ A ∈ p.args, A = .litTy)
     (runs : P.Runs R) : PrimitiveReads P R := by
   intro o p a v w found args entry

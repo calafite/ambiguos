@@ -145,11 +145,11 @@ theorem keptSlots_marks (start : Nat) (args : List Arg) :
   | cons a rest ih =>
     cases h : a.kept <;> simp [keptSlots, Slot.mark, h, ih]
 
-/-- generated calls for a direct constructor read the runtime position of each retained child. -/
-theorem calls_reqSlots (all : ∀ a ∈ args, a.Shallow) :
+/-- generated calls for a flat constructor read the runtime position of each retained child. -/
+theorem calls_reqSlots (all : ∀ a ∈ args, a.Flat) :
     calls names fixed args = reqSlots names fixed (retained args) 0 args := by
   unfold calls
-  suffices ∀ (pre rest : List Arg) (flags : List Bool), (∀ a ∈ rest, a.Shallow) →
+  suffices ∀ (pre rest : List Arg) (flags : List Bool), (∀ a ∈ rest, a.Flat) →
       (recursives flags pre.length rest).map (fun (pos, _, k, ds, j, _) depth =>
         if k then some (childCall names fixed (retained (pre ++ rest)) (retained ((pre ++ rest).take pos))
           j (ds.filter Prod.fst).length depth) else none) =
@@ -169,8 +169,8 @@ theorem calls_reqSlots (all : ∀ a ∈ args, a.Shallow) :
     | ordinary k t =>
       cases k <;> simpa [reqSlots, recursives, Arg.kept, Arg.isOrdinary] using next
     | recursive k ds j ix =>
-      obtain ⟨rfl, rfl⟩ := direct
-      have take : (pre ++ Arg.recursive k [] j Tm.nil :: rest).take pre.length = pre := by simp
+      obtain rfl := direct
+      have take : (pre ++ Arg.recursive k [] j ix :: rest).take pre.length = pre := by simp
       simp only [Arg.isOrdinary, Arg.kept] at next
       simp only [recursives, List.map_cons, take, reqSlots, List.filter_nil, List.length_nil]
       cases k <;> simp_all

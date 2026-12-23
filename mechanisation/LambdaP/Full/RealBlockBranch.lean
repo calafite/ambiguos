@@ -95,19 +95,39 @@ theorem Supplies.later {ρ env n tail} (h : Supplies S R Γ σ ρ env) (ext : Ex
   rw [Nat.add_comm k n] at code
   exact h slot (ext.append fresh) code
 
-/-- realisation of the compiled branches at one closing substitution.
-the code uses the unshifted methods, checked under the extra major binder. -/
+/-- the layout of the fixed variables seen below `n` further binders, none of which is retained. -/
+def Block.outerBy (B : Block) (n : Nat) : Layout :=
+  fun i d => if i < n then none else B.outer (i - n) d
+
+/-- one more binder which is not retained. -/
+theorem Block.outerBy_succ (B : Block) (n : Nat) :
+    (B.outerBy n).push false = B.outerBy (n + 1) := by
+  funext i d
+  cases i with
+  | zero => simp [Layout.push, Block.outerBy]
+  | succ i =>
+    simp only [Layout.push, Block.outerBy]
+    by_cases h : i < n
+    · simp [h]
+    · have h' : ¬ i + 1 < n + 1 := by omega
+      simp [h, h', show i + 1 - (n + 1) = i - n by omega]
+
+/-- realisation of the compiled branches at one closing substitution. the methods are checked
+under the major binder and the `n` erased binders of the indices, which shift them by `n + 1`. -/
 theorem Block.Loaded.branches (loaded : B.Loaded U R F)
     (world : RealWorld P R) (runs : P.Runs R) (ext : Extends U P.sig)
-    (globals : Globals U P.sig R)
+    (globals : Globals U P.sig R) (n : Nat)
     (len : fixed.length = B.arity)
     (sub : SubTyped P.sig σ Γ [])
-    (supply : Supplies P.sig R Γ σ (B.outer.push false) (pushAll .nil fixed))
-    (shape : B.motives.shift.IsSpine) (pshape : B.params.shift.IsSpine)
-    (d : Judg U Γ (.fields B.methods.shift (methodTele B.family F)
-      (B.motives.shift.spineSub (B.params.shift.spineSub blank)))) :
-    Branches P.sig R B.family F (B.params.shift.subst σ) (B.motives.shift.subst σ)
-      (B.methods.shift.subst σ) B.names fixed := by
+    (supply : Supplies P.sig R Γ σ (B.outerBy (n + 1)) (pushAll .nil fixed))
+    (shape : (B.motives.rename (· + (n + 1))).IsSpine)
+    (pshape : (B.params.rename (· + (n + 1))).IsSpine)
+    (d : Judg U Γ (.fields (B.methods.rename (· + (n + 1))) (methodTele B.family F)
+      ((B.motives.rename (· + (n + 1))).spineSub
+        ((B.params.rename (· + (n + 1))).spineSub blank)))) :
+    Branches P.sig R B.family F ((B.params.rename (· + (n + 1))).subst σ)
+      ((B.motives.rename (· + (n + 1))).subst σ) ((B.methods.rename (· + (n + 1))).subst σ)
+      B.names fixed := by
   intro j M c C a xs t env v mem ctor size get feed call
   obtain ⟨bs, head, slots⟩ := loaded.table mem
   obtain ⟨e, sel, code⟩ := slots ctor
@@ -117,15 +137,18 @@ theorem Block.Loaded.branches (loaded : B.Loaded U R F)
   obtain ⟨m, g, code⟩ := bindCode code
   obtain ⟨b, strip, er⟩ := bindCode code
   rw [slot_marks C.args B.names B.arity] at strip
-  let ρ : Layout := fun i n => B.outer i (n + retained C.args + 1)
-  let τ : Layout := fun i n => B.outer.push false i (n + (1 + xs.length))
-  have along : ρ.Along τ Nat.succ := by
-    intro i n
-    change B.outer i (n + (1 + xs.length)) = B.outer i (n + retained C.args + 1)
-    rw [size, show n + (1 + retained C.args) = n + retained C.args + 1 by omega]
+  let ρ : Layout := fun i k => B.outer i (k + retained C.args + 1)
+  let τ : Layout := fun i k => B.outerBy (n + 1) i (k + (1 + xs.length))
+  have along : ρ.Along τ (· + (n + 1)) := by
+    intro i k
+    change (if i + (n + 1) < n + 1 then none else
+      B.outer (i + (n + 1) - (n + 1)) (k + (1 + xs.length))) = B.outer i (k + retained C.args + 1)
+    rw [ite_eq_right (by omega), Nat.add_sub_cancel, size, show k + (1 + retained C.args) =
+      k + retained C.args + 1 by omega]
   obtain ⟨b', strip', er'⟩ := along.strip (S := U) (e := e) strip er
-  have g' : B.methods.shift.get (F.methodIndex j c) = some m.shift := by
-    rw [Tm.shift, Tm.shift, rename_eq_subst, rename_eq_subst m]
+  have g' : (B.methods.rename (· + (n + 1))).get (F.methodIndex j c) =
+      some (m.rename (· + (n + 1))) := by
+    rw [rename_eq_subst, rename_eq_subst m]
     exact get_subst _ _ _ _ g
   have ty := d.methodSlot mem ctor g'
   rw [get_subst σ _ _ _ g'] at get
@@ -133,12 +156,15 @@ theorem Block.Loaded.branches (loaded : B.Loaded U R F)
   have extra : Extra (pushAll .nil fixed) (1 + xs.length)
       (branchEnv fixed (tag B.family j c) (pack xs)) :=
     (Extra.cons _ .nil).append (pack_extra _ xs)
-  have base : (fun n => ((B.params.shift.spineSub blank) n).subst σ) =
-      (B.params.shift.subst σ).spineSub blank := spineSub_subst' σ _ pshape blank
+  have base : (fun k => (((B.params.rename (· + (n + 1))).spineSub blank) k).subst σ) =
+      ((B.params.rename (· + (n + 1))).subst σ).spineSub blank :=
+    spineSub_subst' σ _ pshape blank
   have same : (((methodType B.family F j c C).subst
-        (B.motives.shift.spineSub (B.params.shift.spineSub blank))).subst σ) =
+        ((B.motives.rename (· + (n + 1))).spineSub
+          ((B.params.rename (· + (n + 1))).spineSub blank))).subst σ) =
       (methodType B.family F j c C).subst
-        ((B.motives.shift.subst σ).spineSub ((B.params.shift.subst σ).spineSub blank)) := by
+        (((B.motives.rename (· + (n + 1))).subst σ).spineSub
+          (((B.params.rename (· + (n + 1))).subst σ).spineSub blank)) := by
     rw [Tm.subst_subst, spineSub_subst' σ _ shape, base]
   rw [← same, len] at feed
   exact feed.strip world runs ext globals ty sub (supply.later extra) .refl

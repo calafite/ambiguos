@@ -14,10 +14,10 @@ namespace LambdaP.Full
 
 /-- the recursive assertion for one witnessed child, for an eliminator at parameters `p`. -/
 def Works (S : Signature) (R : Runtime) (f : Nat) (ms hs : Tm)
-    (names : Nat → Name) (fixed : List Val) (p : Tm) (j : Nat) (x : Tm) (w : Val) : Prop :=
-  Typed S (.elim f j p ms hs .nil x) (resultAt ms j .nil x) ∧
+    (names : Nat → Name) (fixed : List Val) (p : Tm) (j : Nat) (ix x : Tm) (w : Val) : Prop :=
+  Typed S (.elim f j p ms hs ix x) (resultAt ms j ix x) ∧
     ∀ {env v}, Invoke R env (.glob (names j)) (fixed ++ [w]) v →
-      Real S R (resultAt ms j .nil x) (.elim f j p ms hs .nil x) v
+      Real S R (resultAt ms j ix x) (.elim f j p ms hs ix x) v
 
 /-- the field realisers and recursive assertions in constructor order, at the parameters `p` and
 the declaration substitution `l` of the fields so far. an omitted field has no realiser and an
@@ -32,17 +32,17 @@ inductive Prepared (S : Signature) (R : Runtime) (f : Nat) (ms hs : Tm)
   | erased {l t rest x a ws} :
       Typed S x (t.subst l) → Prepared S R f ms hs names fixed p (Sub.cons x l) rest a ws →
       Prepared S R f ms hs names fixed p l (.ordinary false t :: rest) (.cons x a) ws
-  | child {l j rest x a w ws} :
-      (∃ m, ms.get j = some m) → Typed S x (.data f j p .nil) →
-      Real S R (.data f j p .nil) x w → Works S R f ms hs names fixed p j x w →
+  | child {l j ix rest x a w ws} :
+      (∃ m, ms.get j = some m) → Typed S x (.data f j p (ix.subst l)) →
+      Real S R (.data f j p (ix.subst l)) x w → Works S R f ms hs names fixed p j (ix.subst l) x w →
       Prepared S R f ms hs names fixed p l rest a ws →
-      Prepared S R f ms hs names fixed p l (.recursive true [] j .nil :: rest) (.cons x a)
+      Prepared S R f ms hs names fixed p l (.recursive true [] j ix :: rest) (.cons x a)
         (w :: ws)
-  | erasedChild {l j rest x a ws} :
-      (∃ m, ms.get j = some m) → Typed S x (.data f j p .nil) →
-      Typed S (.elim f j p ms hs .nil x) (resultAt ms j .nil x) →
+  | erasedChild {l j ix rest x a ws} :
+      (∃ m, ms.get j = some m) → Typed S x (.data f j p (ix.subst l)) →
+      Typed S (.elim f j p ms hs (ix.subst l) x) (resultAt ms j (ix.subst l) x) →
       Prepared S R f ms hs names fixed p l rest a ws →
-      Prepared S R f ms hs names fixed p l (.recursive false [] j .nil :: rest) (.cons x a) ws
+      Prepared S R f ms hs names fixed p l (.recursive false [] j ix :: rest) (.cons x a) ws
 
 variable {S : Signature} {R : Runtime} {F : Family} {f : Nat} {ms hs a T t p : Tm} {l : Sub}
   {names : Nat → Name} {fixed ws xs : List Val} {args : List Arg} {env : Val}
@@ -114,31 +114,33 @@ theorem Prepared.fields (d : Presentation S R f F)
       agrees.subst (d.argScoped inside)
     rw [same]
     exact .skip (fun _ => rfl) ty next
-  | @child l₀ j rest x a w ws _ ty real _ _ ih =>
+  | @child l₀ j ix rest x a w ws _ ty real _ _ ih =>
     have next := ih (t := .app true t x) (start := start+1) (σ := Sub.cons x σ)
-      (before := before ++ [.recursive true [] j .nil]) inside.next
+      (before := before ++ [.recursive true [] j ix]) inside.next
       (by simpa [List.filterMap_append, List.filterMap_cons, List.filterMap_nil, Arg.ordinary?] using above)
-      (agrees.recursive true [] j .nil x) (by
+      (agrees.recursive true [] j ix x) (by
         intro i y g; rw [show start + 1 + i = start + (i + 1) by omega]; exact look (i+1) y g)
     rw [← Tm.subst_up_inst] at next
     rw [methodAfter_cons, Tm.subst]
-    have same : ((Arg.recursive true [] j Tm.nil).type f F.params.length (ordinals before)
-        |>.rename (skip (flagsOf before) F.members.length) |>.subst σ) = .data f j p .nil := by
+    have same : ((Arg.recursive true [] j ix).type f F.params.length (ordinals before)
+        |>.rename (skip (flagsOf before) F.members.length) |>.subst σ) =
+        .data f j p (ix.subst l₀) := by
       rw [agrees.subst (d.argScoped inside)]
-      exact Shallow.fieldType above
+      exact Flat.fieldType above
     rw [same]
     exact .step ty (Offers.var (look 0 w rfl) real) rfl next
-  | @erasedChild l₀ j rest x a ws _ ty _ _ ih =>
+  | @erasedChild l₀ j ix rest x a ws _ ty _ _ ih =>
     have next := ih (t := .app false t x) (start := start) (σ := Sub.cons x σ)
-      (before := before ++ [.recursive false [] j .nil]) inside.next
+      (before := before ++ [.recursive false [] j ix]) inside.next
       (by simpa [List.filterMap_append, List.filterMap_cons, List.filterMap_nil, Arg.ordinary?] using above)
-      (agrees.recursive false [] j .nil x) look
+      (agrees.recursive false [] j ix x) look
     rw [← Tm.subst_up_inst] at next
     rw [methodAfter_cons, Tm.subst]
-    have same : ((Arg.recursive false [] j Tm.nil).type f F.params.length (ordinals before)
-        |>.rename (skip (flagsOf before) F.members.length) |>.subst σ) = .data f j p .nil := by
+    have same : ((Arg.recursive false [] j ix).type f F.params.length (ordinals before)
+        |>.rename (skip (flagsOf before) F.members.length) |>.subst σ) =
+        .data f j p (ix.subst l₀) := by
       rw [agrees.subst (d.argScoped inside)]
-      exact Shallow.fieldType above
+      exact Flat.fieldType above
     rw [same]
     exact .skip (fun _ => rfl) ty next
 
@@ -152,101 +154,179 @@ theorem Prepared.typed {Δ : Ctx} {k : Nat} (h : Prepared S R f ms hs names fixe
     exact .cons ty (ih (Δ := Δ ++ [A]) (by simp [hk, Arg.isOrdinary]) (above.cons x A))
   | @erased l₀ A rest x a ws ty _ ih =>
     exact .cons ty (ih (Δ := Δ ++ [A]) (by simp [hk, Arg.isOrdinary]) (above.cons x A))
-  | @child l₀ j rest x a w ws _ ty _ _ _ ih =>
+  | @child l₀ j ix rest x a w ws _ ty _ _ _ ih =>
     refine .cons ?_ (ih hk above)
-    change Typed S x (((Arg.recursive true [] j Tm.nil).type f F.params.length k).subst l₀)
-    rw [← hk, Shallow.fieldType above]; exact ty
-  | @erasedChild l₀ j rest x a ws _ ty _ _ ih =>
+    change Typed S x (((Arg.recursive true [] j ix).type f F.params.length k).subst l₀)
+    rw [← hk, Flat.fieldType above]; exact ty
+  | @erasedChild l₀ j ix rest x a ws _ ty _ _ ih =>
     refine .cons ?_ (ih hk above)
-    change Typed S x (((Arg.recursive false [] j Tm.nil).type f F.params.length k).subst l₀)
-    rw [← hk, Shallow.fieldType above]; exact ty
+    change Typed S x (((Arg.recursive false [] j ix).type f F.params.length k).subst l₀)
+    rw [← hk, Flat.fieldType above]; exact ty
 
-/-- the direct hypothesis has no abstractions or index arguments. -/
-theorem direct_hyp {p j x b} :
-    hypLam f p ms hs b [] j .nil x = .elim f j p ms hs .nil x := by
-  simp only [hypLam, substTele, lams, List.length_nil, Nat.add_zero, Tm.rename_id, Tm.subst,
+/-- a hypothesis without binders is the eliminator at the substituted indices. -/
+theorem direct_hyp {p j ix x b} :
+    hypLam f p ms hs b [] j ix x = .elim f j p ms hs (ix.subst b) x := by
+  simp only [hypLam, substTele, lams, List.length_nil, Nat.add_zero, Tm.rename_id, Sub.upN,
     List.map_nil, varSpine, apps]
 
 /-- apply the hypothesis part of the method telescope. recursive calls are
 valid even in an extension which binds the arguments of a returned closure. `n` is the number of
-constructor arguments, `pos` the position of the first argument of the list in them, and `rs`
-the position of its first retained field in the runtime tuple. -/
-theorem Prepared.hyps (h : Prepared S R f ms hs names fixed p l args a ws)
-    {label pos rs mot done n : Nat} {b β : Sub} {flags : List Bool}
-    (len : n = pos + args.length)
+constructor arguments, `before` the arguments already passed and `rs` the position of the first
+retained field of the list in the runtime tuple. the method substitution `σb` and the substitution
+`β` under the hypotheses read the declaration substitution `l` through `Agrees`, which is what
+converts the indices of a child to the indices of its hypothesis. -/
+theorem Prepared.hyps (d : Presentation S R f F) (h : Prepared S R f ms hs names fixed p l args a ws)
+    {label rs done n : Nat} {σb β τ : Sub} {before : List Arg}
+    (len : n = before.length + args.length) (inside : Inside F before args)
+    (agrees : Agrees F before σb l) (hτ : a.spineSub σb = τ) (hβ : ∀ m, β (m + done) = τ m)
     (look : ∀ i w, ws[i]? = some w → xs[rs+i]? = some w)
-    (motives : ∀ j m, ms.get j = some m → β (done + n + (mot - 1 - j)) = m)
-    (fields : ∀ i x, a.get i = some x → β (done + (n - 1 - (pos + i))) = x) :
+    (motives : ∀ j m, ms.get j = some m → τ (n + (F.members.length - 1 - j)) = m)
+    (closed : ∀ j m, ms.get j = some m → m.Scoped 0) :
     Feed S R (branchEnv fixed label (pack xs))
-      ((pis (hypothesisBinders mot n done (recursives flags pos args)) T).subst β)
+      ((pis (hypothesisBinders F.members.length n done
+        (recursives (flagsOf before) before.length args)) T).subst β)
       t (reqSlots names fixed.length xs.length rs args)
-      (T.subst ((hypSpine f p ms hs args b a).spineSub β))
-      (apps t ((recursives flags pos args).map fun r => r.2.2.1) (hypSpine f p ms hs args b a)) := by
-  induction h generalizing pos rs done b β flags t with
+      (T.subst ((hypSpine f p ms hs args l a).spineSub β))
+      (apps t ((recursives (flagsOf before) before.length args).map fun r => r.2.2.1)
+        (hypSpine f p ms hs args l a)) := by
+  induction h generalizing before done σb β rs t with
   | nil => exact .done
-  | @ordinary l₀ A rest x a w ws _ _ _ ih =>
-    rw [List.length_cons] at len
-    exact ih (pos := pos+1) (rs := rs+1) (done := done) (b := Sub.cons x b) (flags := true :: flags)
-      (by omega) (by intro i y g; rw [show rs+1+i = rs+(i+1) by omega]; exact look (i+1) y g)
-      motives (by intro i y g; rw [show pos+1+i = pos+(i+1) by omega]; exact fields (i+1) y g)
-  | @erased l₀ A rest x a ws _ _ ih =>
-    rw [List.length_cons] at len
-    exact ih (pos := pos+1) (rs := rs) (done := done) (b := Sub.cons x b) (flags := true :: flags)
-      (by omega) look
-      motives (by intro i y g; rw [show pos+1+i = pos+(i+1) by omega]; exact fields (i+1) y g)
-  | @child l₀ j rest x a w ws get _ _ work _ ih =>
-    obtain ⟨m, get⟩ := get
-    let z := Tm.elim f j p ms hs .nil x
-    rw [List.length_cons] at len
-    have tail := ih (t := .app true t z) (pos := pos+1) (rs := rs+1) (done := done+1) (b := b)
-      (β := Sub.cons z β) (flags := false :: flags) (by omega)
+  | @ordinary l₀ A rest x a w ws _ _ rdy ih =>
+    have asp := rdy.lengths
+    have next := ih (before := before ++ [.ordinary true A]) (done := done) (σb := Sub.cons x σb)
+      (β := β) (rs := rs + 1) (t := t) (by simp at len ⊢; omega) inside.next
+      (agrees.ordinary true A x) hτ hβ
       (by intro i y g; rw [show rs+1+i = rs+(i+1) by omega]; exact look (i+1) y g)
-      (by
-        intro k m g
-        rw [show done+1+n+(mot-1-k) = done+n+(mot-1-k)+1 by omega]
-        exact motives k m g)
-      (by
-        intro i y g
-        rw [show done+1+(n-1-(pos+1+i)) = done+(n-1-(pos+(i+1)))+1 by omega]
-        exact fields (i+1) y g)
+    rw [flagsOf_snoc, List.length_append, List.length_singleton] at next
+    simpa [recursives, reqSlots, hypSpine, Arg.isOrdinary] using next
+  | @erased l₀ A rest x a ws _ rdy ih =>
+    have next := ih (before := before ++ [.ordinary false A]) (done := done) (σb := Sub.cons x σb)
+      (β := β) (rs := rs) (t := t) (by simp at len ⊢; omega) inside.next
+      (agrees.ordinary false A x) hτ hβ look
+    rw [flagsOf_snoc, List.length_append, List.length_singleton] at next
+    simpa [recursives, reqSlots, hypSpine, Arg.isOrdinary] using next
+  | @child l₀ j ix rest x a w ws get _ _ work rdy ih =>
+    obtain ⟨m, get⟩ := get
+    obtain ⟨_, asp, alen⟩ := rdy.lengths
+    obtain ⟨M, mem, C, ctor, shape⟩ := inside
+    obtain ⟨N, mj⟩ := d.target mem ctor shape
+    have use : IndexUse F (before.filterMap Arg.ordinary? ++ ([] : List (Bool × Tm)).map Prod.snd)
+        N ix := IndexUse.child mem ctor shape mj
+    have idx := d.check.indexShape use
+    let z := Tm.elim f j p ms hs (ix.subst l₀) x
+    have asp' : (Tm.cons x a).IsSpine := asp
+    have alen' : (Tm.cons x a).length = rest.length + 1 := by simp [Tm.length, alen]
+    have hτ' : a.spineSub (Sub.cons x σb) = τ := hτ
+    have tail := ih (t := .app true t z) (before := before ++ [.recursive true [] j ix])
+      (done := done + 1) (σb := Sub.cons x σb) (β := Sub.cons z β) (rs := rs + 1)
+      (by simp at len ⊢; omega) ⟨M, mem, C, ctor, by rw [shape]; simp⟩
+      (agrees.recursive true [] j ix x) hτ' (fun m => hβ m)
+      (by intro i y g; rw [show rs+1+i = rs+(i+1) by omega]; exact look (i+1) y g)
     rw [← Tm.subst_up_inst] at tail
+    have atMotive : β (done + n + (F.members.length - 1 - j)) = m := by
+      have e := hβ (n + (F.members.length - 1 - j))
+      rw [show n + (F.members.length - 1 - j) + done = done + n + (F.members.length - 1 - j)
+        by omega] at e
+      rw [e]; exact motives j m get
+    have atField : β (done + (n - 1 - before.length)) = x := by
+      have e := hβ (n - 1 - before.length)
+      rw [show n - 1 - before.length + done = done + (n - 1 - before.length) by omega] at e
+      rw [e, ← hτ]
+      have size : n - 1 - before.length = (Tm.cons x a).length - 1 - 0 := by
+        simp [Tm.length, alen, len]
+      rw [size]
+      exact Tm.spine_get asp' rfl σb
+    have agree : ∀ i, i < ((before.filterMap Arg.ordinary?).reverse ++ F.params.reverse).length →
+        β (skip (flagsOf before) F.members.length i + (n - before.length) + done) = l₀ i := by
+      intro i hi
+      rw [hβ, ← hτ, show n - before.length = (Tm.cons x a).length by
+        simp [Tm.length, alen, len], Tm.spine_tail asp']
+      exact agrees i hi
+    have tsc : TeleScoped ((before.filterMap Arg.ordinary?).reverse ++ F.params.reverse).length 0
+        [] := (d.check.domains mem ctor shape).scoped
+    have inScope : ix.Scoped (((before.filterMap Arg.ordinary?).reverse ++
+        F.params.reverse).length + ([] : List (Bool × Tm)).length) := by
+      have e := idx.2
+      rwa [show ((before.filterMap Arg.ordinary? ++ ([] : List (Bool × Tm)).map Prod.snd).reverse ++
+        F.params.reverse).length = ((before.filterMap Arg.ordinary?).reverse ++
+          F.params.reverse).length + ([] : List (Bool × Tm)).length by simp] at e
+    have hmotc : m.Scoped 0 := closed j m get
+    have binder := hypBinder_subst (β := β) (l := l₀) (motive := m) (x := x)
+      (mot := F.members.length) (fields := n) (done := done) (pos := before.length)
+      (flags := flagsOf before) (j' := j) tsc idx.1 inScope hmotc atMotive atField agree
     rw [recursives, hypBinder_cons, pis, Tm.subst, reqSlots, hypSpine, direct_hyp]
-    have eq : Tm.app true (β (done + n + (mot - 1 - j))) (β (done + (n - 1 - pos))) =
-        resultAt ms j .nil x := by
-      have field := fields 0 x rfl
-      rw [Nat.add_zero] at field
-      rw [motives j m get, field, resultAt, get]; rfl
-    change Feed _ _ _ (.pi true (.app true (β (0 + done + n + (mot - 1 - j)))
-      (β (0 + done + (n - 1 - pos)))) _) _ _ _ _
-    rw [Nat.zero_add, eq]
+    have eq : pis (substTele l₀ 0 []) (Tm.app true
+        (apps m [] (Tm.subst (Sub.upN ([] : List (Bool × Tm)).length l₀) ix))
+        (apps (Tm.rename (fun x => x + ([] : List (Bool × Tm)).length) x)
+          (List.map Prod.fst ([] : List (Bool × Tm))) (varSpine ([] : List (Bool × Tm)).length 0))) =
+        resultAt ms j (ix.subst l₀) x := by
+      simp only [substTele, pis, List.length_nil, Sub.upN, List.map_nil, varSpine, apps, resultAt,
+        get, Option.getD, Nat.add_zero, Tm.rename_id]
+    rw [flagsOf_snoc, List.length_append, List.length_singleton] at tail
+    simp only [Arg.isOrdinary] at tail
+    rw [binder, eq]
     refine .step work.1 ?_ rfl tail
     intro n tail e ext code _ _ _ ev
     cases code
     exact work.2 (RunsTo.child ext (look 0 w rfl) ⟨_, _, ev⟩)
-  | @erasedChild l₀ j rest x a ws get tx typed _ ih =>
+  | @erasedChild l₀ j ix rest x a ws get tx typed rdy ih =>
     obtain ⟨m, get⟩ := get
-    let z := Tm.elim f j p ms hs .nil x
-    rw [List.length_cons] at len
-    have tail := ih (t := .app false t z) (pos := pos+1) (rs := rs) (done := done+1) (b := b)
-      (β := Sub.cons z β) (flags := false :: flags) (by omega) look
-      (by
-        intro k m g
-        rw [show done+1+n+(mot-1-k) = done+n+(mot-1-k)+1 by omega]
-        exact motives k m g)
-      (by
-        intro i y g
-        rw [show done+1+(n-1-(pos+1+i)) = done+(n-1-(pos+(i+1)))+1 by omega]
-        exact fields (i+1) y g)
+    obtain ⟨_, asp, alen⟩ := rdy.lengths
+    obtain ⟨M, mem, C, ctor, shape⟩ := inside
+    obtain ⟨N, mj⟩ := d.target mem ctor shape
+    have use : IndexUse F (before.filterMap Arg.ordinary? ++ ([] : List (Bool × Tm)).map Prod.snd)
+        N ix := IndexUse.child mem ctor shape mj
+    have idx := d.check.indexShape use
+    let z := Tm.elim f j p ms hs (ix.subst l₀) x
+    have asp' : (Tm.cons x a).IsSpine := asp
+    have hτ' : a.spineSub (Sub.cons x σb) = τ := hτ
+    have tail := ih (t := .app false t z) (before := before ++ [.recursive false [] j ix])
+      (done := done + 1) (σb := Sub.cons x σb) (β := Sub.cons z β) (rs := rs)
+      (by simp at len ⊢; omega) ⟨M, mem, C, ctor, by rw [shape]; simp⟩
+      (agrees.recursive false [] j ix x) hτ' (fun m => hβ m) look
     rw [← Tm.subst_up_inst] at tail
+    have atMotive : β (done + n + (F.members.length - 1 - j)) = m := by
+      have e := hβ (n + (F.members.length - 1 - j))
+      rw [show n + (F.members.length - 1 - j) + done = done + n + (F.members.length - 1 - j)
+        by omega] at e
+      rw [e]; exact motives j m get
+    have atField : β (done + (n - 1 - before.length)) = x := by
+      have e := hβ (n - 1 - before.length)
+      rw [show n - 1 - before.length + done = done + (n - 1 - before.length) by omega] at e
+      rw [e, ← hτ]
+      have size : n - 1 - before.length = (Tm.cons x a).length - 1 - 0 := by
+        simp [Tm.length, alen, len]
+      rw [size]
+      exact Tm.spine_get asp' rfl σb
+    have agree : ∀ i, i < ((before.filterMap Arg.ordinary?).reverse ++ F.params.reverse).length →
+        β (skip (flagsOf before) F.members.length i + (n - before.length) + done) = l₀ i := by
+      intro i hi
+      rw [hβ, ← hτ, show n - before.length = (Tm.cons x a).length by
+        simp [Tm.length, alen, len], Tm.spine_tail asp']
+      exact agrees i hi
+    have tsc : TeleScoped ((before.filterMap Arg.ordinary?).reverse ++ F.params.reverse).length 0
+        [] := (d.check.domains mem ctor shape).scoped
+    have inScope : ix.Scoped (((before.filterMap Arg.ordinary?).reverse ++
+        F.params.reverse).length + ([] : List (Bool × Tm)).length) := by
+      have e := idx.2
+      rwa [show ((before.filterMap Arg.ordinary? ++ ([] : List (Bool × Tm)).map Prod.snd).reverse ++
+        F.params.reverse).length = ((before.filterMap Arg.ordinary?).reverse ++
+          F.params.reverse).length + ([] : List (Bool × Tm)).length by simp] at e
+    have hmotc : m.Scoped 0 := closed j m get
+    have binder := hypBinder_subst (β := β) (l := l₀) (motive := m) (x := x)
+      (mot := F.members.length) (fields := n) (done := done) (pos := before.length)
+      (flags := flagsOf before) (j' := j) tsc idx.1 inScope hmotc atMotive atField agree
     rw [recursives, hypBinder_cons, pis, Tm.subst, reqSlots, hypSpine, direct_hyp]
-    have eq : Tm.app true (β (done + n + (mot - 1 - j))) (β (done + (n - 1 - pos))) =
-        resultAt ms j .nil x := by
-      have field := fields 0 x rfl
-      rw [Nat.add_zero] at field
-      rw [motives j m get, field, resultAt, get]; rfl
-    change Feed _ _ _ (.pi false (.app true (β (0 + done + n + (mot - 1 - j)))
-      (β (0 + done + (n - 1 - pos)))) _) _ _ _ _
-    rw [Nat.zero_add, eq]
+    have eq : pis (substTele l₀ 0 []) (Tm.app true
+        (apps m [] (Tm.subst (Sub.upN ([] : List (Bool × Tm)).length l₀) ix))
+        (apps (Tm.rename (fun x => x + ([] : List (Bool × Tm)).length) x)
+          (List.map Prod.fst ([] : List (Bool × Tm))) (varSpine ([] : List (Bool × Tm)).length 0))) =
+        resultAt ms j (ix.subst l₀) x := by
+      simp only [substTele, pis, List.length_nil, Sub.upN, List.map_nil, varSpine, apps, resultAt,
+        get, Option.getD, Nat.add_zero, Tm.rename_id]
+    rw [flagsOf_snoc, List.length_append, List.length_singleton] at tail
+    simp only [Arg.isOrdinary] at tail
+    rw [binder, eq]
     exact .skip (fun _ => rfl) typed tail
 
 end LambdaP.Full

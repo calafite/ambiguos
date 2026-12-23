@@ -85,25 +85,28 @@ theorem Judg.fixedBinders {ds : List (Bool × Tm)} (d : Judg U Γ (.typed (Lambd
       rw [pushAll, List.foldl_append] at out
       exact (out n i z run).beta model sub a b c arg.checked.left
 
-/-- recover the fixed spines and the result type of an elimination in the
+/-- recover the fixed spines, the indices and the result type of an elimination in the
 prefix even if the body ends in conversion. -/
-theorem Judg.elimView {F f j p ms hs s}
-    (d : Judg U Γ (.typed (.elim f j p ms hs .nil s) T))
+theorem Judg.elimView {F f j p ms hs ix s}
+    (d : Judg U Γ (.typed (.elim f j p ms hs ix s) T))
     (found : U.families f = some F) (ext : Extends U S) (sub : SubTyped S σ Γ []) :
-    ∃ l m, ms.get j = some m ∧ Judg U Γ (.fields p (bound F.params) blank) ∧
+    ∃ l m M, F.members[j]? = some M ∧ ms.get j = some m ∧
+      Judg U Γ (.fields p (bound F.params) blank) ∧
       Judg U Γ (.fields ms (motiveTele f F l 0 F.members) (p.spineSub blank)) ∧
       Judg U Γ (.fields hs (methodTele f F) (ms.spineSub (p.spineSub blank))) ∧
-      TypePath S ((Tm.app true m s).subst σ) (T.subst σ) := by
-  generalize eq : Form.typed (.elim f j p ms hs .nil s) T = J at d
+      Judg U Γ (.fields ix (bound M.indices) (p.spineSub blank)) ∧
+      TypePath S ((Tm.app true (apps m [] ix) s).subst σ) (T.subst σ) := by
+  generalize eq : Form.typed (.elim f j p ms hs ix s) T = J at d
   induction d generalizing T σ <;> cases eq
   case elim =>
-    rename_i decl _ dp _ get dm _ dh _ _ _ _ _
+    rename_i decl mem dp _ get dm _ dh _ di _ _ _
     rw [found] at decl
     cases decl
-    exact ⟨_, _, get, dp, dm, dh, .refl⟩
+    exact ⟨_, _, _, mem, get, dp, dm, dh, di, .refl⟩
   case conv =>
     rename_i e _ _ ih
-    obtain ⟨l, m, get, dp, dm, dh, path⟩ := ih sub rfl
-    exact ⟨l, m, get, dp, dm, dh, path.trans (.step ((e.extend ext).subst sub) .refl)⟩
+    obtain ⟨l, m, M, mem, get, dp, dm, dh, di, path⟩ := ih sub rfl
+    exact ⟨l, m, M, mem, get, dp, dm, dh, di,
+      path.trans (.step ((e.extend ext).subst sub) .refl)⟩
 
 end LambdaP.Full

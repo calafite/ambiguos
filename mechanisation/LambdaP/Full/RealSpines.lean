@@ -17,18 +17,18 @@ structure PlainWorld (S : Signature) (R : Runtime) : Prop where
   sig : Ordered S
   plain : ∀ f F, S.families f = some F → F.Plain
 
-/-- the kernel and model facts available when every family is shallow: no indices, recursive
-fields without binders, any parameters, any dependent field types and any marks. a model of the
-ambient signature is assumed. -/
-structure ShallowWorld (S : Signature) (R : Runtime) : Prop where
+/-- the kernel and model facts available when every family is flat: recursive fields without
+binders, any parameters, indices, constructor results, dependent field types and marks. a model of
+the ambient signature is assumed. -/
+structure FlatWorld (S : Signature) (R : Runtime) : Prop where
   sig : Ordered S
   model : Interprets S S R
-  shallow : ∀ f F, S.families f = some F → F.Shallow
+  flat : ∀ f F, S.families f = some F → F.Flat
 
-/-- a plain world is a shallow world. -/
-theorem PlainWorld.toShallow {S : Signature} {R : Runtime} (h : PlainWorld S R) :
-    ShallowWorld S R :=
-  ⟨h.sig, h.sig.plainModel h.plain R, fun f F found => (h.plain f F found).shallow⟩
+/-- a plain world is a flat world. -/
+theorem PlainWorld.toFlat {S : Signature} {R : Runtime} (h : PlainWorld S R) :
+    FlatWorld S R :=
+  ⟨h.sig, h.sig.plainModel h.plain R, fun f F found => (h.plain f F found).shallow.flat⟩
 
 /-- the fundamental lemma for a closed field judgement. -/
 theorem Interprets.fields {S : Signature} {R : Runtime} {a : Tm} {es : List Entry} {b : Sub}
@@ -78,7 +78,7 @@ theorem PlainWorld.presentation {f F} (h : PlainWorld S R) (found : S.families f
   (h.sig.checked.family found).presentation (.refl _) h.model found
 
 /-- the chosen meanings interpret the declared types of every ambient family of a direct world. -/
-theorem ShallowWorld.presentation {f F} (h : ShallowWorld S R) (found : S.families f = some F) :
+theorem FlatWorld.presentation {f F} (h : FlatWorld S R) (found : S.families f = some F) :
     Nonempty (Presentation S R f F) :=
   (h.sig.checked.family found).presentation (.refl _) h.model found
 
@@ -99,6 +99,12 @@ theorem Values.fielded (h : Values S R es b t v) (all : ∀ e ∈ es, e.kept = t
 
 /-- discard the realisers of a tuple. -/
 theorem Values.typed (h : Values S R es b t v) : Judg S [] (.fields t es b) := by
+  induction h with
+  | nil => exact .nil
+  | cons ty _ _ ih => exact .cons ty ih
+
+/-- a source spine with the open realisation property is typed. -/
+theorem RealFields.typed (h : RealFields U S R Γ t es b) : Judg S Γ (.fields t es b) := by
   induction h with
   | nil => exact .nil
   | cons ty _ _ ih => exact .cons ty ih

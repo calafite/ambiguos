@@ -664,7 +664,7 @@ Proved.
   `PlainWorld` in all lemmas which do not read data; `PlainWorld.toShallow`. `Fielded` is a realised
   field tuple in which an omitted entry is only typed; `RealFields.fielded` reads it from the
   erasure in `.fields marks` mode.
-- Full/RealNodes: `ShallowWorld.data`, `Fielded.nodeFields`, `ShallowWorld.node`, `RealTerm.con` for
+- Full/RealNodes: `FlatWorld.data`, `Fielded.nodeFields`, `FlatWorld.node`, `RealTerm.con` for
   direct families (omitted ordinary fields, omitted direct children).
 - Full/RealFeed: `Feed` has a second step `skip` for an erased product. `keptSlots`, `reqSlots`
   replace the plain slot lists; `fieldSlots_keptSlots`, `calls_reqSlots`, `keptSlots_zero`.
@@ -675,12 +675,12 @@ Proved.
   (`Judg.fields_cons_inv`, `CasesAt.elimTyped`). Full/RealStrip, RealRenaming, RealBlockBranch,
   RealBlock: `Feed.strip` and `slot_marks` use the marks of the slots, so omitted method binders are
   stripped as erased abstractions.
-- Full/RealPrimitive: `PrimitiveReads` and `RealWorld` (a `ShallowWorld` with a reading of the tables).
+- Full/RealPrimitive: `PrimitiveReads` and `RealWorld` (a `FlatWorld` with a reading of the tables).
   `PlainWorld.reads` (tables over plain data, as before) and Full/RealLiteral `Literal.reads`
   (tables whose arguments are literals, any result which is a canonical tree of a direct family).
   `Judg.realTree` realises canonical trees of direct families.
 - Full/Realisation: `Pure.realisation_of_world`; `Pure.realisation` is now its corollary.
-- Full/ShallowPure: `Pure.direct_realisation` and `Pure.direct_pure` (corollaries of the shallow theorems of step 2): for every pure program whose
+- Full/FlatPure: `Pure.direct_realisation` and `Pure.direct_pure` (corollaries of the shallow theorems of step 2): for every pure program whose
   families are direct and whose tables take literals, `Realisation P R` and `PureTheorem P R`, with
   no other hypothesis (the model is `Ordered.literalTablesModel`). `Pure.direct_pure_noPrimitives`.
 - Full/DirectExamples: a record with an omitted literal and a retained literal, a projection by
@@ -705,24 +705,24 @@ Proved.
   indices, empty constructor results, ordinary fields of any type (depending on the parameters and
   the earlier fields) with any mark, and recursive fields without binders and with empty indices.
   `Family.Direct.shallow`, `Family.Plain.shallow`.
-- Full/RealSpines: `ShallowWorld` replaces `DirectWorld`; `Interprets.fields` (the fundamental lemma
+- Full/RealSpines: `FlatWorld` replaces `DirectWorld`; `Interprets.fields` (the fundamental lemma
   at a closed field judgement) moved there from RealArguments.
 - Full/RealNodes: `Shallow.fieldType` (a binder free child has the type of the family at the
-  parameters), `Fielded.nodeFields` with a length index for the context, `ShallowWorld.data`,
-  `ShallowWorld.node` and `RealTerm.con` at parameters `p` (the meaning of the data is read at the
+  parameters), `Fielded.nodeFields` with a length index for the context, `FlatWorld.data`,
+  `FlatWorld.node` and `RealTerm.con` at parameters `p` (the meaning of the data is read at the
   typed parameters instead of the empty tuple).
 - Full/RealArguments: `Works`, `Prepared` carry the parameters `p` and the declaration substitution
   `l`; `Prepared.fields` takes the declared type of a field through `Agrees` (the field type is
   `t.subst l` for an ordinary field and `data f j p nil` for a child); new `Prepared.typed`.
-- Full/RealMethod: `Prepared.method`, `Branches`, `ShallowWorld.conEqual`, `Prepared.node` at
+- Full/RealMethod: `Prepared.method`, `Branches`, `FlatWorld.conEqual`, `Prepared.node` at
   parameters `p`. The constructor reached by the run has parameters `p₁` which may differ from the
   type's parameters `p`; `conEqual` proves the scrutinee convertible to the constructor at `p` from
   the equality of parameters in the data relation (`Judg.conCong`), so no hypothesis on parameters
   is added.
 - Full/RealRecursors, RealBlockBranch, RealBlock: `RealClaim`, `DataReal.calls`,
-  `ShallowWorld.recBranches`, `ShallowWorld.recursors`, `Block.Loaded.branches` and the block lemma
-  take `p` (and `B.params.shift` for blocks); `ShallowWorld.rel`.
-- Full/ShallowPure: `Pure.shallow_realisation`, `Pure.shallow_pure`,
+  `FlatWorld.recBranches`, `FlatWorld.recursors`, `Block.Loaded.branches` and the block lemma
+  take `p` (and `B.params.shift` for blocks); `FlatWorld.rel`.
+- Full/FlatPure: `Pure.shallow_realisation`, `Pure.shallow_pure`,
   `Pure.shallow_pure_noPrimitives` (hypotheses: every family shallow, tables on literals or no
   tables).
 - Full/ParamExamples: lists over a type parameter, a fold by recursor (head or zero), its erased code
@@ -735,3 +735,47 @@ none besides the shape of the families and tables. Tables over data still requir
 Differences from the paper. None in statements.
 
 Not proved at this step: indices, functional children (recursive fields with binders).
+
+## Realisation beyond plain families, step 3: indexed families (2026-12-23)
+
+Standard axioms only. No typing, declaration, reduction, erasure or evaluation rule changed, and no
+model definition changed. The theorems of steps 1 and 2 are corollaries and keep their names.
+
+Proved.
+
+- Full/PlainFamilies: `Arg.Flat`, `Family.Flat`: recursive fields have no binders; parameters,
+  indices, constructor results, field types and marks are arbitrary. `Family.Shallow.flat`.
+- Full/RealSpines: `FlatWorld` replaces `ShallowWorld` (field `flat`); `RealFields.typed`.
+- Full/RealNodes: `Flat.fieldType` (a binder free child has type `data f j p (ix.subst l)`),
+  `FlatWorld.node` and `RealTerm.con` at the constructor indices `resultIndices f F C p a`. The
+  typing of the indices comes from `Family.Checked.result_fields` and the child indices from the
+  typing of the child (`Judg.dataInv`). `RealTerm.con` and the canonical trees (`Judg.realTree`)
+  need no hypothesis on indices.
+- Full/RealArguments: `Works` and `Prepared.child` carry the index term; `Prepared.hyps` threads
+  `Inside`, `Agrees` and the tuple substitution, as `Presentation.hypWalk` does in the model, and
+  uses `hypBinder_subst` to convert the index of a child in the method scope to its declaration
+  scope.
+- Full/RealMethod: `Prepared.method` at `resultAt ms j (resultIndices f F C p a)`;
+  `FlatWorld.conEqual` converts the scrutinee to the constructor at the indices of its type with
+  `Judg.dataCong` from the semantic index spines of the data relation; `Prepared.node` moves the
+  realiser of the branch from the motive at the constructed indices to the motive at the indices of
+  the scrutinee (`Presentation.spine`, `CasesAt.result`).
+- Full/RealRecursors: `RealClaim` and `DataReal.calls` at arbitrary indices (the function mode reads
+  `ix.subst b`), `CasesAt.elimTyped`, `resultAt_subst`, `FlatWorld.recursors`.
+- Full/RealBlockBranch, RealFixed, RealBlock: structural blocks over indexed members. `Block.outerBy`
+  (the layout under `n` erased binders), `Block.Loaded.branches` with `n` index binders,
+  `Judg.elimView` at arbitrary indices, `Block.indexBinders`, `Block.last` (the major premise over
+  the indices), `Block.kernel_eq` (kernel = fixed binders, erased index binders, last binder),
+  `Block.Loaded.major` and `Block.Loaded.member` for every member.
+- Full/FlatPure (renamed from ShallowPure): `Pure.flat_realisation`, `Pure.flat_pure`,
+  `Pure.flat_pure_noPrimitives`; the shallow and direct theorems are corollaries.
+- Full/VecExamples: the length indexed vectors of `IndexedExamples`, a fold with a motive depending
+  on the index, its erased code run to `7`, `fold : Reduces program.sig body (.lit 7) .litTy` from
+  `Pure.flat_realisation`, `sound : PureTheorem`, `not_shallow`.
+
+Hypotheses which remain for the class "flat families, tables on literals or no tables": none besides
+the shape of the families and tables. Tables over data still require plain families.
+
+Differences from the paper. None in statements.
+
+Not proved at this step: functional children (recursive fields with binders).

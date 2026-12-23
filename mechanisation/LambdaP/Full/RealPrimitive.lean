@@ -66,7 +66,7 @@ def PrimitiveReads (P : Program) (R : Runtime) : Prop :=
 
 /-- the kernel and model facts, and the reading of tables, for a program whose families are
 direct. -/
-structure RealWorld (P : Program) (R : Runtime) : Prop extends ShallowWorld P.sig R where
+structure RealWorld (P : Program) (R : Runtime) : Prop extends FlatWorld P.sig R where
   /-- a runtime which runs the program reads each table at realised arguments. -/
   prims : P.Runs R → PrimitiveReads P R
 
