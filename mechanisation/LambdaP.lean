@@ -71,3 +71,5 @@ import LambdaP.Full.Tuples
 import LambdaP.Full.FieldWalk
 import LambdaP.Full.MethodResult
 import LambdaP.Full.Flat
+import LambdaP.Full.TeleSubst
+import LambdaP.Full.HypothesisTerm
