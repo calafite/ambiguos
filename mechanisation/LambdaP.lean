@@ -3,8 +3,8 @@ import LambdaP.Examples
 import LambdaP.Realisability
 import LambdaP.Thunked
 import LambdaP.Cycle
-import LambdaP.CertifyExamples
+import LambdaP.Certify
 import LambdaP.SharedHits
 import LambdaP.Derivation
 import LambdaP.Countdown
-import LambdaP.CertifyStress
+import LambdaP.Replay

@@ -7,10 +7,11 @@ Lean 4.37.1, core and `Std` only, no Mathlib. Companion to
 lake build
 ```
 
-No `sorry`, no added axiom, no `native_decide` in any proof of a result below.
-The theorems use at most `propext`, `Classical.choice` and `Quot.sound`. The
-files `CertifyExamples.lean` call `native_decide` on purpose: they are the
-inputs of the certificate command.
+`lake build` builds two libraries. `LambdaP` holds the results: no `sorry`, no
+added axiom, no `native_decide`, and at most `propext`, `Classical.choice` and
+`Quot.sound`. `CertifyTests` holds the inputs of the certificate command: it
+calls `native_decide` on purpose, substitutes dishonest runtime code and states
+a false axiom. Never import it.
 
 ## What is proved
 
@@ -21,6 +22,7 @@ inputs of the certificate command.
 | Run facts of derivable programs hold at every depth at least the unfolding count | `run_fact_derived` | `Derivation.lean` |
 | A partial function carried through the whole argument | `Countdown.test_holds` | `Countdown.lean` |
 | A sharing run has an unshared run with the same value | `Shared.unshare`, `run_fact_shared` | `Sharing.lean`, `Realisability.lean` |
+| A sharing run which stores counts with its values computes the unshared unfolding count exactly | `Counted.replay` | `Replay.lean` |
 | The count of a sharing run is not a depth bound | `shared_count_unsound` | `Examples.lean` |
 | Nor is the number of all references of a sharing run, hits included | `SharedHits.too_shallow` | `SharedHits.lean` |
 | Thunked natural number: 28 steps and 5 unfoldings at three; depth one false, depth three true | `lazy_counts`, `lazy_shallow`, `lazy_three` | `Examples.lean` |
@@ -38,8 +40,8 @@ successful source run and the simulation produces a target run.
 `Certify.lean` defines `#certify`, which rebuilds Lean theorems resting on
 `native_decide` facts about `partial` definitions. It is a program, not a
 theorem: what it produces is checked by the kernel, and nothing is claimed
-about when it succeeds. `CertifyExamples.lean` lists what it accepts and what
-it must refuse, and `CertifyStress.lean` holds the larger cases.
+about when it succeeds. `CertifyTests/Examples.lean` lists what it accepts and
+what it must refuse, and `CertifyTests/Stress.lean` holds the larger cases.
 
 It refuses inductive families which mention a partial constant, facts which
 the kernel cannot compute (opaque primitives such as `mixHash`, `Float` aside,

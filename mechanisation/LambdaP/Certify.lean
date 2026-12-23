@@ -24,7 +24,10 @@ of replacements, so their facts are interpreted together.
 also accepts targets whose statements mention a partial constant, and then
 proves only the translated statements.
 
-the only axioms a certificate may rest on are `propext`, `Classical.choice`
+a certificate proves its statement and nothing else: it says nothing about
+greater depths, about the compiled program, or about other theorems.
+
+the only axioms any generated declaration may rest on are `propext`, `Classical.choice`
 and `Quot.sound`. the command trusts the running kernel and the declarations
 already in the environment; an independent checker is needed for more.
 -/
@@ -40,6 +43,7 @@ structure State where
   renamed : NameMap Name := {}
   facts : Nat := 0
   unrolled : NameSet := {}
+  declared : Array Name := #[]
 
 abbrev CertifyM := StateT State CoreM
 
@@ -51,11 +55,12 @@ only selects what to try to prove; the kernel decides whether it holds. -/
 def isNativeFact (name : Name) : Bool :=
   name.components.any (· == `_native)
 
-/-- the unsafe recursive definition behind a partial constant, if there is
-one. it is the body which the compiler runs. -/
+/-- the recursive definition behind a partial constant, if there is one. it
+must have the safety level which lean gives to the body of a partial
+definition. -/
 def recursiveBody? (env : Environment) (name : Name) : Option DefinitionVal :=
   match env.find? (name ++ `_unsafe_rec) with
-  | some (.defnInfo body) => some body
+  | some (.defnInfo body) => if body.safety == .partial then some body else none
   | _ => none
 
 /-- the name of the copy of a constant in the current attempt. -/
@@ -71,9 +76,11 @@ def rename (table : NameMap Name) (expr : Expr) : Expr :=
 
 /-- hands one declaration to the kernel. checking is forced on, whatever the
 surrounding options say. -/
-def declare (declaration : Declaration) : CertifyM Unit :=
+def declare (declaration : Declaration) : CertifyM Unit := do
   (withOptions (fun options =>
     debug.skipKernelTC.set (Elab.async.set options false) false) (addDecl declaration) : CoreM Unit)
+  modify fun state =>
+    { state with declared := state.declared ++ declaration.getNames.toArray }
 
 /-- records that `old` is to be replaced by `new`. -/
 def bind (old new : Name) : CertifyM Unit :=
@@ -167,8 +174,10 @@ partial def copyIfChanged (name : Name) (levels : List Name) (type value : Expr)
 computation. -/
 partial def proveFact (name : Name) (fact : AxiomVal) : CertifyM Unit := do
   let type := rename (← get).renamed fact.type
-  let some (_, _, expected) := type.eq?
+  let some (carrier, _, expected) := type.eq?
     | throwError "native fact {name} is not an equation"
+  unless carrier.isConstOf ``Bool && expected.isConstOf ``true do
+    throwError "{name} does not have the form of a native fact"
   let fresh ← copyName name
   let proof := mkApp2 (mkConst ``Eq.refl [Level.one]) (mkConst ``Bool) expected
   try
@@ -218,12 +227,37 @@ partial def unrollBlock (first : DefinitionVal) : CertifyM Unit := do
 
 end
 
+/-- the axioms reached from the given constants. every constant is visited
+once, so auditing a long unrolling stays linear in its length. -/
+partial def usedAxioms (env : Environment) (roots : List Name) : List Name :=
+  visit roots {} []
+where
+  visit : List Name → NameSet → List Name → List Name
+    | [], _, found => found
+    | name :: rest, seen, found =>
+      if seen.contains name then visit rest seen found else
+      match env.find? name with
+      | none => visit rest (seen.insert name) found
+      | some (.axiomInfo _) =>
+          visit (info name ++ rest) (seen.insert name) (name :: found)
+      | some _ => visit (info name ++ rest) (seen.insert name) found
+  info (name : Name) : List Name :=
+    (env.find? name).map (·.getUsedConstantsAsSet.toList) |>.getD []
+
+/-- a namespace under which nothing has been declared by an earlier command. -/
+partial def freshScope (env : Environment) (target : Name) (depth : Nat) (index : Nat := 0) :
+    Name :=
+  let scope := (`Certified ++ target).str s!"run{index}"
+  let taken := env.constants.map₂.foldl (init := false) fun found name _ =>
+    found || scope.isPrefixOf (privateToUserName name)
+  if taken then freshScope env target depth (index + 1) else scope
+
 /-- translates all targets at one depth and audits the results. the
 environment is restored if anything fails. -/
 def attempt (targets : List Name) (unchanged : Bool) (depth : Nat) : CoreM State := do
   let saved ← getEnv
   try
-    let start : State := { depth, scope := `Certified ++ targets.head! }
+    let start : State := { depth, scope := freshScope saved targets.head! depth }
     let (_, state) ← (targets.forM translate).run start
     if state.facts == 0 then throwError "the targets rest on no native fact"
     for target in targets do
@@ -233,9 +267,10 @@ def attempt (targets : List Name) (unchanged : Bool) (depth : Nat) : CoreM State
       if unchanged && before != after then
         throwError "the statement of {target} mentions a partial constant; \
           #certify_translation proves its translation"
-      let axioms ← collectAxioms certified
-      if let some extra := axioms.find? fun used => !standardAxioms.contains used then
-        throwError "the certificate of {target} rests on {extra}"
+    let results := targets.filterMap state.renamed.find?
+    let reached := usedAxioms (← getEnv) (state.declared.toList ++ results)
+    if let some extra := reached.find? fun used => !standardAxioms.contains used then
+      throwError "the certificate rests on {extra}"
     return state
   catch failure =>
     setEnv saved
