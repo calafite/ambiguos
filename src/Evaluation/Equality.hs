@@ -82,8 +82,10 @@ equalStructure depth v1 v2 = case (v1, v2) of
         equalVal depth a1 a2 && equalVal depth x1 x2
     (VLambda vis1 _ ty1 clos1, VLambda vis2 _ ty2 clos2) ->
         vis1 == vis2
-            && maybeEqual (equalVal depth) ty1 ty2
+            && domainsAgree depth ty1 ty2
             && equalClosure depth clos1 clos2
+    (VLambda visibility _ _ closure, other) -> equalEta depth visibility closure other
+    (other, VLambda visibility _ _ closure) -> equalEta depth visibility closure other
     (VPi vis1 _ dom1 clos1, VPi vis2 _ dom2 clos2) ->
         vis1 == vis2
             && equalVal depth dom1 dom2
@@ -101,13 +103,31 @@ equalStructure depth v1 v2 = case (v1, v2) of
     (VNeutral n1, VNeutral n2) -> equalNeutral depth n1 n2
     _ -> False
 
+{- | compare a lambda with a value that is not one, by eta conversion.
+
+a function is equal to the lambda that applies it to its argument, so the body of the
+lambda is compared with the other value applied to a fresh variable. the comparison
+goes under the binder of the lambda and so ends, whatever the other value is, and a
+stuck term, a constructor that still waits for arguments and a definition all
+count as functions here, since the terms compared are well typed.
+-}
+equalEta :: Int -> Visibility -> Closure -> Value -> Bool
+equalEta depth visibility closure other =
+    let argument = VNeutral (NLevel depth)
+     in equalVal (depth + 1) (instantiateClosure closure argument) (vApp visibility other argument)
+
 sameFloat :: Double -> Double -> Bool
 sameFloat a b = (isNaN a && isNaN b) || castDoubleToWord64 a == castDoubleToWord64 b
 
-maybeEqual :: (a -> b -> Bool) -> Maybe a -> Maybe b -> Bool
-maybeEqual _ Nothing Nothing = True
-maybeEqual eq (Just x) (Just y) = eq x y
-maybeEqual _ _ _ = False
+{- | compare the written domains of two lambdas.
+
+a lambda whose domain was never written, such as the solution of a metavariable
+by pattern unification, takes the domain of the other side, since two functions
+that are compared have the same type. two written domains must agree.
+-}
+domainsAgree :: Int -> Maybe Value -> Maybe Value -> Bool
+domainsAgree depth (Just left) (Just right) = equalVal depth left right
+domainsAgree _ _ _ = True
 
 equalClosure :: Int -> Closure -> Closure -> Bool
 equalClosure depth clos1 clos2 =

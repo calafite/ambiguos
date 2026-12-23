@@ -198,6 +198,7 @@ test-suite ambiguos-test
                     , CoreCaseTests
                     , CoreSpecialCaseTests
                     , CoreTests
+                    , EtaTests
                     , EvaluationTests
                     , Generator
                     , GuardedUnfoldingTests

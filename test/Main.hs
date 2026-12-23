@@ -37,6 +37,7 @@ import CorePropTests (testCoreProp)
 import CoreSpecialCaseTests (testCoreSpecialCase)
 import CoreLowerTests (testCoreLowering)
 import CoreTests (testCore)
+import EtaTests (testEta)
 import EvaluationTests (testEvaluation)
 import GuardedUnfoldingTests (testGuardedUnfolding)
 import InferenceTests (testInference)
@@ -91,6 +92,7 @@ main = do
     testSyntax
     preludeContext <- testInference
     testGuardedUnfolding preludeContext
+    testEta preludeContext
     testCoreLowering preludeContext
     testCompilerErasure preludeContext
     testCompilerIndex preludeContext

@@ -150,6 +150,12 @@ unify ctx e1 e2 = do
             , null (orderedMetaIds z1)
             , null (orderedMetaIds z2) ->
                 agreeOrUnfold z1 z2
+        (Lambda visibility param (Just domain) body, other)
+            | not (isLambdaExpression other) ->
+                tryElab (unifyEta ctx visibility param domain body other False) (unfoldAndRetry z1 z2)
+        (other, Lambda visibility param (Just domain) body)
+            | not (isLambdaExpression other) ->
+                tryElab (unifyEta ctx visibility param domain body other True) (unfoldAndRetry z1 z2)
         (Case _ _ branches1, Case _ _ branches2)
             | null (orderedMetaIds z1)
             , null (orderedMetaIds z2)
@@ -205,6 +211,29 @@ unify ctx e1 e2 = do
                 addUnivConstraint (ULeq l1 l2)
                 addUnivConstraint (ULeq l2 l1)
             _ -> fallbackDefEq
+
+{- | unify a function written as a lambda with any other expression, by the eta rule.
+
+the other expression is applied to a fresh variable of the lambda's domain and the result is
+unified with the body of the lambda, so a metavariable on either side can be solved. the flag
+tells whether the lambda was the second expression, so the unifier keeps the order of its
+arguments. the comparison goes under the binder of the lambda and so ends.
+-}
+unifyEta :: Context -> Visibility -> Identifier -> Expression -> Expression -> Expression -> Bool -> Elab ()
+unifyEta context visibility param domain body other lambdaIsSecond = do
+    let fresh = freshIdentifier param (Set.union (freeVariables body) (freeVariables other))
+        innerContext = extendContextType fresh domain context
+        renamedBody = substitute param (Variable fresh) body
+        applied = Application visibility other (Variable fresh)
+    if lambdaIsSecond
+        then unify innerContext applied renamedBody
+        else unify innerContext renamedBody applied
+
+-- | tell whether an expression is a lambda, looking through source locations.
+isLambdaExpression :: Expression -> Bool
+isLambdaExpression expression = case stripLocated expression of
+    Lambda{} -> True
+    _ -> False
 
 {- | unify the bodies of two binders over one domain.
 

@@ -307,6 +307,8 @@ convStructure env scope unfoldedL unfoldedR l r =
     structural = case (l, r) of
         (Lambda v1 d1 b1, Lambda v2 d2 b2) ->
             pure (v1 == v2) &&^ conv env scope Set.empty Set.empty d1 d2 &&^ conv env (enterBinder d1 scope) Set.empty Set.empty b1 b2
+        (Lambda v d b, other) -> convEta v d b other False
+        (other, Lambda v d b) -> convEta v d b other True
         (Pi v1 d1 b1, Pi v2 d2 b2) ->
             pure (v1 == v2) &&^ conv env scope Set.empty Set.empty d1 d2 &&^ conv env (enterBinder d1 scope) Set.empty Set.empty b1 b2
         (Application v1 f1 a1, Application v2 f2 a2) ->
@@ -319,6 +321,14 @@ convStructure env scope unfoldedL unfoldedR l r =
                 &&^ conv env scope Set.empty Set.empty m1 m2
                 &&^ allM (uncurry sameAlt) (zip alts1 alts2)
         _ -> pure (sameCoreTerm l r)
+
+    -- | compares a function written as a lambda with any other term by applying the other term to the bound variable, which is the eta rule; the flag says which side the lambda came from.
+    convEta visibility domain body other flipped =
+        let applied = Application visibility (shift 1 0 other) (Bound 0)
+            inner = enterBinder domain scope
+         in if flipped
+                then conv env inner Set.empty Set.empty applied body
+                else conv env inner Set.empty Set.empty body applied
 
     sameAlt alt1 alt2 = case (alt1, alt2) of
         (ConstructorAlt r1 c1 b1, ConstructorAlt r2 c2 b2)
