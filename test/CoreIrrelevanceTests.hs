@@ -19,6 +19,7 @@ testCoreIrrelevance :: IO ()
 testCoreIrrelevance = do
     assert (validateGlobalEnv env == Right ()) "the irrelevance fixture is a valid global environment"
     testProofsConvert
+    testBinderScopes
     testDataStaysRelevant
     testFailsClosed
     testEliminatorsStayStrict
@@ -34,6 +35,16 @@ testProofsConvert = do
     assert (convertible env (Lambda Explicit natType (wrapOf first)) (Lambda Explicit natType (wrapOf second)) == Right True) "proofs are interchangeable under a binder"
     assert (convertible env (Lambda Explicit natType first) (Lambda Explicit natType second) == Right True) "functions into a proposition are themselves proofs"
     assert (convertibleIn env [Pi Explicit natType (dataRef "Two"), Pi Explicit natType (dataRef "Two")] (Bound 0) (Bound 1) == Right True) "stuck proofs of an impredicative product are interchangeable"
+
+-- | the types of binders met on the way down are tracked, so variables keep their own propositions.
+testBinderScopes :: IO ()
+testBinderScopes = do
+    let underBinder = Lambda Explicit natType
+        twoBinder = Lambda Explicit (dataRef "Two")
+    assert (convertible env (twoBinder (wrapOf (Bound 0))) (twoBinder (wrapOf first)) == Right True) "a bound proof is interchangeable with a constructor under its own binder"
+    assert (convertible env (underBinder (wrapOf (Bound 0))) (underBinder (wrapOf first)) == Right False) "a bound number is not a proof under its binder"
+    assert (convertibleIn env [dataRef "Other", dataRef "Two"] (underBinder (wrapOf (Bound 2))) (underBinder (wrapOf first)) == Right True) "an outer proof keeps its type under a new binder"
+    assert (convertibleIn env [dataRef "Other", dataRef "Two"] (underBinder (wrapOf (Bound 1))) (underBinder (wrapOf first)) == Right False) "a proof of another proposition keeps its type under a new binder"
 
 -- | data in a type and the propositions themselves never become interchangeable.
 testDataStaysRelevant :: IO ()
