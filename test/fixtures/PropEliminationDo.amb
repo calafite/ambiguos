@@ -1,0 +1,13 @@
+-- author: Walter Linhares
+-- created: 2026-12-23
+-- modified: 2026-12-23
+import prelude
+
+data Choice :: Prop where
+    LeftChoice :: Choice
+    RightChoice :: Choice
+
+chooseDo :: Choice -> IO Nat
+chooseDo choice = do
+    LeftChoice <- pure choice
+    pure Zero

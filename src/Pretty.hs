@@ -3,7 +3,7 @@
 {-
 author: Walter Linhares
 created: 2026-10-31
-modified: 2026-12-22
+modified: 2026-12-23
 -}
 
 module Pretty
@@ -128,7 +128,8 @@ prettyStatement config statement = case statement of
     Evaluation expression -> expressionText expression
     DataDeclaration name params universe constructors derived ->
         let header = "data " <> prettyIdentifier name <> parametersText config params <> " :: " <> expressionText universe <> " where"
-         in Text.intercalate "\n" (header : map prettyConstructor constructors ++ derivingLines derived)
+            declarationLines = if null constructors then [header <> " {}"] else header : map prettyConstructor constructors
+         in Text.intercalate "\n" (declarationLines ++ derivingLines derived)
     TypeAlias name params body ->
         "type " <> prettyIdentifier name <> parametersText config params <> " = " <> expressionText body
     FixityDeclaration associativity precedence operators ->

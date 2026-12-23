@@ -14,6 +14,7 @@ module TypeChecker.Unify
 import AST
     ( Expression (..)
     , Identifier (..)
+    , UniverseLevel (..)
     , Visibility (..)
     )
 import Control.Monad.State.Strict (get, gets, modify, put)
@@ -97,9 +98,12 @@ unify ctx e1 e2 = do
             | Just spineVars <- checkPatternSpine reg ctx j sp2
             , isLinear spineVars ->
                 tryElab (solvePattern ctx j spineVars z1) (unfoldAndRetry z1 z2)
-        (Universe l1, [], Universe l2, []) -> do
-            addUnivConstraint (ULeq l1 l2)
-            addUnivConstraint (ULeq l2 l1)
+        (Universe l1, [], Universe l2, []) -> case (l1, l2) of
+            (UFixed leftLevel, UFixed rightLevel)
+                | leftLevel /= rightLevel -> throwError (TypeMismatch (Universe l1) (Universe l2))
+            _ -> do
+                addUnivConstraint (ULeq l1 l2)
+                addUnivConstraint (ULeq l2 l1)
         _ -> case (z1, z2) of
             (Application v1 f1 a1, Application v2 f2 a2)
                 | v1 == v2 ->

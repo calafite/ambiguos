@@ -1,6 +1,12 @@
 {-# LANGUAGE OverloadedStrings #-}
 {-# LANGUAGE ScopedTypeVariables #-}
 
+{-
+author: Walter Linhares
+created: 2026-11-29
+modified: 2026-12-23
+-}
+
 module Repl.Load (
     loadFileFrom,
     renderModuleError,
@@ -85,3 +91,5 @@ renderModuleError fallbackPath moduleError = case moduleError of
         Text.pack filePath <> ": unsolved goal(s):\n" <> renderGoals goals
     Module.ModuleNameConflict filePath message ->
         Text.pack filePath <> ": " <> message
+    Module.ModuleCoreValidationError filePath message ->
+        Text.pack filePath <> ": core verification failed: " <> message

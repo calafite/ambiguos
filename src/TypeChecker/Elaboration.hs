@@ -3,7 +3,7 @@
 {-
 author: Walter Linhares
 created: 2026-11-16
-modified: 2026-12-22
+modified: 2026-12-23
 -}
 
 module TypeChecker.Elaboration (
@@ -34,7 +34,13 @@ import AST (
     recordUpdateBinder,
  )
 import Control.Applicative ((<|>))
+import Control.Monad (when)
 import Control.Monad.State.Strict (gets, modify)
+import qualified Core.Check as Core
+import Core.Check.Case (CaseOps (..))
+import qualified Core.Check.Case as CoreCase
+import Core.Lower (lowerCheckedContext, lowerCheckedTermWithType, lowerContextTerm)
+import qualified Core.Error as CoreError
 import Data.Char (isAlpha)
 import Data.List (nub)
 import qualified Data.Map.Strict as Map
@@ -905,7 +911,59 @@ checkCase context target motive branches expected = do
             zonkedExpected <- zonk expected
             pure (Just (mv', elabMtype), weakHeadNormalType context zonkedExpected)
     elaboratedBranches <- checkCaseBranches synthesizeElab checkElab (checkWhereBlockElab ops) context elaboratedTarget whnfTargetType expectedAfterMotive elabMotive branches
-    pure (Case elaboratedTarget elabMotive elaboratedBranches)
+    let elaboratedCase = Case elaboratedTarget elabMotive elaboratedBranches
+    checkPropCase context whnfTargetType expectedAfterMotive elaboratedCase
+    pure elaboratedCase
+
+-- | ask the trusted kernel to check elimination from proposition-valued data.
+checkPropCase :: Context -> Expression -> Expression -> Expression -> Elab ()
+checkPropCase context targetType expected caseExpression =
+    case unfoldApp targetType of
+        (Variable typeName, _) -> case Map.lookup (resolveAlias context typeName) (contextData context) of
+            Just info -> do
+                universe <- extractUniverse context (dataUniverse info)
+                when (universe == UFixed (-2)) $ do
+                    (_, resultSort) <- checkIsType context expected
+                    resultUniverse <- extractUniverse context resultSort
+                    validateCoreCase context (resolveAlias context typeName) universe resultUniverse expected caseExpression
+            Nothing -> pure ()
+        _ -> pure ()
+
+-- | lower and independently infer a proposition case, failing closed on adapter errors.
+validateCoreCase :: Context -> Identifier -> UniverseLevel -> UniverseLevel -> Expression -> Expression -> Elab ()
+validateCoreCase context dataName declaredUniverse resultUniverse expected caseExpression = do
+    coreEnv <- either (coreFailure . show) pure (lowerCheckedContext context)
+    let localResult = traverse lowerLocal (zip [0 :: Int ..] locals)
+        checkLocals = either (const []) id localResult
+        coreOps =
+            CaseOps
+                { caseInfer = Core.infer coreEnv
+                , caseCheck = Core.check coreEnv
+                , caseWhnf = Core.weakHeadNormalize coreEnv
+                , caseConvertible = Core.convertible coreEnv
+                }
+    when (declaredUniverse == UFixed (-2) && resultUniverse /= UFixed (-2)) $
+        case CoreCase.validatePropElimination coreOps coreEnv checkLocals dataName of
+            Left (CoreError.PropEliminationForbidden forbiddenName) ->
+                throwError (UniverseInconsistency ("cannot eliminate proposition '" <> unIdentifier forbiddenName <> "' into Type"))
+            Left coreError -> coreFailure (show coreError)
+            Right () -> pure ()
+    coreLocals <- either (coreFailure . show) pure localResult
+    coreTerm <- either (coreFailure . show) pure (lowerCheckedTermWithType context locals (Just expected) caseExpression)
+    case Core.infer coreEnv coreLocals coreTerm of
+        Right _ -> pure ()
+        Left (CoreError.PropEliminationForbidden forbiddenName) ->
+            throwError (UniverseInconsistency ("cannot eliminate proposition '" <> unIdentifier forbiddenName <> "' into Type"))
+        Left coreError -> coreFailure (show coreError)
+  where
+    locals = contextLocals context
+    lowerLocal (position, name) = case Map.lookup name (contextTypes context) of
+        Nothing -> Left ("missing local type for '" ++ Text.unpack (unIdentifier name) ++ "'")
+        Just localType ->
+            case lowerContextTerm context (drop (position + 1) locals) localType of
+                Left lowerError -> Left (show lowerError)
+                Right loweredType -> Right loweredType
+    coreFailure message = throwError (UniverseInconsistency ("Core rejected proposition case: " <> Text.pack message))
 
 checkLet :: Context -> Identifier -> Maybe Expression -> Expression -> Expression -> Expression -> Elab Expression
 checkLet context parameter maybeDeclaredType definition body expected = do

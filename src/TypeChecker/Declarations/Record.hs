@@ -3,7 +3,7 @@
 {-
 author: Walter Linhares
 created: 2026-11-29
-modified: 2026-12-18
+modified: 2026-12-23
 -}
 
 module TypeChecker.Declarations.Record (
@@ -53,6 +53,26 @@ import TypeChecker.Types (
  )
 import TypeChecker.Unify (resolveInstance, unify)
 import TypeChecker.Universe (addUnivConstraint, checkConstructorUniverse, extractUniverse, levelValue, peelIndexTelescope, solveUnivConstraints, universeLevelToInt)
+
+-- | reject computational fields in proposition-valued records.
+checkPropRecordFields :: Identifier -> Context -> [RecordField] -> Elab ()
+checkPropRecordFields _ _ [] = pure ()
+checkPropRecordFields typeName context (field : remaining) = do
+    (fieldType, fieldSort) <- checkIsType context (recordFieldType field)
+    sortLevel <- extractUniverse context fieldSort
+    when
+        (sortLevel /= UFixed (-2))
+        ( throwError
+            ( UniverseInconsistency
+                ( "proposition-valued record '"
+                    <> unIdentifier typeName
+                    <> "' has non-proof field '"
+                    <> unIdentifier (recordFieldName field)
+                    <> "'"
+                )
+            )
+        )
+    checkPropRecordFields typeName (extendContextType (recordFieldName field) fieldType context) remaining
 
 checkRecordDeclaration ::
     Context ->
@@ -113,6 +133,7 @@ checkRecordDeclarationResolved context dictVisibility recName params univ fields
                                 (\(_, p, ty) ctx -> extendContextType p ty ctx)
                                 contextWithType
                                 elabAllArgs
+                    when (lvl == UFixed (-2)) (checkPropRecordFields recName paramContext fields)
                     let conAppArgs = map (\(_, p, _) -> Variable p) elabAllArgs
                         conApp = foldl (\acc x -> Application Explicit acc x) (Variable recName) conAppArgs
                         conRawType =

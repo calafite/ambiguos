@@ -13,6 +13,7 @@ module Core.Check.Case (
     inferCase,
     reduceCase,
     termToStringLiteral,
+    validatePropElimination,
 ) where
 
 import AST (Identifier (..), Literal (..), PrimType (PTChar), Visibility (..))
@@ -252,6 +253,13 @@ checkPropElimination ops env locals dataName declaration = do
         else do
             allowed <- propSubsingleton ops env locals dataName declaration
             unless allowed (Left (PropEliminationForbidden dataName))
+
+-- | apply the kernel's proposition elimination rule to one datatype.
+validatePropElimination :: CaseOps -> GlobalEnv -> [Term] -> Identifier -> Either CoreError ()
+validatePropElimination ops env locals dataName =
+    case Map.lookup dataName (globalDataDeclarations env) of
+        Just declaration -> checkPropElimination ops env locals dataName declaration
+        Nothing -> Right ()
 
 -- | recognize empty or syntactic subsingleton proposition families without trusting elaboration.
 propSubsingleton :: CaseOps -> GlobalEnv -> [Term] -> Identifier -> DataDecl -> Either CoreError Bool

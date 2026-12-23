@@ -3,7 +3,7 @@
 {-
 author: Walter Linhares
 created: 2026-11-29
-modified: 2026-12-22
+modified: 2026-12-23
 -}
 
 module InferenceTests (
@@ -17,15 +17,25 @@ import qualified Data.Map.Strict as Map
 import qualified Data.Set as Set
 import qualified Data.Text as Text
 import Evaluation (Neutral (..), Value (..), environmentLookup, evaluate, executeIO, insertVar)
+import qualified Module
 import Parser (parseProgram)
 import Support (assert, assertType, defineOrDie, evalOrDie, loadOrDie, orFail, parseOrDie)
 import TypeChecker (Context (..), Goal (..), caseSplitGoal, checkStatement, checkStatements, emptyContext, lookupContext, renderGoals, renderTypeDiagnostic, synthesize)
+import TypeChecker.Types (UnivConstraint (..), runElab)
+import TypeChecker.Universe (solveConstraints)
+import TypeChecker.Unify (unify)
 
+-- | verifies proposition typing and inference behavior through the public checker.
 testInference :: IO Context
 testInference = do
     propExpression <- parseOrDie "Prop"
     (_, propType, propGoals) <- orFail "Prop inhabits Type" (synthesize emptyContext propExpression)
     assert (propType == Universe (UFixed (-1)) && null propGoals) "Prop inhabits Type"
+    ambiguousLevels <- orFail "universe solver defaults to Type, not Prop" (solveConstraints [ULeq (UVar 91) (UVar 91)])
+    assert (Map.lookup 91 ambiguousLevels /= Just (-2)) "ambiguous universe levels never solve to Prop"
+    case runElab (unify emptyContext (Universe (UFixed (-2))) (Universe (UFixed (-1)))) of
+        Left _ -> pure ()
+        Right _ -> assert False "Prop and Type do not unify"
     invalidPropSort <- parseOrDie "Prop :: Prop"
     case synthesize emptyContext invalidPropSort of
         Left _ -> pure ()
@@ -43,6 +53,59 @@ testInference = do
             assert ("NonStrictlyPositive" `Text.isInfixOf` Text.pack (show diagnostic)) ("the positivity checker reports the negative Prop occurrence: " ++ show diagnostic)
         Right _ -> assert False "a Prop datatype cannot occur negatively below a proposition-valued arrow"
     preludeContext <- loadOrDie "prelude.amb"
+    propCaseProgram <- orFail "large Prop case parse" (parseProgram "data Choice :: Prop where\n    LeftChoice :: Choice\n    RightChoice :: Choice\n\nchooseChoice :: Choice -> Nat\nchooseChoice value = case value of\n    LeftChoice -> Zero\n    RightChoice -> Zero")
+    case checkStatements preludeContext propCaseProgram of
+        Left diagnostic ->
+            assert ("Choice" `Text.isInfixOf` renderTypeDiagnostic Nothing Nothing diagnostic) "the elaborator names the proposition rejected by large elimination"
+        Right _ -> assert False "the elaborator rejects large elimination from a multi-constructor proposition"
+    recordPropProgram <- orFail "non-proof Prop record parse" (parseProgram "record HiddenData :: Prop where\n    payload :: Nat")
+    case checkStatements preludeContext recordPropProgram of
+        Left diagnostic ->
+            assert ("HiddenData" `Text.isInfixOf` renderTypeDiagnostic Nothing Nothing diagnostic) "Prop record field errors name the record"
+        Right _ -> assert False "the elaborator rejects non-proof fields in Prop records"
+    invalidPropRecord <- Module.loadModule "test/fixtures/PropRecordField.amb"
+    assert
+        (case invalidPropRecord of Left _ -> True; Right _ -> False)
+        ("ordinary module loading rejects a non-proof projection from a Prop record: " ++ show invalidPropRecord)
+    invalidPropCase <- Module.loadModule "test/fixtures/PropEliminationCase.amb"
+    assert
+        (case invalidPropCase of Left _ -> True; Right _ -> False)
+        "ordinary module loading rejects large elimination from Prop"
+    allowedPropEliminations <- Module.loadModule "test/fixtures/PropAllowedEliminations.amb"
+    assert
+        (case allowedPropEliminations of Right _ -> True; Left _ -> False)
+        ("empty, proof-field, index-field, mutual, and proof-record propositions check: " ++ show allowedPropEliminations)
+    routeResults <-
+        mapM
+            Module.loadModule
+            [ "test/fixtures/PropEliminationClause.amb"
+            , "test/fixtures/PropEliminationNested.amb"
+            , "test/fixtures/PropEliminationLet.amb"
+            , "test/fixtures/PropEliminationGuard.amb"
+            , "test/fixtures/PropEliminationDo.amb"
+            , "test/fixtures/PropEliminationClass.amb"
+            , "test/fixtures/PropEliminationAbsurd.amb"
+            ]
+    assert
+        ( all
+            ( \result -> case result of
+                Left (Module.ModuleTypeError _ diagnostic) -> "Choice" `Text.isInfixOf` Text.pack (show diagnostic)
+                Left (Module.ModuleCoreValidationError _ message) -> "Choice" `Text.isInfixOf` message
+                _ -> False
+            )
+            routeResults
+        )
+        ("all pattern elimination routes reject Choice with a named diagnostic: " ++ show routeResults)
+    propByRunResults <-
+        mapM
+            Module.loadModule
+            [ "test/fixtures/PropByRunBadCase.amb"
+            , "test/fixtures/PropByRunBadClause.amb"
+            , "test/fixtures/PropByRunBadExhaustive.amb"
+            ]
+    assert
+        (all (\result -> case result of Left _ -> True; Right _ -> False) propByRunResults)
+        ("byRun cannot eliminate Prop data in cases, clauses, or exhaustive cases: " ++ show propByRunResults)
     reversed <- evalOrDie preludeContext "reverse \"hello\""
     assert (reversed == VLit (LitString "olleh")) "prelude reverse evaluates"
     lengthValue <- evalOrDie preludeContext "length \"hello\""

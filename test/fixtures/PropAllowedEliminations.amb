@@ -1,0 +1,39 @@
+-- author: Walter Linhares
+-- created: 2026-12-23
+-- modified: 2026-12-23
+import prelude
+
+data EmptyProp :: Prop where {}
+
+emptyElimination :: EmptyProp -> Nat
+emptyElimination impossible = case impossible of {}
+
+data Proof :: Prop where
+    ProofIntro :: Proof
+
+data ProofFields :: Prop where
+    ProofFieldsIntro :: Proof -> ProofFields
+
+proofFieldElimination :: ProofFields -> Nat
+proofFieldElimination proof = case proof of
+    ProofFieldsIntro _ -> Zero
+
+data IndexedProof :: Nat -> Prop where
+    IndexedProofIntro :: (index :: Nat) -> IndexedProof index
+
+indexFieldElimination :: (index :: Nat) -> IndexedProof index -> Nat
+indexFieldElimination index proof = case proof of
+    IndexedProofIntro _ -> index
+
+data MutualEven :: Prop where
+    MutualEvenZero :: MutualEven
+    MutualEvenStep :: MutualOdd -> MutualEven
+
+data MutualOdd :: Prop where
+    MutualOddStep :: MutualEven -> MutualOdd
+
+record ProofRecord :: Prop where
+    storedProof :: Proof
+
+proofProjection :: ProofRecord -> Proof
+proofProjection proofRecord = proofRecord.storedProof
