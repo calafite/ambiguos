@@ -115,7 +115,7 @@ theorem Presentation.child {k ds ix} (d : Presentation S R f F) (sig : Ordered S
       pis ds (.data f j (varSpine F.params.length (ordinals before + ds.length)) ix) := rfl
   rw [unfolded] at m pair ⊢
   refine Related.tuples (τ := r) sig m pair ?_
-  intro z z' c c' w n U mU
+  intro z z' c c' w n U mU _
   have ts := d.suffix (covered_domains mem ctor shape)
   have env := w.env ts loc.env
   rw [← List.append_assoc, ← List.reverse_append] at env

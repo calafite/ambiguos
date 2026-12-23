@@ -78,3 +78,6 @@ import LambdaP.Full.Recursion
 import LambdaP.Full.Finitary
 import LambdaP.Full.LamsCongruence
 import LambdaP.Full.HypothesisEqual
+import LambdaP.Full.LamsBeta
+import LambdaP.Full.BinderSubst
+import LambdaP.Full.HypothesisModel

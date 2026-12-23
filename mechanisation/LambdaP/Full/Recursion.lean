@@ -4,7 +4,7 @@ created: 2026-12-23
 modified: 2026-12-23
 -/
 
-import LambdaP.Full.Reindex
+import LambdaP.Full.HypothesisModel
 
 /-!
 # supplying the recursion hypotheses of finitary families
@@ -38,14 +38,6 @@ theorem hypBinder_nil (mot fields done pos : Nat) (flags : List Bool) (k : Bool)
 def Finitary (F : Family) : Prop :=
   ∀ M ∈ F.members, ∀ C ∈ M.ctors, ∀ before k ds j ix after,
     C.args = before ++ .recursive k ds j ix :: after → ds = []
-
-/-- the eliminator statement at one major premise, for fixed arguments. -/
-def ElimAt (S : Signature) (R : Runtime) (f : Nat) (F : Family) (p ms hs q mt ht : Tm)
-    (j : Nat) (ix s t : Tm) : Prop :=
-  ∀ {N iy}, F.members[j]? = some N →
-    SpineAt S R (bound N.indices) (p.spineSub blank) ix ix iy →
-    Equal S s t (.data f j p ix) →
-    Related S R (resultAt ms j ix s) (.elim f j p ms hs ix s) (.elim f j q mt ht iy t)
 
 /-- every recursive child of the fields already satisfies the eliminator statement. -/
 def Ready (S : Signature) (R : Runtime) (f : Nat) (F : Family) (p ms hs q mt ht : Tm) :
@@ -108,15 +100,6 @@ theorem Presentation.childData {k' j' ix} {x y : Tm} {before : List Arg} {p' : T
     exact congrArg (fun t => Tm.data f j' t (ix.subst l)) above
   rw [same] at e
   exact e
-
-/-- the index of a recursive field is a scoped spine. -/
-theorem Family.Checked.indexShape {Δ : Ctx} {M : Member} {ix : Tm} (h : Family.Checked S F)
-    (use : IndexUse F Δ M ix) :
-    ix.IsSpine ∧ ix.Scoped (Δ.reverse ++ F.params.reverse).length := by
-  cases h with
-  | intro _ _ _ _ uses =>
-    have u := uses _ _ _ use
-    exact ⟨u.isSpine, u.fields_scoped⟩
 
 /-- **the recursion hypotheses of a finitary constructor are applied to the method.** -/
 theorem Presentation.hypWalk (d : Presentation S R f F) (fin : Finitary F) {fields : Nat}

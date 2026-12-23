@@ -34,6 +34,7 @@ theorem Meaning.selfRelated (sig : Ordered S) (m : Meaning S R i A T) :
   CheckedPair.types ⟨m.typed sig, m.typed sig, .reflexive (m.typed sig)⟩ m m
 
 /-- related functions at a marked product telescope, from related tuples.
+the test also receives the typed equality of the two applications.
 the tuples are checked against the first closing substitution; the second
 only records the right hand accumulation. -/
 theorem Related.tuples (sig : Ordered S) {ds : List (Bool × Tm)} {B0 : Tm} {σ τ : Sub}
@@ -42,10 +43,12 @@ theorem Related.tuples (sig : Ordered S) {ds : List (Bool × Tm)} {B0 : Tm} {σ 
     (pair : CheckedPair S ((pis ds B0).subst σ) u v)
     (base : ∀ z z' c c', Tele S (meaningOf S R) (ds.map Prod.snd) σ τ z z' c c' →
       ∀ {n U}, Meaning S R n (B0.subst c) U →
+        CheckedPair S (B0.subst c) (LambdaP.Full.apps u (ds.map Prod.fst) z)
+          (LambdaP.Full.apps v (ds.map Prod.fst) z') →
         U.rel (LambdaP.Full.apps u (ds.map Prod.fst) z) (LambdaP.Full.apps v (ds.map Prod.fst) z')) :
     Related S R ((pis ds B0).subst σ) u v := by
   induction ds generalizing σ τ u v i T with
-  | nil => exact pair.related m (base .nil .nil σ τ .nil m)
+  | nil => exact pair.related m (base .nil .nil σ τ .nil m pair)
   | cons head ds ih =>
     obtain ⟨k, A⟩ := head
     change Related S R (.pi k (A.subst σ) ((pis ds B0).subst σ.up)) u v
@@ -60,8 +63,8 @@ theorem Related.tuples (sig : Ordered S) {ds : List (Bool × Tm)} {B0 : Tm} {σ 
       have eq := Judg.appCong (k := k) pair.equal rel.checked.equal
       rw [Tm.subst_up_inst] at eq ⊢
       refine ih (τ := Sub.cons y τ) next (CheckedPair.ofEq sig eq) ?_
-      intro z z' c c' w n U mU
-      exact base (.cons x z) (.cons y z') c c' (.cons rel.chosen w) mU
+      intro z z' c c' w n U mU pr
+      exact base (.cons x z) (.cons y z') c c' (.cons rel.chosen w) mU pr
     | sort r | void r | litTy r | id r | data r => cases r.fixed trivial
 
 end LambdaP.Full
