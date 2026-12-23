@@ -50,7 +50,7 @@ import TypeChecker.Types (
     typeConstructorContext,
     weakHeadNormalType,
  )
-import TypeChecker.Unify (unify)
+import TypeChecker.Unify (interchangeableProofs, unify)
 
 checkCaseBranches ::
     (Context -> Expression -> Elab (Expression, Expression)) ->
@@ -493,7 +493,9 @@ unifyDependentIndices context impVars = go []
                     | isRefinableVar context impVars v -> bindVar v u subst rest
                 (_, Variable v)
                     | isRefinableVar context impVars v -> bindVar v t subst rest
-                _ -> decomposeHeads t u subst rest
+                _ -> do
+                    proofs <- interchangeableProofs context t u
+                    if proofs then go subst rest else decomposeHeads t u subst rest
 
     tryMeta t u subst rest = do
         ok <- catchElab (unify context t u >> pure True) (const (pure False))
@@ -540,7 +542,10 @@ unifyDependentIndices context impVars = go []
                         if resolveAlias context c1 == resolveAlias context c2
                             && length args1 == length args2
                             && and (zipWith (\(v1, _) (v2, _) -> v1 == v2) args1 args2)
-                            then go subst (zip (map snd args1) (map snd args2) ++ rest)
+                            then
+                                if isProofHead context t
+                                    then decomposeCautiously t u subst (zip (map snd args1) (map snd args2)) rest
+                                    else go subst (zip (map snd args1) (map snd args2) ++ rest)
                             else
                                 if isProofHead context t || isProofHead context u
                                     then pure (StuckUnify t u)

@@ -93,6 +93,10 @@ acceptedProbes =
 elaboratorOnlyProbes :: [(String, Text)]
 elaboratorOnlyProbes =
     [ ("a match on an identity between constructors of data is empty", "noConfusion :: Id Bool True False -> Void\nnoConfusion p = case p of {}\n")
+    , ("a match on equal wrapped proofs of one proposition", "wrappedEnds :: Id (Wrap Choice) (MkWrap LeftChoice) (MkWrap RightChoice) -> Nat\nwrappedEnds h = case h of { Refl -> Zero }\n")
+    , ("a match on wrapped proofs whose fields differ", "wrappedFields :: Id (Wrap Fields) (MkWrap (MkFields Zero)) (MkWrap (MkFields (Succ Zero))) -> Nat\nwrappedFields h = case h of { Refl -> Zero }\n")
+    , ("a match on a family indexed by a proof of another proof", "useIndex :: Idx RightChoice -> Nat\nuseIndex IdxLeft = Zero\n")
+    , ("a case on a family indexed by a proof of another proof", "caseIndex :: Idx RightChoice -> Nat\ncaseIndex i = case i of { IdxLeft -> Zero }\n")
     , ("a reflexivity pattern that names the type and the end", "readEnd :: Id Int 7 7 -> Int\nreadEnd p = case p of { Refl _ v -> v }\n")
     , ("a run reads the end from the type of an identity proof", "reflEnd :: {x y :: Int} -> Id Int x y -> Int\nreflEnd prf = case prf of { Refl _ v -> v }\n\nokEnd :: Id Bool (reflEnd (Refl Int 42) == 42) True\nokEnd = byRun (reflEnd (Refl Int 42) == 42)\n")
     ]
@@ -112,6 +116,7 @@ rejectedProbes =
     , ("an identity between indexed propositions is not an empty match", "noNumbered :: Id Prop (Numbered Zero) (Numbered (Succ Zero)) -> Void\nnoNumbered h = case h of {}\n", "Non-exhaustive")
     , ("an identity between indexed types is not an empty match", "noSized :: Id Type (Sized Zero) (Sized (Succ Zero)) -> Void\nnoSized h = case h of {}\n", "Non-exhaustive")
     , ("an identity between types of one family is not an empty match", "noPrimitive :: Id Type Int Float -> Void\nnoPrimitive h = case h of {}\n", "Non-exhaustive")
+    , ("an identity between wrapped proofs with different fields is not an empty match", "noFields :: Id (Wrap Fields) (MkWrap (MkFields Zero)) (MkWrap (MkFields (Succ Zero))) -> Void\nnoFields h = case h of {}\n", "Non-exhaustive")
     , ("an identity between two numbers needs a proof of equal numbers", "badUniqueness :: (p :: Id Nat Zero Zero) -> Id (Id Nat Zero Zero) p (Refl Nat (Succ Zero))\nbadUniqueness p = Refl (Id Nat Zero Zero) p\n", "Type mismatch")
     ]
 

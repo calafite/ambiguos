@@ -7,6 +7,7 @@
 module TypeChecker.Unify
     ( unify
     , unifySubtype
+    , interchangeableProofs
     , instantiateLeadingImplicits
     , resolveInstance
     , resolveOrDeferInstance

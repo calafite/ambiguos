@@ -59,6 +59,8 @@ preamble =
 acceptedProbes :: [(String, Text)]
 acceptedProbes =
     [ ("a member of a family over one proof checks at another proof", "moved :: Wrap RightChoice\nmoved = MkWrap\n")
+    , ("a branch for a member over the other proof", "pick :: Wrap RightChoice -> Nat\npick w = case w of\n    MkWrap -> Zero\n")
+    , ("a clause for a member over the other proof", "pickClause :: Wrap RightChoice -> Nat\npickClause MkWrap = Zero\n")
     , ("a function between families over two proofs", "retag :: Wrap LeftChoice -> Wrap RightChoice\nretag w = w\n")
     , ("two stuck proofs index the same family", "relabel :: (a :: Choice) -> (b :: Choice) -> Wrap a -> Wrap b\nrelabel a b w = w\n")
     , ("a record with a proof field ignores the proof it holds", "sameSig :: Id Sig (MkSig Zero LeftChoice) (MkSig Zero RightChoice)\nsameSig = Refl\n")
@@ -159,8 +161,6 @@ attackProbes =
     , ("an empty match returning an impossible identity", "onlyLeft :: Wrap RightChoice -> Id Bool True False\nonlyLeft w = case w of {}\n", "Non-exhaustive")
     , ("a two member family missing the member over the other proof", "gone :: Fam RightChoice -> Nat\ngone f = case f of\n    FamRight -> Zero\n", "Non-exhaustive")
     , ("an index that contains itself under a proof constructor", "noTwice :: (m :: Nest) -> Twice m m -> Void\nnoTwice m t = case t of {}\n", "Non-exhaustive")
-    , ("a branch for a member over the other proof", "pick :: Wrap RightChoice -> Nat\npick w = case w of\n    MkWrap -> Zero\n", "Type mismatch")
-    , ("a clause for a member over the other proof", "pickClause :: Wrap RightChoice -> Nat\npickClause MkWrap = Zero\n", "Type mismatch")
     ]
 
 -- | run every probe against a context that already has the prelude.
