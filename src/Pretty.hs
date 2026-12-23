@@ -1,5 +1,11 @@
 {-# LANGUAGE OverloadedStrings #-}
 
+{-
+author: Walter Linhares
+created: 2026-10-31
+modified: 2026-12-22
+-}
+
 module Pretty
     ( PrettyConfig (..)
     , defaultPrettyConfig
@@ -578,6 +584,7 @@ prettyPrimType PTIO = "IO"
 prettyPrimType PTArray = "Array"
 
 prettyUniverseLevel :: UniverseLevel -> Text
+prettyUniverseLevel (UFixed (-2)) = "Prop"
 prettyUniverseLevel (UFixed (-1)) = "Type"
 prettyUniverseLevel (UFixed n) = "Type " <> Text.pack (show n)
 prettyUniverseLevel (UVar n) = "Type ?" <> Text.pack (show n)

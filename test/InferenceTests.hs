@@ -3,24 +3,45 @@
 {-
 author: Walter Linhares
 created: 2026-11-29
-modified: 2026-12-18
+modified: 2026-12-22
 -}
 
 module InferenceTests (
     testInference,
 ) where
 
-import AST (Expression (..), Identifier (..), Literal (..), PrimType (..), Visibility (..), identifierLocalId)
+import AST (Expression (..), Identifier (..), Literal (..), PrimType (..), UniverseLevel (..), Visibility (..), identifierLocalId)
+import Core.Lower (lowerCheckedContext)
+import Core.Validate (validateClosedGlobalEnv)
 import qualified Data.Map.Strict as Map
 import qualified Data.Set as Set
 import qualified Data.Text as Text
 import Evaluation (Neutral (..), Value (..), environmentLookup, evaluate, executeIO, insertVar)
 import Parser (parseProgram)
 import Support (assert, assertType, defineOrDie, evalOrDie, loadOrDie, orFail, parseOrDie)
-import TypeChecker (Context (..), Goal (..), caseSplitGoal, checkStatement, checkStatements, lookupContext, renderGoals, renderTypeDiagnostic, synthesize)
+import TypeChecker (Context (..), Goal (..), caseSplitGoal, checkStatement, checkStatements, emptyContext, lookupContext, renderGoals, renderTypeDiagnostic, synthesize)
 
 testInference :: IO Context
 testInference = do
+    propExpression <- parseOrDie "Prop"
+    (_, propType, propGoals) <- orFail "Prop inhabits Type" (synthesize emptyContext propExpression)
+    assert (propType == Universe (UFixed (-1)) && null propGoals) "Prop inhabits Type"
+    invalidPropSort <- parseOrDie "Prop :: Prop"
+    case synthesize emptyContext invalidPropSort of
+        Left _ -> pure ()
+        Right _ -> assert False "Prop does not inhabit Prop"
+    propositionDecl <- orFail "Prop declaration parse" (parseProgram "data Proposition :: Prop where\n    Holds :: Proposition")
+    (propContext, _, propDeclGoals) <- orFail "Prop declaration check" (checkStatements emptyContext propositionDecl)
+    assert (null propDeclGoals) "Prop declaration leaves no goals"
+    assert (Map.member (Identifier "Proposition") (contextData propContext)) "a datatype can be declared in Prop"
+    case lowerCheckedContext propContext of
+        Right coreEnv -> assert (validateClosedGlobalEnv coreEnv == Right ()) "a checked Prop declaration reaches independent Core validation"
+        Left err -> assert False ("a checked Prop declaration lowers into Core: " ++ show err)
+    badPositive <- orFail "negative Prop positivity parse" (parseProgram "data Bad :: Prop where\n    MkBad :: (P :: Prop) -> (Bad -> P) -> P -> Bad")
+    case checkStatements emptyContext badPositive of
+        Left diagnostic ->
+            assert ("NonStrictlyPositive" `Text.isInfixOf` Text.pack (show diagnostic)) ("the positivity checker reports the negative Prop occurrence: " ++ show diagnostic)
+        Right _ -> assert False "a Prop datatype cannot occur negatively below a proposition-valued arrow"
     preludeContext <- loadOrDie "prelude.amb"
     reversed <- evalOrDie preludeContext "reverse \"hello\""
     assert (reversed == VLit (LitString "olleh")) "prelude reverse evaluates"

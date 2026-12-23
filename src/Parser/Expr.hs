@@ -3,7 +3,7 @@
 {-
 author: Walter Linhares
 created: 2026-11-16
-modified: 2026-12-18
+modified: 2026-12-22
 -}
 
 module Parser.Expr (
@@ -100,6 +100,7 @@ parseAtom env = do
                     _ <- consumeToken
                     pure (Universe (UFixed (fromInteger n)))
                 _ -> pure (Universe (UFixed (-1)))
+        Just (PosToken _ TokenKeywordProp) -> Universe (UFixed (-2)) <$ consumeToken
         Just (PosToken _ TokenKeywordId) -> Identity <$ consumeToken
         Just (PosToken _ TokenKeywordRefl) -> Reflexivity <$ consumeToken
         Just (PosToken _ TokenKeywordJ) -> J <$ consumeToken

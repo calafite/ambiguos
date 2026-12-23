@@ -3,7 +3,7 @@
 {-
 author: Walter Linhares
 created: 2026-11-16
-modified: 2026-12-18
+modified: 2026-12-22
 -}
 
 module TypeChecker.Elaboration (
@@ -637,6 +637,7 @@ joinFieldPath = Identifier . Text.intercalate "." . map unIdentifier
 duplicates :: [Identifier] -> [Identifier]
 duplicates names = nub [name | (index, name) <- zip [0 :: Int ..] names, name `elem` take index names]
 
+-- | synthesize a dependent product, keeping proposition-valued codomains impredicative.
 synthesizePi :: Context -> Visibility -> Identifier -> Expression -> Expression -> Elab (Expression, Expression)
 synthesizePi context vis parameter domain codomain = do
     (elabDomain, domainUniverse) <- checkIsType context domain
@@ -644,7 +645,8 @@ synthesizePi context vis parameter domain codomain = do
     let extendedContext = extendContextType parameter elabDomain context
     (elabCodomain, codomainUniverse) <- checkIsType extendedContext codomain
     levelJ <- extractUniverse extendedContext codomainUniverse
-    pure (Pi vis parameter elabDomain elabCodomain, Universe (simplifyUMax levelI levelJ))
+    let productLevel = if levelJ == UFixed (-2) then UFixed (-2) else simplifyUMax levelI levelJ
+    pure (Pi vis parameter elabDomain elabCodomain, Universe productLevel)
 synthesizeApplication :: Context -> Expression -> Expression -> Elab (Expression, Expression)
 synthesizeApplication context function argument = do
     elaboratedFunction <- synthesizeElab context function

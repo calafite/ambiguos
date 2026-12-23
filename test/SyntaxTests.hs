@@ -1,5 +1,11 @@
 {-# LANGUAGE OverloadedStrings #-}
 
+{-
+author: Walter Linhares
+created: 2026-11-29
+modified: 2026-12-22
+-}
+
 module SyntaxTests (
     testSyntax,
     testParser
@@ -29,6 +35,11 @@ import Support (assert, orFail, parseOrDie, stripExpressionLocations, stripState
 
 testSyntax :: IO ()
 testSyntax = do
+    propExpr <- parseOrDie "Prop"
+    assert (stripExpressionLocations propExpr == Universe (UFixed (-2))) "Prop parses as a proposition sort"
+    assert (prettyExpression propExpr == "Prop") "Prop pretty-prints as its surface keyword"
+    formattedProp <- orFail "Prop formatter round trip" (parseProgram "identity :: Prop -> Prop\nidentity x = x")
+    assert (formatProgram defaultFixityEnv formattedProp == "identity :: Prop -> Prop\nidentity x = x") "Prop survives formatter round trips"
     toks <- either (const exitFailure) pure (tokenize "x :: Int; xs@(x : rest)")
     assert (TokenDoubleColon `elem` map tokenValue toks) ":: lexes as a distinct token"
     assert (TokenColon `elem` map tokenValue toks) ": lexes as a distinct token"

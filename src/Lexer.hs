@@ -1,6 +1,12 @@
 {-# LANGUAGE OverloadedStrings #-}
 {-# LANGUAGE PatternSynonyms #-}
 
+{-
+author: Walter Linhares
+created: 2026-10-31
+modified: 2026-12-22
+-}
+
 module Lexer (
     SourcePos (..),
     PosToken (PosTokenFrom, PosToken, tokenPos, tokenValue, tokenOrigin),
@@ -37,6 +43,7 @@ advancePosString = foldl advancePosChar
 
 data Token
     = TokenKeywordType
+    | TokenKeywordProp
     | TokenKeywordTypeDecl
     | TokenKeywordPartial
     | TokenKeywordData
@@ -106,6 +113,7 @@ data Token
 keywordTable :: [(Token, Text, [Text])]
 keywordTable =
     [ (TokenKeywordType, "Type", ["Type"])
+    , (TokenKeywordProp, "Prop", ["Prop"])
     , (TokenKeywordTypeDecl, "type", ["type"])
     , (TokenKeywordPartial, "partial", ["partial"])
     , (TokenKeywordData, "data", ["data"])

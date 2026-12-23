@@ -115,6 +115,7 @@ lowerWith resolve = go
         AST.Variable name -> case elemIndex name locals of
             Just index -> Right (Core.Bound index)
             Nothing -> either Core.Global id <$> resolve name
+        AST.Universe (UFixed (-2)) -> Right Core.Prop
         AST.Universe (UFixed level) -> Right (Core.Sort level)
         AST.Universe level -> Left (UnsupportedUniverse level)
         AST.Lambda visibility name (Just domain) body ->
@@ -423,6 +424,7 @@ lowerCheckedTermWith allowAmbiguous coreEnv mode0 context0 locals0 coreLocals0 e
                     AST.Variable name -> case elemIndex name locals of
                         Just index -> Right (Core.Bound index)
                         Nothing -> resolveGlobal effMode name
+                    AST.Universe (UFixed (-2)) -> Right Core.Prop
                     AST.Universe (UFixed level) -> Right (Core.Sort level)
                     AST.Universe level -> Left (UnsupportedUniverse level)
                     AST.Tuple []

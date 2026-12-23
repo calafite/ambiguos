@@ -12,7 +12,7 @@
 
 ## Key Features
 
-- **Impredicative Prop in the Trusted Core**: An explicit proposition sort supports impredicative products, proof-valued constructor fields, and large elimination only for empty or syntactic subsingleton propositions. It remains distinct from numeric Type universes; source syntax and elaboration are deferred.
+- **Impredicative Prop in the Trusted Core**: `Prop` is available in source declarations and types, with `Prop : Type`, impredicative products, and no cumulativity with Type universes. `ambiguos check --core` independently verifies declarations against the kernel's empty-type and syntactic-subsingleton large-elimination rule.
 - **Indexed Inductive Families & `Refl` Matching**: GADT-style indexed families (`Vec`, `Fin`), first-order dependent index unification, automatic elimination of absurd branches (`Fin Zero`, `Id Nat Zero (Succ Zero)`), and direct pattern matching on `Refl` alongside the primitive `J` eliminator.
 - **Type Classes, Superclasses & Higher-Kinded Types**: Dictionary-passing elaboration supporting superclass hierarchies (`class Eq a => Ord a`, `class Semigroup a => Monoid a`), higher-kinded parameters (`Functor`, `Monad`), automatic constraint generalisation on unannotated definitions, and global instance coherence verification.
 - **Interactive Proof Assistant**: Named typed holes (`?goal`) reporting expected types, local contexts, dependent index refinements, and active class constraints; `:hole` inspection; type-directed `:split` case-splitting that omits impossible constructors; binder-named metavariables; compact side-by-side type mismatch diagnostics; and context-aware tab completion.
