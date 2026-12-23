@@ -6,6 +6,7 @@ modified: 2026-12-23
 
 import LambdaP.Full.Staged
 import LambdaP.Full.Examples
+import LambdaP.Full.PlainExamples
 
 /-!
 # an indexed family inside the fundamental lemma
@@ -130,5 +131,33 @@ theorem vec_kernel (R : Runtime) : PureKernel vecSig :=
 
 /-- no closed term of the empty type, in a signature with an indexed family. -/
 theorem vec_consistent (R : Runtime) {b : Tm} : ¬ Typed vecSig b .void := (vec_kernel R).consistent
+
+/-- the booleans, a table on them, and then the indexed lists: a table over data in a signature
+with an indexed family, declared after the table. -/
+def tableThenVec : Signature := PlainExamples.extended.family 1 vecFamily
+
+/-- the declarations are in the early order. -/
+theorem tableThenVec_early : Early tableThenVec true :=
+  (.indexed (.operation (.family .empty rfl (PlainExamples.bool_checked _)
+    (by simp [PlainExamples.boolFamily])) rfl PlainExamples.toLit_checked) rfl (vec_checked _))
+
+/-- the kernel claims hold for a signature with a table over data and an indexed family. -/
+theorem tableThenVec_kernel (R : Runtime) : PureKernel tableThenVec :=
+  tableThenVec_early.kernel R
+
+/-- the signature is not unindexed, so the unindexed theorem does not apply to it. -/
+theorem tableThenVec_indexed : ¬ Unindexed tableThenVec := by
+  intro h
+  have := h (f := 1) (F := vecFamily) (by simp [tableThenVec, Signature.family, insertAt])
+    (vecFamily.members.head (by simp [vecFamily])) (List.head_mem _)
+  simp [vecFamily] at this
+
+/-- the table reads data, so the literal theorem does not apply either. -/
+theorem tableThenVec_data : ¬ LiteralTables tableThenVec := by
+  intro h
+  have := h (o := 0) (p := PlainExamples.toLit) (by
+    simp [tableThenVec, Signature.family, PlainExamples.extended, Signature.operation, insertAt])
+    PlainExamples.boolType (by simp [PlainExamples.toLit])
+  simp [PlainExamples.boolType] at this
 
 end LambdaP.Full.IndexedExamples

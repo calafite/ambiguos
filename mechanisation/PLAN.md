@@ -590,8 +590,13 @@ Proved.
   `Ordered.literalTablesModel` (every table has only literal arguments, any families, indexed
   or not, any definitions, any order), `Ordered.noPrimitivesModel`, their kernels and
   `literalTables_pure`, `noPrimitives_pure` (kernel plus adequacy given `Realisation`).
+  `Early` is an inductive order: a table needs that no indexed family has been declared yet;
+  all other declarations are free. `Early.model` is the fundamental lemma with the reflection
+  empty by construction (the prefix of a table is unindexed).
 - Full/IndexedExamples. The length indexed lists form an `Ordered` signature, not
-  `Unindexed`, whose `PureKernel` holds (`vec_kernel`, `vec_consistent`).
+  `Unindexed`, whose `PureKernel` holds (`vec_kernel`, `vec_consistent`). `tableThenVec`: the
+  booleans, a table on them (`toLit`), then the indexed lists; it is `Early`, not `Unindexed`,
+  not `LiteralTables`, and has `PureKernel` (`tableThenVec_kernel`).
 
 What each model theorem covers (any order of declarations unless stated).
 
@@ -600,7 +605,8 @@ What each model theorem covers (any order of declarations unless stated).
 | all families unindexed, any tables | `unindexedModel`, `unindexedKernel` | none |
 | any families, tables with literal arguments only | `literalTablesModel` | none |
 | any families, no tables | `noPrimitivesModel` | none |
-| indexed families and a table over data | `modelOfReflection` | `ReflectsIndices U S` at the prefix `U` of each table |
+| every table declared before every indexed family (`Early`), tables over any unindexed data | `Early.model`, `Early.kernel`, `Early.pure` | none |
+| indexed family declared before a table which reads data (the paper's order: families, tables, definitions, when some family is indexed) | `modelOfReflection` | `ReflectsIndices U S` at the prefix `U` of each table |
 
 Not proved.
 
