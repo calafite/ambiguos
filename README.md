@@ -12,7 +12,7 @@
 
 ## Key Features
 
-- **Impredicative Prop in the Trusted Core**: `Prop` is available in source declarations and types, with `Prop : Type`, impredicative products, and no cumulativity with Type universes. `ambiguos check --core` independently verifies declarations against the kernel's empty-type and syntactic-subsingleton large-elimination rule.
+- **Impredicative Prop in the Trusted Core**: `Prop` is available in source declarations and types, with `Prop : Type`, impredicative products, and no cumulativity with Type universes. Eliminating a proposition into `Type` is allowed only for empty propositions and single-constructor ones whose fields are proofs or result indices. The elaborator reports violations with a readable diagnostic, and every module, REPL declaration, and REPL expression that mentions `Prop` (directly or through an import) is also verified by the independent Core, so a rejected elimination cannot slip through a `where` clause, a local function, or the REPL. A construct the Core adapter cannot lower is an error, never a skip.
 - **Indexed Inductive Families & `Refl` Matching**: GADT-style indexed families (`Vec`, `Fin`), first-order dependent index unification, automatic elimination of absurd branches (`Fin Zero`, `Id Nat Zero (Succ Zero)`), and direct pattern matching on `Refl` alongside the primitive `J` eliminator.
 - **Type Classes, Superclasses & Higher-Kinded Types**: Dictionary-passing elaboration supporting superclass hierarchies (`class Eq a => Ord a`, `class Semigroup a => Monoid a`), higher-kinded parameters (`Functor`, `Monad`), automatic constraint generalisation on unannotated definitions, and global instance coherence verification.
 - **Interactive Proof Assistant**: Named typed holes (`?goal`) reporting expected types, local contexts, dependent index refinements, and active class constraints; `:hole` inspection; type-directed `:split` case-splitting that omits impossible constructors; binder-named metavariables; compact side-by-side type mismatch diagnostics; and context-aware tab completion.
@@ -72,7 +72,7 @@ cabal run ambiguos -- compile program.amb --emit-ll
 | Command | Description |
 | :--- | :--- |
 | `ambiguos [file.amb]` | Start the interactive REPL (optionally verifying and loading `file.amb`). |
-| `ambiguos check <file.amb>...` | Typecheck one or more `.amb` files (including transitive imports and goal checks) without starting the REPL. |
+| `ambiguos check [--core] [--trust] <file.amb>...` | Typecheck one or more `.amb` files (including transitive imports and goal checks) without starting the REPL. `--core` also verifies the whole context with the independent Core checker, and `--trust` prints the trust footprint. |
 | `ambiguos compile <file.amb> [-o out] [--emit-exe\|--emit-ll\|--emit-lir\|--emit-lcnf\|--emit-closed-lcnf]` | Compile a goal-free module. The default (`--emit-exe`) validates `main :: IO a`, emits LLVM, and links a standalone executable with `clang -O2` and the packaged C99 runtime. The other flags write deterministic textual compiler stages. |
 | `ambiguos format <file.amb>` | Parse and print formatted source to `stdout` (respecting declared operator fixities; comments are not preserved in the AST). Formatting never changes a program: the output parses back to the same syntax tree, keeping explicit implicit `{e}` and instance `{{e}}` arguments. |
 | `ambiguos run <file.amb>` | Typecheck `file.amb` and execute `main :: IO a` through the NbE/interpreter path (not the native compiler; see `compile`). |
@@ -298,6 +298,7 @@ Top-level declarations cannot replace a name already declared or imported, inclu
 | :--- | :--- |
 | `Type` | Floating universe (constraint-solved *typical ambiguity*) |
 | `Type 0`, `Type 1`, … | Stratified explicit predicative universe levels |
+| `Prop` | Impredicative sort of propositions, `Prop : Type`; a product into `Prop` is in `Prop` whatever its domain, and `Prop` is not cumulative with `Type` |
 | `Id A x y` | Martin-Löf propositional identity type (`x = y` at type `A`) |
 | `Refl A x` / `Refl` / `refl` | Reflexivity constructor (`Refl` / `refl` can also appear in patterns) |
 | `J A x P d y p` | Primitive path-induction eliminator for `Id` |
@@ -370,7 +371,9 @@ The runtime uses tagged 64-bit values, canonical arbitrary-precision integers be
 
 ### Trusted Core Status
 
-`Core.Syntax`, `Core.Check`, and `Core.Validate` form an independent de Bruijn-based checker for universes, dependent functions, identity types, data declarations, positivity, qualified globals, and dependent constructor/literal/`Refl` cases. Surface lowering now covers real explicit-motive constructor, indexed-family, literal/default, and equality cases, but full definition lowering and independent termination certificates are still in progress. The Core checker is therefore not yet the default CLI trust gate; there is no `check --core` command today, and malformed lowered Core is rejected in its focused test path rather than silently accepted.
+`Core.Syntax`, `Core.Check`, and `Core.Validate` form an independent de Bruijn-based checker for universes, dependent functions, identity types, data declarations, positivity, qualified globals, and dependent constructor/literal/`Refl` cases. Surface lowering now covers real explicit-motive constructor, indexed-family, literal/default, and equality cases, but full definition lowering and independent termination certificates are still in progress. Outside propositions the Core checker is opt-in through `ambiguos check --core`, and malformed lowered Core is rejected in its focused test path rather than silently accepted.
+
+Propositions are the exception. `Core.Gate` is mandatory for every context or REPL expression that mentions `Prop`: module loading, the REPL, `check`, `run`, and `compile` lower the context into Core and verify it, and report any lowering failure as `core verification failed` instead of skipping it. The Core enforces the large elimination rule itself: a case whose scrutinee is a proposition may produce a non-proof only if the proposition is empty, or is not mutual (nested occurrences are already rejected by the positivity checker) and has one constructor whose non-parameter fields are proofs or occur directly among the result indices. The elaborator repeats the datatype part of that rule after a case's branches are solved, so `where` clauses, local functions without signatures, and lambdas get the same readable diagnostic (`cannot eliminate proposition 'P' into Type`). The elaborator also rejects `Prop` where `Type` is expected; a few kind errors it still lets through (for example passing a proposition for an implicit `Type` argument) are caught by the Core gate. In the REPL, an expression that contains a `case` without an explicit motive in an unannotated lambda cannot be lowered and is rejected while a proposition is in scope.
 
 ### Module Map
 
@@ -383,7 +386,7 @@ The runtime uses tagged 64-bit values, canonical arbitrary-precision integers be
 | `src/TypeChecker.hs`, `src/TypeChecker/` | Bidirectional checking/synthesis (`Elaboration.hs`), metavariable store (`Meta.hs`), universe constraint solver (`Universe.hs`), higher-order/index unification & deferred instance resolution (`Unify.hs`), operator elaboration (`Operators.hs`), exhaustiveness & positivity checks (`PatternCheck.hs`), interactive `:split` (`CaseSplit.hs`), mutual groups (`Mutual.hs`), size-change termination (`Termination.hs`), diagnostics (`Diagnostics.hs`), and declaration checkers (`Declarations/`). |
 | `src/Evaluation.hs`, `src/Evaluation/` | Glued NbE semantic domain (`Value.hs`), primitive evaluators & `IO` runner (`Primitive.hs`), evaluator (`Eval.hs`), single-pass de Bruijn level quotation (`Quote.hs`), and definitional equality (`Equality.hs`). |
 | `src/Substitution.hs`, `src/Substitution/` | Free variable analysis (`FreeVariables.hs`), capture-avoiding substitution (`Substitute.hs`), and alpha-equivalence (`AlphaEquivalence.hs`). |
-| `src/Core/` | Independent explicit Core syntax, bidirectional checker, data/namespace/positivity validation, dependent case checking, normalization helpers, and the untrusted surface-to-Core adapter. |
+| `src/Core/` | Independent explicit Core syntax, bidirectional checker, data/namespace/positivity validation, dependent case checking, normalization helpers, the untrusted surface-to-Core adapter, and the proposition trust gate (`Gate.hs`). |
 | `src/Compiler/` | Erasure to executable LIR; LIR/LCNF syntax, evaluators and linters; ANF lowering, closure conversion, calling conventions, bounded optimization, reachability, ownership/RC insertion and linting, LLVM emission, and compiler-driver orchestration. |
 | `rts/` | Packaged C99 native launcher/runtime: tagged values, constructors, PAP application, BigInt/float/string primitives, IO, reference counting, and reset/reuse support. |
 | `src/AST.hs`, `src/Diagnostics.hs`, `src/Pretty.hs`, `src/Module.hs` | Surface AST, source spans, fixity-aware pretty-printer/formatter, and transitive module loader (`qualified`, `as`, selective, `hiding`). |
