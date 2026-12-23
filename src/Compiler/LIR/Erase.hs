@@ -2,7 +2,7 @@
 
 -- author: Walter Linhares
 -- created: 2026-12-07
--- modified: 2026-12-18
+-- modified: 2026-12-23
 
 {- | erasure from checked expressions into the low-level intermediate form.
 this module decides runtime relevance and lowers supported terms; unsupported
@@ -40,6 +40,7 @@ import qualified Data.Text as Text
 import Substitution (freeVariables, freshLocalIdentifier, substitute)
 import TypeChecker (TypeDiagnostic, synthesize)
 import TypeChecker.Elaboration (builtinTypeSignature)
+import TypeChecker.Irrelevance (isProposition)
 import TypeChecker.Primitives (primitiveOpType)
 import TypeChecker.Types (
     Context (..),
@@ -71,24 +72,37 @@ unlocated expression = case expression of
     _ -> expression
 
 {- | peel leading function types before classifying their final result.
-neutral type variables remain computational because only the universe
-itself is erased.
+a type is a proof when its checked sort is the proposition sort: a datatype
+declared in that sort, a family of them, a variable whose declared kind ends in
+that sort, or a function into one. the sort is read from the context and never
+from the shape of a term. neutral type variables of a data sort remain
+computational because only the universe itself is erased, and a proposition
+with no constructor is empty. an identity type is still a proof by its shape
+until it is declared in the proposition sort.
 -}
 classifyType :: Context -> Expression -> ErasureClass
 classifyType context expression = case unlocated (weakHeadNormalType context expression) of
     Pi _ binder domain codomain -> classifyType (extendContextType binder domain context) codomain
-    other -> classifyHead other
+    other -> classifyHead context other
+
+{- | classify a type that is not a function type.
+the order matters: an empty datatype is empty whatever its sort, and only then
+is a type that lives in the proposition sort an erased proof.
+-}
+classifyHead :: Context -> Expression -> ErasureClass
+classifyHead context term = case applicationHead term [] of
+    (Universe _, _) -> ErasedType
+    (Identity, arguments) | length arguments == 3 -> ErasedProof
+    (VoidType, _) -> ErasedEmpty
+    (Variable name, _)
+        | Just info <- Map.lookup (resolveAlias context name) (contextData context)
+        , null (dataConstructors info) ->
+            ErasedEmpty
+    (Variable _, _)
+        | isProposition context term -> ErasedProof
+    _ -> Computational
   where
-    classifyHead term = case applicationHead term [] of
-        (Universe _, _) -> ErasedType
-        (Identity, arguments) | length arguments == 3 -> ErasedProof
-        (VoidType, _) -> ErasedEmpty
-        (Variable name, _)
-            | Just info <- Map.lookup (resolveAlias context name) (contextData context)
-            , null (dataConstructors info) ->
-                ErasedEmpty
-        _ -> Computational
-    applicationHead term arguments = case unlocated term of
+    applicationHead candidate arguments = case unlocated candidate of
         Application _ function argument -> applicationHead function (argument : arguments)
         other -> (other, arguments)
 
@@ -844,7 +858,8 @@ eraseCase context locals expression expected target motive branches = do
         _ | Just _ <- motive, caseNeedsDesugaring branches -> failWith (UnsupportedDependentCaseDesugaring expression)
         ErasedProof
             | Just _ <- motive -> failWith (UnsupportedDependentBranchType expected)
-            | otherwise -> eraseIdentityCase context locals expected targetType branches
+            | isIdentityType context targetType -> eraseIdentityCase context locals expected targetType branches
+            | otherwise -> eraseProofCase context locals expected targetType branches
         ErasedType -> failWith (UnsupportedErasureExpression expression)
         Computational -> eraseFlatCase context locals expected target targetType motive branches
 
@@ -1073,6 +1088,44 @@ bindFields pattern targetType context0 locals0 ty0 children0 = do
         _
             | null children -> pure (binders, recorded, ty, locals, ctx, applied)
             | otherwise -> failWith (UnsupportedErasurePattern pattern)
+
+{- | tells whether a proof type is an identity type, which has its own case rule.
+every other proof type is a proposition declared in the proposition sort.
+-}
+isIdentityType :: Context -> Expression -> Bool
+isIdentityType context targetType = case identityHead (unlocated (weakHeadNormalType context targetType)) of
+    Identity -> True
+    _ -> False
+  where
+    identityHead term = case term of
+        Application _ function _ -> identityHead (unlocated function)
+        other -> other
+
+{- | lower a case on a proof of a proposition declared in the proposition sort.
+the kernel lets such a case produce data only when the proposition has a single
+constructor whose data fields are all fixed by its indices, and the branch is
+chosen by the type, never by the proof. so there is nothing to test at run time:
+the one branch runs, and its pattern variables are erased proofs. a constructor
+with a field that would have to be read from the proof, a second branch, or a
+guard is refused with an explicit error instead of guessing.
+-}
+eraseProofCase :: Context -> Locals -> Expression -> Expression -> [CaseBranch] -> EraseM LExpr
+eraseProofCase context locals expected targetType branches = case branches of
+    [] -> pure LUnreachable
+    [branch] -> do
+        (pattern, wheres, body) <- simpleBranch branch
+        case pattern of
+            PatWild -> eraseWhereBlock context locals wheres body expected
+            PatVar name -> eraseWhereBlock (extendContextType name targetType context) (Map.insert name ErasedLocal locals) wheres body expected
+            PatCon constructor children -> do
+                let canonical = resolveAlias context constructor
+                fullType <- maybe (failWith (UnsupportedErasurePattern pattern)) pure (Map.lookup canonical (contextTypes context))
+                (binders, branchContext, branchLocals, _, _) <- bindFields pattern targetType context locals fullType children
+                if null binders
+                    then eraseWhereBlock branchContext branchLocals wheres body expected
+                    else failWith (UnsupportedErasurePattern pattern)
+            _ -> failWith (UnsupportedErasurePattern pattern)
+    _ : extra : _ -> failWith (UnsupportedErasureBranch extra)
 
 eraseIdentityCase :: Context -> Locals -> Expression -> Expression -> [CaseBranch] -> EraseM LExpr
 eraseIdentityCase context locals expected targetType branches = case branches of
