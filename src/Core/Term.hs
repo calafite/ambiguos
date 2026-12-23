@@ -1,5 +1,9 @@
--- | De Bruijn operations on Core terms: shifting, substitution and application
--- spines. Case alternatives bind as many variables as their binder count.
+-- author: Walter Linhares
+-- created: 2026-12-08
+-- modified: 2026-12-22
+
+-- | de bruijn operations on core terms: shifting, substitution and application
+-- spines. case alternatives bind as many variables as their binder count.
 module Core.Term
     ( shift
     , substituteTop

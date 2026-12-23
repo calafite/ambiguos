@@ -2,7 +2,7 @@
 
 -- author: Walter Linhares
 -- created: 2026-12-07
--- modified: 2026-12-18
+-- modified: 2026-12-22
 
 {- | independent validation of a core signature: deterministic namespaces,
 well-sorted types, inductive-family telescopes with uniform parameters,

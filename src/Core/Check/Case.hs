@@ -2,7 +2,7 @@
 
 -- author: Walter Linhares
 -- created: 2026-12-08
--- modified: 2026-12-18
+-- modified: 2026-12-22
 
 {- | typing and reduction of @case@ on constructors, literals and equality
 proofs. it sits beside the generic kernel and reaches it only through the

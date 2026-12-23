@@ -1,8 +1,10 @@
 {-# LANGUAGE OverloadedStrings #-}
 
--- author: Walter Linhares
--- created: 2026-12-07
--- modified: 2026-12-18
+{-
+author: Walter Linhares
+created: 2026-12-07
+modified: 2026-12-22
+-}
 
 module Core.Check (
     CoreError (..),

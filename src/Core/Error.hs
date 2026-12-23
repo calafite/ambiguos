@@ -1,3 +1,6 @@
+-- author: Walter Linhares
+-- created: 2026-12-08
+-- modified: 2026-12-22
 module Core.Error (CoreError (..)) where
 
 import AST (Identifier, Literal, Visibility)

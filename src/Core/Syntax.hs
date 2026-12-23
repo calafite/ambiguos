@@ -1,3 +1,6 @@
+-- author: Walter Linhares
+-- created: 2026-12-07
+-- modified: 2026-12-22
 module Core.Syntax
     ( Term (..)
     , CaseAlt (..)
@@ -15,8 +18,8 @@ import AST (Identifier, Literal, PrimOp, PrimType, Visibility)
 import Data.Map.Strict (Map)
 import qualified Data.Map.Strict as Map
 
--- | Explicit core terms. Locals are de Bruijn indices, so alpha-equivalence is
--- structural equality. @Sort (-1)@ is source @Type@, @Sort 0@ is @Type 0@.
+-- | explicit core terms. locals use de Bruijn indices, so alpha-equivalence is
+-- structural equality. the lowest sort is source @type@, followed by @type 0@.
 data Term
     = Bound !Int
     | Global !GlobalRef
@@ -37,7 +40,7 @@ data Term
     | Case !Term !Term ![CaseAlt] -- scrutinee, explicit motive, alternatives
     deriving (Eq, Show)
 
--- | A case alternative. Only a constructor alternative binds locals: its
+-- | a case alternative. only a constructor alternative binds locals: its
 -- constructor-field binders scope over the body.
 data CaseAlt
     = ConstructorAlt !GlobalRef !Int !Term
@@ -46,7 +49,7 @@ data CaseAlt
     | ReflAlt !Term
     deriving (Eq, Show)
 
--- | How many variables the alternative binds over its body.
+-- | how many variables the alternative binds over its body.
 alternativeBinders :: CaseAlt -> Int
 alternativeBinders alternative = case alternative of
     ConstructorAlt _ count _ -> count
@@ -66,7 +69,7 @@ withAlternativeBody alternative body = case alternative of
     DefaultAlt _ -> DefaultAlt body
     ReflAlt _ -> ReflAlt body
 
--- | An inductive family: its closed type, how many leading arguments of that
+-- | an inductive family: its closed type, how many leading arguments of that
 -- type are uniform parameters, and its constructors' closed types.
 data DataDecl = DataDecl
     { coreDataType :: !Term
@@ -87,7 +90,7 @@ data GlobalEnv = GlobalEnv
 emptyGlobalEnv :: GlobalEnv
 emptyGlobalEnv = GlobalEnv Map.empty Map.empty Map.empty Map.empty Map.empty
 
--- | An unambiguous reference to a global: a definition or constant, a
+-- | an unambiguous reference to a global: a definition or constant, a
 -- datatype, or a constructor qualified by its owning datatype.
 data GlobalRef
     = DefinitionRef !Identifier
@@ -95,7 +98,7 @@ data GlobalRef
     | ConstructorRef !Identifier !Identifier -- owner datatype, constructor
     deriving (Eq, Ord, Show)
 
--- | The type of a global, looked up in exactly the namespace the reference names.
+-- | the type of a global, looked up in exactly the namespace the reference names.
 globalTypeOf :: GlobalEnv -> GlobalRef -> Maybe Term
 globalTypeOf env reference = case reference of
     DefinitionRef name -> Map.lookup name (globalTypes env)

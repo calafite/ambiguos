@@ -1,3 +1,6 @@
+-- author: Walter Linhares
+-- created: 2026-11-13
+-- modified: 2026-12-22
 module Main (main) where
 
 import CompilerCallTests (testCompilerCalls)
@@ -35,6 +38,7 @@ import Regressions (testRegressions)
 import RuntimeTests (testRuntimeABI)
 import SyntaxTests (testParser, testSyntax)
 
+-- | run the complete unit and regression suite.
 main :: IO ()
 main = do
     testCompiler
