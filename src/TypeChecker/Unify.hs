@@ -1,5 +1,9 @@
 {-# LANGUAGE OverloadedStrings #-}
 
+-- author: Walter Linhares
+-- created: 2026-11-16
+-- modified: 2026-12-23
+
 module TypeChecker.Unify
     ( unify
     , unifySubtype
@@ -50,6 +54,10 @@ import TypeChecker.Types
     )
 import TypeChecker.Universe (addUnivConstraint)
 
+{- | make two expressions definitionally equal, solving metavariables on the way.
+universe levels relate through constraints, except that distinct fixed levels,
+including the proposition sort and a type universe, are a mismatch.
+-}
 unify :: Context -> Expression -> Expression -> Elab ()
 unify ctx e1 e2 = do
     z1 <- zonk (stripLocated e1)
@@ -165,6 +173,8 @@ unify ctx e1 e2 = do
                 addUnivConstraint (ULeq l2 l1)
             _ -> fallbackDefEq
 
+-- | unify an actual type with an expected one, allowing cumulativity among type
+-- universes only.
 unifySubtype :: Context -> Expression -> Expression -> Elab ()
 unifySubtype ctx e1 e2 = do
     z1 <- zonk (stripLocated e1)
@@ -266,10 +276,10 @@ requireNoPendingInstances = do
         [] -> pure ()
         (_, _, constraint) : _ -> zonk constraint >>= throwError . NoInstanceFound
 
--- | Resolve a type class instance for `domain` (e.g. `Eq Int`, `Ord a`).
--- Searches local context (including superclass projections up to depth limit),
+-- | resolve a type class instance for `domain` (e.g. `Eq Int`, `Ord a`).
+-- searches local context (including superclass projections up to depth limit),
 -- then global instances (rejecting ambiguous matches).
--- Handles constrained instances (`C a => D b`) by recursively resolving the
+-- handles constrained instances (`C a => D b`) by recursively resolving the
 -- constraint, deferring subgoals whose type arguments still contain unsolved metas.
 resolveInstanceDepth :: Context -> Int -> Expression -> Elab Expression
 resolveInstanceDepth _ depth dom | depth <= 0 = throwError (NoInstanceFound dom)

@@ -1,10 +1,8 @@
 {-# LANGUAGE OverloadedStrings #-}
 
-{-
-author: Walter Linhares
-created: 2026-11-16
-modified: 2026-12-23
--}
+-- author: Walter Linhares
+-- created: 2026-11-16
+-- modified: 2026-12-23
 
 module TypeChecker.Elaboration (
     tupleValue,
@@ -882,6 +880,11 @@ checkHole context name expected = do
     recordMeta True metaId name context expected
     pure (MetaVar metaId)
 
+{- | elaborate a case expression: synthesize the scrutinee, check the optional
+motive and every branch, then check elimination from propositions once the
+branches have solved the scrutinee type. fails with the first branch or
+elimination diagnostic.
+-}
 checkCase :: Context -> Expression -> Maybe (Identifier, Expression) -> [CaseBranch] -> Expression -> Elab Expression
 checkCase context target motive branches expected = do
     (elaboratedTarget, rawTargetType) <- synthesizeElab context target
