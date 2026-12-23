@@ -103,6 +103,7 @@ testCoreFunctionFields = do
         "a call on the tree itself is refused"
     testOtherTypes
     testLabelledField
+    testAppliedCase
 
 -- | a function field that does not return the datatype that owns it gives no decrease.
 testOtherTypes :: IO ()
@@ -133,3 +134,42 @@ testLabelledField = do
                 , globalDefinitions = Map.singleton (ident "depthLabelled") depth
                 }
     assert (validateGlobalEnv environment == Right ()) "the function field is found after a field that holds data"
+
+-- | a match on the integer zero whose only alternative opens with a lambda of the given domain, applied to an argument.
+appliedCase :: Term -> Term -> Term -> Term
+appliedCase domain body argument =
+    apply (Case (Literal (LitInt 0)) (Lambda Explicit int (function domain int)) [DefaultAlt (Lambda Explicit domain body)]) argument
+
+-- | a match applied to an argument keeps what is known of the argument for the variable that the alternative binds to it.
+testAppliedCase :: IO ()
+testAppliedCase = do
+    let children = Bound 0
+        wholeTree = Bound 1
+        call argument = apply (definition "depth") argument
+        childrenFunction = function int (dataType "Tree")
+    assert
+        (validateGlobalEnv (treeEnvironment "depth" (appliedCase childrenFunction (call (apply (Bound 0) (Literal (LitInt 0)))) children)) == Right ())
+        "the variable bound to a function field by an applied match is a function field"
+    assert
+        (validateGlobalEnv (treeEnvironment "depth" (appliedCase (dataType "Tree") (call (Bound 0)) wholeTree)) == Left (NonTerminatingCoreDefinition (ident "depth")))
+        "the variable bound to the whole tree by an applied match is not smaller"
+    testAppliedOtherOwner
+
+-- | an applied match that binds a field returning another datatype gives no decrease either.
+testAppliedOtherOwner :: IO ()
+testAppliedOtherOwner = do
+    let alphaDepth =
+            Lambda Explicit (dataType "Alpha") $
+                Case
+                    (Bound 0)
+                    (Lambda Explicit (dataType "Alpha") int)
+                    [ConstructorAlt (ConstructorRef (ident "Alpha") (ident "MkAlpha")) 1 (appliedCase (function int (dataType "Beta")) (apply (definition "betaDepth") (apply (Bound 0) (Literal (LitInt 0)))) (Bound 0))]
+        betaDepth =
+            Lambda Explicit (dataType "Beta") (Case (Bound 0) (Lambda Explicit (dataType "Beta") int) [ConstructorAlt (ConstructorRef (ident "Beta") (ident "MkBeta")) 1 (apply (definition "alphaDepth") (Bound 0))])
+        environment =
+            emptyGlobalEnv
+                { globalDataDeclarations = Map.fromList [(ident "Alpha", alpha), (ident "Beta", beta)]
+                , globalTypes = Map.fromList [(ident "alphaDepth", function (dataType "Alpha") int), (ident "betaDepth", function (dataType "Beta") int)]
+                , globalDefinitions = Map.fromList [(ident "alphaDepth", alphaDepth), (ident "betaDepth", betaDepth)]
+                }
+    assert (validateGlobalEnv environment == Left (NonTerminatingCoreDefinition (ident "alphaDepth"))) "a field bound by an applied match that returns another datatype gives no decrease"

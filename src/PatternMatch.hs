@@ -3,13 +3,14 @@
 {-
 author: Walter Linhares
 created: 2026-11-15
-modified: 2026-12-18
+modified: 2026-12-23
 -}
 
 module PatternMatch (compileCaseBranches, compileClauses, normalizePattern) where
 
 import AST (CaseBranch (..), Clause (..), Expression (..), Guard (..), GuardedRhs (..), Identifier (..), Literal (..), Pattern (..), Statement (..), Visibility (..), isSourceIdentifier)
 import Data.List (nub)
+import qualified Data.Map.Strict as Map
 import qualified Data.Set as Set
 import qualified Data.Text as Text
 import SourceResolution (resolveExpression)
@@ -28,9 +29,12 @@ compileClausesRaw _ [] = Hole Nothing
 compileClausesRaw maybeType clauses =
     foldr
         (\(visibility, name, binderType) body -> Lambda visibility name binderType body)
-        (compileMatrixWithBound (Hole Nothing) bound args (map clauseRow clauses))
-        (clauseBinders maybeType args)
+        (compileMatrixWithBound (Hole Nothing) bound (permuteColumns order args) (map (permuteRow order) rows))
+        binders
   where
+    binders = clauseBinders maybeType args
+    rows = map clauseRow clauses
+    order = columnOrder args binders
     signatureBinderNames = case maybeType of
         Just ty -> Set.fromList [name | (_, name, _) <- piBinders ty]
         Nothing -> Set.empty
@@ -48,6 +52,34 @@ compileClausesRaw maybeType clauses =
         Nothing -> Set.empty
     args = pickArgNames reservedDisplays usedNames clauses (maximum (0 : map (length . clausePats) clauses)) 0
     bound = Set.union signatureBinderNames (Set.fromList args)
+
+{- | chooses the order in which the columns of a clause matrix are matched.
+a column whose declared type mentions the variable of an earlier column is matched before that
+column, so the index of a family is still a variable when its proof is matched and the proof
+refines it. matching the index first would substitute a constructor term for the variable in the
+type of the proof, and a case on an indexed family needs a variable index. the order is the
+written one when no type depends on an earlier column. the result lists the original column of
+each matched position.
+-}
+columnOrder :: [Identifier] -> [(Visibility, Identifier, Maybe Expression)] -> [Int]
+columnOrder args binders = foldl placeColumn [] [0 .. length args - 1]
+  where
+    declaredTypes = Map.fromList [(name, declared) | (Explicit, name, Just declared) <- binders]
+    mentionedBy column = case Map.lookup (args !! column) declaredTypes of
+        Just declared -> freeVariables declared
+        Nothing -> Set.empty
+    placeColumn placed column =
+        let (before, rest) = break (mentions column) placed
+         in before ++ [column] ++ rest
+    mentions column earlier = Set.member (args !! earlier) (mentionedBy column)
+
+-- | reorders the arguments of a clause matrix as chosen by the column order.
+permuteColumns :: [Int] -> [a] -> [a]
+permuteColumns order items = [items !! column | column <- order]
+
+-- | reorders the patterns of one clause row as chosen by the column order; a missing pattern is a wildcard.
+permuteRow :: [Int] -> ([Pattern], [GuardedRhs], [Statement]) -> ([Pattern], [GuardedRhs], [Statement])
+permuteRow order (patterns, rhss, wheres) = ([patternAt column patterns | column <- order], rhss, wheres)
 
 -- | chooses source argument names when safe and fresh names otherwise.
 pickArgNames :: Set.Set Text.Text -> Set.Set Identifier -> [Clause] -> Int -> Int -> [Identifier]

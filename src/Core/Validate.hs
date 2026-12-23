@@ -620,6 +620,12 @@ collectEdges env arities caller callerArity = go
                                                 ]
                                         else Map.empty
                              in (caller, callee, SizeMatrix callerArity calleeArity entries) : argEdges
+                    Case scrutinee motive alternatives ->
+                        let applied = [(argumentRelation env depth sizeMap conSizes bounded functionFields argument, appliedFunctionField depth functionFields argument) | (_, argument) <- arguments]
+                         in go depth sizeMap conSizes bounded letConds functionFields scrutinee
+                                ++ go depth sizeMap conSizes bounded letConds functionFields motive
+                                ++ concatMap (altEdges depth sizeMap conSizes bounded letConds functionFields scrutinee applied) alternatives
+                                ++ argEdges
                     _ -> go depth sizeMap conSizes bounded letConds functionFields headTerm ++ argEdges
         Lambda _ domain body ->
             go depth sizeMap conSizes bounded letConds functionFields domain ++ go (depth + 1) sizeMap conSizes bounded letConds functionFields body
@@ -647,10 +653,10 @@ collectEdges env arities caller callerArity = go
         Case scrutinee motive alternatives ->
             go depth sizeMap conSizes bounded letConds functionFields scrutinee
                 ++ go depth sizeMap conSizes bounded letConds functionFields motive
-                ++ concatMap (altEdges depth sizeMap conSizes bounded letConds functionFields scrutinee) alternatives
+                ++ concatMap (altEdges depth sizeMap conSizes bounded letConds functionFields scrutinee []) alternatives
         ByRun body -> go depth sizeMap conSizes bounded letConds functionFields body
         _ -> []
-    altEdges depth sizeMap conSizes bounded letConds functionFields scrutinee alternative = case alternative of
+    altEdges depth sizeMap conSizes bounded letConds functionFields scrutinee applied alternative = case alternative of
         ConstructorAlt ref@(ConstructorRef owner outcome) count body ->
             let scrutSize = case scrutinee of
                     Bound idx -> Map.lookup (depth - 1 - idx) sizeMap
@@ -677,5 +683,23 @@ collectEdges env arities caller callerArity = go
                         , outcome == required ->
                             Set.insert lvl bounded
                     _ -> bounded
-             in go (depth + count) sizeMap' conSizes' bounded' letConds functionFields' body
-        _ -> go depth sizeMap conSizes bounded letConds functionFields (alternativeBody alternative)
+             in appliedEdges (depth + count) sizeMap' conSizes' bounded' letConds functionFields' applied body
+        _ -> appliedEdges depth sizeMap conSizes bounded letConds functionFields applied (alternativeBody alternative)
+    {- | the edges of an alternative body whose case is applied to arguments.
+    the application of a case to arguments is the case whose alternatives are applied to them, so a
+    function that an alternative opens with a lambda for an argument stands for that argument itself:
+    it keeps the size relation of the argument and is a function field when the argument is one. a body
+    that is not a lambda, and every argument beyond the lambdas, change nothing. -}
+    appliedEdges depth sizeMap conSizes bounded letConds functionFields applied body = case (applied, body) of
+        ((relation, isFunctionField) : rest, Lambda _ domain inner) ->
+            let sizeMap' = case relation of
+                    Just size -> Map.insert depth size sizeMap
+                    Nothing -> sizeMap
+                functionFields' = if isFunctionField then Set.insert depth functionFields else functionFields
+             in go depth sizeMap conSizes bounded letConds functionFields domain
+                    ++ appliedEdges (depth + 1) sizeMap' conSizes bounded letConds functionFields' rest inner
+        _ -> go depth sizeMap conSizes bounded letConds functionFields body
+    -- | tells whether an argument is a variable that holds a function field of a matched value.
+    appliedFunctionField depth functionFields argument = case argument of
+        Bound idx -> Set.member (depth - 1 - idx) functionFields
+        _ -> False

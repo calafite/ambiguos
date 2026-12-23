@@ -123,6 +123,8 @@ acceptedProbes =
     , ("a looping partial proof is irrelevant in conversion", "loopIrrelevant :: (n :: Nat) -> (p :: Acc Nat NatLt n) -> Id Nat (accRec {Nat} {NatLt} {\\z -> Nat} halfStep n (looping p)) (accRec {Nat} {NatLt} {\\z -> Nat} halfStep n p)\nloopIrrelevant n p = Refl Nat (accRec {Nat} {NatLt} {\\z -> Nat} halfStep n p)\n")
     , ("a run computes by well founded recursion", "okHalf :: Id Bool (isTwo (half four)) True\nokHalf = byRun (isTwo (half four))\n")
     , ("a run never evaluates a looping proof of accessibility", "okLooping :: Id Bool (isTwo (halfLoop four)) True\nokLooping = byRun (isTwo (halfLoop four))\n")
+    , ("recursion on the number beside a match on accessibility, one clause per number", oneAbovePrelude <> "accDepth :: (x :: Nat) -> Acc Nat NatLt x -> Nat\naccDepth Zero (AccIntro _ h) = Zero\naccDepth (Succ k) (AccIntro _ h) = Succ (accDepth k (h k (oneAbove k)))\n")
+    , ("recursion on the number beside a match on accessibility, a match on the number after it", oneAbovePrelude <> "accDepth :: (x :: Nat) -> Acc Nat NatLt x -> Nat\naccDepth x (AccIntro _ h) = case x of\n    Zero -> Zero\n    Succ k -> Succ (accDepth k (h k (oneAbove k)))\n")
     , ("accessibility of a predecessor", "predecessorAcc :: Acc Nat NatLt four -> Acc Nat NatLt (Succ (Succ (Succ Zero)))\npredecessorAcc p = accInv (Succ (Succ (Succ Zero))) p (Refl Bool True)\n")
     ]
 
@@ -141,8 +143,14 @@ rejectedProbes =
     , ("the fixed point does not compute on an assumed proof", "stuckFix :: (wf :: WellFounded Nat NatLt) -> Id Nat (wellFoundedFix wf halfStep Zero) Zero\nstuckFix wf = Refl Nat Zero\n", "Type mismatch")
     , ("a looping partial proof does not compute in the kernel", "kernelLoop :: Id Nat (halfLoop four) (Succ (Succ Zero))\nkernelLoop = Refl Nat (Succ (Succ Zero))\n", "Type mismatch")
     , ("a run cannot read the data an accessibility proof was built for", "accIndex :: {a :: Type} -> {r :: a -> a -> Prop} -> {x :: a} -> Acc a r x -> a\naccIndex (AccIntro y _) = y\n\nreadsIndex :: Id Bool (isTwo (accIndex (natAcc four))) True\nreadsIndex = byRun (isTwo (accIndex (natAcc four)))\n", "cannot inspect an erased value")
+    , ("an applied match hands an argument that is not smaller to the call", alwaysPrelude <> "badApplied :: (x :: Nat) -> Acc Nat Always x -> Nat\nbadApplied x acc = (case x of { Zero -> \\a -> Zero; Succ k -> \\a -> Succ (badApplied x a) }) acc\n", "Non-terminating")
+    , ("clauses with different numbers of patterns are refused before the columns are ordered", oneAbovePrelude <> "accMixed :: (x :: Nat) -> Acc Nat NatLt x -> Nat\naccMixed Zero = \\acc -> Zero\naccMixed (Succ k) (AccIntro _ h) = Succ (accMixed k (h k (oneAbove k)))\n", "expects 1 arguments")
     , ("a false claim is not accepted by a run", "falseHalf :: Id Bool (isTwo (half six)) True\nfalseHalf = byRun (isTwo (half six))\n", "did not evaluate to True")
     ]
+
+-- | the proof that a number is below its successor, which the recursion on accessibility probes use.
+oneAbovePrelude :: Text
+oneAbovePrelude = "oneAbove :: (k :: Nat) -> NatLt k (Succ k)\noneAbove Zero = Refl Bool True\noneAbove (Succ k) = oneAbove k\n\n"
 
 -- | the relation that relates every pair, which has no accessible element.
 alwaysPrelude :: Text
