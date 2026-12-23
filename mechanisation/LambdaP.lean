@@ -122,3 +122,6 @@ import LambdaP.Full.TreeNode
 import LambdaP.Full.TreeRead
 import LambdaP.Full.TreeTables
 import LambdaP.Full.TreeSeparation
+import LambdaP.Full.ObsPaths
+import LambdaP.Full.Readback
+import LambdaP.Full.Adequacy
