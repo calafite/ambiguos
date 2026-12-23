@@ -1031,6 +1031,20 @@ Files in `LambdaP/Raw/`. Standard axioms only. No definition of `Full/` changed.
   `Conv.restrict` and `Judg.reflectRaw`: **later declarations prove no new raw conversion between
   typed terms of a prefix**. This is the untyped half of the reflection.
 
-Left: two terms of one type in the prefix with a common raw reduct are equal by the typed rules of
-the prefix. This is subject reduction for open terms, which needs injectivity of the type formers
-for typed conversion in open contexts. The model of `Full/` has closed terms only.
+## A2. An interpretation with blocked terms (done, 2026-12-23)
+
+Files in `LambdaP/Open/`. Standard axioms only. No definition of `Full/` or `Stages/` changed. The
+files follow the closed model of `Full/` one by one, without realisers, and with a case for blocked
+terms (weak head reduction stops at a term which is not a value).
+
+- Open/Layered: `Layered`, signatures in declaration order whose tables are typed and may be
+  partial. Every `Ordered` signature is layered.
+- Open/Model: `Interp`, `Meaning`. A semantic type records the head of the type with the classes of
+  its parts up to typed equality.
+- Open/Tables: a table call at related arguments computes on both sides or on neither.
+- Open/Fundamental: `Layered.interprets`, **every layered signature interprets all its judgements**,
+  with no hypothesis on the tables.
+
+Left: (a) a context becomes names with empty tables, so the closed interpretation gives injectivity
+of the type formers in every context; (b) subject reduction of raw parallel reduction; (c)
+`ReflectsIndices` for every prefix; (d) the statements without `Covered`.
