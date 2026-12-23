@@ -61,6 +61,49 @@ theorem erase_fields_cons {a rest ks e₁ e₂} (h₁ : erase S a = some e₁)
   simp only [eraseWith, h₁', h₂]
   rfl
 
+/-- inversion of the erasure of a constructor tree. -/
+theorem erase_con_inv {p us e} (foundS : S.families f = some F) (member : F.members[j]? = some M)
+    (ctor : M.ctors[c]? = some C) (he : erase S (.con f j c p us) = some e) :
+    ∃ e', eraseWith S totalName Layout.openVars (.fields (C.args.map Arg.kept)) us = some e' ∧
+      e = .con (tag f j c) e' := by
+  cases h : eraseWith S totalName Layout.openVars (.fields (C.args.map Arg.kept)) us with
+  | none => simp [erase, eraseWith, foundS, member, ctor, h] at he
+  | some e' =>
+    rw [erase_con (p := p) foundS member ctor h] at he
+    cases he
+    exact ⟨e', rfl, rfl⟩
+
+/-- inversion of the erasure of a retained field followed by the rest of the fields. -/
+theorem erase_fields_cons_inv {a rest ks e}
+    (he : eraseWith S totalName Layout.openVars (.fields (true :: ks)) (.cons a rest) = some e) :
+    ∃ e₁ e₂, erase S a = some e₁ ∧
+      eraseWith S totalName Layout.openVars (.fields ks) rest = some e₂ ∧ e = .pair e₁ e₂ := by
+  cases h₁ : erase S a with
+  | none =>
+    have h₁' : eraseWith S totalName Layout.openVars .term a = none := h₁
+    simp [eraseWith, h₁', Seq.seq] at he
+  | some e₁ =>
+    cases h₂ : eraseWith S totalName Layout.openVars (.fields ks) rest with
+    | none =>
+      have h₁' : eraseWith S totalName Layout.openVars .term a = some e₁ := h₁
+      simp [eraseWith, h₁', h₂, Seq.seq] at he
+    | some e₂ =>
+      rw [erase_fields_cons h₁ h₂] at he
+      cases he
+      exact ⟨e₁, e₂, rfl, rfl, rfl⟩
+
+/-- inversion of the value of erased code which is a pair. -/
+theorem toVal_pair {a b : Expr} {v} (h : (Expr.pair a b).toVal = some v) :
+    ∃ v₁ v₂, a.toVal = some v₁ ∧ b.toVal = some v₂ ∧ v = .pair v₁ v₂ := by
+  cases h₁ : a.toVal with
+  | none => simp [Expr.toVal, h₁] at h
+  | some v₁ =>
+    cases h₂ : b.toVal with
+    | none => simp [Expr.toVal, h₁, h₂] at h
+    | some v₂ =>
+      simp [Expr.toVal, h₁, h₂] at h
+      exact ⟨v₁, v₂, rfl, rfl, h.symm⟩
+
 /-- a retained tree is the value of the erased code of the term. -/
 theorem retainedTree_eq {T v} (h : retainedTree S T = some v) :
     ∃ e, erase S T = some e ∧ e.toVal = some v := by
