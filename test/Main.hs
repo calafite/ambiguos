@@ -38,6 +38,7 @@ import EvaluationTests (testEvaluation)
 import InferenceTests (testInference)
 import IrrelevanceTests (testIrrelevance)
 import PropGuardTests (testPropGuard)
+import ProofErasureTests (testProofErasure)
 import PropertyTests (testProperties)
 import Regressions (testRegressions)
 import RuntimeTests (testRuntimeABI)
@@ -89,6 +90,7 @@ main = do
     testParser
     testPropGuard preludeContext
     testIrrelevance preludeContext
+    testProofErasure preludeContext
     testCoreExplain preludeContext
     testRegressions preludeContext
     testProperties preludeContext
