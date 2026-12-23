@@ -81,3 +81,4 @@ import LambdaP.Full.HypothesisEqual
 import LambdaP.Full.LamsBeta
 import LambdaP.Full.BinderSubst
 import LambdaP.Full.HypothesisModel
+import LambdaP.Full.Interpretation
