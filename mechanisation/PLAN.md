@@ -1011,3 +1011,26 @@ No statement was found false and no premise was added to a rule.
   finite. It holds at each fixed base, with adequacy over the pure extensions of that base.
 - The interpretation of a later stage at depth k needs lem:typing at every depth j ≤ k, not only at
   k, to expand the auxiliary globals (`unrollAt_typed`). The lemma of the paper gives this.
+
+# Tables over data after an indexed family
+
+What is needed is `ReflectsIndices` (Full/TreeOrder) at the prefix of each table: a closed equality
+of the final signature between index tuples typed in the prefix is an equality of the prefix. The
+route is untyped confluence, then subject reduction in the prefix.
+
+## A1. Raw conversion (done, 2026-12-23)
+
+Files in `LambdaP/Raw/`. Standard axioms only. No definition of `Full/` changed.
+
+- Raw/Parallel: `Par`, parallel reduction of raw terms, stable under renaming and substitution. Two
+  tables of a literal case are compared by lookup, as in the congruence rule of the calculus.
+- Raw/Confluence: every term has a complete development (`Tm.develops`), `Pars.confluent`, `Conv`
+  (having a common reduct) is an equivalence.
+- Raw/Conversion: `Judg.converts`, every typed equality is a raw conversion.
+- Raw/Prefix: `Judg.declared` (a typed term mentions only declared names), `Par.restrict`,
+  `Conv.restrict` and `Judg.reflectRaw`: **later declarations prove no new raw conversion between
+  typed terms of a prefix**. This is the untyped half of the reflection.
+
+Left: two terms of one type in the prefix with a common raw reduct are equal by the typed rules of
+the prefix. This is subject reduction for open terms, which needs injectivity of the type formers
+for typed conversion in open contexts. The model of `Full/` has closed terms only.

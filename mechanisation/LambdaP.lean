@@ -141,6 +141,10 @@ import LambdaP.Full.ParamExamples
 import LambdaP.Full.VecExamples
 import LambdaP.Full.LazyExamples
 import LambdaP.Full.WExamples
+import LambdaP.Raw.Parallel
+import LambdaP.Raw.Confluence
+import LambdaP.Raw.Conversion
+import LambdaP.Raw.Prefix
 import LambdaP.Stages.Closing
 import LambdaP.Stages.Fixed
 import LambdaP.Stages.Source
