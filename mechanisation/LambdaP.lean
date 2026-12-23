@@ -84,3 +84,5 @@ import LambdaP.Full.HypothesisModel
 import LambdaP.Full.Interpretation
 import LambdaP.Full.PlainFamilies
 import LambdaP.Full.PlainModel
+import LambdaP.Full.PureKernel
+import LambdaP.Full.PlainExamples
