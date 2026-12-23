@@ -20,13 +20,13 @@ structure PlainWorld (S : Signature) (R : Runtime) : Prop where
 /-- the kernel and model facts available for an ambient signature with a model: any families,
 with any parameters, indices, constructor results, dependent field types, marks and recursive
 fields, with or without binders. -/
-structure FlatWorld (S : Signature) (R : Runtime) : Prop where
+structure ModelWorld (S : Signature) (R : Runtime) : Prop where
   sig : Ordered S
   model : Interprets S S R
 
-/-- a plain world is a flat world. -/
-theorem PlainWorld.toFlat {S : Signature} {R : Runtime} (h : PlainWorld S R) :
-    FlatWorld S R :=
+/-- a plain world is a model world. -/
+theorem PlainWorld.toModelWorld {S : Signature} {R : Runtime} (h : PlainWorld S R) :
+    ModelWorld S R :=
   ⟨h.sig, h.sig.plainModel h.plain R⟩
 
 /-- the fundamental lemma for a closed field judgement. -/
@@ -76,8 +76,8 @@ theorem PlainWorld.presentation {f F} (h : PlainWorld S R) (found : S.families f
     Nonempty (Presentation S R f F) :=
   (h.sig.checked.family found).presentation (.refl _) h.model found
 
-/-- the chosen meanings interpret the declared types of every ambient family of a direct world. -/
-theorem FlatWorld.presentation {f F} (h : FlatWorld S R) (found : S.families f = some F) :
+/-- the chosen meanings interpret the declared types of every ambient family of a model world. -/
+theorem ModelWorld.presentation {f F} (h : ModelWorld S R) (found : S.families f = some F) :
     Nonempty (Presentation S R f F) :=
   (h.sig.checked.family found).presentation (.refl _) h.model found
 

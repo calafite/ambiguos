@@ -180,7 +180,7 @@ theorem hypResult {s : Tm} (get : ms.get j' = some motive) (hmot : motive.Scoped
 /-- **a call which realises the recursor at every child realises the recursion hypothesis.** the
 body of the abstraction over the retained domains realises the eliminator at the child applied to
 the arguments; the product over the domains is the type of the hypothesis. -/
-theorem Presentation.hypReal (world : FlatWorld S R) (d : Presentation S R f F)
+theorem Presentation.hypReal (world : ModelWorld S R) (d : Presentation S R f F)
     (h : CasesAt S R f F lv p ms hs p ms hs) {M : Member} {C : Ctor} {before after : List Arg}
     {k : Bool} {N : Member} (inM : M ∈ F.members) (inC : C ∈ M.ctors)
     (shape : C.args = before ++ .recursive k ds j' ix :: after)

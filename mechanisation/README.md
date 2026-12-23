@@ -63,9 +63,10 @@ no parameters or indices, fields literals, earlier plain members or binder free
 recursion), so there `Ordered.plainModel` is unconditional and gives
 consistency, disjoint constructors and canonicity at data types
 (`Full/PureKernel.lean`). Closed realisation of erasure and `Pure.plain_pure` are proved for plain
-programs, and for flat programs (recursive fields without binders; any parameters, indices, dependent
-field types and omitted fields) with tables on literals or no tables
-(`Pure.flat_realisation`, `Pure.flat_pure`, `Full/FlatPure.lean`). The tree condition is also proved for unindexed families with any
+programs, and for every program, whatever its families (parameters, indices, dependent field
+types, omitted fields, recursive fields with or without binders), with tables on literals or no
+tables (`Pure.literal_realisation`, `Pure.pure`, `Full/LiteralPure.lean`; the thunked naturals and
+a W type are run in `Full/LazyExamples.lean` and `Full/WExamples.lean`). The tree condition is also proved for unindexed families with any
 parameters (`Ordered.unindexedModel`, `Full/TreeTables.lean`), for tables with
 literal arguments only and for signatures without tables, with indexed families
 allowed (`Ordered.literalTablesModel`, `Full/Staged.lean`). For indexed families
@@ -80,9 +81,9 @@ observation type is the retained tree of a typed constructor tree convertible
 to the term (families with parameters, indices and omitted fields included), so
 `Full/Adequacy.lean` gives adequacy for every decoding from `Realisation` alone
 (`Ordered.adequate_of_model`). `Realisation` itself is proved for plain programs
-(`Pure.plain_pure`, `Pure.realisation`) and for shallow programs with tables on
-literals (`Pure.flat_realisation`); for functional recursive fields it is the open part of the
-theorem. `Full/Quote.lean` constructs the decoding of plain
+(`Pure.plain_pure`, `Pure.realisation`) and for every program with tables on literals or no tables
+(`Pure.literal_realisation`); tables over data together with families which are not plain are the
+open part of the theorem. `Full/Quote.lean` constructs the decoding of plain
 signatures and `Full/BoolAdequacy.lean` instantiates it at the booleans.
 `Full/Shapes.lean` separates products, families and literals in the model.
 `Full/Examples.lean` types the thunked natural numbers and

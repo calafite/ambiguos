@@ -4,7 +4,7 @@ Target: every definition and theorem of `metatheory.tex` as stated there. The
 files in `LambdaP/Pure/` are a finished warm-up (untyped conversion, five fixed
 type formers) and are superseded by `LambdaP/Full/`.
 
-**Current status, 2026-12-23.** See the last section for what is proved and what
+**Current status, 2026-12-23.** See the last sections for what is proved and what
 is not. Earlier sections record the order of work.
 
 ## Decisions
@@ -616,13 +616,12 @@ re-listing; the example `tableThenVec` builds the order by hand.
 
 Not proved.
 
-1. `Realisation` outside the classes proved in steps 1 to 3 below. `Pure.flat_realisation` covers
-   every family whose recursive fields have no binders (any parameters, indices, omitted
-   fields, dependent field types), with tables on literals or no tables. Still open: recursive
-   fields with binders (functional children, step 4) and tables over data together with
-   non plain families. Outside those classes the closed form of thm:pure is: kernel claims
-   unconditional for the classes above, adequacy conditional on `Realisation P R`
-   (`Ordered.adequate_of_model`, `unindexed_adequate`, `literalTables_adequate`).
+1. `Realisation` outside the classes proved in steps 1 to 4 below. `Pure.literal_realisation` covers
+   every family (step 4 removed the restriction to recursive fields without binders), with tables
+   on literals or no tables. Still open: tables over data together with non plain families.
+   Outside those classes the closed form of thm:pure is: kernel claims unconditional for the
+   classes above, adequacy conditional on `Realisation P R` (`Ordered.adequate_of_model`,
+   `unindexed_adequate`, `literalTables_adequate`).
 2. A decoding for families other than the plain ones. `Adequate` quantifies over every
    decoding, so nothing is assumed, but only `plain_decoding` constructs one. The paper claims
    a decoding for Bool and Nat, which are plain. For lists and pairs a decoding is a uniqueness
@@ -649,6 +648,11 @@ Where the paper's text should change.
   conservativity of the later declarations over the indices of the prefix.
 
 ## Realisation beyond plain families, step 1: erased fields (seventh pass, 2026-12-23)
+
+Names in steps 1 to 3 are those of the time. Step 4 renamed `FlatWorld` to `ModelWorld`, removed its
+`flat` field, removed `Flat.fieldType`, and replaced Full/FlatPure by Full/LiteralPure (the theorems
+`Pure.flat_*`, `Pure.shallow_*` and `Pure.direct_*` are subsumed by `Pure.literal_realisation` and
+`Pure.pure`).
 
 Standard axioms only (propext, Classical.choice, Quot.sound). No typing, declaration, reduction,
 erasure or evaluation rule changed, and no model definition changed.
@@ -779,41 +783,51 @@ Differences from the paper. None in statements.
 
 Not proved at this step: functional children (recursive fields with binders).
 
-## Realisation beyond plain families, step 4: functional children (not proved, 2026-12-23)
+## Realisation beyond plain families, step 4: functional children (2026-12-23)
 
-Nothing is claimed for recursive fields with binders (`Arg.recursive k ds j ix` with `ds ≠ []`),
-for example the thunked naturals of Full/Examples or a W type. The tree is unchanged by this step:
-the last commit proves steps 1 to 3 only, and `Family.Flat` is still a hypothesis of
-`Pure.flat_realisation`. No counterexample was found: no machine-checked fact says that erasure or
-the evaluator loses information at functional children.
+Standard axioms only (propext, Classical.choice, Quot.sound). No typing, declaration, reduction,
+erasure or evaluation rule changed, no model definition changed, and no premise was added. The
+hypothesis `Family.Flat` is removed: `ModelWorld` (renamed from `FlatWorld`) has two fields, the
+ordered signature and its model.
 
-Where the flat proof uses `tele = []` (these are the places to change).
+Proved.
 
-- Full/RealNodes `Fielded.nodeFields`: a retained child needs `DataReal.function ds l j ix x w`
-  from `Real (childType f p ds j ix l) x w`. By induction on `ds` with `Real.apply` and
-  `Real.skip`; the step needs `(B.subst l.up).inst z = ...` for the codomain of
-  `childType f p ((k, t) :: rest) j ix l` (`Tm.subst_up_inst`, `subst_up_cons`).
-- Full/RealFeed `reqSlots` and `calls_reqSlots`: the call code of a child with domains is
-  `childCall names fixed fields start j (ds.filter Prod.fst).length depth`. This generalisation was
-  written and compiled, then reverted with the rest of step 4.
-- Full/RealArguments `Works`, `Prepared.child`, `Prepared.hyps`: the hypothesis of a functional
-  child is `hypLam f p ms hs l ds j ix x`, a function; its slot is a closure, so `Offers` needs
-  `Real` at a product, proved by induction on the domains with `Real.closure`, `Real.erased` and
-  the typed n-ary beta `Judg.lams_apps_equal` (Full/LamsBeta), with the typing from
-  `Presentation.hypBody` and `Presentation.hypTyped`. Those need `Locals` at the field, so the
-  fields claim of `DataReal.calls` must thread `before`, `Inside` and `Locals` as `Presentation.hypWalk`
-  does.
-- The leaf is the recursive call of the block or recursor on the value obtained by applying the
-  runtime child to the runtime arguments: an `Applies` chain of closures matching the `keptArg` and
-  `droppedArg` constructors of `DataReal.function`, with the index of the child read through
-  `subst_chain`.
-- Full/RealRecursors `RealClaim`, `DataReal.calls`: the function mode must conclude a universal
-  statement over all realised argument tuples, not one at a single child.
-- Full/RealBlock, RealBlockBranch, RealStrip: no change expected (the block code and the strip lemmas
-  are generic in the slots).
-- Example: the thunked naturals of Full/Examples are checked and ordered
-  (`Examples.ordered`, `succ_typed`); a fold with methods `LZ => 7` and `LS g ih => ih unit` would
-  exercise the step.
+- Full/RealChildren: `RealArgs` (realised arguments of a marked telescope at a closing substitution,
+  the realisation counterpart of `Tele`), `Applied` (successive application of a closure value),
+  `RealArgs.shape/runtime/tele`, `Real.clos`, `DataReal.applied` (applying the closures recorded by
+  `DataReal.function` to realised arguments gives a function value at the remaining domains),
+  `pis_subst_chain`, `pis_inst`, `childType_pis/cons/inst/empty` (the type of a function field as a
+  product whose codomain is an instance of a term under the binders), `ModelWorld.data` (moved from
+  RealNodes), `Real.function` (a realised function field has the closure test of the model, by
+  induction on the domains with `Real.apply`, `Real.skip`) and `DataReal.function` (the converse,
+  with `Real.closure`, `Real.erased`).
+- Full/RealHypotheses: `Invoke.applied`, `Extra.pushAll`, `Invoke.leaf` (the generated call of a
+  function field applies the child to the runtime arguments and then calls the recursor),
+  `Real.lamsClosure` (an abstraction over retained domains realises a product over a marked
+  telescope given a leaf at every tuple of realised arguments), `Tele.toInstance`, `hypType_eq`,
+  `hypResult` and `Presentation.hypReal` (the closure of the recursion hypothesis of a function
+  field realises the kernel hypothesis `hypLam`, by the typed n-ary beta `Judg.lams_apps_equal`).
+- Full/RealFeed: `reqSlots` and `calls_reqSlots` for any list of domains
+  (`childCall ... (ds.filter Prod.fst).length`), without a flatness premise.
+- Full/RealArguments: `ChildLeaf` (the child applied to realised arguments, run by its closures, is
+  a child at which the recursor satisfies `Works`); `Prepared.child/erasedChild` for any domains;
+  `Prepared.hyps` threads `Locals` as `Presentation.hypWalk` does and uses `Presentation.hypTyped`
+  and `Presentation.hypReal`. `Prepared.fields` and `Prepared.typed` read the field type through
+  `Above.child`.
+- Full/RealRecursors: `RealClaim` has a function mode quantified over realised arguments;
+  `DataReal.calls` proves it by the induction over `DataReal`, including `keptArg` and
+  `droppedArg`.
+- Full/RealNodes: `Fielded.nodeFields`, `ModelWorld.node`, `RealTerm.con` without a flatness premise.
+- Full/LiteralPure (replaces FlatPure): `Pure.literal_realisation` (`Realisation P R` for every pure
+  program whose tables take literals), `Pure.pure` (`PureTheorem P R`), `Pure.pure_noPrimitives`.
+  The wrappers for flat, shallow and direct programs are removed; their examples use the new theorems.
+- Full/LazyExamples: the thunked naturals of Full/Examples (`LS : (Unit -> LazyNat) -> LazyNat`),
+  a fold with the methods `LZ => 7` and `LS g ih => ih unit`, its erased code run to `7`,
+  `fold_one : Reduces program.sig body (.lit 7) .litTy` from `Pure.literal_realisation`,
+  `sound : PureTheorem`, `not_flat`.
+- Full/WExamples: a W type with a function field from the literals, with the binder retained and
+  omitted (`wFamily true`, `wFamily false`), the same fold, `fold_node`, `sound`, `not_flat`.
 
-Differences from the paper. None found; the paper's proof of lem:realisation covers functional
-children in the same inductive step, and this mechanisation does not yet.
+Differences from the paper. None found: erasure and evaluation lose nothing at functional children.
+The closure of the field is applied only at realised arguments, which is what the model records.
+

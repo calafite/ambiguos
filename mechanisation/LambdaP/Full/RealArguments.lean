@@ -179,7 +179,7 @@ already passed and `rs` the position of the first retained field of the list in 
 the method substitution `σb` and the substitution `β` under the hypotheses read the declaration
 substitution `l` through `Agrees`, which is what converts the indices of a child to the indices
 of its hypothesis. the local environment `loc` follows the ordinary fields, as in the model. -/
-theorem Prepared.hyps (world : FlatWorld S R) (d : Presentation S R f F) {lv : Nat}
+theorem Prepared.hyps (world : ModelWorld S R) (d : Presentation S R f F) {lv : Nat}
     (hc : CasesAt S R f F lv p ms hs p ms hs)
     (h : Prepared S R f ms hs names fixed p l args a ws)
     {label rs done n : Nat} {σb β τ : Sub} {before : List Arg}

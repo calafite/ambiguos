@@ -143,7 +143,7 @@ theorem Block.Loaded.major (loaded : B.Loaded U R F)
   have rel := world.rel found mem dp' di' (Interprets.term world.model tx)
   have supply' : Supplies P.sig R (Tm.data B.family j (B.params.rename (· + k)) (varSpine k 0) :: Γ) τ (B.outerBy (k + 1)) (pushAll .nil fixed) := by
     rw [← Block.outerBy_succ]; exact supply.drop x _
-  have works := data.calls world.toFlatWorld found h
+  have works := data.calls world.toModelWorld found h
     (loaded.branches world runs ext globals k len more supply' dm.isSpine dp.isSpine dh) rel
   have r : RunsTo R (pushAll .nil (fixed ++ [w])) (B.dispatch j bs) v := by
     rw [pushAll, List.foldl_append]

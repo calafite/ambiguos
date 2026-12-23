@@ -7,10 +7,9 @@ modified: 2026-12-23
 import LambdaP.Full.RealPrimitive
 
 /-!
-# realisation of canonical trees of direct families and of tables on literals
+# realisation of canonical trees and of tables on literals
 
-a canonical tree of any family with no parameters, closed field types and all fields retained is
-realised by its runtime tree. tables whose arguments are literals are read without any decoding of
+a canonical tree with all fields retained is realised by its runtime tree. tables whose arguments are literals are read without any decoding of
 data, so the arguments are literal tuples and only the result is a canonical tree.
 -/
 
@@ -24,9 +23,9 @@ def RealTree (S : Signature) (R : Runtime) : Form → Prop
   | .fields a es b => ∀ v, Canonical S true a v → Values S R es b a v
   | _ => True
 
-/-- canonical syntax of a flat signature is realised by its runtime tree. the conversion case
+/-- canonical syntax of a signature with a model is realised by its runtime tree. the conversion case
 transports the realiser to the stated type. -/
-theorem Judg.realTree {J} (d : Judg S Γ J) (world : FlatWorld S R) :
+theorem Judg.realTree {J} (d : Judg S Γ J) (world : ModelWorld S R) :
     Γ = [] → RealTree S R J := by
   induction d <;> intro ctx <;> subst_vars <;> simp only [RealTree] <;> try trivial
   case nil => intro v h; cases h; exact .nil
@@ -97,7 +96,7 @@ variable {P : Program} {o : Nat} {p : Primitive}
 
 /-- **tables on literals are read.** the arguments are literal tuples with one canonical
 spelling, and the answer is a canonical tree of a direct family or a literal. -/
-theorem Literal.reads (sig : Ordered P.sig) (world : FlatWorld P.sig R)
+theorem Literal.reads (sig : Ordered P.sig) (world : ModelWorld P.sig R)
     (lit : ∀ {o p}, P.sig.primitives o = some p → ∀ A ∈ p.args, A = .litTy)
     (runs : P.Runs R) : PrimitiveReads P R := by
   intro o p a v w found args entry

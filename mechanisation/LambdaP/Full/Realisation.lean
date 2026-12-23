@@ -72,7 +72,7 @@ meaning. -/
 theorem Pure.realisation_of_world (pure : Pure P) (world : RealWorld P R) : Realisation P R :=
   world.closed
     (fun runs => pure.globals world runs (.refl _) (fun {g _} _ => runs.definitions g))
-    (fun runs => world.toFlatWorld.recursors runs (.refl _))
+    (fun runs => world.toModelWorld.recursors runs (.refl _))
 
 /-- **realisation of erasure for plain programs.** a successful evaluation
 of a closed erased term realises that term at its chosen meaning. -/
@@ -80,7 +80,7 @@ theorem Pure.realisation (pure : Pure P)
     (plain : ∀ f F, P.sig.families f = some F → F.Plain) (R : Runtime) :
     Realisation P R :=
   pure.realisation_of_world
-    ⟨(⟨pure.ordered, plain⟩ : PlainWorld P.sig R).toFlat,
+    ⟨(⟨pure.ordered, plain⟩ : PlainWorld P.sig R).toModelWorld,
       fun runs => PlainWorld.reads ⟨pure.ordered, plain⟩ runs⟩
 
 /-- **the pure theorem for plain programs.** consistency, disjointness,

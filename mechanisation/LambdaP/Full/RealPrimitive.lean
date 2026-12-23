@@ -64,9 +64,8 @@ def PrimitiveReads (P : Program) (R : Runtime) : Prop :=
   ∀ {o p a v w}, P.sig.primitives o = some p → Values P.sig R (bound p.args) blank a v →
     R.delta o v = some w → Real P.sig R (p.result.instSpine a) (.prim o a) w
 
-/-- the kernel and model facts, and the reading of tables, for a program whose families are
-direct. -/
-structure RealWorld (P : Program) (R : Runtime) : Prop extends FlatWorld P.sig R where
+/-- the kernel and model facts, and the reading of tables, for a program with a model. -/
+structure RealWorld (P : Program) (R : Runtime) : Prop extends ModelWorld P.sig R where
   /-- a runtime which runs the program reads each table at realised arguments. -/
   prims : P.Runs R → PrimitiveReads P R
 

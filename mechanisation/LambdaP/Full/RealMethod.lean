@@ -16,7 +16,7 @@ variable {S : Signature} {R : Runtime} {F : Family} {M : Member} {C : Ctor}
   {f j c l : Nat} {ms hs a t s p : Tm} {names : Nat → Name} {fixed xs : List Val}
 
 /-- a telescope application at the precise type and reduct of the iota rule. -/
-theorem Prepared.method (world : FlatWorld S R) (found : S.families f = some F)
+theorem Prepared.method (world : ModelWorld S R) (found : S.families f = some F)
     (h : CasesAt S R f F l p ms hs p ms hs)
     (mem : F.members[j]? = some M) (ctor : M.ctors[c]? = some C)
     (args : Judg S [] (.fields a (entries f F.params.length 0 C.args) (p.spineSub blank)))
@@ -95,7 +95,7 @@ def Branches (S : Signature) (R : Runtime) (f : Nat) (F : Family) (p ms hs : Tm)
 
 /-- a scrutinee which reduces to a constructor of equal parameters is convertible to the
 constructor at the parameters of its type, at the indices of the type. -/
-theorem FlatWorld.conEqual {p₁ ix : Tm} (world : FlatWorld S R) (found : S.families f = some F)
+theorem ModelWorld.conEqual {p₁ ix : Tm} (world : ModelWorld S R) (found : S.families f = some F)
     (mem : F.members[j]? = some M) (ctor : M.ctors[c]? = some C)
     (dp : Judg S [] (.fields p (bound F.params) blank))
     (args : Judg S [] (.fields a (entries f F.params.length 0 C.args) (p.spineSub blank)))
@@ -114,7 +114,7 @@ theorem FlatWorld.conEqual {p₁ ix : Tm} (world : FlatWorld S R) (found : S.fam
 
 /-- the node agrees with the scrutinee and the method with the elimination. the indices of the
 constructed value are related to those of the scrutinee by the data relation. -/
-theorem Prepared.node (world : FlatWorld S R) (found : S.families f = some F)
+theorem Prepared.node (world : ModelWorld S R) (found : S.families f = some F)
     (h : CasesAt S R f F l p ms hs p ms hs)
     (mem : F.members[j]? = some M) (ctor : M.ctors[c]? = some C)
     (red : Equal S s (.con f j c p a) (.data f j p ix))

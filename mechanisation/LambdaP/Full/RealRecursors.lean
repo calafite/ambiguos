@@ -35,7 +35,7 @@ variable {S U : Signature} {R : Runtime} {F : Family} {M : Member} {C : Ctor}
 
 /-- the semantic relation of a member of a family at typed parameters and indices is the data
 relation. -/
-theorem FlatWorld.rel {a b : Tm} {ix : Tm} (world : FlatWorld S R)
+theorem ModelWorld.rel {a b : Tm} {ix : Tm} (world : ModelWorld S R)
     (found : S.families f = some F) (mem : F.members[j]? = some M)
     (dp : Judg S [] (.fields p (bound F.params) blank))
     (di : Judg S [] (.fields ix (bound M.indices) (p.spineSub blank)))
@@ -51,7 +51,7 @@ theorem FlatWorld.rel {a b : Tm} {ix : Tm} (world : FlatWorld S R)
   exact e.2.2.2
 
 /-- the eliminator at a typed child is typed at the result of its motive. -/
-theorem CasesAt.elimTyped {x ix : Tm} {N : Member} (world : FlatWorld S R)
+theorem CasesAt.elimTyped {x ix : Tm} {N : Member} (world : ModelWorld S R)
     (found : S.families f = some F) (h : CasesAt S R f F l p ms hs p ms hs)
     (mem : F.members[j]? = some N) (tx : Typed S x (.data f j p ix)) :
     Typed S (.elim f j p ms hs ix x) (resultAt ms j ix x) := by
@@ -61,7 +61,7 @@ theorem CasesAt.elimTyped {x ix : Tm} {N : Member} (world : FlatWorld S R)
     world.sig .nil).1
 
 /-- induction over a realised tree, simultaneously for every member. -/
-theorem DataReal.calls {mode} (world : FlatWorld S R) (found : S.families f = some F)
+theorem DataReal.calls {mode} (world : ModelWorld S R) (found : S.families f = some F)
     (h : CasesAt S R f F l p ms hs p ms hs)
     (branches : Branches S R f F p ms hs names fixed)
     (data : DataReal S R (meaningOf S R) f F p mode) :
@@ -177,7 +177,7 @@ theorem Values.method (vals : Values S R (methodTele f F) (ms.spineSub (p.spineS
   exact ⟨t, w, get, look, ty, real⟩
 
 /-- generated recursor branches apply the selected method to all the slots. -/
-theorem FlatWorld.recBranches (world : FlatWorld P.sig R) (runs : P.Runs R)
+theorem ModelWorld.recBranches (world : ModelWorld P.sig R) (runs : P.Runs R)
     (found : P.sig.families f = some F) (size : fixed.length = F.constructors.length)
     (vals : Values P.sig R (methodTele f F) (ms.spineSub (p.spineSub blank)) hs (pack fixed)) :
     Branches P.sig R f F p ms hs (recName f) fixed := by
@@ -213,7 +213,7 @@ theorem FlatWorld.recBranches (world : FlatWorld P.sig R) (runs : P.Runs R)
     exact run
 
 /-- realisation of all open eliminations in a program prefix. -/
-theorem FlatWorld.recursors (world : FlatWorld P.sig R) (runs : P.Runs R)
+theorem ModelWorld.recursors (world : ModelWorld P.sig R) (runs : P.Runs R)
     (ext : Extends U P.sig) : Recursors U P.sig R := by
   intro Γ f F j M p ms hs ix s l m decl mem get dp dm dh di ds methods major
   have found := ext.families decl

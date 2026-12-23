@@ -7,11 +7,12 @@ modified: 2026-12-23
 import LambdaP.Full.RealChildren
 
 /-!
-# constructor realisation for flat declarations
+# constructor realisation
 
-the recursive fields of a flat family have no binders. it may have parameters and indices, its
-ordinary fields may have any type depending on the parameters and the earlier fields, and any
-field may be omitted: an omitted field is typed and contributes nothing to the runtime tuple.
+a family may have parameters and indices, its ordinary fields may have any type depending on the
+parameters and the earlier fields, and any field may be omitted: an omitted field is typed and
+contributes nothing to the runtime tuple. a recursive field with binders is a function into the
+family, realised by closures.
 -/
 
 namespace LambdaP.Full
@@ -22,7 +23,7 @@ variable {U S : Signature} {R : Runtime} {F : Family} {M : Member} {C : Ctor}
 /-- every entry of a field telescope supplies its part of the node test. a function field is
 realised by closures, whose applications are read by the model. -/
 theorem Fielded.nodeFields {args : List Arg} {Δ : Ctx} {k : Nat} (hlen : Δ.length = k)
-    (world : FlatWorld S R) (found : S.families f = some F)
+    (world : ModelWorld S R) (found : S.families f = some F)
     (target : ∀ m, (∃ b ds ix, Arg.recursive b ds m ix ∈ args) → ∃ N, F.members[m]? = some N)
     (dp : Judg S [] (.fields p (bound F.params) blank)) (above : Above F p Δ σ)
     (h : Fielded S R (entries f F.params.length k args) σ a v) :
@@ -69,7 +70,7 @@ theorem Fielded.nodeFields {args : List Arg} {Δ : Ctx} {k : Nat} (hlen : Δ.len
         exact .droppedRec (ih hlen targets above tail)
 
 /-- introduce a constructor from a realised field tuple. -/
-theorem FlatWorld.node (h : FlatWorld S R) (found : S.families f = some F)
+theorem ModelWorld.node (h : ModelWorld S R) (found : S.families f = some F)
     (mem : F.members[j]? = some M) (ctor : M.ctors[c]? = some C)
     (dp : Judg S [] (.fields p (bound F.params) blank))
     (args : Fielded S R (entries f F.params.length 0 C.args) (p.spineSub blank) a v) :
@@ -89,7 +90,7 @@ theorem FlatWorld.node (h : FlatWorld S R) (found : S.families f = some F)
   | intro valid _ _ _ _ => exact ⟨_, List.getElem?_eq_getElem (valid M m C t b ds n ix slot)⟩
 
 /-- realisation of an open constructor with arbitrary well typed field expressions. -/
-theorem RealTerm.con (world : FlatWorld S R) (ext : Extends U S)
+theorem RealTerm.con (world : ModelWorld S R) (ext : Extends U S)
     (found : U.families f = some F) (mem : F.members[j]? = some M) (ctor : M.ctors[c]? = some C)
     (params : Judg U Γ (.fields p (bound F.params) blank))
     (ih : RealFields U S R Γ a (entries f F.params.length 0 C.args) (p.spineSub blank)) :

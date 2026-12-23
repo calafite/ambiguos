@@ -173,7 +173,7 @@ theorem childType_empty : childType f p [] j ix b = .data f j p (ix.subst b) := 
   simp only [childType, pis, substTele, List.length_nil, Nat.add_zero, Tm.rename_id, Sub.upN]
 
 /-- the chosen meaning of a member at typed parameters and indices tests runtime trees. -/
-theorem FlatWorld.data (h : FlatWorld S R) (found : S.families f = some F)
+theorem ModelWorld.data (h : ModelWorld S R) (found : S.families f = some F)
     {M : Member} {a : Tm} {v : Val}
     (mem : F.members[j]? = some M) (dp : Judg S [] (.fields p (bound F.params) blank))
     (di : Judg S [] (.fields ix (bound M.indices) (p.spineSub blank))) :
@@ -190,7 +190,7 @@ theorem FlatWorld.data (h : FlatWorld S R) (found : S.families f = some F)
 /-- **a realised function into a member has the closure test of the model.** every realised
 argument gives a realised function at the remaining domains, and a function without domains is a
 realised member. -/
-theorem Real.function (world : FlatWorld S R) (found : S.families f = some F)
+theorem Real.function (world : ModelWorld S R) (found : S.families f = some F)
     (dp : Judg S [] (.fields p (bound F.params) blank))
     (target : ∃ N, F.members[j]? = some N) :
     ∀ (ds : List (Bool × Tm)) {b : Sub} {x : Tm} {v : Val},
@@ -239,7 +239,7 @@ def FunctionReal (S : Signature) (R : Runtime) (f : Nat) (p : Tm) : RealMode →
   | _ => True
 
 /-- **the closure test of the model gives the realisation of the function.** -/
-theorem DataReal.function (world : FlatWorld S R) (found : S.families f = some F)
+theorem DataReal.function (world : ModelWorld S R) (found : S.families f = some F)
     (dp : Judg S [] (.fields p (bound F.params) blank)) {mode : RealMode}
     (h : DataReal S R (meaningOf S R) f F p mode) : FunctionReal S R f p mode := by
   have hp : p.Scoped 0 := dp.fields_scoped

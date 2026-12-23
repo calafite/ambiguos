@@ -52,7 +52,7 @@ theorem Judg.treeTest {J} (d : Judg S Γ J) (world : PlainWorld S R) :
       obtain ⟨e, args⟩ := fields rfl _ tree
       have res := ((members M (List.mem_of_getElem? mem)).2 C (List.mem_of_getElem? ctor)).1
       have all := ((members M (List.mem_of_getElem? mem)).2 C (List.mem_of_getElem? ctor)).2
-      have node := world.toFlat.node found mem ctor (by rw [none]; exact .nil)
+      have node := world.toModelWorld.node found mem ctor (by rw [none]; exact .nil)
         (args.fielded (entries_all_kept (fun a h => (all a h).kept)))
       have idx : resultIndices f F C Tm.nil a = .nil := by rw [resultIndices, res]; rfl
       rw [idx] at node
