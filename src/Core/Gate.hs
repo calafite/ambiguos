@@ -24,14 +24,13 @@ module Core.Gate (
 
 import AST (CaseBranch (..), Clause (..), Expression (..), Guard (..), GuardedRhs (..), Identifier, QuotientConstant (..), RecordField (..), RecordInfo (..), Statement (..), UniverseLevel (..))
 import qualified Core.Check as Core
-import Core.Explain (explainCoreError, explainValidationError)
-import Core.Lower (lowerCheckedContext, lowerCheckedTermWithType)
+import Core.Explain (explainCoreError, explainLowerError, explainValidationError)
+import Core.Lower (LowerError, lowerCheckedContext, lowerCheckedTermWithType)
 import Core.Validate (validateClosedGlobalEnv)
 import Data.Bifunctor (first)
 import qualified Data.Map.Strict as Map
 import qualified Data.Set as Set
 import Data.Text (Text)
-import qualified Data.Text as Text
 import Substitution (freeVariables)
 import TypeChecker.Types (Context (..), DataInfo (..))
 
@@ -72,9 +71,9 @@ verifyPropExpression context expression expressionType
         _ <- first explainCoreError (Core.infer coreEnvironment [] coreTerm)
         Right ()
 
--- | render a failure from the lowering adapter as plain text.
-renderLowering :: Show failure => Either failure result -> Either Text result
-renderLowering = first (Text.pack . show)
+-- | render a failure from the lowering adapter as a sentence.
+renderLowering :: Either LowerError result -> Either Text result
+renderLowering = first explainLowerError
 
 {- | tell whether any type, value, declaration or recorded fact in a context
 mentions the proposition sort. imported names stay in the context, so a module

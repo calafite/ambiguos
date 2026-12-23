@@ -216,7 +216,7 @@ testGate preludeContext choiceContext = do
     let tampered = addConstructor singleContext
     case verifyPropContext tampered of
         Left message ->
-            assert ("PropEliminationForbidden" `Text.isInfixOf` message && "Single" `Text.isInfixOf` message) ("the gate names the forbidden elimination: " ++ Text.unpack message)
+            assert ("cannot eliminate proposition 'Single' into Type" `Text.isInfixOf` message && not ("PropEliminationForbidden" `Text.isInfixOf` message)) ("the gate names the forbidden elimination: " ++ Text.unpack message)
         Right () -> assert False "the gate rejects a tampered context that eliminates a two constructor proposition into Type"
   where
     addConstructor context =

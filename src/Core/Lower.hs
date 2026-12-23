@@ -19,6 +19,7 @@ module Core.Lower (
     lowerCheckedContext,
     lowerGlobalEnv,
     lowerDataDeclarations,
+    coreToSurface,
 ) where
 
 import AST (CaseBranch (..), Expression, GuardedRhs (..), Identifier (..), Pattern (..), PrimType (..), Statement (..), UniverseLevel (..), Visibility (..))

@@ -23,12 +23,11 @@ import AST (CaseBranch (..), Expression (..), Identifier (..), Pattern (..))
 import qualified Core.Check as Core
 import Core.Check.Case (CaseOps (..), validatePropElimination)
 import qualified Core.Error as CoreError
-import Core.Explain (explainCoreError)
+import Core.Explain (explainCoreError, explainLowerError)
 import Core.Lower (lowerCaseEnvironment, lowerCheckedTermWithType, lowerContextTerm)
 import Core.Syntax (GlobalEnv)
 import qualified Data.Map.Strict as Map
 import Data.Text (Text)
-import qualified Data.Text as Text
 import TypeChecker.Meta (orderedMetaIds, zonk)
 import TypeChecker.Meta (stripLocated)
 import TypeChecker.Types (Context (..), DataInfo (..), Elab, TypeError (..), resolveAlias, throwError)
@@ -109,20 +108,20 @@ withLocalTypes solvedLocals context = context{contextTypes = Map.union (Map.from
 verifySolved :: Context -> Expression -> Expression -> Elab ()
 verifySolved context expected caseExpression = do
     coreEnvironment <- caseEnvironment context
-    coreLocals <- either (coreFailure . showText) pure (traverse lowerLocal (zip [0 :: Int ..] locals))
-    coreTerm <- either (coreFailure . showText) pure (lowerCheckedTermWithType context locals (Just expected) caseExpression)
+    coreLocals <- either coreFailure pure (traverse lowerLocal (zip [0 :: Int ..] locals))
+    coreTerm <- either (coreFailure . explainLowerError) pure (lowerCheckedTermWithType context locals (Just expected) caseExpression)
     case Core.infer coreEnvironment coreLocals coreTerm of
         Right _ -> pure ()
         Left coreError -> reportCoreError coreError
   where
     locals = contextLocals context
     lowerLocal (position, name) = case Map.lookup name (contextTypes context) of
-        Nothing -> Left ("missing local type for '" ++ Text.unpack (unIdentifier name) ++ "'")
-        Just localType -> either (Left . show) Right (lowerContextTerm context (drop (position + 1) locals) localType)
+        Nothing -> Left ("missing local type for '" <> unIdentifier name <> "'")
+        Just localType -> either (Left . explainLowerError) Right (lowerContextTerm context (drop (position + 1) locals) localType)
 
 -- | build the lenient core environment for a case, failing closed on adapter errors.
 caseEnvironment :: Context -> Elab GlobalEnv
-caseEnvironment context = either (coreFailure . showText) pure (lowerCaseEnvironment context (contextLocals context))
+caseEnvironment context = either (coreFailure . explainLowerError) pure (lowerCaseEnvironment context (contextLocals context))
 
 -- | the core operations the case rules need, over one environment.
 caseOperations :: GlobalEnv -> CaseOps
@@ -145,6 +144,3 @@ reportCoreError coreError = case coreError of
 coreFailure :: Text -> Elab a
 coreFailure message = throwError (UniverseInconsistency ("Core rejected proposition case: " <> message))
 
--- | render any showable failure as text.
-showText :: Show value => value -> Text
-showText = Text.pack . show

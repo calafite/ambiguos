@@ -6,9 +6,10 @@
 
 module CoreExplainTests (testCoreExplain) where
 
-import AST (Identifier (..), Literal (..), PrimOp (..), Visibility (..))
+import AST (CaseBranch (..), Identifier (..), Literal (..), Pattern (..), PrimOp (..), Visibility (..))
 import Core.Error (CoreError (..))
-import Core.Explain (explainCoreError, explainValidationError)
+import Core.Explain (explainCoreError, explainLowerError, explainValidationError)
+import Core.Lower (LowerError (..))
 import Core.Gate (verifyCoreContext)
 import Core.Syntax (Term (..))
 import Core.Validate (ValidationError (..))
@@ -19,14 +20,14 @@ import Parser (parseProgram)
 import Support (assert, orFail)
 import TypeChecker (Context, checkStatements)
 
--- | check that failures of the core read as sentences, and that other failures keep their form.
+-- | check that failures of the core read as sentences in surface syntax.
 testCoreExplain :: Context -> IO ()
 testCoreExplain preludeContext = do
     testSentences
     testGate preludeContext
     testUncomputedPrimitive preludeContext
 
--- | an exhausted budget is explained, and every other failure is printed unchanged.
+-- | an exhausted budget is explained, and every other failure is worded in surface syntax.
 testSentences :: IO ()
 testSentences = do
     let name = Identifier "idw"
@@ -34,13 +35,18 @@ testSentences = do
         explained = explainCoreError ConversionFuelExhausted
     assert ("conversion step budget" `Text.isInfixOf` explained) "an exhausted budget is explained"
     assert (not ("ConversionFuelExhausted" `Text.isInfixOf` explained)) "the explanation hides the constructor name"
-    assert (explainCoreError mismatch == Text.pack (show mismatch)) "a type mismatch keeps its printed form"
+    let mismatchText = explainCoreError mismatch
+    assert ("type mismatch: expected Prop, but found" `Text.isInfixOf` mismatchText) ("a type mismatch is worded in surface syntax: " ++ Text.unpack mismatchText)
+    assert (not (any (`Text.isInfixOf` mismatchText) ["TypeMismatch", "Sort", "Global"])) "a type mismatch hides the constructors of the core"
     let placed = explainValidationError (InvalidGlobalDefinition name ConversionFuelExhausted)
     assert ("the definition 'idw'" `Text.isInfixOf` placed) "an exhausted budget names the definition"
     assert ("conversion step budget" `Text.isInfixOf` placed) "an exhausted budget in a definition is explained"
     let other = InvalidGlobalDefinition name mismatch
-    assert (explainValidationError other == Text.pack (show other)) "a mismatch in a definition keeps its printed form"
-    assert (explainValidationError (DefinitionWithoutType name) == Text.pack (show (DefinitionWithoutType name))) "a failure without a core cause keeps its printed form"
+    assert ("the definition 'idw' is not valid: type mismatch" `Text.isInfixOf` explainValidationError other) "a mismatch in a definition names the definition and the mismatch"
+    assert (explainValidationError (DefinitionWithoutType name) == "the definition 'idw' has no type") "a failure without a core cause is a sentence"
+    assert (explainValidationError (NonTerminatingCoreDefinition name) == "the definition 'idw' is not shown to terminate: a recursive call does not have a structurally smaller argument") "a definition that is not shown to terminate is worded as a sentence"
+    assert (explainLowerError (UnsupportedCaseBranch (CaseBranch PatWild [] [])) == "the core cannot read this branch of a match: _ -> ...") "a branch the lowering cannot read is worded as a sentence"
+    assert (not ("Identifier" `Text.isInfixOf` explainLowerError (MissingLetType name))) "a lowering failure prints a name as written"
 
 -- | the gate reports a definition whose types are too costly to compare as a sentence.
 testGate :: Context -> IO ()
@@ -57,7 +63,7 @@ testGate preludeContext = do
 costlyTypes :: Text
 costlyTypes = sharedTrees "Type" "Leaf" 14 <> "idw :: W p14 -> W q14\nidw w = w\n"
 
--- | a mismatch that mentions an operation the core does not compute is explained, and one that does not keeps its form.
+-- | a mismatch that mentions an operation the core does not compute is explained, and one that does not is worded in surface syntax.
 testUncomputedPrimitive :: Context -> IO ()
 testUncomputedPrimitive preludeContext = do
     let name = Identifier "sum"

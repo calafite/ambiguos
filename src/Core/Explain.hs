@@ -6,49 +6,177 @@
 
 {- | readable text for failures of the independent core.
 
-the core reports failures as data. most of them are only useful to a person
-who knows the checker, so they keep their plain printed form. two failures
-every user can meet and act on get a sentence of their own. an exhausted
-conversion budget says nothing about the program being wrong, only that two
-terms were too costly to compare. a mismatch between terms that use a primitive
-operation the core does not compute says the checker could not evaluate the
-operation, which the elaborator did. both name the place where they happened.
+the core reports failures as data. every failure is worded as a sentence that
+names the definitions, constructors and types in surface syntax, never in the
+printed form of the checker's own data. an exhausted conversion budget says
+nothing about the program being wrong, only that two terms were too costly to
+compare. a mismatch between terms that use a primitive operation the core does
+not compute says the checker could not evaluate the operation, which the
+elaborator did. both name the place where they happened.
 -}
 module Core.Explain (
     explainCoreError,
     explainValidationError,
+    explainLowerError,
 ) where
 
-import AST (Identifier (..), PrimOp)
+import AST (CaseBranch (..), Identifier, Literal, PrimOp, Visibility (..))
+import qualified AST
 import Core.Check.Primitive (integerArity)
 import Core.Error (CoreError (..))
-import Core.Syntax (Term (..), alternativeBody)
-import Core.Validate (ValidationError (..))
+import Core.Lower (LowerError (..), coreToSurface)
+import Core.Syntax (CaseAlt (..), GlobalRef (..), Term (..), alternativeBody)
+import Core.Validate (GlobalNamespace, ValidationError (..))
 import Data.Text (Text)
+import qualified Data.Set as Set
 import qualified Data.Text as Text
+import Pretty (prettyExpression, prettyIdentifier, prettyPattern)
 
 {- | render a core failure.
-
 an exhausted conversion budget becomes a sentence that says the check was not
-finished. every other failure is printed as it is.
+finished, and every other failure is worded in surface syntax. a variable that
+the failing term leaves free has no recorded name, so it reads as an underscore
+followed by its distance from the term.
 -}
 explainCoreError :: CoreError -> Text
 explainCoreError coreError = case coreError of
     ConversionFuelExhausted -> budgetSentence
-    other -> Text.pack (show other)
+    UnboundBound position -> "variable number " <> Text.pack (show position) <> " is not bound"
+    UnboundGlobal reference -> "the name " <> quotedReference reference <> " is not declared"
+    ExpectedSort found -> "expected a type or a proposition, but found " <> termText found
+    ExpectedPi found -> "expected a function, but its type is " <> termText found
+    VisibilityMismatch expected found -> "expected " <> visibilityWord expected <> " argument, but found " <> visibilityWord found <> " argument"
+    TypeMismatch expected found -> "type mismatch: expected " <> termText expected <> ", but found " <> termText found
+    ExpectedDataType found -> "expected a datatype, but found " <> termText found
+    PropEliminationForbidden name -> "cannot eliminate proposition " <> quotedName name <> " into Type"
+    InvalidCaseMotive motive -> "the motive of a match is not a function over the matched value: " <> termText motive
+    CaseMotiveVisibility position expected found -> "the motive of a match takes " <> visibilityWord found <> " argument number " <> number position <> ", but " <> visibilityWord expected <> " was needed"
+    CaseMotiveDomain position expected found -> "the motive of a match takes " <> termText found <> " as argument number " <> number position <> ", but " <> termText expected <> " was needed"
+    CaseMotiveResultNotType cause -> "the result of the motive of a match is not a type: " <> explainCoreError cause
+    CaseAlternativeNotConstructor reference -> "a match alternative names " <> quotedReference reference <> ", which is not a constructor"
+    CaseForeignConstructor owner reference -> "a match on " <> quotedName owner <> " has an alternative for " <> quotedReference reference <> ", a constructor of another datatype"
+    UnknownCaseConstructor owner name -> "the datatype " <> quotedName owner <> " has no constructor " <> quotedName name
+    DuplicateCaseAlternative reference -> "the constructor " <> quotedReference reference <> " has two alternatives in one match"
+    MissingCaseAlternatives owner missing -> "a match on " <> quotedName owner <> " has no alternative for " <> Text.intercalate ", " (map quotedReference missing)
+    CaseBinderCount reference expected found -> "the alternative for " <> quotedReference reference <> " binds " <> number found <> " variables, but the constructor has " <> number expected <> " fields"
+    CaseAlternativeForm alternative -> "this match cannot have " <> alternativeText alternative
+    DuplicateLiteralAlternative literal -> "the literal " <> literalText literal <> " has two alternatives in one match"
+    LiteralAlternativeType literal expected found -> "the literal " <> literalText literal <> " has type " <> termText found <> ", but the match is on " <> termText expected
+    MissingDefaultAlternative matched -> "a match on a value of type " <> termText matched <> " needs a default alternative"
+    MultipleDefaultAlternatives -> "a match has more than one default alternative"
+    MissingReflAlternative -> "a match on an identity proof has no alternative for reflexivity"
+    DuplicateReflAlternative -> "a match on an identity proof has two alternatives for reflexivity"
+    ByRunNotClosed expression -> "a byRun expression is not closed: " <> termText expression
+    UnrecordedByRunFact expression -> "no run fact is recorded for the byRun expression " <> termText expression
 
 {- | render a validation failure, naming where an exhausted budget happened.
 
 a failure that wraps an exhausted conversion budget says which type,
 definition, datatype or constructor could not be checked. every other failure
-is printed as it is.
+is worded in surface syntax.
 -}
 explainValidationError :: ValidationError -> Text
 explainValidationError validationError = case budgetPlace validationError of
     Just place -> "could not finish checking " <> place <> ": " <> budgetSentence
     Nothing -> case primitivePlace validationError of
         Just (place, operation) -> "could not finish checking " <> place <> ": " <> primitiveSentence operation
-        Nothing -> Text.pack (show validationError)
+        Nothing -> validationSentence validationError
+
+-- | the sentence for a validation failure that has no special explanation.
+validationSentence :: ValidationError -> Text
+validationSentence validationError = case validationError of
+    DuplicateGlobalName name namespaces -> "the name " <> quotedName name <> " is declared more than once, as " <> Text.intercalate " and " (map namespaceWord namespaces)
+    ConstructorInMultipleData name owners -> "the constructor " <> quotedName name <> " belongs to more than one datatype: " <> Text.intercalate ", " (map quotedName owners)
+    InvalidGlobalType name cause -> "the type of " <> quotedName name <> " is not valid: " <> explainCoreError cause
+    DefinitionWithoutType name -> "the definition " <> quotedName name <> " has no type"
+    DefinitionOfDataConstant name -> "the name " <> quotedName name <> " is a datatype or constructor and cannot also be defined"
+    InvalidGlobalDefinition name cause -> "the definition " <> quotedName name <> " is not valid: " <> explainCoreError cause
+    InvalidDataType name cause -> "the datatype " <> quotedName name <> " is not valid: " <> explainCoreError cause
+    DataResultNotSort name found -> "the datatype " <> quotedName name <> " must end in a type or a proposition, but ends in " <> termText found
+    InvalidDataParameterCount name parameters total -> "the datatype " <> quotedName name <> " has " <> number parameters <> " uniform parameters, but only " <> number total <> " arguments"
+    InvalidConstructorType owner name cause -> "the constructor " <> quotedName name <> " of " <> quotedName owner <> " is not valid: " <> explainCoreError cause
+    ConstructorTelescopeTooShort owner name binders parameters -> "the constructor " <> quotedName name <> " of " <> quotedName owner <> " has " <> number binders <> " arguments, fewer than the " <> number parameters <> " parameters of its datatype"
+    ConstructorResultMismatch owner name found -> "the constructor " <> quotedName name <> " of " <> quotedName owner <> " must return an application of " <> quotedName owner <> ", but returns " <> termText found
+    ConstructorResultArity owner name expected found -> "the constructor " <> quotedName name <> " of " <> quotedName owner <> " returns " <> number found <> " arguments, but the datatype takes " <> number expected
+    ConstructorResultVisibility owner name position expected found -> "the constructor " <> quotedName name <> " of " <> quotedName owner <> " gives argument number " <> number position <> " of its result " <> visibilityWord found <> " visibility, but the datatype declares " <> visibilityWord expected
+    NonUniformDataParameter owner name position expected found -> "the constructor " <> quotedName name <> " of " <> quotedName owner <> " changes parameter number " <> number position <> " from " <> termText expected <> " to " <> termText found
+    ConstructorParameterDomainMismatch owner name position expected found -> "the constructor " <> quotedName name <> " of " <> quotedName owner <> " declares parameter number " <> number position <> " as " <> termText found <> ", but the datatype declares " <> termText expected
+    ConstructorFieldUniverseTooLarge owner name fieldLevel dataLevel -> "a field of the constructor " <> quotedName name <> " of " <> quotedName owner <> " lives in universe " <> number fieldLevel <> ", which is larger than universe " <> number dataLevel <> " of the datatype"
+    NonStrictlyPositive owner name offender -> "the datatype " <> quotedName owner <> " is not strictly positive in its constructor " <> quotedName name <> ": " <> quotedName offender <> " occurs in a negative position"
+    PartialWitnessWithoutType name -> "the witness of " <> quotedName name <> " has no declared type"
+    PartialAlsoDefined name -> "the name " <> quotedName name <> " is both partial and defined"
+    InvalidPartialWitness name cause -> "the witness of the partial definition " <> quotedName name <> " is not valid: " <> explainCoreError cause
+    InvalidPartialBody name cause -> "the body of the partial definition " <> quotedName name <> " is not valid: " <> explainCoreError cause
+    CyclicPartialWitness name -> "the witness of the partial definition " <> quotedName name <> " depends on itself"
+    NonTerminatingCoreDefinition name -> "the definition " <> quotedName name <> " is not shown to terminate: a recursive call does not have a structurally smaller argument"
+    UnjustifiedGlobalAxiom name -> "the name " <> quotedName name <> " has a type but no definition or witness"
+    InvalidRunFact name cause -> "the run fact " <> quotedName name <> " is not valid: " <> explainCoreError cause
+
+{- | render a failure of the lowering from surface syntax to the core.
+these failures mean the independent checker cannot read the program yet, so the sentence says which
+construct it could not read.
+-}
+explainLowerError :: LowerError -> Text
+explainLowerError lowerError = case lowerError of
+    UnsupportedExpression expression -> "the core cannot read the expression " <> prettyExpression expression
+    UnsupportedUniverse level -> "the core cannot read the universe " <> prettyExpression (AST.Universe level)
+    MissingLambdaDomain name -> "the type of the parameter " <> prettyIdentifier name <> " of a function is not written, and the core needs it"
+    MissingLetType name -> "the type of the local definition " <> prettyIdentifier name <> " is not known, and the core needs it"
+    MissingConstructorType owner name -> "the type of the constructor " <> prettyIdentifier name <> " of " <> prettyIdentifier owner <> " is not known"
+    AmbiguousConstructorOwner name owners -> "the constructor " <> prettyIdentifier name <> " belongs to several datatypes: " <> Text.intercalate ", " (map prettyIdentifier owners)
+    AmbiguousGlobalReference name -> "the name " <> prettyIdentifier name <> " refers to more than one declaration"
+    MissingCaseTargetType name -> "the type of the matched variable " <> prettyIdentifier name <> " is not known"
+    MissingCaseMotive expression -> "the core needs the result type of the match " <> prettyExpression expression
+    UnsupportedCaseTarget expression -> "the core cannot match on " <> prettyExpression expression
+    UnsupportedDependentCase expression -> "the core cannot read this match on a family with indices: " <> prettyExpression expression
+    UnsupportedCaseBranch branch -> "the core cannot read this branch of a match: " <> branchText branch
+    CaseConstructorMismatch owner name -> "the branch for " <> prettyIdentifier name <> " is not a constructor of " <> prettyIdentifier owner
+    UnsupportedConstructorBinders name -> "the core cannot read the arguments of the constructor " <> prettyIdentifier name <> " in this match"
+    UnsupportedCaseIndex expression -> "the core needs a variable for the index of a matched family, but found " <> prettyExpression expression
+    ShadowedCaseIndex name -> "a pattern binds " <> prettyIdentifier name <> ", which is the index of the matched family"
+    UnsupportedReflBranches branches -> "the core cannot read this match on an identity proof: " <> Text.intercalate "; " (map branchText branches)
+
+-- | a match branch as the pattern it matches, followed by its first right hand side.
+branchText :: CaseBranch -> Text
+branchText branch = prettyPattern (branchPattern branch) <> " -> ..."
+
+-- | a term in surface syntax.
+termText :: Term -> Text
+termText term = Text.replace "?Prop" "Prop" (prettyExpression (coreToSurface Set.empty [] term))
+
+-- | a number as text.
+number :: Int -> Text
+number = Text.pack . show
+
+-- | a literal as text.
+literalText :: Literal -> Text
+literalText literal = prettyExpression (AST.Literal literal)
+
+-- | the kind of a match alternative as a phrase.
+alternativeText :: CaseAlt -> Text
+alternativeText alternative = case alternative of
+    ConstructorAlt{} -> "an alternative for a constructor"
+    LiteralAlt{} -> "an alternative for a literal"
+    DefaultAlt{} -> "a default alternative"
+    ReflAlt{} -> "an alternative for reflexivity"
+
+-- | a visibility as a word.
+visibilityWord :: Visibility -> Text
+visibilityWord visibility = case visibility of
+    Explicit -> "an explicit"
+    Implicit -> "an implicit"
+    Instance -> "an instance"
+
+-- | a namespace of global names as a word.
+namespaceWord :: GlobalNamespace -> Text
+namespaceWord namespace = Text.toLower (Text.pack (show namespace))
+
+-- | a global reference in single quotes.
+quotedReference :: GlobalRef -> Text
+quotedReference reference = case reference of
+    DefinitionRef name -> quotedName name
+    DataRef name -> quotedName name
+    ConstructorRef _ name -> quotedName name
 
 -- | the sentence that explains an exhausted conversion budget.
 budgetSentence :: Text
@@ -110,4 +238,4 @@ quoted label name = label <> " " <> quotedName name
 
 -- | a name in single quotes.
 quotedName :: Identifier -> Text
-quotedName (Identifier name) = "'" <> name <> "'"
+quotedName name = "'" <> prettyIdentifier name <> "'"
