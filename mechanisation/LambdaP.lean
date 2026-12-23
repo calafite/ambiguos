@@ -67,3 +67,7 @@ import LambdaP.Full.Selection
 import LambdaP.Full.Eliminator
 import LambdaP.Full.Iota
 import LambdaP.Full.Enumeration
+import LambdaP.Full.Tuples
+import LambdaP.Full.FieldWalk
+import LambdaP.Full.MethodResult
+import LambdaP.Full.Flat
