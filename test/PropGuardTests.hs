@@ -1,0 +1,182 @@
+{-# LANGUAGE OverloadedStrings #-}
+
+-- author: Walter Linhares
+-- created: 2026-12-23
+-- modified: 2026-12-23
+
+module PropGuardTests (testPropGuard) where
+
+import AST (Expression (..), Identifier (..), Statement)
+import Core.Gate (verifyPropContext, verifyPropExpression)
+import Data.Either (isLeft)
+import qualified Data.Map.Strict as Map
+import Data.Text (Text)
+import qualified Data.Text as Text
+import qualified Module
+import Parser (parseExpression, parseProgram)
+import Support (assert, orFail)
+import TypeChecker (Context (..), DataInfo (..), checkStatements, renderTypeDiagnostic, synthesize)
+
+-- | source of a two constructor proposition shared by every probe below.
+choiceSource :: Text
+choiceSource = "data Choice :: Prop where\n    LeftChoice :: Choice\n    RightChoice :: Choice\n"
+
+-- | source of a single constructor proposition used to build a tampered context.
+singleSource :: Text
+singleSource = "data Single :: Prop where\n    OnlyChoice :: Single\n\nuse :: Single -> Nat\nuse s = case s of\n    OnlyChoice -> Zero\n"
+
+-- | run every proposition guard probe against a context that already has the prelude.
+testPropGuard :: Context -> IO ()
+testPropGuard preludeContext = do
+    choiceContext <- checkSource "Choice declaration" preludeContext choiceSource
+    mapM_ (assertElaboratorRejects choiceContext) elaboratorProbes
+    mapM_ (assertAccepted choiceContext) acceptedProbes
+    mapM_ (assertGateRejects choiceContext) gateProbes
+    testApplicationProbes choiceContext
+    testGate preludeContext choiceContext
+    testModuleRoutes
+
+-- | programs that only the elaborator should be asked to reject, with the text its diagnostic must contain.
+elaboratorProbes :: [(String, Text, Text)]
+elaboratorProbes =
+    [
+        ( "where clause without a signature"
+        , "f :: Choice -> Nat\nf c = go c\n  where\n    go LeftChoice = Zero\n    go RightChoice = Succ Zero\n"
+        , "cannot eliminate proposition 'Choice'"
+        )
+    ,
+        ( "where clause under guards"
+        , "f :: Choice -> Nat\nf c\n    | isLeft = Zero\n    | otherwise = Succ Zero\n  where\n    isLeft = go c\n    go LeftChoice = True\n    go RightChoice = False\n"
+        , "cannot eliminate proposition 'Choice'"
+        )
+    ,
+        ( "clauses without any signature"
+        , "g LeftChoice = Zero\ng RightChoice = Succ Zero\n"
+        , "Choice"
+        )
+    ,
+        ( "a type computed from a proposition"
+        , "F :: Nat -> Type\nF n = Choice\n"
+        , "Prop"
+        )
+    ]
+
+-- | programs the elaborator lets through but the core gate must refuse, with the text its message must contain.
+gateProbes :: [(String, Text, Text)]
+gateProbes =
+    [
+        ( "a proposition passed for a type argument"
+        , "Truth :: Prop\nTruth = (p :: Prop) -> p -> p\n\ntruth :: Truth\ntruth = \\p x -> x\n\nidT :: {A :: Type} -> A -> A\nidT x = x\n\nuse :: Truth\nuse = idT truth\n"
+        , "TypeMismatch"
+        )
+    ]
+
+-- | programs that must keep checking, so the guard is not over strict.
+acceptedProbes :: [(String, Text)]
+acceptedProbes =
+    [
+        ( "where clause returning a proof"
+        , "keep :: Choice -> Choice\nkeep c = go c\n  where\n    go LeftChoice = LeftChoice\n    go RightChoice = RightChoice\n"
+        )
+    ,
+        ( "case returning a proof"
+        , "swap :: Choice -> Choice\nswap c = case c of\n    LeftChoice -> RightChoice\n    RightChoice -> LeftChoice\n"
+        )
+    ]
+
+-- | expressions that reach a proposition case without a known scrutinee type.
+testApplicationProbes :: Context -> IO ()
+testApplicationProbes choiceContext = do
+    rejected <- orFail "applied lambda parse" (parseExpression "(\\c -> case c of { LeftChoice -> Zero; RightChoice -> Succ Zero }) LeftChoice")
+    case synthesize choiceContext rejected of
+        Left diagnostic ->
+            assert
+                ("cannot eliminate proposition 'Choice'" `Text.isInfixOf` renderTypeDiagnostic Nothing Nothing diagnostic)
+                ("an applied lambda eliminating a proposition names it: " ++ show diagnostic)
+        Right _ -> assert False "an applied lambda cannot eliminate a two constructor proposition into Type"
+    accepted <- orFail "proof case parse" (parseExpression "case LeftChoice of { LeftChoice -> RightChoice; RightChoice -> LeftChoice }")
+    case synthesize choiceContext accepted of
+        Right (elaborated, expressionType, _) ->
+            assert (verifyPropExpression choiceContext elaborated expressionType == Right ()) "the core gate accepts a case that returns proofs"
+        Left diagnostic -> assert False ("a case that returns proofs checks: " ++ show diagnostic)
+    unverifiable <- orFail "applied proof lambda parse" (parseExpression "(\\c -> case c of { LeftChoice -> RightChoice; RightChoice -> LeftChoice }) LeftChoice")
+    case synthesize choiceContext unverifiable of
+        Right (elaborated, expressionType, _) ->
+            assert (isLeft (verifyPropExpression choiceContext elaborated expressionType)) "the core gate fails closed on a case it cannot lower"
+        Left diagnostic -> assert False ("a lambda that returns proofs checks: " ++ show diagnostic)
+
+-- | the core gate must reject what the elaborator is not asked to see.
+testGate :: Context -> Context -> IO ()
+testGate preludeContext choiceContext = do
+    assert (verifyPropContext preludeContext == Right ()) "a context without propositions skips the gate"
+    assert (verifyPropContext choiceContext == Right ()) "a valid proposition context passes the gate"
+    singleContext <- checkSource "Single declaration" preludeContext singleSource
+    assert (verifyPropContext singleContext == Right ()) "a single constructor proposition may eliminate into Type"
+    let tampered = addConstructor singleContext
+    case verifyPropContext tampered of
+        Left message ->
+            assert ("PropEliminationForbidden" `Text.isInfixOf` message && "Single" `Text.isInfixOf` message) ("the gate names the forbidden elimination: " ++ Text.unpack message)
+        Right () -> assert False "the gate rejects a tampered context that eliminates a two constructor proposition into Type"
+  where
+    addConstructor context =
+        context
+            { contextData = Map.adjust extend (Identifier "Single") (contextData context)
+            , contextTypes = Map.insert (Identifier "OtherChoice") (Variable (Identifier "Single")) (contextTypes context)
+            }
+    extend info =
+        info{dataConstructors = dataConstructors info ++ [(Identifier "OtherChoice", Variable (Identifier "Single"))]}
+
+-- | parse and check a source text, stopping the suite on any failure.
+checkSource :: String -> Context -> Text -> IO Context
+checkSource label context source = do
+    statements <- parseStatements label source
+    (updated, _, _) <- orFail label (checkStatements context statements)
+    pure updated
+
+-- | parse a source text into statements, stopping the suite on a syntax error.
+parseStatements :: String -> Text -> IO [Statement]
+parseStatements label source = orFail (label ++ " parse") (parseProgram source)
+
+-- | assert that the elaborator rejects a program with a diagnostic containing the given text.
+assertElaboratorRejects :: Context -> (String, Text, Text) -> IO ()
+assertElaboratorRejects context (label, source, expected) = do
+    statements <- parseStatements label source
+    case checkStatements context statements of
+        Left diagnostic ->
+            assert
+                (expected `Text.isInfixOf` renderTypeDiagnostic Nothing Nothing diagnostic)
+                (label ++ ": diagnostic does not mention " ++ Text.unpack expected ++ ": " ++ show diagnostic)
+        Right _ -> assert False (label ++ ": the elaborator accepted the program")
+
+-- | assert that the elaborator accepts a program and the core gate agrees.
+assertAccepted :: Context -> (String, Text) -> IO ()
+assertAccepted context (label, source) = do
+    updated <- checkSource label context source
+    assert (verifyPropContext updated == Right ()) (label ++ ": the core gate rejected the program")
+
+-- | assert that the elaborator accepts a program but the core gate rejects it with the given text.
+assertGateRejects :: Context -> (String, Text, Text) -> IO ()
+assertGateRejects context (label, source, expected) = do
+    updated <- checkSource label context source
+    case verifyPropContext updated of
+        Left message ->
+            assert (expected `Text.isInfixOf` message) (label ++ ": gate message does not mention " ++ Text.unpack expected ++ ": " ++ Text.unpack message)
+        Right () -> assert False (label ++ ": the core gate accepted the program")
+
+{- | module loading reports local and imported eliminations as readable type
+diagnostics, so the user never sees a raw core failure for them.
+-}
+testModuleRoutes :: IO ()
+testModuleRoutes = do
+    mapM_ assertReadableRejection ["test/fixtures/PropEliminationWhere.amb", "test/fixtures/PropImportWhere.amb"]
+
+-- | assert that loading a fixture fails in the type checker with the elimination diagnostic.
+assertReadableRejection :: FilePath -> IO ()
+assertReadableRejection path = do
+    result <- Module.loadModule path
+    case result of
+        Left (Module.ModuleTypeError _ diagnostic) ->
+            assert
+                ("cannot eliminate proposition 'Choice'" `Text.isInfixOf` renderTypeDiagnostic Nothing Nothing diagnostic)
+                (path ++ ": the diagnostic does not name the proposition: " ++ show diagnostic)
+        other -> assert False (path ++ ": expected a type diagnostic, got " ++ show other)

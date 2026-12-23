@@ -3,7 +3,7 @@
 {-
 author: Walter Linhares
 created: 2026-12-07
-modified: 2026-12-22
+modified: 2026-12-23
 -}
 
 {- | the untrusted adapter from elaborated surface expressions into core terms.
@@ -17,6 +17,7 @@ module Core.Lower (
     lowerContextTerm,
     lowerCheckedTerm,
     lowerCheckedTermWithType,
+    lowerCaseEnvironment,
     lowerCheckedContext,
     lowerGlobalEnv,
     lowerDataDeclarations,
@@ -241,8 +242,25 @@ lowerCheckedTerm :: Context -> [Identifier] -> Expression -> Either LowerError T
 lowerCheckedTerm context0 locals0 expression0 =
     lowerCheckedTermWith False Core.emptyGlobalEnv ValueMode context0 locals0 (initialCoreLocals context0 locals0) Nothing expression0
 
+{- | lowers an elaborated expression against an optional expected type, using
+the lenient case environment. the listed locals are the binders in scope,
+innermost first.
+-}
 lowerCheckedTermWithType :: Context -> [Identifier] -> Maybe Expression -> Expression -> Either LowerError Term
 lowerCheckedTermWithType context locals expected expression = do
+    env <- lowerCaseEnvironment context locals
+    let coreLocals = initialCoreLocalsWith True env context locals
+    expectedCore <- traverse (lowerCheckedTermWith True env TypeMode context locals coreLocals Nothing) expected
+    lowerCheckedTermWith True env ValueMode context locals coreLocals expectedCore expression
+
+{- | builds the environment used to check one case in the middle of
+elaboration: every datatype declaration plus the types of the global names that
+lower cleanly. bodies are left out, because a case needs only types, and
+in-progress local definitions may still hold unsolved metavariables. names in
+the given local scope are excluded.
+-}
+lowerCaseEnvironment :: Context -> [Identifier] -> Either LowerError GlobalEnv
+lowerCaseEnvironment context locals = do
     declarations <- lowerDataDeclarations context
     let declaredData = Map.difference (contextData context) (contextData emptyContext)
         constructorNames = Set.fromList [con | info <- Map.elems declaredData, (con, _) <- dataConstructors info]
@@ -261,10 +279,7 @@ lowerCheckedTermWithType context locals expected expression = do
                 , Set.notMember name localSet
                 , Right loweredTy <- [lowerContextTerm context [] ty]
                 ]
-        env = Core.emptyGlobalEnv{Core.globalTypes = ordinaryTypes, Core.globalDataDeclarations = declarations}
-        coreLocals = initialCoreLocalsWith True env context locals
-    expectedCore <- traverse (lowerCheckedTermWith True env TypeMode context locals coreLocals Nothing) expected
-    lowerCheckedTermWith True env ValueMode context locals coreLocals expectedCore expression
+    pure Core.emptyGlobalEnv{Core.globalTypes = ordinaryTypes, Core.globalDataDeclarations = declarations}
 
 lowerCheckedContext :: Context -> Either LowerError GlobalEnv
 lowerCheckedContext context = do

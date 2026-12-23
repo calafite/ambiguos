@@ -170,10 +170,21 @@ unifySubtype ctx e1 e2 = do
     z1 <- zonk (stripLocated e1)
     z2 <- zonk (stripLocated e2)
     case (z1, z2) of
-        (Universe l1, Universe l2) -> addUnivConstraint (ULeq l1 l2)
+        (Universe l1, Universe l2) -> subtypeUniverses l1 l2
         _ -> case (weakHeadNormalType ctx z1, weakHeadNormalType ctx z2) of
-            (Universe l1, Universe l2) -> addUnivConstraint (ULeq l1 l2)
+            (Universe l1, Universe l2) -> subtypeUniverses l1 l2
             _ -> unify ctx z1 z2
+
+{- | relate two sorts under cumulativity among type universes only.
+the proposition sort is below nothing and above nothing, so any pair that
+mixes it with a type universe is a mismatch rather than a level constraint.
+-}
+subtypeUniverses :: UniverseLevel -> UniverseLevel -> Elab ()
+subtypeUniverses smaller larger
+    | isProp smaller /= isProp larger = throwError (TypeMismatch (Universe smaller) (Universe larger))
+    | otherwise = addUnivConstraint (ULeq smaller larger)
+  where
+    isProp level = level == UFixed (-2)
 
 instantiateLeadingImplicits :: Context -> Expression -> Expression -> Elab (Expression, Expression)
 instantiateLeadingImplicits context expr exprType = do

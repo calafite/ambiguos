@@ -105,6 +105,7 @@ library
                     , TypeChecker.Termination
                     , TypeChecker.Mutual
                     , TypeChecker.PatternCheck
+                    , TypeChecker.PropGuard
                     , TypeChecker.CaseSplit
                     , TypeChecker.Elaboration
                     , TypeChecker.Operators
@@ -182,6 +183,7 @@ test-suite ambiguos-test
                     , CoreLowerTests
                     , CoreDataTests
                     , CorePropTests
+                    , PropGuardTests
                     , CoreCaseTests
                     , CoreSpecialCaseTests
                     , CoreTests
