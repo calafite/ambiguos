@@ -23,8 +23,10 @@ module Core.Gate (
 
 import AST (CaseBranch (..), Clause (..), Expression (..), Guard (..), GuardedRhs (..), RecordField (..), RecordInfo (..), Statement (..), UniverseLevel (..))
 import qualified Core.Check as Core
+import Core.Explain (explainCoreError, explainValidationError)
 import Core.Lower (lowerCheckedContext, lowerCheckedTermWithType)
 import Core.Validate (validateClosedGlobalEnv)
+import Data.Bifunctor (first)
 import qualified Data.Map.Strict as Map
 import Data.Text (Text)
 import qualified Data.Text as Text
@@ -48,8 +50,8 @@ lower the context is an error, never a pass. returns the rendered core failure.
 -}
 verifyCoreContext :: Context -> Either Text ()
 verifyCoreContext context = do
-    coreEnvironment <- renderFailure (lowerCheckedContext context)
-    renderFailure (validateClosedGlobalEnv coreEnvironment)
+    coreEnvironment <- renderLowering (lowerCheckedContext context)
+    first explainValidationError (validateClosedGlobalEnv coreEnvironment)
 
 {- | verify one elaborated expression, given its inferred type, in a context.
 
@@ -62,14 +64,14 @@ verifyPropExpression :: Context -> Expression -> Expression -> Either Text ()
 verifyPropExpression context expression expressionType
     | not (contextUsesProp context || expressionUsesProp expression) = Right ()
     | otherwise = do
-        coreEnvironment <- renderFailure (lowerCheckedContext context)
-        coreTerm <- renderFailure (lowerCheckedTermWithType context [] (Just expressionType) expression)
-        _ <- renderFailure (Core.infer coreEnvironment [] coreTerm)
+        coreEnvironment <- renderLowering (lowerCheckedContext context)
+        coreTerm <- renderLowering (lowerCheckedTermWithType context [] (Just expressionType) expression)
+        _ <- first explainCoreError (Core.infer coreEnvironment [] coreTerm)
         Right ()
 
--- | render a failure from the lowering adapter or the core as plain text.
-renderFailure :: Show failure => Either failure result -> Either Text result
-renderFailure = either (Left . Text.pack . show) Right
+-- | render a failure from the lowering adapter as plain text.
+renderLowering :: Show failure => Either failure result -> Either Text result
+renderLowering = first (Text.pack . show)
 
 {- | tell whether any type, value, declaration or recorded fact in a context
 mentions the proposition sort. imported names stay in the context, so a module

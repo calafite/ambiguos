@@ -3,7 +3,7 @@
 -- author: Walter Linhares
 -- created: 2026-12-23
 -- modified: 2026-12-23
-module IrrelevanceTests (testIrrelevance) where
+module IrrelevanceTests (testIrrelevance, sharedTrees) where
 
 import AST (CaseBranch (..), Expression (..), Guard (..), GuardedRhs (..), Identifier (..), Pattern (..), Visibility (..))
 import Core.Gate (verifyCoreContext)
@@ -67,14 +67,15 @@ acceptedProbes =
     , ("a function into a proposition is a proof", functionFamilies <> "movedFunction :: ProofFun (\\(n :: Nat) -> RightChoice)\nmovedFunction = MkProofFun\n")
     , ("a function from numbers to types ignores the proof it mentions", functionFamilies <> "movedTypes :: TypeFun (\\(n :: Nat) -> Wrap RightChoice)\nmovedTypes = MkTypeFun\n")
     , ("a stuck case in a type ignores the proof in a branch", stuckFamilies "k" "Nat" <> "moveStuck :: (n :: Nat) -> LeftFam n -> RightFam n\nmoveStuck n x = x\n")
-    , ("large proofs are compared before their definitions are unfolded", sharedTrees "Prop" 14 <> "idw :: W p14 -> W q14\nidw w = w\n")
+    , ("large proofs are compared before their definitions are unfolded", sharedTrees "Prop" "Node Leaf Leaf" 14 <> "idw :: W p14 -> W q14\nidw w = w\n")
     ]
 
 -- | two families of trees where every level uses the previous level twice, so
 -- unfolding them is exponential in the depth. the declared sort says whether the
--- trees are proofs or data, and the caller adds the use site.
-sharedTrees :: Text -> Int -> Text
-sharedTrees sort depth =
+-- trees are proofs or data, the second argument is the bottom of the second family
+-- (the first family bottoms out at a leaf), and the caller adds the use site.
+sharedTrees :: Text -> Text -> Int -> Text
+sharedTrees sort secondBottom depth =
     Text.unlines
         ([ "data Tree :: " <> sort <> " where"
          , "    Leaf :: Tree"
@@ -86,7 +87,7 @@ sharedTrees sort depth =
          , "p0 :: Tree"
          , "p0 = Leaf"
          , "q0 :: Tree"
-         , "q0 = Node Leaf Leaf"
+         , "q0 = " <> secondBottom
          ]
             ++ concatMap level [1 .. depth])
   where
@@ -147,7 +148,7 @@ rejectedProbes =
     , ("functions into data stay apart", functionFamilies <> "bad :: DataFun (\\(n :: Nat) -> Succ Zero)\nbad = MkDataFun\n", "Type mismatch")
     , ("functions into different types stay apart", functionFamilies <> "bad :: TypeFun (\\(n :: Nat) -> Nat)\nbad = MkTypeFun\n", "Type mismatch")
     , ("a stuck case in a type keeps different data in a branch apart", stuckFamilies "k" "Bool" <> "bad :: (n :: Nat) -> LeftFam n -> RightFam n\nbad n x = x\n", "Type mismatch")
-    , ("trees of data stay apart however they are shared", sharedTrees "Type" 3 <> "bad :: W p3 -> W q3\nbad w = w\n", "Type mismatch")
+    , ("trees of data stay apart however they are shared", sharedTrees "Type" "Node Leaf Leaf" 3 <> "bad :: W p3 -> W q3\nbad w = w\n", "Type mismatch")
     ]
 
 -- | attempts to derive an empty type from interchangeable proofs, each rejected by the

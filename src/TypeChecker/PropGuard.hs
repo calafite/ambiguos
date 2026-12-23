@@ -22,6 +22,7 @@ import AST (Expression, Identifier (..))
 import qualified Core.Check as Core
 import Core.Check.Case (CaseOps (..), validatePropElimination)
 import qualified Core.Error as CoreError
+import Core.Explain (explainCoreError)
 import Core.Lower (lowerCaseEnvironment, lowerCheckedTermWithType, lowerContextTerm)
 import Core.Syntax (GlobalEnv)
 import qualified Data.Map.Strict as Map
@@ -110,7 +111,7 @@ reportCoreError :: CoreError.CoreError -> Elab a
 reportCoreError coreError = case coreError of
     CoreError.PropEliminationForbidden forbiddenName ->
         throwError (UniverseInconsistency ("cannot eliminate proposition '" <> unIdentifier forbiddenName <> "' into Type"))
-    _ -> coreFailure (showText coreError)
+    _ -> coreFailure (explainCoreError coreError)
 
 -- | report a failure of the lowering adapter or the core as a universe diagnostic.
 coreFailure :: Text -> Elab a

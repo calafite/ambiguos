@@ -67,6 +67,7 @@ library
                     , Core.Check
                     , Core.Check.Case
                     , Core.Gate
+                    , Core.Explain
                     , Core.Error
                     , Core.Term
                     , Core.Lower
@@ -186,6 +187,7 @@ test-suite ambiguos-test
                     , CoreDataTests
                     , CorePropTests
                     , CoreIrrelevanceTests
+                    , CoreExplainTests
                     , PropGuardTests
                     , CoreCaseTests
                     , CoreSpecialCaseTests

@@ -28,6 +28,7 @@ import CompilerLIRTests (testCompilerLIR)
 import CompilerTests (testCompiler)
 import CoreCaseTests (testCoreCase)
 import CoreDataTests (testCoreData)
+import CoreExplainTests (testCoreExplain)
 import CoreIrrelevanceTests (testCoreIrrelevance)
 import CorePropTests (testCoreProp)
 import CoreSpecialCaseTests (testCoreSpecialCase)
@@ -88,6 +89,7 @@ main = do
     testParser
     testPropGuard preludeContext
     testIrrelevance preludeContext
+    testCoreExplain preludeContext
     testRegressions preludeContext
     testProperties preludeContext
     putStrLn "ok"
