@@ -976,4 +976,10 @@ not at the translated signature, because the definitions of the target are elimi
   `Extension.inconsistent` (a wrong boolean run gives one inconsistent run fact), `yesRun` (an
   evaluator which simulates and is not adequate, so the negative side is not vacuous). The assumption
   that the unfoldings are at most the cost is not used, only that their number is finite.
-- Next: prop:tight (Stages/Tight), prop:cycle (Stages/Cyclic), README table, paper report.
+- Stages/Tight: `depth_is_tight` (**prop:tight**: for every u ≥ 1 one run fact, every successful run
+  with u partial unfoldings, `T_{u-1}(b)` convertible to `False`, and reflexivity without the
+  translated type), `walk_value` (U^j(c) n is `True` when j ≥ n + 1 and `False` otherwise),
+  `check_runs` (the run takes 7 n + 6 steps). The body of the paper is a source case; here the case
+  is a structural block whose hypothesis is not used, and the recursive call is passed as a thunk.
+  Its text on a vector of counts is not mechanised.
+- Next: prop:cycle (Stages/Cyclic), README table, paper report.
