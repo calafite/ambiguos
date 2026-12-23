@@ -68,7 +68,6 @@ import TypeChecker.PropGuard (guardPropElimination, inspectsConstructors, verify
 import TypeChecker.ProofErasure (strictErasure)
 import TypeChecker.Primitives (
     isPathConstant,
-    isQuotientConstant,
     lowestTypeSort,
     numericOperator,
     pathSignature,
@@ -651,7 +650,6 @@ by the caller of the next argument.
 synthesizePathFamily :: Context -> Expression -> Expression -> Elab (Expression, Expression)
 synthesizePathFamily context constant argument = do
     (elaboratedDomain, domainLevel) <- elaboratePathDomain context argument
-    when (isQuotientConstant constant && isPropLevel domainLevel) (throwError (QuotientOfProposition elaboratedDomain))
     resultLevel <- UVar <$> freshUnivVar
     case pathSignature constant domainLevel resultLevel of
         Just (Pi _ parameter _ codomain) ->

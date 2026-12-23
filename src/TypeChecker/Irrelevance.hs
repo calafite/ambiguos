@@ -19,7 +19,7 @@ module TypeChecker.Irrelevance (
     withUnknownBinders,
 ) where
 
-import AST (Expression (..), Identifier, Visibility (..))
+import AST (Expression (..), Identifier, QuotientConstant (..), Visibility (..))
 import qualified Data.Map.Strict as Map
 import Substitution (substitute)
 import TypeChecker.Meta (orderedMetaIds, stripLocated, unfoldApp)
@@ -141,14 +141,16 @@ withUnknownBinders names context = foldr hide context names
 
 {- | tell whether a type lives in the proposition sort.
 
-a product is a proposition when its codomain is, whatever its domain, and an
-identity type is one over every type it can range over. any other type needs a
-kind read from the context that ends in the proposition sort.
+a product is a proposition when its codomain is, whatever its domain, an
+identity type is one over every type it can range over, and a quotient is one
+when its carrier is, as in Lean. any other type needs a kind read from the
+context that ends in the proposition sort.
 -}
 isProposition :: Context -> Expression -> Bool
 isProposition context ty = case weakHeadNormalType context ty of
     Pi _ parameter domain codomain -> isProposition (extendContextType parameter domain context) codomain
     other | isIdentityType other -> True
+    other | (Quotient QuotientType, [(Explicit, carrier), _]) <- unfoldApp other -> isProposition context carrier
     other -> case knownKind context other of
         Just kind -> case weakHeadNormalType context kind of
             Universe level -> isPropLevel level

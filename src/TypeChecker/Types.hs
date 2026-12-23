@@ -122,7 +122,6 @@ data TypeError
     | ExpectedFunctionType
         { actualType :: Expression
         }
-    | QuotientOfProposition Expression
     | UnexpectedNonExplicitArgument Visibility Expression
     | ExpectedUniverse
         { actualType :: Expression
@@ -531,7 +530,6 @@ zonkTypeError substMap err = case err of
     TypeMismatch expected actual -> TypeMismatch (zonkExpr substMap expected) (zonkExpr substMap actual)
     DependentEliminationFailed left right -> DependentEliminationFailed (zonkExpr substMap left) (zonkExpr substMap right)
     ExpectedFunctionType actual -> ExpectedFunctionType (zonkExpr substMap actual)
-    QuotientOfProposition carrier -> QuotientOfProposition (zonkExpr substMap carrier)
     UnexpectedNonExplicitArgument vis actual -> UnexpectedNonExplicitArgument vis (zonkExpr substMap actual)
     ExpectedUniverse actual -> ExpectedUniverse (zonkExpr substMap actual)
     CannotSynthesizeType term -> CannotSynthesizeType (zonkExpr substMap term)

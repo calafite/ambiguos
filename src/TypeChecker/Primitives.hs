@@ -10,7 +10,6 @@ module TypeChecker.Primitives (
     primitiveTypeArity,
     primitiveOpType,
     isPathConstant,
-    isQuotientConstant,
     pathSignature,
     lowestTypeSort,
     propositionSort,
@@ -237,12 +236,6 @@ isPathConstant expression = case expression of
     Quotient _ -> True
     _ -> False
 
--- | tell whether an expression is one of the quotient constants.
-isQuotientConstant :: Expression -> Bool
-isQuotientConstant expression = case expression of
-    Quotient _ -> True
-    _ -> False
-
 {- | the signature of a path constant over a type of the given sort.
 
 the identity type is a proposition whatever the sort of the type it ranges over.
@@ -296,8 +289,8 @@ pathSignature constant domainLevel resultLevel = case constant of
 
 {- | the signature of a quotient constant over a carrier of the given sort.
 
-the carrier is a type of a universe, never a proposition, and a quotient lives
-in the universe of its carrier. the relation returns propositions. a lift
+the carrier is a type of a universe or a proposition, and a quotient lives in
+the sort of its carrier, so a quotient of a proposition is a proposition. the relation returns propositions. a lift
 returns a value of a type of the second sort, given by the caller, and its
 respect proof says that the function sends related elements to identical
 results. the induction principle returns proofs only. soundness identifies the

@@ -74,6 +74,8 @@ checkCaseBranches synthesizeElab' checkElab' checkWheres' context elabTarget whn
         _
             | (Identity, [(_, typeA), (_, lhs), (_, rhs)]) <- unfoldApp targetType ->
                 checkIdentityCaseBranches synthesizeElab' checkElab' checkWheres' context elabTarget targetType typeA lhs rhs expType mMotive branches
+            | (Quotient QuotientType, _) <- unfoldApp targetType ->
+                checkClassCaseBranches synthesizeElab' checkElab' checkWheres' context elabTarget targetType expType mMotive branches
             | otherwise ->
                 checkDataCaseBranches synthesizeElab' checkElab' checkWheres' context elabTarget targetType expType mMotive branches
 
@@ -241,6 +243,44 @@ checkPrimitiveBranch synthesizeElab' checkElab' checkWheres' context elabTarget 
                 _ -> substitute mv elabTarget elabMtype
             Nothing -> expected
     checkAndRebuildBranch synthesizeElab' checkElab' checkWheres' branchContext branchExpected effectivePattern rhss wheres
+
+{- | checks the branches of a match on a member of a quotient.
+
+a class is not data, so it has no constructors to match: a quotient is only taken apart by its lift,
+which is how Lean reads it too. a branch may still name the class with a variable or ignore it
+with a wildcard, and one such branch with no guard must be present, as for a primitive type.
+any other pattern is refused as a match on something that is not data.
+-}
+checkClassCaseBranches ::
+    (Context -> Expression -> Elab (Expression, Expression)) ->
+    (Context -> Expression -> Expression -> Elab Expression) ->
+    (Context -> [Statement] -> Elab (Context, [Statement])) ->
+    Context ->
+    Expression ->
+    Expression ->
+    Expression ->
+    Maybe (Identifier, Expression) ->
+    [CaseBranch] ->
+    Elab [CaseBranch]
+checkClassCaseBranches synthesizeElab' checkElab' checkWheres' context elabTarget classType expected mMotive branches
+    | not (all namesTheClass branches) = throwError (CannotMatchOnNonDataType classType)
+    | not (hasDefaultPattern context branches) = throwError (NonExhaustivePatternMatch (Identifier "Quot") [Identifier "_"])
+    | otherwise = traverse checkClassBranch branches
+  where
+    namesTheClass (CaseBranch pattern _ _) = case pattern of
+        PatVar _ -> True
+        PatAs _ PatWild -> True
+        PatWild -> True
+        _ -> False
+    checkClassBranch (CaseBranch pattern rhss wheres) = do
+        let (effectivePattern, branchContext) = case pattern of
+                PatVar name -> (PatVar name, extendContextType name classType context)
+                PatAs name _ -> (PatVar name, extendContextType name classType context)
+                _ -> (PatWild, context)
+            branchExpected = case mMotive of
+                Just (motiveVariable, elabMotiveType) -> substitute motiveVariable elabTarget elabMotiveType
+                Nothing -> expected
+        checkAndRebuildBranch synthesizeElab' checkElab' checkWheres' branchContext branchExpected effectivePattern rhss wheres
 
 checkAndRebuildBranch ::
     (Context -> Expression -> Elab (Expression, Expression)) ->

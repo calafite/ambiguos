@@ -558,7 +558,6 @@ isPathConstant term = case term of
 inferPathFamily :: GlobalEnv -> [Term] -> Term -> Visibility -> Term -> Either CoreError Term
 inferPathFamily env locals constant visibility argument = do
     domainSort <- inferSort env locals argument
-    when (domainSort == Prop && isQuotientConstant constant) (Left (QuotientOverProposition argument))
     case pathSignature constant domainSort of
         Pi expected _ codomain -> do
             when (expected /= visibility) (Left (VisibilityMismatch expected visibility))
@@ -573,12 +572,6 @@ pathSignature constant domainSort = case constant of
     Abort -> abortTypeOver domainSort
     Quotient quotientConstant -> quotientSignature quotientConstant domainSort
     _ -> jTypeOver domainSort
-
--- | tell whether a term is one of the quotient constants.
-isQuotientConstant :: Term -> Bool
-isQuotientConstant term = case term of
-    Quotient _ -> True
-    _ -> False
 
 {- | accept the target of a lift, which may be a type of any universe or a proposition.
 

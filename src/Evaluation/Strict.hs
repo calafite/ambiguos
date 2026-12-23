@@ -295,11 +295,20 @@ evalStrictByRun env boolExpr = do
   where
     canonicalEvidence = SValRefl SValErased (SValCon (Identifier "True") [])
 
+{- | evaluates a variable; the proof marker stands for a proof and is never looked up.
+the checker puts it where a proof must not be evaluated, such as the element of a class
+of a proposition, and no source text can spell it.
+-}
+evalStrictVariable :: StrictEnv -> Identifier -> StrictM StrictValue
+evalStrictVariable env ident
+    | Variable ident == proofBinderMarker = pure SValProof
+    | otherwise = evalBoundVariable env ident
+
 {- | resolves a local binding before checking constructors and global definitions.
 local lookup is by typed identity; failures retain the source-facing name.
 -}
-evalStrictVariable :: StrictEnv -> Identifier -> StrictM StrictValue
-evalStrictVariable env ident = case Map.lookup (bindingKey ident) env of
+evalBoundVariable :: StrictEnv -> Identifier -> StrictM StrictValue
+evalBoundVariable env ident = case Map.lookup (bindingKey ident) env of
     Just SValFixedField -> throwStrict (StrictFixedFieldRead ident)
     Just val -> pure val
     Nothing -> do

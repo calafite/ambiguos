@@ -7,7 +7,6 @@ module CoreQuotientTests (testCoreQuotients) where
 
 import AST (Identifier (..), QuotientConstant (..), Visibility (..))
 import Core.Check (check, convertibleIn, infer, weakHeadNormalize)
-import Core.Error (CoreError (..))
 import Core.Syntax (CaseAlt (..), DataDecl (..), GlobalEnv (..), GlobalRef (..), Term (..), emptyGlobalEnv)
 import Core.Validate (validateGlobalEnv)
 import Data.Either (isLeft, isRight)
@@ -15,7 +14,7 @@ import qualified Data.Map.Strict as Map
 import qualified Data.Text as Text
 import Support (assert)
 
--- | the kernel rules of quotients: their signatures, the carrier restriction, the one computation rule, proof irrelevance of the respect proof and the stuck cast along soundness.
+-- | the kernel rules of quotients: their signatures, quotients of propositions, the one computation rule, proof irrelevance of the respect proof and the stuck cast along soundness.
 testCoreQuotients :: IO ()
 testCoreQuotients = do
     testQuotientTypes
@@ -25,17 +24,18 @@ testCoreQuotients = do
     testInduction
     testSoundness
     testStuckTransport
+    testPropositionCarriers
     testRejectedForms
 
--- | the type former lives in the universe of its carrier, over a type and never over a proposition.
+-- | the type former lives in the universe of its carrier, which may be a proposition.
 testQuotientTypes :: IO ()
 testQuotientTypes = do
     assert (infer env [] quotTotal == Right typeSort) "a quotient of numbers is a type"
     assert (infer env [] (quotOf typeSort (Lambda Explicit typeSort (Lambda Explicit typeSort (identityOf (Sort 0) (Bound 1) (Bound 0))))) == Right (Sort 0)) "a quotient of a universe lives one universe up"
     assert (infer env [] (quotOf (Pi Explicit natType natType) functionRelation) == Right typeSort) "a quotient of functions is a type"
     assert (infer env [] (Quotient QuotientType) == Right (quotientTypeSignature typeSort)) "the bare type former has the signature over the lowest sort"
-    assert (isLeft (infer env [] (quotOf (identityOf natType zero zero) propositionRelation))) "a quotient of a proposition is refused"
-    assert (infer env [] (apply (Quotient QuotientType) (identityOf natType zero zero)) == Left (QuotientOverProposition (identityOf natType zero zero))) "the refusal names the carrier"
+    assert (infer env [] (quotOf (identityOf natType zero zero) propositionRelation) == Right Prop) "a quotient of a proposition is a proposition"
+    assert (infer env [] (apply (Quotient QuotientType) (identityOf natType zero zero)) == Right (Pi Explicit (Pi Explicit (identityOf natType zero zero) (Pi Explicit (identityOf natType zero zero) Prop)) Prop)) "the type former over a proposition returns a proposition"
     assert (isLeft (infer env [] (quotOf natType (Lambda Explicit natType (Lambda Explicit natType natType))))) "a relation must return propositions"
     assert (isLeft (infer env [] (Application Implicit (Quotient QuotientType) natType))) "the carrier of a quotient is explicit"
     assert (isLeft (infer env [] (apply (Quotient QuotientType) zero))) "the first argument of a quotient is a type"
@@ -114,6 +114,27 @@ testStuckTransport = do
     assert (convertibleIn env [] classCast (makeIn totalRelation zero) == Right False) "a class moved along soundness is not the first class"
     assert (convertibleIn env [] classCast (makeIn totalRelation (succ' zero)) == Right False) "a class moved along soundness is not the second class"
     assert (convertibleIn env [] reflexiveCast zero == Right True) "soundness between equal classes reduces the eliminator"
+
+-- | a quotient of a proposition is a proposition, its classes are proofs, and a lift out of it reads the proof only through its function, as in Lean.
+testPropositionCarriers :: IO ()
+testPropositionCarriers = do
+    let carrier = identityOf natType zero zero
+        quotient = quotOf carrier propositionRelation
+        classOfProof proof = foldl apply (Quotient QuotientMake) [carrier, propositionRelation, proof]
+        constantTarget = Lambda Explicit carrier (succ' zero)
+        respect = Lambda Explicit carrier (Lambda Explicit carrier (Lambda Explicit carrier (reflOf natType (succ' zero))))
+        liftOut quotientTerm = foldl apply (Quotient QuotientLift) [carrier, propositionRelation, natType, constantTarget, respect, quotientTerm]
+        soundness = foldl apply (Quotient QuotientSound) [carrier, propositionRelation, Bound 1, Bound 0, Bound 0]
+        inductionOver = foldl apply (Quotient QuotientInduction) [carrier, propositionRelation, Lambda Explicit quotient (identityOf quotient (Bound 0) (Bound 0)), Lambda Explicit carrier (reflOf quotient (classOfProof (Bound 0))), Bound 0]
+    assert (infer env [carrier] (classOfProof (Bound 0)) == Right quotient) "the class of a proof is in the quotient"
+    assert (infer env [carrier] (liftOut (classOfProof (Bound 0))) == Right natType) "a lift out of a quotient of a proposition returns data"
+    assert (weakHeadNormalize env (liftOut (classOfProof (Bound 0))) == Right (succ' zero)) "a lift on the class of a proof computes"
+    assert (infer env [carrier, carrier] soundness == Right (identityOf quotient (classOfProof (Bound 1)) (classOfProof (Bound 0)))) "soundness holds over a proposition"
+    assert (isRight (infer env [quotient] inductionOver)) "induction holds over a proposition"
+    assert (convertibleIn env [carrier, carrier] (classOfProof (Bound 0)) (classOfProof (Bound 1)) == Right True) "the classes of two proofs are definitionally equal"
+    assert (convertibleIn env [quotient, quotient] (Bound 0) (Bound 1) == Right True) "two members of a quotient of a proposition are definitionally equal"
+    assert (convertibleIn env [carrier, carrier] (liftOut (classOfProof (Bound 0))) (liftOut (classOfProof (Bound 1))) == Right True) "a lift gives one result for any proof"
+    assert (convertibleIn env [quotTotal, quotTotal] (Bound 0) (Bound 1) == Right False) "two members of a quotient of data stay different"
 
 -- | forms the kernel has no rule for: a match on a class and a datatype that stores a quotient of itself.
 testRejectedForms :: IO ()

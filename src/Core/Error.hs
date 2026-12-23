@@ -33,7 +33,6 @@ data CoreError
     | MultipleDefaultAlternatives
     | MissingReflAlternative
     | DuplicateReflAlternative
-    | QuotientOverProposition !Term
     | ByRunNotClosed !Term
     | UnrecordedByRunFact !Term
     deriving (Eq, Show)

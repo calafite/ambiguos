@@ -22,7 +22,7 @@ module TypeChecker.ProofErasure (
     markProofBinders,
 ) where
 
-import AST (CaseBranch (..), Clause (..), Expression (..), Guard (..), GuardedRhs (..), Identifier, Statement (..), Visibility (..))
+import AST (CaseBranch (..), Clause (..), Expression (..), Guard (..), GuardedRhs (..), Identifier (..), QuotientConstant (..), Statement (..), Visibility (..))
 import qualified Data.Map.Lazy as Map
 import qualified Data.Set as Set
 import Evaluation.Strict (StrictErasure (..), proofBinderMarker)
@@ -119,8 +119,9 @@ markProofBinders context expression = case expression of
             (fmap (markType context) annotation)
             (markProofBinders context definition)
             (markProofBinders (bindWritten name annotation context) body)
-    Application visibility function argument ->
-        Application visibility (markProofBinders context function) (markProofBinders context argument)
+    Application visibility function argument
+        | isPropositionClassMaker context expression -> proofClassMaker
+        | otherwise -> Application visibility (markProofBinders context function) (markProofBinders context argument)
     Case target motive branches ->
         Case (markProofBinders context target) motive (map (markBranch context) branches)
     Projection target field -> Projection (markProofBinders context target) field
@@ -128,6 +129,22 @@ markProofBinders context expression = case expression of
     Tuple elements -> Tuple (map (markProofBinders context) elements)
     ByRun inner -> ByRun (markProofBinders context inner)
     other -> other
+
+{- | tells whether an expression is the constructor of classes applied to a carrier that is a proposition and to a relation.
+the element of such a class is a proof, so it must never be evaluated.
+-}
+isPropositionClassMaker :: Context -> Expression -> Bool
+isPropositionClassMaker context expression = case stripLocated expression of
+    Application Explicit inner _ -> case stripLocated inner of
+        Application Explicit maker carrier -> stripLocated maker == Quotient QuotientMake && isProposition context carrier
+        _ -> False
+    _ -> False
+
+{- | the function that stands for the constructor of classes of a proposition.
+it takes its proof element under the proof marker, so the element is skipped, and it returns a proof.
+-}
+proofClassMaker :: Expression
+proofClassMaker = Lambda Explicit (Identifier "element#") (Just proofBinderMarker) proofBinderMarker
 
 {- | replaces a written type by the proof marker when it is a proposition.
 the type is read in the scope where it is written, so a proposition variable

@@ -87,6 +87,36 @@ preamble =
         , "loopingLift :: ResidueClass -> Int"
         , "loopingLift q = Quot.lift Int SameResidue Int (\\n -> n % 2) (case loopNat Zero of { Zero -> respectResidue; Succ k -> respectResidue }) q"
         , ""
+        , "Holds :: Prop"
+        , "Holds = Id Nat Zero Zero"
+        , ""
+        , "HoldsRelation :: Holds -> Holds -> Prop"
+        , "HoldsRelation a b = Id Nat Zero Zero"
+        , ""
+        , "HoldsClass :: Prop"
+        , "HoldsClass = Quot Holds HoldsRelation"
+        , ""
+        , "holdsProof :: Holds"
+        , "holdsProof = Refl Nat Zero"
+        , ""
+        , "holdsValue :: Holds -> Int"
+        , "holdsValue p = 7"
+        , ""
+        , "holdsRespect :: (a b :: Holds) -> HoldsRelation a b -> Id Int (holdsValue a) (holdsValue b)"
+        , "holdsRespect a b h = Refl Int 7"
+        , ""
+        , "holdsOut :: HoldsClass -> Int"
+        , "holdsOut q = Quot.lift Holds HoldsRelation Int holdsValue holdsRespect q"
+        , ""
+        , "holdsLifted :: Int"
+        , "holdsLifted = holdsOut (Quot.mk Holds HoldsRelation holdsProof)"
+        , ""
+        , "loopingHolds :: Int"
+        , "loopingHolds = holdsOut (Quot.mk Holds HoldsRelation (case loopNat Zero of { Zero -> holdsProof; Succ k -> holdsProof }))"
+        , ""
+        , "directLoopingHolds :: Int"
+        , "directLoopingHolds = Quot.lift Holds HoldsRelation Int holdsValue holdsRespect (Quot.mk Holds HoldsRelation (case loopNat Zero of { Zero -> holdsProof; Succ k -> holdsProof }))"
+        , ""
         , "data Tag :: ParityClass -> Type where"
         , "    TagZero :: Tag (classOf Zero)"
         , ""
@@ -110,6 +140,18 @@ acceptedProbes =
     , ("a quotient identity uses the identity type of the quotient", "congLift :: Id Bool (parityOf (classOf Zero)) (parityOf (classOf two))\ncongLift = J ParityClass (classOf Zero) (\\y _ -> Id Bool (parityOf (classOf Zero)) (parityOf y)) (Refl Bool (parityOf (classOf Zero))) (classOf two) soundProof\n")
     , ("a run computes a lift on a class", "okLift :: Id Bool (not (parityOf (classOf (Succ Zero)))) True\nokLift = byRun (not (parityOf (classOf (Succ Zero))))\n")
     , ("a run ignores the respect proof", "okIgnore :: Id Bool (parityOf (classOf two)) True\nokIgnore = byRun (parityOf (classOf two))\n")
+    , ("a quotient of a proposition is a proposition", "overProp :: Prop\noverProp = Quot (Id Nat Zero Zero) (\\p q -> Id Nat Zero Zero)\n")
+    , ("a quotient of a definition that stands for a proposition", "hiddenCarrier :: Prop\nhiddenCarrier = Quot Holds (\\a b -> Id Nat Zero Zero)\n")
+    , ("a quotient of a function into a proposition", "functionsIntoProp :: Prop\nfunctionsIntoProp = Quot (Nat -> Id Nat Zero Zero) (\\a b -> Id Nat Zero Zero)\n")
+    , ("a quotient of a variable proposition", "variableCarrier :: (p :: Prop) -> Prop\nvariableCarrier p = Quot p (\\a b -> Id Nat Zero Zero)\n")
+    , ("two members of a quotient of a proposition are equal", "holdsIrrelevant :: (q1 q2 :: HoldsClass) -> Id HoldsClass q1 q2\nholdsIrrelevant q1 q2 = Refl HoldsClass q1\n")
+    , ("a lift on a class of a proposition ignores which proof it was made of", "holdsComputes :: (p other :: Holds) -> Id Int (holdsOut (Quot.mk Holds HoldsRelation p)) (holdsValue other)\nholdsComputes p other = Refl Int (holdsValue other)\n")
+    , ("a lift out of a quotient of a proposition into data", "holdsData :: Id Int holdsLifted 7\nholdsData = Refl Int 7\n")
+    , ("soundness over a proposition", "holdsSound :: (a b :: Holds) -> Id HoldsClass (Quot.mk Holds HoldsRelation a) (Quot.mk Holds HoldsRelation b)\nholdsSound a b = Quot.sound Holds HoldsRelation a b (Refl Nat Zero)\n")
+    , ("induction over a quotient of a proposition", "holdsInduction :: (q :: HoldsClass) -> Id HoldsClass q q\nholdsInduction q = Quot.ind Holds HoldsRelation (\\x -> Id HoldsClass x x) (\\a -> Refl HoldsClass (Quot.mk Holds HoldsRelation a)) q\n")
+    , ("a match with a variable pattern on a class", "caseVariable :: ParityClass -> Bool\ncaseVariable q = case q of { x -> parityOf x }\n")
+    , ("a match with a wildcard pattern on a class", "caseWildcard :: ParityClass -> Nat\ncaseWildcard q = case q of { _ -> Zero }\n")
+    , ("a match with a variable pattern on a class of a proposition", "holdsCase :: HoldsClass -> Int\nholdsCase q = case q of { x -> holdsOut x }\n")
     , ("a class in an index position", "castTag :: Tag (classOf Zero) -> Tag (classOf two)\ncastTag t = J ParityClass (classOf Zero) (\\y _ -> Tag y) t (classOf two) soundProof\n\nanyTag :: (q :: ParityClass) -> Tag q -> Nat\nanyTag q t = Zero\n\nuseCast :: Nat\nuseCast = anyTag (classOf two) (castTag TagZero)\n")
     , ("a run moves a value along soundness without reading the proof", "okCast :: Id Bool (J ParityClass (classOf Zero) (\\y _ -> Bool) True (classOf two) soundProof) True\nokCast = byRun (J ParityClass (classOf Zero) (\\y _ -> Bool) True (classOf two) soundProof)\n")
     ]
@@ -124,7 +166,11 @@ elaboratorOnlyProbes =
 rejectedProbes :: [(String, Text, Text)]
 rejectedProbes =
     [ ("a relation must return a proposition", "badRelation :: Type\nbadRelation = Quot Nat (\\a b -> Nat)\n", "Type mismatch")
-    , ("a quotient of a proposition is refused", "overProp :: Type\noverProp = Quot (Id Nat Zero Zero) (\\p q -> Id Nat Zero Zero)\n", "quotient")
+    , ("a quotient of a proposition is not a type", "overPropType :: Type\noverPropType = Quot (Id Nat Zero Zero) (\\p q -> Id Nat Zero Zero)\n", "Type mismatch")
+    , ("a relation over a proposition must return a proposition", "badHoldsRelation :: Prop\nbadHoldsRelation = Quot Holds (\\a b -> Nat)\n", "Type mismatch")
+    , ("a lift out of a quotient of a proposition needs the right respect proof", "badHoldsRespect :: HoldsClass -> Int\nbadHoldsRespect q = Quot.lift Holds HoldsRelation Int holdsValue (\\a b h -> Refl Int 8) q\n", "Type mismatch")
+    , ("a lift cannot read a proof of a proposition with several constructors", "data Pick :: Prop where\n    PickLeft :: Pick\n    PickRight :: Pick\n\nPickRelation :: Pick -> Pick -> Prop\nPickRelation a b = Id Nat Zero Zero\n\npickValue :: Quot Pick PickRelation -> Nat\npickValue q = Quot.lift Pick PickRelation Nat (\\p -> case p of { PickLeft -> Zero; PickRight -> Succ Zero }) (\\a b h -> Refl Nat Zero) q\n", "eliminate")
+    , ("a constructor pattern on a class", "constructorPattern :: ParityClass -> Nat\nconstructorPattern q = case q of { Zero -> Zero }\n", "non-data")
     , ("lift needs a respect proof of the right statement", "badRespect :: ParityClass -> Bool\nbadRespect q = Quot.lift Nat SameParity Bool parity (\\a b h -> Refl Bool True) q\n", "Type mismatch")
     , ("lift needs a respect proof at all", "noRespect :: ParityClass -> Bool\nnoRespect q = Quot.lift Nat SameParity Bool parity q\n", "Type mismatch")
     , ("induction cannot return data", "indData :: ParityClass -> Nat\nindData q = Quot.ind Nat SameParity (\\x -> Nat) (\\a -> a) q\n", "Type mismatch")
@@ -138,9 +184,6 @@ rejectedProbes =
     , ("an index at another class is not an empty match", "noTag :: Tag (classOf (Succ Zero)) -> Void\nnoTag t = case t of {}\n", "Non-exhaustive")
     , ("an index at another class does not refine a constructor", "badTag :: Tag (classOf (Succ Zero)) -> Nat\nbadTag TagZero = Zero\n", "Dependent elimination")
     , ("a datatype cannot store a quotient of itself", "data Self :: Type where\n    MkSelf :: Quot Self (\\a b -> Id Nat Zero Zero) -> Self\n", "positive")
-    , ("a quotient of a definition that stands for a proposition", "Hidden :: Prop\nHidden = Id Nat Zero Zero\n\nhiddenCarrier :: Type\nhiddenCarrier = Quot Hidden (\\a b -> Id Nat Zero Zero)\n", "quotient")
-    , ("a quotient of a function into a proposition", "functionsIntoProp :: Type\nfunctionsIntoProp = Quot (Nat -> Id Nat Zero Zero) (\\a b -> Id Nat Zero Zero)\n", "quotient")
-    , ("a quotient of a variable proposition", "variableCarrier :: (p :: Prop) -> Type\nvariableCarrier p = Quot p (\\a b -> Id Nat Zero Zero)\n", "quotient")
     , ("a match on soundness between concrete numbers is refused", "noMatch :: Id ParityClass (classOf Zero) (classOf two) -> Nat\nnoMatch h = case h of { Refl -> Zero }\n", "Dependent elimination")
     ]
 
@@ -235,11 +278,14 @@ testStrictRuns base = do
     assert (evaluates (Variable (name "soundProof")) == Right SValProof) "a strict run never evaluates a soundness proof"
     assert (evaluates (applied "partialLift" (Literal (LitInt 9))) == Right (SValLit (LitInt 1))) "a strict run lifts through a partial application"
     assert (evaluates (applied "loopingLift" (Literal (LitInt 9))) == Right (SValLit (LitInt 1))) "a strict run never evaluates a respect proof that loops"
+    assert (evaluates (Variable (name "holdsLifted")) == Right (SValLit (LitInt 7))) "a strict run lifts out of a quotient of a proposition"
+    assert (evaluates (Variable (name "loopingHolds")) == Right (SValLit (LitInt 7))) "a strict run never evaluates the proof a class of a proposition is made of, passed as an argument"
+    assert (evaluates (Variable (name "directLoopingHolds")) == Right (SValLit (LitInt 7))) "a strict run never evaluates the proof a class of a proposition is made of, written in place"
 
 -- | the compiler stores a class as its representative and lifts by calling the function.
 testCompiledQuotients :: Context -> IO ()
 testCompiledQuotients base =
-    case eraseSelectedDefinitions base (map Identifier ["residueOf", "classOfInt", "residueOfInt", "partialMake", "partialLift", "loopNat", "loopingLift"]) of
+    case eraseSelectedDefinitions base (map Identifier ["residueOf", "classOfInt", "residueOfInt", "partialMake", "partialLift", "loopNat", "loopingLift", "holdsValue", "holdsOut", "holdsLifted", "loopingHolds", "directLoopingHolds"]) of
         Left errors -> assert False ("the quotient probes failed to erase: " ++ show errors)
         Right lmodule -> do
             let call name arguments = evalExpression lmodule (foldl LApp (LGlobal (Identifier name)) arguments)
@@ -251,4 +297,7 @@ testCompiledQuotients base =
             assert (call "partialMake" [int 5] == Right (LValLit (LitInt 5))) "a partly applied maker is the identity"
             assert (call "partialLift" [int 11] == Right (LValLit (LitInt 1))) "a partly applied lift applies its function"
             assert (call "loopingLift" [int 13] == Right (LValLit (LitInt 1))) "a compiled lift never evaluates a respect proof that loops"
+            assert (call "holdsLifted" [] == Right (LValLit (LitInt 7))) "a compiled lift out of a quotient of a proposition computes"
+            assert (call "loopingHolds" [] == Right (LValLit (LitInt 7))) "a compiled class of a proposition never evaluates its proof, passed as an argument"
+            assert (call "directLoopingHolds" [] == Right (LValLit (LitInt 7))) "a compiled class of a proposition never evaluates its proof, written in place"
             assert (Map.member (Identifier "residueOf") (lmoduleDeclarations lmodule)) "the lifted function is a declaration"

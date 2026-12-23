@@ -834,6 +834,7 @@ lowerCheckedTermWith allowAmbiguous coreEnv mode0 context0 locals0 coreLocals0 e
         literalType headType typeArguments = case (headType, map stripLocations typeArguments) of
             (AST.PrimType primitive, []) -> primitive `elem` [PTInt, PTFloat, PTChar]
             (AST.Variable list, [AST.PrimType PTChar]) -> list == AST.Identifier "List"
+            (AST.Quotient AST.QuotientType, [_, _]) -> True
             _ -> False
 
         isLiteralBranch (CaseBranch pat _ _) = case pat of
