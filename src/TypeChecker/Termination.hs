@@ -139,29 +139,29 @@ data Scope = Scope
     }
 
 {- | for each constructor, one flag per explicit field, true when the field is a function whose result is the data type itself.
-such a field holds a family of children of the value, so applying it to any arguments gives a value that is structurally smaller than the value that holds the field. a field whose result is another type, a type variable or a definition that only unfolds to the data type is not flagged, because the check reads the written type without unfolding anything. the other half of the rule, that the data type is strictly positive, is enforced when the data declaration is accepted.
+such a field holds a family of children of the value, so applying it to any arguments gives a value that is structurally smaller than the value that holds the field. the type of a field is read through its weak-head form, as strict positivity reads it, so a definition that unfolds to a function counts, as it does for the recursor of Lean, which reduces the type of a field before it looks for a recursive argument. a field whose result is another type or a type variable is not flagged, and a computation that is stuck is read as written, so the unfolding is the same one that the positivity check made when the data type was accepted. the other half of the rule, that the data type is strictly positive, is enforced when the data declaration is accepted.
 -}
 recursiveFunctionFields :: Context -> Map.Map Identifier [Bool]
 recursiveFunctionFields context =
     Map.fromList
-        [ (constructor, fieldFlags (resolveAlias context dataName) declared)
+        [ (constructor, fieldFlags context (resolveAlias context dataName) declared)
         | (dataName, info) <- Map.toList (contextData context)
         , (constructor, _) <- dataConstructors info
         , Just declared <- [Map.lookup constructor (contextTypes context)]
         ]
   where
-    fieldFlags owner declared = case stripLocated declared of
-        Pi visibility _ domain codomain
-            | visibility == Explicit -> returnsOwner owner domain : fieldFlags owner codomain
-            | otherwise -> fieldFlags owner codomain
+    fieldFlags ctx owner declared = case stripLocated declared of
+        Pi visibility name domain codomain
+            | visibility == Explicit -> returnsOwner ctx owner domain : fieldFlags (extendContextType name domain ctx) owner codomain
+            | otherwise -> fieldFlags (extendContextType name domain ctx) owner codomain
         _ -> []
 
-    returnsOwner owner domain = case stripLocated domain of
-        Pi _ _ _ codomain -> resultIsOwner owner codomain
+    returnsOwner ctx owner domain = case weakHeadNormalType ctx domain of
+        Pi _ name argument codomain -> resultIsOwner (extendContextType name argument ctx) owner codomain
         _ -> False
 
-    resultIsOwner owner expression = case stripLocated expression of
-        Pi _ _ _ codomain -> resultIsOwner owner codomain
+    resultIsOwner ctx owner expression = case weakHeadNormalType ctx expression of
+        Pi _ name argument codomain -> resultIsOwner (extendContextType name argument ctx) owner codomain
         other -> case unfoldApp other of
             (Variable ident, _) -> resolveAlias context ident == owner
             _ -> False

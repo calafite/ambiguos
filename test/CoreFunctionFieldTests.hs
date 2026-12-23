@@ -104,6 +104,7 @@ testCoreFunctionFields = do
     testOtherTypes
     testLabelledField
     testAppliedCase
+    testUnfoldedField
 
 -- | a function field that does not return the datatype that owns it gives no decrease.
 testOtherTypes :: IO ()
@@ -173,3 +174,40 @@ testAppliedOtherOwner = do
                 , globalDefinitions = Map.fromList [(ident "alphaDepth", alphaDepth), (ident "betaDepth", betaDepth)]
                 }
     assert (validateGlobalEnv environment == Left (NonTerminatingCoreDefinition (ident "alphaDepth"))) "a field bound by an applied match that returns another datatype gives no decrease"
+
+-- | the definition that turns a type into the functions from the integers to it, as a type and a body.
+overDefinition :: (Identifier, (Term, Term))
+overDefinition = (ident "over", (function typeSort typeSort, Lambda Explicit typeSort (function int (Bound 1))))
+
+-- | an environment with the definition of the functions into a type and the given datatypes and definitions.
+overEnvironment :: [(String, DataDecl)] -> [(String, Term, Term)] -> GlobalEnv
+overEnvironment datatypes definitions =
+    emptyGlobalEnv
+        { globalDataDeclarations = Map.fromList [(ident name, declared) | (name, declared) <- datatypes]
+        , globalTypes = Map.fromList ((fst overDefinition, fst (snd overDefinition)) : [(ident name, declaredType) | (name, declaredType, _) <- definitions])
+        , globalDefinitions = Map.fromList ((fst overDefinition, snd (snd overDefinition)) : [(ident name, body) | (name, _, body) <- definitions])
+        }
+
+-- | a field whose type is a definition that unfolds to a function is a function field, and one that unfolds to a function into another datatype is not.
+testUnfoldedField :: IO ()
+testUnfoldedField = do
+    let over argument = apply (definition "over") argument
+        unfoldedTree = declaration [("Leaf", dataType "Tree"), ("Go", function (over (dataType "Tree")) (dataType "Tree"))]
+        depth =
+            Lambda Explicit (dataType "Tree") $
+                Case
+                    (Bound 0)
+                    (Lambda Explicit (dataType "Tree") int)
+                    [ ConstructorAlt (ConstructorRef (ident "Tree") (ident "Leaf")) 0 (Literal (LitInt 0))
+                    , ConstructorAlt (ConstructorRef (ident "Tree") (ident "Go")) 1 (apply (definition "depth") (apply (Bound 0) (Literal (LitInt 0))))
+                    ]
+        accepted = overEnvironment [("Tree", unfoldedTree)] [("depth", function (dataType "Tree") int, depth)]
+        overAlpha = declaration [("MkAlpha", function (over (dataType "Beta")) (dataType "Alpha"))]
+        alphaDepth = Lambda Explicit (dataType "Alpha") (Case (Bound 0) (Lambda Explicit (dataType "Alpha") int) [ConstructorAlt (ConstructorRef (ident "Alpha") (ident "MkAlpha")) 1 (apply (definition "betaDepth") (apply (Bound 0) (Literal (LitInt 0))))])
+        betaDepth = Lambda Explicit (dataType "Beta") (Case (Bound 0) (Lambda Explicit (dataType "Beta") int) [ConstructorAlt (ConstructorRef (ident "Beta") (ident "MkBeta")) 1 (apply (definition "alphaDepth") (Bound 0))])
+        refused =
+            overEnvironment
+                [("Alpha", overAlpha), ("Beta", beta)]
+                [("alphaDepth", function (dataType "Alpha") int, alphaDepth), ("betaDepth", function (dataType "Beta") int, betaDepth)]
+    assert (validateGlobalEnv accepted == Right ()) ("a call through a field whose type unfolds to a function is smaller: " ++ show (validateGlobalEnv accepted))
+    assert (validateGlobalEnv refused == Left (NonTerminatingCoreDefinition (ident "alphaDepth"))) "a field that unfolds to a function into another datatype gives no decrease"

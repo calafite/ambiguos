@@ -488,7 +488,7 @@ intLowerBound depth term = case term of
     _ -> Nothing
 
 {- | the positions of the fields of a constructor that are functions returning the data type itself.
-the constructor type is read as written, without reducing anything: the fields are the products after the parameters, and a field counts when it is a product whose final result is an application of the owning data type. when the number of fields does not match the count a pattern binds, nothing is reported. strict positivity of the data type is checked separately, and a value built from such a field is smaller than the value that holds the field whatever arguments the function gets.
+the fields are the products after the parameters of the constructor type as written. the type of a field is read through its weak-head form, as strict positivity reads it, so a definition that unfolds to a function counts, as it does for the recursor of Lean, which reduces the type of a field before it looks for a recursive argument; a reduction that fails is read as written. a field counts when it is a product whose final result is an application of the owning data type. when the number of fields does not match the count a pattern binds, nothing is reported. strict positivity of the data type is checked separately, and a value built from such a field is smaller than the value that holds the field whatever arguments the function gets.
 -}
 recursiveFunctionFieldPositions :: GlobalEnv -> GlobalRef -> Int -> [Int]
 recursiveFunctionFieldPositions env (ConstructorRef owner constructor) fieldCount =
@@ -503,12 +503,13 @@ recursiveFunctionFieldPositions env (ConstructorRef owner constructor) fieldCoun
     productDomains term = case term of
         Pi _ domain codomain -> domain : productDomains codomain
         _ -> []
-    returnsOwner field = case field of
+    unfolded term = either (const term) id (weakHeadNormalize env term)
+    returnsOwner field = case unfolded field of
         Pi _ _ codomain -> resultIsOwner codomain
         _ -> False
-    resultIsOwner term = case term of
+    resultIsOwner term = case unfolded term of
         Pi _ _ codomain -> resultIsOwner codomain
-        _ -> case applicationSpine term of
+        other -> case applicationSpine other of
             (Global (DataRef name), _) -> name == owner
             _ -> False
 recursiveFunctionFieldPositions _ _ _ = []
