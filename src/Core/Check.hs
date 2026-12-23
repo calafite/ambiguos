@@ -321,9 +321,13 @@ infer env locals term = case term of
         case functionType of
             Pi expected domain codomain -> do
                 when (expected /= visibility) (Left (VisibilityMismatch expected visibility))
-                check env locals argument domain
+                checkArgument function domain
                 pure (substituteTop argument codomain)
             _ -> Left (ExpectedPi functionType)
+      where
+        checkArgument applied domain = case (check env locals argument domain, applicationSpine applied) of
+            (Left typeFailure, (J, [_, _])) -> maybe (Left typeFailure) (either (const (Left typeFailure)) Right . check env locals argument) (motiveIntoProposition domain)
+            (outcome, _) -> outcome
     Let annotation value body -> do
         _ <- inferSort env locals annotation
         check env locals value annotation
@@ -371,6 +375,18 @@ infer env locals term = case term of
             scrutinee
             motive
             alternatives
+
+-- | the type of a path eliminator motive, with the sort it ends in changed to the proposition sort.
+-- the eliminator is sort polymorphic in its motive, because the equality type
+-- is data in a type and a proof of it can move a proof as well as a value.
+-- the motive is first checked against the ordinary type, and this one is only
+-- tried when that fails. a motive type that does not end in the lowest type
+-- sort has no such variant.
+motiveIntoProposition :: Term -> Maybe Term
+motiveIntoProposition motiveType = case motiveType of
+    Pi visibility domain codomain -> Pi visibility domain <$> motiveIntoProposition codomain
+    Sort level | level == -1 -> Just Prop
+    _ -> Nothing
 
 -- | infer the sort of a well-typed expression without identifying proposition
 -- and type universes. non-sort types fail with an expected-sort error.

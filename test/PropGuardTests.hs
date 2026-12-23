@@ -82,6 +82,16 @@ elaboratorProbes =
         , "Expected a Type universe"
         )
     ,
+        ( "a path eliminator motive that returns a number"
+        , "badJ :: (n :: Nat) -> Id Nat n Zero -> Nat\nbadJ n p = J Nat n (\\z _ -> Zero) Zero Zero p\n"
+        , "mismatch"
+        )
+    ,
+        ( "a path eliminator motive that returns a universe"
+        , "badMotive :: (n :: Nat) -> Id Nat n Zero -> Type\nbadMotive n p = J Nat n (\\z _ -> Type) Nat Zero p\n"
+        , "inconsistency"
+        )
+    ,
         ( "a constructor branch beside a wildcard branch"
         , "f :: Choice -> Nat\nf c = case c of\n    LeftChoice -> Zero\n    _ -> Succ Zero\n"
         , "cannot eliminate proposition 'Choice'"
@@ -108,6 +118,14 @@ acceptedProbes =
     ,
         ( "case returning a proof"
         , "swap :: Choice -> Choice\nswap c = case c of\n    LeftChoice -> RightChoice\n    RightChoice -> LeftChoice\n"
+        )
+    ,
+        ( "a path eliminator whose motive returns a proposition"
+        , "moveProof :: (n :: Nat) -> Id Nat n Zero -> Choice -> Choice\nmoveProof n p c = J Nat n (\\z _ -> Choice) c Zero p\n"
+        )
+    ,
+        ( "a path eliminator whose motive returns a product into a proposition"
+        , "moveFunction :: (n :: Nat) -> Id Nat n Zero -> (Choice -> Choice) -> (Choice -> Choice)\nmoveFunction n p f = J Nat n (\\z _ -> Choice -> Choice) f Zero p\n"
         )
     ,
         ( "case with only a wildcard branch returning data"

@@ -76,8 +76,10 @@ import TypeChecker.Types (
     Elab,
     ElabState (..),
     MetaInfo (..),
+    TypeDiagnostic (..),
     TypeError (..),
     UnivConstraint (..),
+    catchElab,
     extendContextLet,
     extendContextType,
     localSpan,
@@ -171,6 +173,29 @@ abortType =
             (Identifier "A")
             (Universe (UFixed (-1)))
             (Pi Explicit (Identifier "_") VoidType (Variable (Identifier "A")))
+
+{- | the type of a partly applied path eliminator whose motive may be a proposition.
+
+the eliminator takes its motive after the type and the left end, and a motive
+that returns a proposition is as valid as one that returns a type, because the
+equality type is data in a type and a proof of it can be used to move a proof.
+given the eliminator applied to those two arguments and its type, this returns
+the same type with the motive allowed to end in the proposition sort, and
+nothing for any other expression. the caller tries the ordinary type first.
+-}
+propositionMotiveType :: Expression -> Expression -> Maybe Expression
+propositionMotiveType function functionType = case (unfoldApp function, functionType) of
+    ((J, [_, _]), Pi visibility parameter motiveType rest) -> do
+        proposition <- motiveIntoProposition motiveType
+        pure (Pi visibility parameter proposition rest)
+    _ -> Nothing
+
+-- | replace the sort a motive type ends in by the proposition sort, when it ends in the lowest type sort.
+motiveIntoProposition :: Expression -> Maybe Expression
+motiveIntoProposition motiveType = case motiveType of
+    Pi visibility parameter domain codomain -> Pi visibility parameter domain <$> motiveIntoProposition codomain
+    Universe (UFixed (-1)) -> Just (Universe (UFixed (-2)))
+    _ -> Nothing
 
 {- | returns the resolved signature for a core type-level builtin.
 compiler consumers share the binder identities established for elaboration.
@@ -650,8 +675,17 @@ synthesizePi context vis parameter domain codomain = do
     pure (Pi vis parameter elabDomain elabCodomain, Universe productLevel)
 synthesizeApplication :: Context -> Expression -> Expression -> Elab (Expression, Expression)
 synthesizeApplication context function argument = do
-    elaboratedFunction <- synthesizeElab context function
-    applyExplicitArgument context elaboratedFunction argument
+    elaboratedFunction@(functionExpression, functionType) <- synthesizeElab context function
+    case propositionMotiveType functionExpression functionType of
+        Nothing -> applyExplicitArgument context elaboratedFunction argument
+        Just propositionType ->
+            catchElab
+                (applyExplicitArgument context elaboratedFunction argument)
+                ( \typeFailure ->
+                    catchElab
+                        (applyExplicitArgument context (functionExpression, propositionType) argument)
+                        (const (throwError (diagError typeFailure)))
+                )
 
 {- | applies an elaborated function to an explicit argument checked against its
 domain.
