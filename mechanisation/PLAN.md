@@ -101,7 +101,22 @@ included).
 
 ## Next
 
-1. The fundamental lemma over `Judg`, one case per rule. Choose the semantic
-   type of a closed type canonically (it is unique), so that telescope
-   hypotheses need no existential family of semantic types.
-2. thm:pure from it; then plan items 7 to 11.
+1. Full/Presupposition: in a formed context, a derivable equality has both
+   sides typed at its type, and the type of a typed term is a type. Needed
+   because El asks for the typing of both closed instances, and the
+   congruence rules (piCong, appCong, conCong, elimCong and the rest) do not
+   carry it. Do not add premises to the rules instead: that would prove the
+   theorems for a smaller system than the paper's. Needs generation for pi,
+   context conversion through Judg.subst, and functionality for telescopes
+   whose base changes (hs over ms in elimCong).
+2. Full/Fundamental. Env is a partial equivalence on substitutions:
+     nil; cons: Env G s s', Meaning i (A s) S, Meaning i (A s') S,
+     Equal (A s) (A s') (sort i), El S (A s) a a'.
+   typed a A:   for related s s', one S interprets (A s), (A s') and
+                El S (A s) (a s) (a s').
+   equal a b A: the same with El S (A s) (a s) (b s').
+   fields:      the same entry by entry, following binds.
+   The syntactic parts of El come from Judg.subst and Judg.functional.
+   Semantic types of declared telescopes: choose Phi T as the unique S with
+   Meaning T S, voidSem otherwise, which gives Tele from fields directly.
+3. thm:pure from it; then plan items 7 to 11.
