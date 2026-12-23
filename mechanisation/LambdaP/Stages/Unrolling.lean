@@ -128,37 +128,56 @@ structure Closed (B : Base) (r : Stages) : Prop where
   facts : ∀ {i earlier b budget}, HasFact r i earlier b budget →
     b.Uses (Known B r) fun _ => True
 
+/-- a stage forgets no name. -/
+theorem WellFormed.known_cons {st : Stage} (h : WellFormed K B (st :: r)) {g : Nat}
+    (known : Known B r g) : Known B (st :: r) g := by
+  cases h with
+  | total =>
+    refine known.imp (fun h => ?_) id
+    show (insertAt _ _ _ _).isSome = true
+    unfold insertAt
+    split
+    · rfl
+    · exact h
+  | @block _ Bl types F _ found _ =>
+    refine known.imp (fun h => ?_) id
+    rw [load_block found]
+    rcases (load B r).addBlock_cases (B := Bl) (F := F) (runtimeName r) types (g := g) with
+      ⟨j, M, m, rfl⟩ | ⟨_, same⟩
+    · rw [((load B r).addBlock_new (runtimeName r) Bl types m).1]; rfl
+    · rw [same]; exact h
+  | partials =>
+    refine known.imp id fun h => ?_
+    simp only [opaques, Option.isSome_or, h, Bool.or_true]
+  | fact => exact known
+
 /-- **a well-formed signature mentions only its own names.** -/
 theorem WellFormed.closed (h : WellFormed K B r) : Closed B r := by
   have uses : ∀ {r r' : Stages} {Γ t A}, (∀ g, Known B r g → Known B r' g) →
       Judge K B r Γ (.typed t A) → t.Uses (Known B r') fun _ => True :=
     fun sub d => d.uses.mono sub fun _ _ => trivial
-  have widen : ∀ {st : Stage} {r : Stages}, (∀ g, Known B r g → Known B (st :: r) g) →
+  have widen : ∀ {st : Stage} {r : Stages}, WellFormed K B (st :: r) →
       Closed B r → (∀ {g A t}, (load B r).sig.definitions g = some (A, t) →
         A.Uses (Known B (st :: r)) (fun _ => True) ∧ t.Uses (Known B (st :: r)) fun _ => True) ∧
       (∀ {p d}, opaques r p = some d → d.type.Uses (Known B (st :: r)) fun _ => True) ∧
       ∀ {i earlier b budget}, HasFact r i earlier b budget →
         b.Uses (Known B (st :: r)) fun _ => True :=
-    fun sub c => ⟨fun f => ⟨(c.definitions f).1.mono sub fun _ _ => trivial,
-      (c.definitions f).2.mono sub fun _ _ => trivial⟩,
-      fun f => (c.partials f).mono sub fun _ _ => trivial,
-      fun f => (c.facts f).mono sub fun _ _ => trivial⟩
+    fun wf c =>
+      have sub := fun g (known : Known B _ g) => wf.known_cons known
+      ⟨fun f => ⟨(c.definitions f).1.mono sub fun _ _ => trivial,
+        (c.definitions f).2.mono sub fun _ _ => trivial⟩,
+        fun f => (c.partials f).mono sub fun _ _ => trivial,
+        fun f => (c.facts f).mono sub fun _ _ => trivial⟩
   induction h with
   | base formed =>
     refine ⟨fun found => ?_, fun found => (by cases found), fun found => (by cases found)⟩
     obtain ⟨_, _, ⟨_, dA⟩, dt⟩ := formed.pure.ordered.definition found
     exact ⟨dA.uses.mono (fun _ h => .inl h) fun _ no => no.elim,
       dt.uses.mono (fun _ h => .inl h) fun _ no => no.elim⟩
-  | @total r g A t _ fresh check _ ih =>
-    have sub : ∀ g', Known B r g' → Known B (.total g A t :: r) g' := by
-      intro g' h
-      refine h.imp (fun h => ?_) id
-      show (insertAt _ _ _ _).isSome = true
-      unfold insertAt
-      split
-      · rfl
-      · exact h
-    obtain ⟨old, op, fa⟩ := widen sub ih
+  | @total r g A t wf fresh check ok ih =>
+    have whole := WellFormed.total wf fresh check ok
+    have sub := fun g (known : Known B r g) => whole.known_cons known
+    obtain ⟨old, op, fa⟩ := widen whole ih
     refine ⟨fun found => ?_, op, fun f => ?_⟩
     · change insertAt _ _ _ _ = _ at found
       unfold insertAt at found
@@ -168,16 +187,10 @@ theorem WellFormed.closed (h : WellFormed K B r) : Closed B r := by
       · exact old found
     · cases f with
       | there f => exact fa f
-  | @block r Bl types F _ found check ih =>
-    have sub : ∀ g', Known B r g' → Known B (.block Bl types :: r) g' := by
-      intro g' h
-      refine h.imp (fun h => ?_) id
-      rw [load_block found]
-      rcases (load B r).addBlock_cases (B := Bl) (F := F) (runtimeName r) types (g := g') with
-        ⟨j, M, m, rfl⟩ | ⟨_, same⟩
-      · rw [((load B r).addBlock_new (runtimeName r) Bl types m).1]; rfl
-      · rw [same]; exact h
-    obtain ⟨old, op, fa⟩ := widen sub ih
+  | @block r Bl types F wf found check ih =>
+    have whole := WellFormed.block wf found check
+    have sub := fun g (known : Known B r g) => whole.known_cons known
+    obtain ⟨old, op, fa⟩ := widen whole ih
     refine ⟨fun {g A t} here => ?_, op, fun f => ?_⟩
     · rw [load_block found] at here
       rcases (load B r).addBlock_cases (B := Bl) (F := F) (runtimeName r) types (g := g) with
@@ -190,12 +203,10 @@ theorem WellFormed.closed (h : WellFormed K B r) : Closed B r := by
         exact old here
     · cases f with
       | there f => exact fa f
-  | @partials r M _ _ _ check _ _ ih =>
-    have sub : ∀ g', Known B r g' → Known B (.partials M :: r) g' := by
-      intro g' h
-      refine h.imp id fun h => ?_
-      simp only [opaques, Option.isSome_or, h, Bool.or_true]
-    obtain ⟨old, op, fa⟩ := widen sub ih
+  | @partials r M wf nodup fresh check bodies ok ih =>
+    have whole := WellFormed.partials wf nodup fresh check bodies ok
+    have sub := fun g (known : Known B r g) => whole.known_cons known
+    obtain ⟨old, op, fa⟩ := widen whole ih
     refine ⟨old, fun {p d} found => ?_, fun f => ?_⟩
     · simp only [opaques, Option.or_eq_some_iff] at found
       rcases found with h | ⟨_, h⟩
@@ -424,6 +435,81 @@ theorem Translates.checked {A t : Tm} (h : Translates K B r T κ) (check : Check
   ⟨Tm.close_scoped h.closed check.1.choose_spec.scoped, Tm.close_scoped h.closed check.2.scoped,
     ⟨_, h.judg check.1.choose_spec⟩, h.judg check.2⟩
 
+/-- **a translation extends over a total definition** which the target declares with its translated
+type and body. -/
+theorem Translates.total_stage {g : Nat} {A t : Tm} (h : Translates (stratified run) B r T κ)
+    (ext : Extends T T') (name : κ.name g = .const g)
+    (check : DefinitionChecked T (A.close κ) (t.close κ))
+    (look : T'.definitions g = some (A.close κ, t.close κ)) :
+    Translates (stratified run) B (.total g A t :: r) T' κ := by
+  have tr' := h.extend ext
+  refine ⟨tr'.closed, tr'.families, tr'.primitives, fun {g' A' t'} found => ?_, tr'.partialConst,
+    fun scope => ?_⟩
+  · change insertAt _ _ _ _ = _ at found
+    unfold insertAt at found
+    split at found
+    · rename_i e
+      cases found
+      rw [e, name]
+      obtain ⟨ca, cb, ⟨i, dA⟩, dt⟩ := check
+      exact ⟨.const look ca cb (dA.extend ext) (dt.extend ext),
+        .unfold look ca cb (dA.extend ext) (dt.extend ext)⟩
+    · exact tr'.total found
+  · cases scope with
+    | there scope => exact tr'.runFact scope
+
+/-- **a translation extends over a structural block** which the target declares with its translated
+types and recursor terms. -/
+theorem Translates.block_stage {Bl : Block} {types : Nat → Tm} {F : Family}
+    (h : Translates (stratified run) B r T κ) (ext : Extends T T')
+    (found : (load B r).sig.families Bl.family = some F)
+    (name : ∀ j M, F.members[j]? = some M → κ.name (Bl.first + j) = .const (Bl.first + j))
+    (check : ∀ j M, F.members[j]? = some M →
+      DefinitionChecked T ((types j).close κ) ((Bl.kernel j M).close κ))
+    (look : ∀ j M, F.members[j]? = some M → T'.definitions (Bl.first + j) =
+      some ((types j).close κ, (Bl.kernel j M).close κ)) :
+    Translates (stratified run) B (.block Bl types :: r) T' κ := by
+  have tr' := h.extend ext
+  refine ⟨tr'.closed, ?_, ?_, fun {g A t} here => ?_, tr'.partialConst, fun scope => ?_⟩
+  · rw [(load_tables B (.block Bl types :: r)).1, ← (load_tables B r).1]
+    exact tr'.families
+  · rw [(load_tables B (.block Bl types :: r)).2, ← (load_tables B r).2]
+    exact tr'.primitives
+  · rw [load_block found] at here
+    rcases (load B r).addBlock_cases (B := Bl) (F := F) (runtimeName r) types (g := g) with
+      ⟨j, M, m, rfl⟩ | ⟨old, same⟩
+    · rw [((load B r).addBlock_new (runtimeName r) Bl types m).1] at here
+      cases here
+      rw [name j M m]
+      obtain ⟨ca, cb, ⟨i, dA⟩, dt⟩ := check j M m
+      exact ⟨.const (look j M m) ca cb (dA.extend ext) (dt.extend ext),
+        .unfold (look j M m) ca cb (dA.extend ext) (dt.extend ext)⟩
+    · rw [same] at here
+      exact tr'.total here
+  · cases scope with
+    | there scope => exact tr'.runFact scope
+
+/-- a translation extends over a run fact with a proof of its translated statement. -/
+theorem Translates.fact_stage {b : Tm} {budget : Nat} (h : Translates (stratified run) B r T κ)
+    (proof : Judg T [] (.typed (κ.fact r.length) (.id boolType (b.close κ) truth))) :
+    Translates (stratified run) B (.fact b budget :: r) T κ := by
+  refine ⟨h.closed, h.families, h.primitives, h.total, h.partialConst, fun scope => ?_⟩
+  cases scope with
+  | here => exact proof
+  | there scope => exact h.runFact scope
+
+/-- a translation of a formed base which keeps its names. -/
+theorem Base.Formed.translates (formed : B.Formed) (keep : ∀ g, κ.name g = .const g)
+    (fact : ∀ i, (κ.fact i).Scoped 0) :
+    Translates (stratified run) B [] B.program.sig κ := by
+  have keep' : κ.Keeps B.program.sig := fun g _ => keep g
+  obtain ⟨fam, prims⟩ := formed.fixed (r := []) keep' ⟨id, id, id⟩
+  refine ⟨⟨fun g => keep g ▸ trivial, fact⟩, fam, prims, fun {g A t} found => ?_,
+    fun found => (by cases found), fun scope => (by cases scope)⟩
+  obtain ⟨ca, cb, ⟨i, dA⟩, dt⟩ := formed.pure.ordered.definition found
+  rw [show A.close _ = A from dA.fixed keep', show t.close _ = t from dt.fixed keep', keep]
+  exact ⟨.const found ca cb dA dt, .unfold found ca cb dA dt⟩
+
 /-- **typing of unrollings, for a signature.** for every choice of block depths which justifies the
 run facts, the interpretation by unrolling is a translation into the base extended by the
 translated total declarations. -/
@@ -431,46 +517,22 @@ theorem WellFormed.unrolled (h : WellFormed (stratified run) B r)
     (just : Justified B depth r) : Unrolled run B depth r := by
   induction h with
   | base formed =>
-    have keep : (unrolling depth []).Keeps B.program.sig := fun _ _ => rfl
-    obtain ⟨fam, prims⟩ := formed.fixed (r := []) keep ⟨id, id, id⟩
-    refine ⟨.refl, fun _ h => h, ⟨fun _ => trivial, fun _ => by simp [unrolling, Tm.Scoped]⟩,
-      fam, prims, fun {g A t} found => ?_, fun found => (by cases found),
-      fun scope => (by cases scope)⟩
-    obtain ⟨ca, cb, ⟨i, dA⟩, dt⟩ := formed.pure.ordered.definition found
-    rw [show A.close _ = A from dA.fixed keep, show t.close _ = t from dt.fixed keep]
-    exact ⟨.const found ca cb dA dt, .unfold found ca cb dA dt⟩
+    exact ⟨.refl, fun _ h => h, formed.translates (fun _ => rfl) fun _ => by
+      simp [unrolling, Tm.Scoped]⟩
   | @total r g A t _ fresh check _ ih =>
     obtain ⟨defines, domain, tr⟩ := ih fun f => just (.there f)
     have chk := tr.checked check
     have free := domain g fresh.1
-    have ext : Extends (target B depth r).sig (target B depth (.total g A t :: r)).sig :=
-      .define _ _ free
-    have tr' := tr.extend ext
-    refine ⟨.define defines free chk, fun g' h => ?_, tr'.closed, tr'.families, tr'.primitives,
-      fun {g' A' t'} found => ?_, tr'.partialConst, fun scope => ?_⟩
-    · change insertAt _ _ _ _ = _ at h ⊢
-      unfold insertAt at h ⊢
-      split at h
-      · cases h
-      · rename_i ne
-        rw [ite_eq_right ne]
-        exact domain g' h
-    · change insertAt _ _ _ _ = _ at found
-      unfold insertAt at found
-      split at found
-      · rename_i e
-        subst e
-        cases found
-        rw [show (unrolling depth (.total g' A t :: r)).name g' = .const g' from
-          unrolling_total fresh.2]
-        have look : (target B depth (.total g' A t :: r)).sig.definitions g' =
-            some (A.close (unrolling depth r), t.close (unrolling depth r)) := by
-          simp [target, Program.addTotal, Signature.define, insertAt]
-        exact ⟨.const look chk.1 chk.2.1 (chk.2.2.1.choose_spec.extend ext) (chk.2.2.2.extend ext),
-          .unfold look chk.1 chk.2.1 (chk.2.2.1.choose_spec.extend ext) (chk.2.2.2.extend ext)⟩
-      · exact tr'.total found
-    · cases scope with
-      | there scope => exact tr'.runFact scope
+    refine ⟨.define defines free chk, fun g' h => ?_, tr.total_stage (.define _ _ free)
+      (unrolling_total fresh.2) chk (by simp [target, Program.addTotal, Signature.define,
+        insertAt])⟩
+    change insertAt _ _ _ _ = _ at h ⊢
+    unfold insertAt at h ⊢
+    split at h
+    · cases h
+    · rename_i ne
+      rw [ite_eq_right ne]
+      exact domain g' h
   | @block r Bl types F wf found check ih =>
     obtain ⟨defines, domain, tr⟩ := ih fun f => just (.there f)
     have fixed := (tr.families found).2
@@ -488,9 +550,9 @@ theorem WellFormed.unrolled (h : WellFormed (stratified run) B r)
     have more : DefinesOver (target B depth r).sig (target B depth (.block Bl types :: r)).sig := by
       rw [target_block found]
       exact (target B depth r).addBlock_defines (B := Bl.close (unrolling depth r)) totalName chk
-    have tr' := tr.extend more.extends
-    refine ⟨defines.trans more, fun g h => ?_, tr'.closed, ?_, ?_, fun {g A t} here => ?_,
-      tr'.partialConst, fun scope => ?_⟩
+    refine ⟨defines.trans more, fun g h => ?_, tr.block_stage more.extends found
+      (fun j M m => unrolling_total (check j M m).1.2)
+      (fun j M m => kernel j M m ▸ (chk j M m).2) fun j M m => ?_⟩
     · rw [load_block found] at h
       rw [target_block found]
       rcases (load B r).addBlock_cases (B := Bl) (F := F) (runtimeName r) types (g := g) with
@@ -500,33 +562,8 @@ theorem WellFormed.unrolled (h : WellFormed (stratified run) B r)
       · rw [same] at h
         exact ((target B depth r).addBlock_old (B := Bl.close (unrolling depth r)) totalName _
           old).1.trans (domain g h)
-    · rw [(load_tables B (.block Bl types :: r)).1, ← (load_tables B r).1]
-      exact tr'.families
-    · rw [(load_tables B (.block Bl types :: r)).2, ← (load_tables B r).2]
-      exact tr'.primitives
-    · rw [load_block found] at here
-      rcases (load B r).addBlock_cases (B := Bl) (F := F) (runtimeName r) types (g := g) with
-        ⟨j, M, m, rfl⟩ | ⟨old, same⟩
-      · rw [((load B r).addBlock_new (runtimeName r) Bl types m).1] at here
-        cases here
-        have fresh := (check j M m).1
-        rw [show (unrolling depth (.block Bl types :: r)).name (Bl.first + j) =
-          .const (Bl.first + j) from unrolling_total fresh.2]
-        obtain ⟨_, ca, cb, ⟨i, dA⟩, dt⟩ := chk j M m
-        have look : (target B depth (.block Bl types :: r)).sig.definitions (Bl.first + j) =
-            some ((types j).close (unrolling depth r),
-              (Bl.close (unrolling depth r)).kernel j M) := by
-          rw [target_block found]
-          exact ((target B depth r).addBlock_new totalName (Bl.close (unrolling depth r))
-            _ m).1
-        rw [show (Bl.kernel j M).close (unrolling depth (.block Bl types :: r)) = _ from
-          kernel j M m]
-        exact ⟨.const look ca cb (dA.extend more.extends) (dt.extend more.extends),
-          .unfold look ca cb (dA.extend more.extends) (dt.extend more.extends)⟩
-      · rw [same] at here
-        exact tr'.total here
-    · cases scope with
-      | there scope => exact tr'.runFact scope
+    · rw [target_block found, kernel j M m]
+      exact ((target B depth r).addBlock_new totalName (Bl.close (unrolling depth r)) _ m).1
   | @partials r M wf nodup fresh check bodies run ih =>
     obtain ⟨defines, domain, tr⟩ := ih fun f => just (.there f)
     have known : ∀ g, (B.program.sig.definitions g).isSome → Known B r g :=
@@ -540,12 +577,8 @@ theorem WellFormed.unrolled (h : WellFormed (stratified run) B r)
       bodies _ here
   | @fact r b budget steps unfoldings wf typed _ _ _ ih =>
     obtain ⟨defines, domain, tr⟩ := ih fun f => just (.there f)
-    refine ⟨defines, domain, tr.closed, tr.families, tr.primitives, tr.total, tr.partialConst,
-      fun scope => ?_⟩
-    cases scope with
-    | here =>
-      rw [unrolling_fact]
-      exact wf.formed.justify defines.extends (just .here)
-    | there scope => exact tr.runFact scope
+    refine ⟨defines, domain, tr.fact_stage ?_⟩
+    rw [unrolling_fact]
+    exact wf.formed.justify defines.extends (just .here)
 
 end LambdaP.Full.Stages

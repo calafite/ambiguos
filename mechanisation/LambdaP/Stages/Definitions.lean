@@ -181,24 +181,70 @@ theorem Stages.Translates.pure {Γ : Ctx} {J : Form} (h : Expands T S κ) (d : J
     Judg S (closeCtx κ Γ) (J.close κ) :=
   h.judg (d.source (K := bareCalculus) (B := bareBase T) (r := []) rfl)
 
+/-- a closing which replaces every definition by a term convertible to it. -/
+def Unfolds (T : Signature) (κ : Closing) : Prop :=
+  ∀ {g A t}, T.definitions g = some (A, t) → Judg T [] (.equal (.const g) (κ.name g) A)
+
+/-- what unfolding means for each judgement: the subject is convertible to its translation. -/
+def Unfolded (T : Signature) (κ : Closing) (Γ : Ctx) : Form → Prop
+  | .typed t A => Judg T Γ (.equal t (t.close κ) A)
+  | .fields s es b => Judg T Γ (.fieldsEqual s (s.close κ) es b)
+  | _ => True
+
+/-- **definitions are abbreviations**: a typed term is convertible to the term with its definitions
+replaced. -/
+theorem Unfolds.judg {Γ : Ctx} {J : Form} (h : Unfolds T κ) (d : Judg T Γ J) :
+    Unfolded T κ Γ J := by
+  induction d <;> simp only [Unfolded, Tm.close] at *
+  case nil => exact .nilEq
+  case cons a s => exact .consEq a s
+  case var found => exact .reflexive (.var found)
+  case sort => exact .reflexive .sort
+  case pi a b => exact .piCong a b
+  case lam _ dB _ a _ b => exact .lamCong a dB b
+  case app f a => exact .appCong f a
+  case letE a x b => exact .letCong a x b
+  case void => exact .reflexive .void
+  case abort a e => exact .abortCong a e
+  case id a x y => exact .idCong a x y
+  case refl a x => exact .reflCong a x
+  case jElim a x y q p d => exact .jCong a x y q p d
+  case litTy => exact .reflexive .litTy
+  case lit => exact .reflexive .lit
+  case prim found _ type a _ => exact .primCong found a type
+  case const found _ _ _ _ _ _ => exact (h found).equalInContext
+  case data found mem dp dix targets params small types uses p ix _ _ _ =>
+    exact .dataCong found mem p ix (.data found mem dp dix targets params small types uses)
+  case con found mem ctor _ _ type p a _ => exact .conCong found mem ctor p a type
+  case elim found mem motive _ _ _ _ _ p ms hs ix s =>
+    exact .elimCong found mem motive p ms hs ix s
+  case conv eq t _ => exact .convEq t eq
+  case litCase branches _ _ _ _ p b d s =>
+    refine .litCaseCong branches (branches.close κ) p (fun v => ?_) (fun v x x' f f' => ?_) d s
+    · rw [find_close _ branches, Option.isSome_map]
+    · rw [find_close _ branches, f] at f'
+      cases f'
+      exact b v x f
+
 /-- **elimination of definitions.** the definitions of an extension are replaced by closed terms
 of the smaller signature, and every judgement is preserved. the names of the smaller signature are
-kept. -/
+kept, and every definition is convertible to the term which replaces it. -/
 theorem DefinesOver.eliminate (h : DefinesOver S T) (sig : Ordered S) :
-    ∃ κ : Closing, κ.Keeps S ∧ Expands T S κ := by
+    ∃ κ : Closing, κ.Keeps S ∧ Expands T S κ ∧ Unfolds T κ := by
   induction h with
   | refl =>
     have keep : Closing.names.Keeps S := fun _ _ => rfl
-    refine ⟨Closing.names, keep, ?_⟩
-    refine ⟨⟨fun _ => trivial, fun _ => trivial⟩, fun found => ⟨found, ?_⟩,
+    refine ⟨Closing.names, keep, ⟨⟨fun _ => trivial, fun _ => trivial⟩, fun found => ⟨found, ?_⟩,
       fun found => ⟨found, (sig.primitive found).fixed keep⟩, fun {g A t} found => ?_,
-      fun found => (by cases found), fun scope => scope.elim⟩
+      fun found => (by cases found), fun scope => scope.elim⟩, fun {g A t} found => ?_⟩
     · exact (sig.checked.family found).fixed keep
     · obtain ⟨ca, cb, ⟨i, dA⟩, dt⟩ := sig.definition found
       rw [show A.close _ = A from dA.fixed keep, show t.close _ = t from dt.fixed keep]
       exact ⟨.const found ca cb dA dt, .unfold found ca cb dA dt⟩
+    · obtain ⟨ca, cb, ⟨i, dA⟩, dt⟩ := sig.definition found
+      exact .reflexive (.const found ca cb dA dt)
   | @define T g A t prev fresh check ih =>
-    obtain ⟨κ, keep, elim⟩ := ih
+    obtain ⟨κ, keep, elim, unfolds⟩ := ih
     have sigT := prev.ordered sig
     have base : S.definitions g = none := by
       cases e : S.definitions g with
@@ -225,9 +271,10 @@ theorem DefinesOver.eliminate (h : DefinesOver S T) (sig : Ordered S) :
         rw [fresh] at found
         cases found
       simp only [Closing.set, ite_eq_right ne]
+    have ext : Extends T (T.define g A t) := .define A t fresh
     refine ⟨κ.set g (t.close κ), keep', ⟨⟨fun h' => ?_, elim.closed.fact⟩, fun {f F} found => ?_,
       fun {o p} found => ?_, fun {h' A' t'} found => ?_, fun found => (by cases found),
-      fun scope => scope.elim⟩⟩
+      fun scope => scope.elim⟩, fun {h' A' t'} found => ?_⟩
     · simp only [Closing.set]
       split
       · exact Tm.close_scoped elim.closed check.2.1
@@ -255,12 +302,26 @@ theorem DefinesOver.eliminate (h : DefinesOver S T) (sig : Ordered S) :
         rw [agree dA, agree dt]
         simp only [Closing.set, ite_eq_right ne]
         exact elim.total found
+    · have whole := found
+      change insertAt _ _ _ _ = _ at found
+      unfold insertAt at found
+      split at found
+      · rename_i e
+        subst e
+        cases found
+        obtain ⟨ca, cb, ⟨i, dA⟩, dt⟩ := check
+        simp only [Closing.set, ite_true]
+        exact .trans (.unfold whole ca cb (dA.extend ext) (dt.extend ext))
+          ((unfolds.judg dt : Judg T [] (.equal t (t.close κ) A)).extend ext)
+      · rename_i ne
+        simp only [Closing.set, ite_eq_right ne]
+        exact (unfolds found).extend ext
 
 /-- **a definitional extension is conservative**: a closed type of the smaller signature with an
 inhabitant in the extension has one in the smaller signature. -/
 theorem DefinesOver.conservative (h : DefinesOver S T) (sig : Ordered S) {A t : Tm}
     (type : IsType S [] A) (d : Judg T [] (.typed t A)) : ∃ u, Judg S [] (.typed u A) := by
-  obtain ⟨κ, keep, elim⟩ := h.eliminate sig
+  obtain ⟨κ, keep, elim, _⟩ := h.eliminate sig
   obtain ⟨i, dA⟩ := type
   have out := elim.pure d
   simp only [Form.close] at out

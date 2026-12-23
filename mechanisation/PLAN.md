@@ -934,3 +934,34 @@ gives the runtime case).
 
 Difference in the proof. The last sentence of lem:witness needs thm:pure only at the pure base,
 not at the translated signature, because the definitions of the target are eliminated.
+
+## C. Auxiliary globals and simulation (2026-12-23)
+
+- Stages/ErasureMap: `erase_identity` (**`|t†| = |t|†`** for a translation which renames constants),
+  `runtimeWith_close` (the same for the clauses of a structural block), `Erasable.close`,
+  `Pure.bodies_mapNames`.
+- Stages/Presentation: `present B aux k r` (the paper's Σ'_k: `p_0, ..., p_k` declared by depth across
+  the block), `dagger` (t†), `Extension` (pure extensions of the base), `WellFormed.presented`: the
+  presentation is a pure extension, t ↦ t† preserves typing and conversion, and its runtime bodies
+  satisfy **eq:square** (`Presented.total`, `Presented.witness`, `Presented.body`). The premise is
+  `Settled`: at each run fact b_i† is convertible to `True` in the presentation of its prefix.
+  `WellFormed.auxiliary`: auxiliary names exist for every well-formed signature.
+- Stages/Expansion: `Expanding.entry` (expanding p_j gives U^j(p)), `Presented.expands` (the expansion
+  is a translation of Σ'_k into the target of the interpretation), `WellFormed.justified`.
+- Stages/Simulate: `Eval.mapNames` (evaluation does not depend on names), `Presented.square`,
+  `Presented.simulation` (**lem:simulation**, with `ValRel k (k - u)`, equal steps, and a run which has
+  no auxiliary global of depth zero), `Presented.simulation_ground`. The induction is the one of
+  `Simulation.lean`, reused.
+- Stages/Observations: observation types and decodings pass from the base to every pure extension
+  (`Observation.extend`, `Decoding.define`), the booleans are an observation type with a decoding in
+  every signature with the kernel claims.
+
+## D. Conservativity (2026-12-23)
+
+- Stages/Discriminate: `refute_typed`, a closed function from `Id Bool False True` to the empty type.
+- Stages/Conservativity: `BoolAdequate` and `Simulates` for any evaluator, `WellFormed.settled` (the
+  induction on stages, a fact uses the presentation of its prefix), `WellFormed.interpretation`,
+  `WellFormed.conservative` ((i) to (ii) of cor:iff), `Base.Formed.boolAdequate` (from thm:pure),
+  `conservativity` (**thm:conservativity**, with `PureTheorem` at every pure extension of the base as
+  an explicit hypothesis), `conservative` and `consistent` (no hypothesis besides `Covered`: tables on
+  literals or no tables, no indexed family, or tables before indexed families).

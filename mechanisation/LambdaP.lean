@@ -151,3 +151,10 @@ import LambdaP.Stages.Definitions
 import LambdaP.Stages.Blocks
 import LambdaP.Stages.Unrolling
 import LambdaP.Stages.Witness
+import LambdaP.Stages.ErasureMap
+import LambdaP.Stages.Presentation
+import LambdaP.Stages.Expansion
+import LambdaP.Stages.Simulate
+import LambdaP.Stages.Observations
+import LambdaP.Stages.Discriminate
+import LambdaP.Stages.Conservativity
