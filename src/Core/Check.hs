@@ -160,10 +160,12 @@ conv env unfoldedL unfoldedR left right = do
 sameFloat :: Double -> Double -> Bool
 sameFloat = sameFloatForConversion
 
+-- | compare core terms structurally, including distinct proposition and type sorts.
 sameCoreTerm :: Term -> Term -> Bool
 sameCoreTerm left right = case (left, right) of
     (Bound i, Bound j) -> i == j
     (Global a, Global b) -> a == b
+    (Prop, Prop) -> True
     (Sort a, Sort b) -> a == b
     (Lambda v1 d1 b1, Lambda v2 d2 b2) -> v1 == v2 && sameCoreTerm d1 d2 && sameCoreTerm b1 b2
     (Application v1 f1 a1, Application v2 f2 a2) -> v1 == v2 && sameCoreTerm f1 f2 && sameCoreTerm a1 a2
@@ -205,6 +207,8 @@ whnfPure env term = runNormalize (whnf env Set.empty term)
 weakHeadNormalize :: GlobalEnv -> Term -> Either CoreError Term
 weakHeadNormalize = whnfPure
 
+-- | infer a term's type in the local context. binders are checked by sort,
+-- products use impredicative proposition formation, and failures remain explicit.
 infer :: GlobalEnv -> [Term] -> Term -> Either CoreError Term
 infer env locals term = case term of
     Bound i
@@ -214,10 +218,11 @@ infer env locals term = case term of
     Sort level
         | level >= -1 -> Right (Sort (level + 1))
         | otherwise -> Left (ExpectedSort term)
+    Prop -> Right typeSort
     Pi _ domain codomain -> do
-        domainLevel <- inferSort env locals domain
-        codomainLevel <- inferSort env (domain : locals) codomain
-        pure (Sort (max domainLevel codomainLevel))
+        domainSort <- inferSort env locals domain
+        codomainSort <- inferSort env (domain : locals) codomain
+        productSort domainSort codomainSort
     Lambda visibility domain body -> do
         _ <- inferSort env locals domain
         bodyType <- infer env (domain : locals) body
@@ -278,13 +283,32 @@ infer env locals term = case term of
             motive
             alternatives
 
-inferSort :: GlobalEnv -> [Term] -> Term -> Either CoreError Int
+-- | infer the sort of a well-typed expression without identifying proposition
+-- and type universes. non-sort types fail with an expected-sort error.
+inferSort :: GlobalEnv -> [Term] -> Term -> Either CoreError Term
 inferSort env locals term = do
     ty <- infer env locals term >>= whnfPure env
     case ty of
-        Sort level | level >= -1 -> Right level
+        Prop -> Right Prop
+        Sort level | level >= -1 -> Right (Sort level)
         _ -> Left (ExpectedSort ty)
 
+-- | form a product sort, using proposition as the lowest domain level.
+-- malformed sort terms return the original expected-sort failure.
+productSort :: Term -> Term -> Either CoreError Term
+productSort _ Prop = Right Prop
+productSort domainSort codomainSort = do
+    domainLevel <- sortLevel domainSort
+    codomainLevel <- sortLevel codomainSort
+    pure (Sort (max domainLevel codomainLevel))
+
+-- | extract a numeric universe level without conflating it with proposition sort.
+sortLevel :: Term -> Either CoreError Int
+sortLevel Prop = Right minBound
+sortLevel (Sort level) | level >= -1 = Right level
+sortLevel term = Left (ExpectedSort term)
+
+-- | check a term against a type using type-universe cumulativity only.
 check :: GlobalEnv -> [Term] -> Term -> Term -> Either CoreError ()
 check env locals term expected = do
     actual <- infer env locals term
@@ -295,6 +319,9 @@ check env locals term expected = do
         actualHead <- whnfPure env actual
         expectedHead <- whnfPure env expected
         case (actualHead, expectedHead) of
+            (Prop, Prop) -> Right True
+            (Prop, Sort _) -> Right False
+            (Sort _, Prop) -> Right False
             (Sort a, Sort b) -> Right (a <= b)
             _ -> convertible env actual expected
 

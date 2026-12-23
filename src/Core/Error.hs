@@ -15,6 +15,7 @@ data CoreError
     | TypeMismatch !Term !Term
     | ConversionFuelExhausted
     | ExpectedDataType !Term
+    | PropEliminationForbidden !Identifier
     | InvalidCaseMotive !Term
     | CaseMotiveVisibility !Int !Visibility !Visibility
     | CaseMotiveDomain !Int !Term !Term

@@ -22,7 +22,7 @@ import Control.Monad (forM_, unless, when)
 import Control.Monad.State.Strict (StateT (..), evalStateT, get, put)
 import Core.Check (CoreError, check, convertible, inferSort, weakHeadNormalize)
 import Core.Check.Case (reduceCase)
-import Core.Error (CoreError (ByRunNotClosed, ConversionFuelExhausted))
+import Core.Error (CoreError (ByRunNotClosed, ConversionFuelExhausted, ExpectedSort))
 import Core.Syntax (CaseAlt (..), DataDecl (..), GlobalEnv (..), GlobalRef (..), Term (..), alternativeBody)
 import Core.Term (applicationSpine, isClosedCore, substituteTop)
 import Data.Graph (SCC (..), stronglyConnComp)
@@ -137,22 +137,24 @@ peelNormalized env term = do
             pure ((visibility, domain) : rest, result)
         _ -> Right ([], normalized)
 
-{- | validate one inductive declaration. its type must end in a sort, its
-parameters must be uniform, and every constructor field must fit that sort;
-the first invalid constructor shape is returned.
+{- | validate one inductive declaration. its result must be a sort, parameters
+must be uniform, and Type fields must fit the declared universe. Prop fields
+have no universe bound; invalid constructor shapes return their first error.
 -}
 validateData :: GlobalEnv -> (Identifier, DataDecl) -> Either ValidationError ()
 validateData env (name, declaration) = do
     either (Left . InvalidDataType name) (const (Right ())) (inferSort env [] (coreDataType declaration))
     (dataBinders, dataResult) <- either (Left . InvalidDataType name) Right (peelNormalized env (coreDataType declaration))
     dataSort <- case dataResult of
-        Sort level | level >= -1 -> Right level
+        Prop -> Right Prop
+        Sort level | level >= -1 -> Right (Sort level)
         _ -> Left (DataResultNotSort name dataResult)
     let total = length dataBinders
         parameters = coreDataParameterCount declaration
     if parameters < 0 || parameters > total then Left (InvalidDataParameterCount name parameters total) else Right ()
     mapM_ (validateConstructor dataSort total parameters dataBinders) (Map.toAscList (coreDataConstructors declaration))
   where
+    -- | check constructor parameters and fields against the enclosing datatype.
     validateConstructor dataSort total parameters dataBinders (constructor, constructorType) = do
         either (Left . InvalidConstructorType name constructor) (const (Right ())) (inferSort env [] constructorType)
         (binders, normalized) <- either (Left . InvalidConstructorType name constructor) Right (peelNormalized env constructorType)
@@ -185,8 +187,15 @@ validateData env (name, declaration) = do
                     unless same (Left (ConstructorParameterDomainMismatch name constructor position expectedDomain fieldDomain))
                 else do
                     fieldSort <- either (Left . InvalidConstructorType name constructor) Right (inferSort env locals fieldDomain)
-                    unless (fieldSort <= dataSort) (Left (ConstructorFieldUniverseTooLarge name constructor fieldSort dataSort))
+                    checkFieldSort dataSort fieldSort
             checkBinders parametersCount (fieldDomain : locals) rest
+        -- | compare a field sort with the explicit proposition or numeric sort.
+        checkFieldSort Prop _ = Right ()
+        checkFieldSort (Sort _) Prop = Right ()
+        checkFieldSort (Sort dataLevel) (Sort fieldLevel)
+            | fieldLevel <= dataLevel = Right ()
+            | otherwise = Left (ConstructorFieldUniverseTooLarge name constructor fieldLevel dataLevel)
+        checkFieldSort _ fieldSort = Left (InvalidConstructorType name constructor (ExpectedSort fieldSort))
 
 {- | collect every datatype reachable through a term and its transparent
 definitions. normalization and traversal share a fuel budget; repeated stuck

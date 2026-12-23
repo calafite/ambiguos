@@ -4,7 +4,7 @@
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 [![Language: Haskell](https://img.shields.io/badge/Haskell-GHC%209.10-5e5086.svg)](https://www.haskell.org/)
 
-**Ambiguos** is a dependently typed functional programming language and interactive proof assistant founded on the **Predicative Calculus of Inductive Constructions** with Martin-Löf identity types, constraint-solved floating universes (*typical ambiguity*), higher-kinded type classes, and a glued Normalization-by-Evaluation (NbE) kernel.
+**Ambiguos** is a dependently typed functional programming language and interactive proof assistant founded on a predicative calculus of inductive constructions with an impredicative proposition sort in its trusted core, Martin-Löf identity types, constraint-solved floating universes (*typical ambiguity*), higher-kinded type classes, and a glued Normalization-by-Evaluation (NbE) kernel.
 
 ![Ambiguos interactive REPL showcase](docs/repl-showcase.jpg)
 
@@ -12,7 +12,7 @@
 
 ## Key Features
 
-- **Sound Dependent Kernel**: Stratified predicative universes (`Type 0`, `Type 1`, …) with constraint-solved floating `Type`, strict positivity checking across mutually inductive types, exhaustive and irrefutable pattern-coverage verification, and Lee–Jones–Ben-Amram **size-change termination** across single and mutually recursive definitions (with an explicit `partial` modifier for general recursion).
+- **Impredicative Prop in the Trusted Core**: An explicit proposition sort supports impredicative products, proof-valued constructor fields, and large elimination only for empty or syntactic subsingleton propositions. It remains distinct from numeric Type universes; source syntax and elaboration are deferred.
 - **Indexed Inductive Families & `Refl` Matching**: GADT-style indexed families (`Vec`, `Fin`), first-order dependent index unification, automatic elimination of absurd branches (`Fin Zero`, `Id Nat Zero (Succ Zero)`), and direct pattern matching on `Refl` alongside the primitive `J` eliminator.
 - **Type Classes, Superclasses & Higher-Kinded Types**: Dictionary-passing elaboration supporting superclass hierarchies (`class Eq a => Ord a`, `class Semigroup a => Monoid a`), higher-kinded parameters (`Functor`, `Monad`), automatic constraint generalisation on unannotated definitions, and global instance coherence verification.
 - **Interactive Proof Assistant**: Named typed holes (`?goal`) reporting expected types, local contexts, dependent index refinements, and active class constraints; `:hole` inspection; type-directed `:split` case-splitting that omits impossible constructors; binder-named metavariables; compact side-by-side type mismatch diagnostics; and context-aware tab completion.

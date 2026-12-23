@@ -401,9 +401,11 @@ lowerCheckedTermWith allowAmbiguous coreEnv mode0 context0 locals0 coreLocals0 e
                                     | Set.member name dataNames -> Right (Core.Global (Core.DataRef name))
                                     | otherwise -> Right (Core.Global (Core.DefinitionRef name))
 
+        -- | keep proposition and universe terms in type mode while lowering.
         effectiveModeFor mode expectedCore = case mode of
             TypeMode -> TypeMode
             ValueMode -> case expectedCore >>= whnfMaybe coreEnv of
+                Just Core.Prop -> TypeMode
                 Just (Core.Sort _) -> TypeMode
                 _ -> ValueMode
 
@@ -565,7 +567,7 @@ lowerCheckedTermWith allowAmbiguous coreEnv mode0 context0 locals0 coreLocals0 e
                             (parameterArguments, indexArguments) = splitAt effectiveParamCount typeArguments
                         unless (length typeArguments == length allBinders) (Left (UnsupportedDependentCase expression))
                         (loweredParams, indexCoreBinders) <- resolveIndexBinders context locals coreLocals dataName info effectiveParamCount paramBinders indexBindersInfo parameterArguments
-                        let indexModes = [case fromMaybe dom (whnfMaybe coreEnv dom) of Core.Sort _ -> TypeMode; _ -> ValueMode | (_, dom) <- indexCoreBinders]
+                        let indexModes = [case fromMaybe dom (whnfMaybe coreEnv dom) of Core.Prop -> TypeMode; Core.Sort _ -> TypeMode; _ -> ValueMode | (_, dom) <- indexCoreBinders]
                             maybeSources = optionalIndexVariables (Set.fromList (contextLocals context ++ locals)) indexArguments
                             maybeTargetIdx = elemIndex targetName locals
                             indexSourcePairs = [(i, srcIdx) | (i, Just srcName) <- zip [0 ..] maybeSources, Just srcIdx <- [elemIndex srcName locals], Just srcIdx /= maybeTargetIdx]
@@ -1082,6 +1084,9 @@ substWhereStmt f stmt = case stmt of
     AST.Definition isP name mTy val -> AST.Definition isP name (fmap f mTy) (f val)
     _ -> stmt
 
+-- | convert checked core back to source-shaped expressions for lowering helpers.
+-- prop has no surface form in this slice, so it becomes a named hole and cannot
+-- be mistaken for a numeric universe.
 coreToSurface :: Set Identifier -> [Identifier] -> Term -> Expression
 coreToSurface taken0 locals0 = go (Set.union taken0 (Set.fromList disambiguated)) disambiguated
   where
@@ -1099,6 +1104,7 @@ coreToSurface taken0 locals0 = go (Set.union taken0 (Set.fromList disambiguated)
         Core.Global (Core.DefinitionRef name) -> AST.Variable name
         Core.Global (Core.DataRef name) -> AST.Variable name
         Core.Global (Core.ConstructorRef _ name) -> AST.Variable name
+        Core.Prop -> AST.Hole (Just (Identifier "Prop"))
         Core.Sort level -> AST.Universe (UFixed level)
         Core.Lambda vis dom body ->
             let v = freshLocalIdentifier (Identifier "_x") taken

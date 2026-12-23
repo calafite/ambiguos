@@ -18,11 +18,12 @@ import AST (Identifier, Literal, PrimOp, PrimType, Visibility)
 import Data.Map.Strict (Map)
 import qualified Data.Map.Strict as Map
 
--- | explicit core terms. locals use de Bruijn indices, so alpha-equivalence is
--- structural equality. the lowest sort is source @type@, followed by @type 0@.
+-- | explicit core terms. locals use de Bruijn indices, and proposition sorts
+-- remain distinct from every numeric type universe.
 data Term
     = Bound !Int
     | Global !GlobalRef
+    | Prop
     | Sort !Int
     | Lambda !Visibility !Term !Term
     | Application !Visibility !Term !Term
