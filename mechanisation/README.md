@@ -39,7 +39,7 @@ successful source run and the simulation produces a target run.
 `native_decide` facts about `partial` definitions. It is a program, not a
 theorem: what it produces is checked by the kernel, and nothing is claimed
 about when it succeeds. `CertifyExamples.lean` lists what it accepts and what
-it must refuse.
+it must refuse, and `CertifyStress.lean` holds the larger cases.
 
 It refuses inductive families which mention a partial constant, facts which
 the kernel cannot compute (opaque primitives such as `mixHash`, `Float` aside,

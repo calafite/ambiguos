@@ -7,3 +7,4 @@ import LambdaP.CertifyExamples
 import LambdaP.SharedHits
 import LambdaP.Derivation
 import LambdaP.Countdown
+import LambdaP.CertifyStress
