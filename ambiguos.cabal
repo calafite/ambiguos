@@ -189,12 +189,15 @@ test-suite ambiguos-test
                     , CoreDataTests
                     , CorePropTests
                     , CoreIdentityTests
+                    , CoreFunctionFieldTests
                     , CoreQuotientTests
                     , CorePrimitiveTests
                     , CoreIrrelevanceTests
                     , CoreExplainTests
                     , PreludeTrustTests
                     , SharedGlobalTests
+                    , FunctionFieldTests
+                    , ProbeSupport
                     , PropGuardTests
                     , CoreCaseTests
                     , CoreSpecialCaseTests

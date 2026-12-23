@@ -3,7 +3,7 @@
 {-
 author: Walter Linhares
 created: 2026-11-29
-modified: 2026-12-18
+modified: 2026-12-23
 -}
 
 module TypeChecker.Declarations.Definition (
@@ -202,7 +202,7 @@ checkDefinitionWith generalizeDecl isPartial context name maybeDeclaredType body
                                 elabBody <- checkElab recursiveContext bodyTerm elabDeclType
                                 finishElaborationStrict
                                 zonkedBodyTerm <- zonk elabBody
-                                unless isPartial (checkTerminationElab name zonkedBodyTerm)
+                                unless isPartial (checkTerminationElab context name zonkedBodyTerm)
                                 zonkedFinalType <- zonk elabDeclType
                                 pure (zonkedBodyTerm, zonkedFinalType)
                             Nothing -> do
@@ -218,7 +218,7 @@ checkDefinitionWith generalizeDecl isPartial context name maybeDeclaredType body
                                 finishElaboration
                                 zonkedType <- zonk rawType
                                 zonkedBodyTerm <- zonk elabBody
-                                unless isPartial (checkTerminationElab name zonkedBodyTerm)
+                                unless isPartial (checkTerminationElab context name zonkedBodyTerm)
                                 zonkedFinalType <- zonk zonkedType
                                 when isPartial $
                                     void (checkPartialWitness elabOps context name zonkedFinalType)

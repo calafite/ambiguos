@@ -11,6 +11,7 @@ module TypeChecker.Termination
     , checkInstanceTerminationElab
     , checkMutualTermination
     , checkMutualTerminationElab
+    , recursiveFunctionFields
     ) where
 
 import AST
@@ -36,9 +37,11 @@ import Substitution (freeVariables, patternBindings, statementBindings)
 import TypeChecker.Meta (stripLocated, unfoldApp)
 import TypeChecker.Types
     ( Context (..)
+    , DataInfo (..)
     , Elab
     , TypeError (..)
     , extendContextType
+    , resolveAlias
     , throwError
     , weakHeadNormalType
     )
@@ -131,12 +134,45 @@ data Scope = Scope
     { scopeSizes :: Map.Map Identifier (Int, SizeRelation)
     , scopeBounded :: Set.Set Identifier
     , scopeShapes :: [(Expression, (Int, SizeRelation))]
+    , scopeConstructors :: Map.Map Identifier [Bool]
+    , scopeFunctionFields :: Set.Set Identifier
     }
+
+{- | for each constructor, one flag per explicit field, true when the field is a function whose result is the data type itself.
+such a field holds a family of children of the value, so applying it to any arguments gives a value that is structurally smaller than the value that holds the field. a field whose result is another type, a type variable or a definition that only unfolds to the data type is not flagged, because the check reads the written type without unfolding anything. the other half of the rule, that the data type is strictly positive, is enforced when the data declaration is accepted.
+-}
+recursiveFunctionFields :: Context -> Map.Map Identifier [Bool]
+recursiveFunctionFields context =
+    Map.fromList
+        [ (constructor, fieldFlags (resolveAlias context dataName) declared)
+        | (dataName, info) <- Map.toList (contextData context)
+        , (constructor, _) <- dataConstructors info
+        , Just declared <- [Map.lookup constructor (contextTypes context)]
+        ]
+  where
+    fieldFlags owner declared = case stripLocated declared of
+        Pi visibility _ domain codomain
+            | visibility == Explicit -> returnsOwner owner domain : fieldFlags owner codomain
+            | otherwise -> fieldFlags owner codomain
+        _ -> []
+
+    returnsOwner owner domain = case stripLocated domain of
+        Pi _ _ _ codomain -> resultIsOwner owner codomain
+        _ -> False
+
+    resultIsOwner owner expression = case stripLocated expression of
+        Pi _ _ _ codomain -> resultIsOwner owner codomain
+        other -> case unfoldApp other of
+            (Variable ident, _) -> resolveAlias context ident == owner
+            _ -> False
 
 type RecursiveCall = [Maybe SizeRelation]
 
-checkTermination :: Identifier -> Expression -> Either TypeError ()
-checkTermination name definition
+{- | structural termination of one definition, given the constructors whose function fields hold smaller values.
+a definition that never calls itself is accepted; otherwise its calls must decrease lexicographically in some order of the explicit arguments.
+-}
+checkTermination :: Map.Map Identifier [Bool] -> Identifier -> Expression -> Either TypeError ()
+checkTermination constructors name definition
     | Set.notMember name (freeVariables definition) = pure ()
     | decreasesLexicographically (recursiveCalls name initialScope body) = pure ()
     | otherwise = Left (NonTerminatingDefinition name)
@@ -148,6 +184,8 @@ checkTermination name definition
             { scopeSizes = Map.fromList (zip explicitParameters (zip [0 ..] (repeat NotLarger)))
             , scopeBounded = Set.empty
             , scopeShapes = []
+            , scopeConstructors = constructors
+            , scopeFunctionFields = Set.empty
             }
 
 leadingParameters :: Expression -> ([(Visibility, Identifier)], Expression)
@@ -173,10 +211,12 @@ decreasesLexicographically calls = any descendsAt [0 .. maximum (map length call
                 && elem (Just StrictlySmaller) relations
                 && decreasesLexicographically remaining
 
+-- | forgets every fact about names that a new binder shadows.
 unbind :: [Identifier] -> Scope -> Scope
 unbind names scope =
     scope
         { scopeSizes = foldr Map.delete (scopeSizes scope) names
+        , scopeFunctionFields = foldr Set.delete (scopeFunctionFields scope) names
         , scopeBounded = foldr Set.delete (scopeBounded scope) names
         , scopeShapes = [shape | shape@(expression, _) <- scopeShapes scope, Set.disjoint (freeVariables expression) (Set.fromList names)]
         }
@@ -255,10 +295,23 @@ argumentSourceRelation scope argument = case stripLocated argument of
         , Just (origin, _) <- Map.lookup variable (scopeSizes scope)
         , Set.member variable (scopeBounded scope) ->
             Just (origin, StrictlySmaller)
-    other ->
-        case [(origin, relation) | (shape, (origin, relation)) <- scopeShapes scope, shape == explicitShape other] of
-            match : _ -> Just match
-            [] -> Nothing
+    other
+        | Just origin <- functionFieldOrigin scope other -> Just (origin, StrictlySmaller)
+        | otherwise ->
+            case [(origin, relation) | (shape, (origin, relation)) <- scopeShapes scope, shape == explicitShape other] of
+                match : _ -> Just match
+                [] -> Nothing
+
+{- | the parameter an application of a function field is smaller than.
+the head must be a name bound by a constructor pattern to a function field that returns the data type, and that name must be strictly smaller than the parameter it came from. whatever arguments the function gets, the result is one of the children held by the value that was matched.
+-}
+functionFieldOrigin :: Scope -> Expression -> Maybe Int
+functionFieldOrigin scope expression = case unfoldApp expression of
+    (Variable function, _ : _)
+        | Set.member function (scopeFunctionFields scope)
+        , Just (origin, StrictlySmaller) <- Map.lookup function (scopeSizes scope) ->
+            Just origin
+    _ -> Nothing
 
 argumentRelation :: Scope -> Int -> Expression -> Maybe SizeRelation
 argumentRelation scope position argument = case argumentSourceRelation scope argument of
@@ -335,9 +388,28 @@ matchScope target pattern scope =
                 | Just size <- Map.lookup variable (scopeSizes scope) ->
                     cleared
                         { scopeSizes = foldr (uncurry Map.insert) (scopeSizes cleared) (patternSizes size pattern)
+                        , scopeFunctionFields = Set.union (Set.fromList (patternFunctionFields (scopeConstructors scope) pattern)) (scopeFunctionFields cleared)
                         , scopeShapes = [(shape, size) | PatCon _ _ <- [pattern], Just shape <- [patternShape pattern]] ++ scopeShapes cleared
                         }
             _ -> cleared
+
+{- | the names a pattern binds to function fields that return the data type.
+a field is read from the flags of its constructor, so a name bound to a field of another kind, to a wildcard or to a nested pattern is never listed, and the walk goes through nested constructor patterns.
+-}
+patternFunctionFields :: Map.Map Identifier [Bool] -> Pattern -> [Identifier]
+patternFunctionFields constructors pattern = case pattern of
+    PatCon constructor arguments ->
+        let flags = Map.findWithDefault [] constructor constructors ++ repeat False
+         in concat (zipWith fieldNames flags arguments)
+    PatAs _ inner -> patternFunctionFields constructors inner
+    PatTuple elements -> concatMap (patternFunctionFields constructors) elements
+    PatList elements -> concatMap (patternFunctionFields constructors) elements
+    _ -> []
+  where
+    fieldNames isFunctionField argument = case argument of
+        PatVar variable | isFunctionField -> [variable]
+        PatAs variable _ | isFunctionField -> [variable]
+        _ -> patternFunctionFields constructors argument
 
 patternSizes :: (Int, SizeRelation) -> Pattern -> [(Identifier, (Int, SizeRelation))]
 patternSizes size@(origin, _) pattern = case pattern of
@@ -362,8 +434,9 @@ boundedScope target pattern scope = case (stripLocated target, pattern) of
             scope{scopeBounded = Set.insert variable (scopeBounded scope)}
     _ -> scope
 
-checkTerminationElab :: Identifier -> Expression -> Elab ()
-checkTerminationElab nm b = case checkTermination nm b of
+-- | checks the termination of one definition against the constructors of the context.
+checkTerminationElab :: Context -> Identifier -> Expression -> Elab ()
+checkTerminationElab context nm b = case checkTermination (recursiveFunctionFields context) nm b of
     Left err -> throwError err
     Right () -> pure ()
 
@@ -397,8 +470,8 @@ composeMatrix (SizeMatrix r k e1) (SizeMatrix _ c e2) =
 
 -- | Size-change termination (Lee-Jones-Ben-Amram) for a mutually recursive
 -- clique of definitions.
-checkMutualTermination :: [(Bool, Identifier, Expression)] -> Either TypeError ()
-checkMutualTermination defs = do
+checkMutualTermination :: Map.Map Identifier [Bool] -> [(Bool, Identifier, Expression)] -> Either TypeError ()
+checkMutualTermination constructors defs = do
     let parsedDefs =
             [ (isPartial, name, explicitParams, body)
             | (isPartial, name, expr) <- defs
@@ -416,6 +489,8 @@ checkMutualTermination defs = do
                                     { scopeSizes = Map.fromList (zip explicitParams (zip [0 ..] (repeat NotLarger)))
                                     , scopeBounded = Set.empty
                                     , scopeShapes = []
+                                    , scopeConstructors = constructors
+                                    , scopeFunctionFields = Set.empty
                                     }
                          in callEdges arities caller callerArity initialScope body
                     )
@@ -548,12 +623,13 @@ guardedEdges arities caller callerArity scope (GuardedRhs guards body) = go arit
 -- call to every method with no size information, which rejects it whenever it
 -- can lead back to the method it occurs in.
 checkInstanceTerminationElab ::
+    Context ->
     Identifier ->
     Map.Map Identifier Identifier ->
     [(Identifier, Expression)] ->
     Elab ()
-checkInstanceTerminationElab instanceName projections methods =
-    checkMutualTerminationElab (dictionaryDefinition : methodDefinitions)
+checkInstanceTerminationElab context instanceName projections methods =
+    checkMutualTerminationElab context (dictionaryDefinition : methodDefinitions)
   where
     methodName (Identifier field) = Identifier (unIdentifier instanceName <> "#" <> field)
     dictionaryDefinition =
@@ -615,7 +691,8 @@ checkInstanceTerminationElab instanceName projections methods =
         BoolGuard condition -> BoolGuard (selfCalls condition)
         PatGuard pattern bound -> PatGuard pattern (selfCalls bound)
 
-checkMutualTerminationElab :: [(Bool, Identifier, Expression)] -> Elab ()
-checkMutualTerminationElab defs = case checkMutualTermination defs of
+-- | checks the termination of a mutual group against the constructors of the context.
+checkMutualTerminationElab :: Context -> [(Bool, Identifier, Expression)] -> Elab ()
+checkMutualTerminationElab context defs = case checkMutualTermination (recursiveFunctionFields context) defs of
     Left err -> throwError err
     Right () -> pure ()

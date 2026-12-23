@@ -29,6 +29,7 @@ import CompilerTests (testCompiler)
 import CoreCaseTests (testCoreCase)
 import CoreDataTests (testCoreData)
 import CoreExplainTests (testCoreExplain)
+import CoreFunctionFieldTests (testCoreFunctionFields)
 import CoreIdentityTests (testCoreIdentity)
 import CoreQuotientTests (testCoreQuotients)
 import CorePrimitiveTests (testCorePrimitives)
@@ -39,6 +40,7 @@ import CoreLowerTests (testCoreLowering)
 import CoreTests (testCore)
 import EtaTests (testEta)
 import EvaluationTests (testEvaluation)
+import FunctionFieldTests (testFunctionFields)
 import GuardedUnfoldingTests (testGuardedUnfolding)
 import InferenceTests (testInference)
 import IdentityTests (testIdentity)
@@ -87,6 +89,7 @@ main = do
     testCoreCase
     testCoreProp
     testCoreIdentity
+    testCoreFunctionFields
     testCoreQuotients
     testCorePrimitives
     testCoreIrrelevance
@@ -112,6 +115,7 @@ main = do
     testQuotients preludeContext
     testRunCasts preludeContext
     testSharedGlobals preludeContext
+    testFunctionFields preludeContext
     testProofErasure preludeContext
     testModuleMerge
     testPreludeTrust

@@ -368,9 +368,10 @@ checkMutualCore ops isTopLevel excludedMetas context items = do
     -- checks termination for the complete recursive group.
     case zonked of
         [(isPartial, name, _, _, zBody)] ->
-            unless isPartial (checkTerminationElab name zBody)
+            unless isPartial (checkTerminationElab context name zBody)
         _ ->
             checkMutualTerminationElab
+                context
                 [(isPartial, name, zBody) | (isPartial, name, _, _, zBody) <- zonked]
 
     -- zonks types again after termination checking.

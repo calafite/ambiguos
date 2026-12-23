@@ -421,8 +421,8 @@ checkInstanceDeclaration context className headType methods = do
                         ]
                     )
         if selfReferential
-            then checkInstanceTerminationElab instanceName projections (zip (map recordFieldName (recordFields info)) zonkedFields)
-            else checkTerminationElab instanceName zonkedDict
+            then checkInstanceTerminationElab context instanceName projections (zip (map recordFieldName (recordFields info)) zonkedFields)
+            else checkTerminationElab context instanceName zonkedDict
         let baseUpdated =
                 if selfReferential
                     then extendContextMutualDefinitions [(False, instanceName, zonkedType, zonkedDict)] context

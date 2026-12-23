@@ -487,8 +487,37 @@ intLowerBound depth term = case term of
                 else Nothing
     _ -> Nothing
 
-argumentRelation :: GlobalEnv -> Int -> Map Int (Int, SizeRelation) -> Map (GlobalRef, [Int]) (Int, SizeRelation) -> Set Int -> Term -> Maybe (Int, SizeRelation)
-argumentRelation env depth sizeMap conSizes bounded argument = case argument of
+{- | the positions of the fields of a constructor that are functions returning the data type itself.
+the constructor type is read as written, without reducing anything: the fields are the products after the parameters, and a field counts when it is a product whose final result is an application of the owning data type. when the number of fields does not match the count a pattern binds, nothing is reported. strict positivity of the data type is checked separately, and a value built from such a field is smaller than the value that holds the field whatever arguments the function gets.
+-}
+recursiveFunctionFieldPositions :: GlobalEnv -> GlobalRef -> Int -> [Int]
+recursiveFunctionFieldPositions env (ConstructorRef owner constructor) fieldCount =
+    case Map.lookup owner (globalDataDeclarations env) of
+        Just declaration
+            | Just constructorType <- Map.lookup constructor (coreDataConstructors declaration)
+            , let fields = drop (coreDataParameterCount declaration) (productDomains constructorType)
+            , length fields == fieldCount ->
+                [position | (position, field) <- zip [0 ..] fields, returnsOwner field]
+        _ -> []
+  where
+    productDomains term = case term of
+        Pi _ domain codomain -> domain : productDomains codomain
+        _ -> []
+    returnsOwner field = case field of
+        Pi _ _ codomain -> resultIsOwner codomain
+        _ -> False
+    resultIsOwner term = case term of
+        Pi _ _ codomain -> resultIsOwner codomain
+        _ -> case applicationSpine term of
+            (Global (DataRef name), _) -> name == owner
+            _ -> False
+recursiveFunctionFieldPositions _ _ _ = []
+
+{- | how an argument of a recursive call relates to the parameters of the caller.
+a variable keeps its relation, a decrement of a bounded integer is smaller, and a constructor rebuilt from the fields it was matched into keeps the relation of the value matched. an application of a function field to any arguments is strictly smaller than the value that held the field.
+-}
+argumentRelation :: GlobalEnv -> Int -> Map Int (Int, SizeRelation) -> Map (GlobalRef, [Int]) (Int, SizeRelation) -> Set Int -> Set Int -> Term -> Maybe (Int, SizeRelation)
+argumentRelation env depth sizeMap conSizes bounded functionFields argument = case argument of
     Bound idx -> Map.lookup (depth - 1 - idx) sizeMap
     Application Explicit (Application Explicit (PrimitiveOp IntSub) (Bound idx)) (Literal (LitInt d))
         | d >= 1
@@ -497,6 +526,10 @@ argumentRelation env depth sizeMap conSizes bounded argument = case argument of
         , Set.member lvl bounded ->
             Just (origin, StrictlySmaller)
     _ -> case applicationSpine argument of
+        (Bound idx, _ : _)
+            | Set.member (depth - 1 - idx) functionFields
+            , Just (origin, StrictlySmaller) <- Map.lookup (depth - 1 - idx) sizeMap ->
+                Just (origin, StrictlySmaller)
         (Global ref@(ConstructorRef owner _), args)
             | Just decl <- Map.lookup owner (globalDataDeclarations env)
             , let paramCount = coreDataParameterCount decl
@@ -536,7 +569,7 @@ validateTermination env = mapM_ checkComponent components
                     [ edge
                     | (caller, callerArity, body) <- parsed
                     , let initialSizes = Map.fromList [(p, (p, NotLarger)) | p <- [0 .. callerArity - 1]]
-                    , edge <- collectEdges env arities caller callerArity callerArity initialSizes Map.empty Set.empty Map.empty body
+                    , edge <- collectEdges env arities caller callerArity callerArity initialSizes Map.empty Set.empty Map.empty Set.empty body
                     ]
             closed = closeEdges initialEdges
          in forM_ parsed $ \(name, _, _) ->
@@ -561,17 +594,18 @@ collectEdges ::
     Map (GlobalRef, [Int]) (Int, SizeRelation) ->
     Set Int ->
     Map Int (Int, Identifier) ->
+    Set Int ->
     Term ->
     [(Identifier, Identifier, SizeMatrix)]
 collectEdges env arities caller callerArity = go
   where
-    go depth sizeMap conSizes bounded letConds term = case term of
+    go depth sizeMap conSizes bounded letConds functionFields term = case term of
         Global (DefinitionRef callee)
             | Just calleeArity <- Map.lookup callee arities ->
                 [(caller, callee, SizeMatrix callerArity calleeArity Map.empty)]
         Application{} ->
             let (headTerm, arguments) = applicationSpine term
-                argEdges = concatMap (go depth sizeMap conSizes bounded letConds . snd) arguments
+                argEdges = concatMap (go depth sizeMap conSizes bounded letConds functionFields . snd) arguments
              in case headTerm of
                     Global (DefinitionRef callee)
                         | Just calleeArity <- Map.lookup callee arities ->
@@ -582,17 +616,17 @@ collectEdges env arities caller callerArity = go
                                                 bestRelation
                                                 [ ((origin, q), rel)
                                                 | (q, (_, argument)) <- zip [0 .. calleeArity - 1] arguments
-                                                , Just (origin, rel) <- [argumentRelation env depth sizeMap conSizes bounded argument]
+                                                , Just (origin, rel) <- [argumentRelation env depth sizeMap conSizes bounded functionFields argument]
                                                 ]
                                         else Map.empty
                              in (caller, callee, SizeMatrix callerArity calleeArity entries) : argEdges
-                    _ -> go depth sizeMap conSizes bounded letConds headTerm ++ argEdges
+                    _ -> go depth sizeMap conSizes bounded letConds functionFields headTerm ++ argEdges
         Lambda _ domain body ->
-            go depth sizeMap conSizes bounded letConds domain ++ go (depth + 1) sizeMap conSizes bounded letConds body
+            go depth sizeMap conSizes bounded letConds functionFields domain ++ go (depth + 1) sizeMap conSizes bounded letConds functionFields body
         Pi _ domain codomain ->
-            go depth sizeMap conSizes bounded letConds domain ++ go (depth + 1) sizeMap conSizes bounded letConds codomain
+            go depth sizeMap conSizes bounded letConds functionFields domain ++ go (depth + 1) sizeMap conSizes bounded letConds functionFields codomain
         Let annotation value body ->
-            let sizeMap' = case argumentRelation env depth sizeMap conSizes bounded value of
+            let sizeMap' = case argumentRelation env depth sizeMap conSizes bounded functionFields value of
                     Just size -> Map.insert depth size sizeMap
                     Nothing -> sizeMap
                 bounded' = case value of
@@ -607,16 +641,16 @@ collectEdges env arities caller callerArity = go
                             | Just info <- Map.lookup (depth - 1 - idx) letConds ->
                                 Map.insert depth info letConds
                         _ -> letConds
-             in go depth sizeMap conSizes bounded letConds annotation
-                    ++ go depth sizeMap conSizes bounded letConds value
-                    ++ go (depth + 1) sizeMap' conSizes bounded' letConds' body
+             in go depth sizeMap conSizes bounded letConds functionFields annotation
+                    ++ go depth sizeMap conSizes bounded letConds functionFields value
+                    ++ go (depth + 1) sizeMap' conSizes bounded' letConds' functionFields body
         Case scrutinee motive alternatives ->
-            go depth sizeMap conSizes bounded letConds scrutinee
-                ++ go depth sizeMap conSizes bounded letConds motive
-                ++ concatMap (altEdges depth sizeMap conSizes bounded letConds scrutinee) alternatives
-        ByRun body -> go depth sizeMap conSizes bounded letConds body
+            go depth sizeMap conSizes bounded letConds functionFields scrutinee
+                ++ go depth sizeMap conSizes bounded letConds functionFields motive
+                ++ concatMap (altEdges depth sizeMap conSizes bounded letConds functionFields scrutinee) alternatives
+        ByRun body -> go depth sizeMap conSizes bounded letConds functionFields body
         _ -> []
-    altEdges depth sizeMap conSizes bounded letConds scrutinee alternative = case alternative of
+    altEdges depth sizeMap conSizes bounded letConds functionFields scrutinee alternative = case alternative of
         ConstructorAlt ref@(ConstructorRef owner outcome) count body ->
             let scrutSize = case scrutinee of
                     Bound idx -> Map.lookup (depth - 1 - idx) sizeMap
@@ -628,6 +662,9 @@ collectEdges env arities caller callerArity = go
                 conSizes' = case scrutSize of
                     Just size -> Map.insert (ref, [depth .. depth + count - 1]) size conSizes
                     Nothing -> conSizes
+                functionFields' = case scrutSize of
+                    Just _ -> foldr (Set.insert . (depth +)) functionFields (recursiveFunctionFieldPositions env ref count)
+                    Nothing -> functionFields
                 guardInfo = case intLowerBound depth scrutinee of
                     Just info -> Just info
                     Nothing -> case scrutinee of
@@ -640,5 +677,5 @@ collectEdges env arities caller callerArity = go
                         , outcome == required ->
                             Set.insert lvl bounded
                     _ -> bounded
-             in go (depth + count) sizeMap' conSizes' bounded' letConds body
-        _ -> go depth sizeMap conSizes bounded letConds (alternativeBody alternative)
+             in go (depth + count) sizeMap' conSizes' bounded' letConds functionFields' body
+        _ -> go depth sizeMap conSizes bounded letConds functionFields (alternativeBody alternative)
