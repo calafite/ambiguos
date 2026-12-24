@@ -4,7 +4,7 @@ Target: every definition and theorem of `metatheory.tex` as stated there. The
 files in `LambdaP/Pure/` are a finished warm-up (untyped conversion, five fixed
 type formers) and are superseded by `LambdaP/Full/`.
 
-**Current status, 2026-12-23.** See the last sections for what is proved and what
+**Current status, 2026-12-24.** See the last sections for what is proved and what
 is not. Earlier sections record the order of work.
 
 ## Decisions
@@ -1017,6 +1017,14 @@ not at the translated signature, because the definitions of the target are elimi
 - Stages/OmegaModel: `finite_standard`, every finite part has an interpretation in the standard sets, so
   the notion refuted by `no_standard` can be met. `Term.value` (a translated term at closed values is
   convertible to the closed term of its value) and `quote_inj` (convertible closed values are equal).
+- Stages/Uniform: the refutation after thm:omega. `rank_typed`, `rank_ls` (the rank by the recursor),
+  `failure_typed` (every thunked number fails the test at the successor of its rank, by induction),
+  `bounded_typed` (the closed function which refutes the uniform statement at every thunked number, in
+  every pure signature with the four families and the test), `common_refutes` (the signature with the
+  opaque constant and no run fact proves the negation of `forall n, P n`), `union_refutes`,
+  `union_not_uniform` (the uniform statement has no proof over the union) and `instances_not_uniform`
+  (every numeral instance, the negation, and no proof of the closure). `uniform_at`: the instance at a
+  numeral is the statement of the run fact.
 - A method of a structural block, and of a source case, must be written as abstractions: the clause is
   read under them. `Method.short_refused` and `Method.long_formed` show that a method given as a variable
   is refused and that its expansion is accepted, so no function is lost.
@@ -1027,7 +1035,6 @@ not at the translated signature, because the definitions of the target are elimi
 ### What remains
 
 - Higher-order primitives with their own cost.
-- The closed term of the negation of `forall n, P n` after thm:omega.
 
 ### Points for the paper
 

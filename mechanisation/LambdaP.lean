@@ -1,7 +1,7 @@
 /-
 author: Walter Linhares
 created: 2026-12-23
-modified: 2026-12-23
+modified: 2026-12-24
 -/
 
 import LambdaP.Simulation
@@ -218,5 +218,6 @@ import LambdaP.Stages.ExampleTable
 import LambdaP.Stages.LazyNat
 import LambdaP.Stages.Omega
 import LambdaP.Stages.OmegaModel
+import LambdaP.Stages.Uniform
 import LambdaP.Stages.Counts
 import LambdaP.Stages.Cyclic
