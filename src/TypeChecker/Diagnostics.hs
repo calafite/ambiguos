@@ -35,11 +35,33 @@ import Pretty (
     prettyExpressionWith,
     prettyIdentifier,
  )
+import TypeChecker.RecursionFailure (RecursionFailure (..), RejectedArgument (..), SizeFailure (..))
 import TypeChecker.Types (
     Goal (..),
     TypeDiagnostic (..),
     TypeError (..),
  )
+
+{- | the arguments of a recursive call that are not smaller, one per line, each with its reason.
+a call without explicit arguments has nothing that could be smaller, and the text says so.
+-}
+recursionFailureText :: (Expression -> Text) -> RecursionFailure -> Text
+recursionFailureText render failure = case failureArguments failure of
+    [] -> "\n  the call to '" <> prettyIdentifier (failureCallee failure) <> "' is given no argument that could be smaller, or its arguments get smaller in no fixed order"
+    arguments -> "\n  in a call to '" <> prettyIdentifier (failureCallee failure) <> "':" <> foldMap argumentText arguments
+  where
+    argumentText argument =
+        "\n    argument "
+            <> Text.pack (show (rejectedPosition argument))
+            <> ", '"
+            <> render (rejectedArgument argument)
+            <> "', is not smaller: "
+            <> reasonText (rejectedReason argument)
+    reasonText reason = case reason of
+        TypeWithoutSize declaredType -> "its declared type '" <> render declaredType <> "' is neither a datatype nor Int, so its values have no size"
+        FieldWithoutSize constructor -> "it comes from a field of '" <> prettyIdentifier constructor <> "' that is not declared with the datatype itself"
+        SameSize position -> "it can be as large as parameter " <> Text.pack (show position) <> " of the caller"
+        UnknownSize -> "it is not a recursive field of a matched parameter"
 
 renderGoals :: [Goal] -> Text
 renderGoals = renderGoalsWith defaultPrettyConfig
@@ -321,10 +343,11 @@ renderTypeError rawMetaNames typeError =
                 "Cannot redefine existing data type or constructor '" <> name <> "'"
             CannotDerive (Identifier className) (Identifier typeName) reason ->
                 "Cannot derive " <> className <> " for " <> typeName <> " because " <> reason
-            NonTerminatingDefinition (Identifier name) ->
+            NonTerminatingDefinition (Identifier name) failure ->
                 "Non-terminating definition: recursive calls to '"
                     <> name
                     <> "' do not apply a structurally decreasing argument"
+                    <> foldMap (recursionFailureText exprText) failure
             MissingPartialWitness (Identifier name) codomain ->
                 "Partial definition '"
                     <> name

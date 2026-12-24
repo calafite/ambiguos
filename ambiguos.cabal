@@ -76,6 +76,7 @@ library
                     , Core.Term
                     , Core.Lower
                     , Core.Syntax
+                    , Core.Termination
                     , Core.Validate
                     , Diagnostics
                     , Evaluation
@@ -108,6 +109,10 @@ library
                     , TypeChecker.Universe
                     , TypeChecker.UniformParameters
                     , TypeChecker.Unify
+                    , TypeChecker.RecursionFailure
+                    , TypeChecker.RecursiveCalls
+                    , TypeChecker.RecursiveFields
+                    , TypeChecker.SizeChange
                     , TypeChecker.Termination
                     , TypeChecker.Mutual
                     , TypeChecker.PatternCheck
@@ -193,6 +198,8 @@ test-suite ambiguos-test
                     , CoreLowerTests
                     , CoreDataTests
                     , DeclarationOrderTests
+                    , TerminationTests
+                    , CoreTerminationTests
                     , CorePropTests
                     , CoreIdentityTests
                     , CoreDictionaryTests

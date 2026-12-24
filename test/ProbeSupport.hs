@@ -2,11 +2,12 @@
 
 -- author: Walter Linhares
 -- created: 2026-12-23
--- modified: 2026-12-23
+-- modified: 2026-12-24
 module ProbeSupport (
     checkText,
     assertAccepted,
     assertRejected,
+    assertProbes,
     constructorNames,
     strictNat,
 ) where
@@ -36,6 +37,22 @@ assertAccepted :: Context -> (String, Text) -> IO ()
 assertAccepted base (label, source) = do
     updated <- checkText label base source
     assert (verifyCoreContext updated == Right ()) (label ++ ": the core rejected an accepted program")
+
+{- | check a table of accepted programs and a table of refused ones, and report every probe with another outcome at once.
+an accepted program must also pass the core, and a refused one must be refused with the given text.
+-}
+assertProbes :: Context -> [(String, Text)] -> [(String, Text, Text)] -> IO ()
+assertProbes base accepted refused =
+    assert (null failures) (unlines failures)
+  where
+    failures = concatMap acceptedFailure accepted ++ concatMap refusedFailure refused
+    outcome source = either (Left . Text.pack . show) (either (Left . renderTypeDiagnostic Nothing Nothing) (\(updated, _, _) -> Right updated) . checkStatements base) (parseProgram source)
+    acceptedFailure (label, source) = case outcome source of
+        Left message -> [label ++ ": refused: " ++ Text.unpack message]
+        Right updated -> [label ++ ": the core rejected an accepted program" | verifyCoreContext updated /= Right ()]
+    refusedFailure (label, source, expected) = case outcome source of
+        Left message -> [label ++ ": diagnostic does not mention " ++ Text.unpack expected ++ ": " ++ Text.unpack message | not (expected `Text.isInfixOf` message)]
+        Right _ -> [label ++ ": the elaborator accepted the program"]
 
 -- | assert that the elaborator rejects a program with the expected diagnostic text.
 assertRejected :: Context -> (String, Text, Text) -> IO ()

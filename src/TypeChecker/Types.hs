@@ -85,6 +85,7 @@ import Evaluation (
  )
 import Parser (defaultFixityEnv)
 import TypeChecker.Primitives (primitiveTypes, primitiveValues)
+import TypeChecker.RecursionFailure (RecursionFailure)
 
 data Goal = Goal
     { goalId :: !Int
@@ -153,7 +154,7 @@ data TypeError
     | InvalidConstructorReturnType Identifier Identifier Expression
     | ReservedDataTypeName Identifier
     | CannotRedefineName Identifier
-    | NonTerminatingDefinition Identifier
+    | NonTerminatingDefinition Identifier (Maybe RecursionFailure)
     | MissingPartialWitness Identifier Expression
     | DependentMutualPartial Identifier Identifier
     | UnsolvedMetavariable Int

@@ -2,7 +2,7 @@
 
 -- author: Walter Linhares
 -- created: 2026-11-29
--- modified: 2026-12-23
+-- modified: 2026-12-24
 
 module TypeChecker.Declarations.Record (
     checkRecordDeclaration,
@@ -421,8 +421,8 @@ checkInstanceDeclaration context className headType methods = do
                         ]
                     )
         if selfReferential
-            then checkInstanceTerminationElab context instanceName projections (zip (map recordFieldName (recordFields info)) zonkedFields)
-            else checkTerminationElab context instanceName zonkedDict
+            then checkInstanceTerminationElab instCtx instanceName projections zonkedType (zip3 (map recordFieldName (recordFields info)) (map (substParams . recordFieldType) (recordFields info)) zonkedFields)
+            else checkTerminationElab context instanceName zonkedType zonkedDict
         let baseUpdated =
                 if selfReferential
                     then extendContextMutualDefinitions [(False, instanceName, zonkedType, zonkedDict)] context

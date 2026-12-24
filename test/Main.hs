@@ -38,6 +38,7 @@ import CorePrimitiveTests (testCorePrimitives)
 import CoreIrrelevanceTests (testCoreIrrelevance)
 import CorePropTests (testCoreProp)
 import CoreSpecialCaseTests (testCoreSpecialCase)
+import CoreTerminationTests (testCoreTermination)
 import CoreLowerTests (testCoreLowering)
 import CoreTests (testCore)
 import DeclarationOrderTests (testDeclarationOrder)
@@ -65,6 +66,7 @@ import RunProofTests (testRunProofs)
 import RuntimeTests (testRuntimeABI)
 import SharedGlobalTests (testSharedGlobals)
 import SyntaxTests (testParser, testSyntax)
+import TerminationTests (testTermination)
 import WellFoundedTests (testWellFounded)
 
 -- | run the complete unit and regression suite.
@@ -99,6 +101,7 @@ main = do
     testCoreProp
     testCoreIdentity
     testCoreFunctionFields
+    testCoreTermination
     testCoreQuotients
     testCorePropext
     testCorePrimitives
@@ -129,6 +132,7 @@ main = do
     testQuotients preludeContext
     testPropext preludeContext
     testDeclarationOrder preludeContext
+    testTermination preludeContext
     testRunCasts preludeContext
     testSharedGlobals preludeContext
     testFunctionFields preludeContext

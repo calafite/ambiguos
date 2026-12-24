@@ -3,7 +3,7 @@
 {-
 author: Walter Linhares
 created: 2026-11-29
-modified: 2026-12-23
+modified: 2026-12-24
 -}
 
 module TypeChecker.Declarations.Definition (
@@ -202,8 +202,8 @@ checkDefinitionWith generalizeDecl isPartial context name maybeDeclaredType body
                                 elabBody <- checkElab recursiveContext bodyTerm elabDeclType
                                 finishElaborationStrict
                                 zonkedBodyTerm <- zonk elabBody
-                                unless isPartial (checkTerminationElab context name zonkedBodyTerm)
                                 zonkedFinalType <- zonk elabDeclType
+                                unless isPartial (checkTerminationElab context name zonkedFinalType zonkedBodyTerm)
                                 pure (zonkedBodyTerm, zonkedFinalType)
                             Nothing -> do
                                 -- unannotated definitions may be polymorphic above the usual type universe.
@@ -218,8 +218,8 @@ checkDefinitionWith generalizeDecl isPartial context name maybeDeclaredType body
                                 finishElaboration
                                 zonkedType <- zonk rawType
                                 zonkedBodyTerm <- zonk elabBody
-                                unless isPartial (checkTerminationElab context name zonkedBodyTerm)
                                 zonkedFinalType <- zonk zonkedType
+                                unless isPartial (checkTerminationElab context name zonkedFinalType zonkedBodyTerm)
                                 when isPartial $
                                     void (checkPartialWitness elabOps context name zonkedFinalType)
                                 pure (zonkedBodyTerm, zonkedFinalType)
