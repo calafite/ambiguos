@@ -991,6 +991,14 @@ not at the translated signature, because the definitions of the target are elimi
   `budgets_suffice` (the theorem at depth max N_i), `any_interpretation` (every typed interpretation
   which keeps the base gives conservativity), `unroll_succ_holds` (the equation of the unrolling at every
   well-formed prefix), `no_void_partial`.
+- Open/IndexedTable: `onEmpty`, a table on the lists of length zero, checked after the lists
+  (`onEmpty_checked`), and `listThenTable_kernel`. No order puts this table before the family.
+- Stages/ExampleTable: a base with a table on the booleans, the lists with an index and then a table which
+  reads the lists; mutual partial constants which loop on some inputs and disagree with their witnesses; a
+  definition with an erased and a retained proof; two facts, the second through a definition of the first.
+  `own_formed`, `own_conservative`, `own_consistent`, `depth_three` (conservativity at the depth of its
+  runs), `depth_zero` (the witnesses do not justify the facts), `pong_true` (adequacy). Refused:
+  `small_budget`, `witness_not_run`, `self_run`.
 - A method of a structural block, and of a source case, must be written as abstractions: the clause is
   read under them. `Method.short_refused` and `Method.long_formed` show that a method given as a variable
   is refused and that its expansion is accepted, so no function is lost.

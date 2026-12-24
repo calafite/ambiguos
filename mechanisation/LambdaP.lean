@@ -190,6 +190,7 @@ import LambdaP.Open.Fundamental
 import LambdaP.Open.Heads
 import LambdaP.Open.SubjectReduction
 import LambdaP.Open.PureTheorem
+import LambdaP.Open.IndexedTable
 import LambdaP.Stages.Closing
 import LambdaP.Stages.Fixed
 import LambdaP.Stages.Source
@@ -213,4 +214,5 @@ import LambdaP.Stages.Equivalence
 import LambdaP.Stages.Tight
 import LambdaP.Stages.SourceCase
 import LambdaP.Stages.Remarks
+import LambdaP.Stages.ExampleTable
 import LambdaP.Stages.Cyclic

@@ -122,7 +122,8 @@ rule and side condition of the paper to its Lean clause. No rule of `Full/` is c
 
 No theorem of the table has a hypothesis on the base besides that it is formed (`Base.Formed`), in
 any order of families, tables and definitions. `ExampleSound.lean` applies them to a signature with
-nested run facts.
+nested run facts, and `ExampleTable.lean` to one whose base has a table which reads an indexed family,
+with mutual partial constants which loop and disagree with their witnesses.
 
 Differences from the paper's text. A run proof is named by the number of its stage. A stage records
 that the erased code of its terms exists. Higher-order primitives with their own cost are absent.
