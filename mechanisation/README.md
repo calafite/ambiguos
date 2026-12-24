@@ -124,6 +124,11 @@ rule and side condition of the paper to its Lean clause. No rule of `Full/` is c
 | Every finite part of thm:omega has a standard interpretation | `finite_standard` | `OmegaModel.lean` |
 | The runs of thm:omega: `n + 2` unfoldings, linear cost | `check_runs`, `omega_formed`, `has` | `LazyNat.lean` |
 | The equation of the unrolling, at every well-formed prefix | `unroll_succ_holds` | `Remarks.lean` |
+| Substitution for source judgements (part of lem:substitution) | `Judge.rename`, `Judge.subst` | `Substitute.lean` |
+| Higher-order primitives: the typing rule, congruence and unfolding on source arguments | `Offered.typed`, `Offered.equal`, `Offered.unfolds` | `Calls.lean` |
+| Higher-order primitives: the runtime body is the erased term, and the rule of evaluation with its cost | `Program.entry_abbreviate`, `higher_eval` | `../Full/Calls.lean` |
+| Higher-order primitives: a call realises its type, and its body mentions no partial constant | `RealTerm.call`, `Base.Formed.clean` | `../Full/RealCalls.lean`, `Simulate.lean` |
+| A run fact about a primitive whose callback unfolds a partial constant | `called_runs`, `applied_runs`, `stages_conservative`, `depth_zero` | `ExampleCall.lean` |
 
 No theorem of the table has a hypothesis on the base besides that it is formed (`Base.Formed`), in
 any order of families, tables and definitions. `ExampleSound.lean` applies them to a signature with
@@ -131,7 +136,11 @@ nested run facts, and `ExampleTable.lean` to one whose base has a table which re
 with mutual partial constants which loop and disagree with their witnesses.
 
 Differences from the paper's text. A run proof is named by the number of its stage. A stage records
-that the erased code of its terms exists. Higher-order primitives with their own cost are absent.
+that the erased code of its terms exists. A higher-order primitive of the base is a definition which may
+also be called with all its arguments (`Tm.call`): the call is typed as the application and equal to it,
+and at runtime it evaluates the arguments and runs the erased term in one step. The rules of the paper,
+with a telescope and a term, are derived. The paper has no such constant: here the primitive is also a
+defined name, which can be used as a function at the cost of a global and one step for each argument.
 A source case with no recursive call is the former `Tm.split`: in the kernel it is typed as the
 recursor and equal to it, and its runtime code is a case on the scrutinee. A method which needs a
 recursive result at runtime has no code there, and is written with the recursor or a structural block.
@@ -158,7 +167,6 @@ The pure target in `Pure/` differs from the paper's:
   or of Ambiguos into derivations.
 - The model gives the denotation of a boolean. It does not give the paper's
   adequacy theorem, which concludes definitional equality in λP.
-- Higher-order primitives with their own cost are not in the typed calculus of `Full/` and `Stages/`.
 - thm:interp, thm:converse and thm:unroll, about Lean's own type theory, are not mechanised.
 - Nothing is proved about Lean's compiler.
 - Nothing relates these definitions to the Haskell implementation.

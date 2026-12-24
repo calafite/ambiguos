@@ -96,7 +96,8 @@ uniqueness of the interpretation) build with no sorry.
   formed context in metatheorems. Separate source cases without recursion,
   higher order primitive calls with their own costs, and the erasure part
   of substitution are still open. Full/Prefixes now derives Ordered from
-  Pure. Generating code alone gives no adequacy result.
+  Pure. Generating code alone gives no adequacy result. (Source cases and
+  higher order calls were added later; see the sections with those names.)
 
 Done since: Full/Families, DataLaws, InterpLaws (every interpreted type is a
 partial equivalence closed under typed head expansion, telescopes and families
@@ -1034,7 +1035,8 @@ not at the translated signature, because the definitions of the target are elimi
 
 ### What remains
 
-- The derived rules and the example for higher-order primitives. See the section with that name.
+Nothing in the source calculus of the paper. Higher-order primitives and the refutation after thm:omega are
+done. thm:interp, thm:converse and thm:unroll, about the theory of Lean, are outside this package.
 
 ### Points for the paper
 
@@ -1238,7 +1240,32 @@ pure declarations, and the runtime body is the erasure of that term. Operations 
    `Stages/Calls.lean` proves the same rules for source arguments (`Offered.typed`, `Offered.equal`,
    `Offered.unfolds`). They need substitution in the source calculus, `Judge.subst` in
    `Stages/Substitute.lean`, which was not proved before.
-5. An example with a callback which unfolds a partial constant.
+5. An example with a callback which unfolds a partial constant. **Done** (`Stages/ExampleCall.lean`): an
+   operation with two retained arguments and an omitted proof. `called_runs`: 7 steps and 2 unfoldings, both
+   in the callbacks. `applied_runs`: the application of the definition takes 9 steps, one more for each
+   retained argument. `stages_conservative`, and `depth_zero`: the witnesses do not justify the fact.
+
+## Definitions which changed
+
+- `Eval.hprim`, `Shared.hprim` and `Counted.hprim` bind the members of the argument tuple
+  (`Val.bindAll`) and not the tuple.
+- `Signature` has the table `operations`, `Tm` the form `call`, `Judg` and `Judge` three rules each, `Red` one
+  step, `Ordered`, `Pure` and `Early` one declaration.
+- `Program.Runs` has the field `higher`: the runtime has the body of each operation. It says nothing about a
+  program with no operation. `Program.machine` and `Stages.machine` meet it, where they had `trap`.
+- `Translates`, `Unfolds`, `RealWorld`, `Total`, `Plain`, `Grows` and `Extends` have one more field, about the
+  operations. They are auxiliary. Only `any_interpretation` has one of them, `Translates`, as a hypothesis, and
+  there the new field follows from the other hypotheses (`operations_kept`).
+
+## Points for the paper
+
+- The sentence in the conclusion which says that the development has no higher-order primitives and no
+  refutation of the uniform statement is no longer true.
+- The section on pure declarations gives the term of an operation but not its rules. It should say that an
+  operation has a telescope, a result type and a term `t` over the telescope, that `op(e)` has the type
+  `B[e/x]`, that it is equal to `t[e/x]`, and that operations belong to the base.
+- The rule of evaluation speaks of all arguments. After erasure these are the retained ones. An omitted argument
+  is not evaluated and has no variable in the body.
 
 # Lean's own theory
 

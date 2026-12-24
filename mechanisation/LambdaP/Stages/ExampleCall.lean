@@ -61,7 +61,8 @@ theorem twice_checked : twice.Checked signature := by
 /-- the base is formed. -/
 theorem formed : base.Formed where
   pure := twice_checked.pure (P := ⟨signature, fun _ => none⟩) (e := twiceCode)
-    (.family .empty rfl (bool_checked _)) rfl (by simp [twice, Abbreviation.whole, lams, Erasable]; rfl) rfl
+    (.family .empty rfl (bool_checked _)) rfl
+    (by simp [twice, Abbreviation.whole, lams, Erasable]; rfl) rfl
   booleans := rfl
   tables := fun _ _ _ h => by cases h
 

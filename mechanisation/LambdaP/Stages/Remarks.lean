@@ -239,6 +239,16 @@ theorem budgets_suffice {k : Nat}
   rintro i earlier b budget steps unfoldings f ⟨e, _, runs, small⟩
   exact Nat.le_trans (Eval.unfoldings_le runs) (Nat.le_trans small (big f))
 
+/-- an interpretation which keeps the names of the base, in an extension of the base by definitions,
+keeps the higher-order primitives. so the condition on them in a translation is no restriction on
+the interpretations of the next theorem. -/
+theorem operations_kept {T : Signature} {κ : Closing} (formed : B.Formed)
+    (keep : κ.Keeps B.program.sig) (defs : DefinesOver B.program.sig T) {g : Nat} {ks : List Bool}
+    (found : (load B r).sig.operations g = some ks) :
+    T.operations g = some ks ∧ κ.name g = .const g := by
+  rw [load_operations B r] at found
+  exact ⟨defs.extends.operations found, keep g (formed.pure.ordered.called found)⟩
+
 /-- **any typed interpretation which keeps the base gives conservativity.** -/
 theorem any_interpretation {run} {T : Signature} {κ : Closing} (formed : B.Formed)
     (h : Translates (stratified run) B r T κ) (keep : κ.Keeps B.program.sig)
