@@ -1014,6 +1014,9 @@ not at the translated signature, because the definitions of the target are elimi
   `union_has`, `union_conservative`, `union_consistent`, `no_standard` (no interpretation in the standard
   sets, with the initial algebra as an inductive type of Lean, validates the union on the fragment
   `Term`). The union asks that one finite part has the whole derivation: see the points for the paper.
+- Stages/OmegaModel: `finite_standard`, every finite part has an interpretation in the standard sets, so
+  the notion refuted by `no_standard` can be met. `Term.value` (a translated term at closed values is
+  convertible to the closed term of its value) and `quote_inj` (convertible closed values are equal).
 - A method of a structural block, and of a source case, must be written as abstractions: the clause is
   read under them. `Method.short_refused` and `Method.long_formed` show that a method given as a variable
   is refused and that its expansion is accepted, so no function is lost.

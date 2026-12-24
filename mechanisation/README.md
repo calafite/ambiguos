@@ -120,6 +120,7 @@ rule and side condition of the paper to its Lean clause. No rule of `Full/` is c
 | prop:cycle | `cyclic_inconsistent`, `not_stratified`, `only_the_body`, `kept_not_formed` | `Cyclic.lean` |
 | Remarks after thm:conservativity: depth max N_i, any typed interpretation | `budgets_suffice`, `any_interpretation` | `Remarks.lean` |
 | thm:omega, for the union of the finite parts | `union_conservative`, `union_consistent`, `no_standard` | `Omega.lean` |
+| Every finite part of thm:omega has a standard interpretation | `finite_standard` | `OmegaModel.lean` |
 | The runs of thm:omega: `n + 2` unfoldings, linear cost | `check_runs`, `omega_formed`, `has` | `LazyNat.lean` |
 | The equation of the unrolling, at every well-formed prefix | `unroll_succ_holds` | `Remarks.lean` |
 

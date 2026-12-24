@@ -19,7 +19,7 @@ in each premise. the union asks that one finite part has the whole derivation.
 
 an interpretation is stated on a typed fragment: variables, constructors, the value of a thunk and
 the two constants. every set interpretation in which these types are standard gives one by
-restriction, so the theorem refutes all of them.
+restriction, so the theorem refutes all of them. `OmegaModel` shows that each finite part has one.
 -/
 
 set_option autoImplicit false
