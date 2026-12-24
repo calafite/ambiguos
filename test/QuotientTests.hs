@@ -199,7 +199,7 @@ testQuotients :: Context -> IO ()
 testQuotients preludeContext = do
     base <- checkText "quotient preamble" preludeContext preamble
     assert (verifyCoreContext base == Right ()) "the core rejected the quotient preamble"
-    assert (axiomUses base == map Identifier ["soundProof", "usesSoundProof"]) ("the trust footprint lists the definitions that depend on soundness: " ++ show (axiomUses base))
+    assert (axiomUses base == [("Quot.sound", map Identifier ["soundProof", "usesSoundProof"])]) ("the trust footprint lists the definitions that depend on soundness: " ++ show (axiomUses base))
     mapM_ (assertAccepted base) acceptedProbes
     mapM_ (assertElaborated base) elaboratorOnlyProbes
     mapM_ (assertRejected base) rejectedProbes

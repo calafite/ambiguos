@@ -11,7 +11,7 @@ import AST (Expression (..), Identifier (..), PrimType (..), Statement (..), Vis
 import qualified Compiler.Driver as Compiler
 import Compiler.LIR.Erase (EraseError, describeProgramLimit)
 import qualified Control.Exception as Exception
-import Control.Monad (unless, void)
+import Control.Monad (forM_, unless, void)
 import Core.Gate (axiomUses, verifyCoreContext)
 import Data.IORef (IORef, newIORef)
 import qualified Data.List as List
@@ -260,9 +260,9 @@ printTrustFootprint ctx = do
     TextIO.putStrLn "Trust footprint:"
     if null axioms
         then TextIO.putStrLn "  axioms: (none)"
-        else do
-            TextIO.putStrLn ("  axioms: Quot.sound, used by " <> Text.pack (show (length axioms)) <> " definition(s):")
-            mapM_ (\name -> TextIO.putStrLn ("    - " <> prettyIdentifier name)) axioms
+        else forM_ axioms $ \(axiom, users) -> do
+            TextIO.putStrLn ("  axioms: " <> axiom <> ", used by " <> Text.pack (show (length users)) <> " definition(s):")
+            mapM_ (\name -> TextIO.putStrLn ("    - " <> prettyIdentifier name)) users
     if null partials
         then TextIO.putStrLn "  partial constants: (none)"
         else do

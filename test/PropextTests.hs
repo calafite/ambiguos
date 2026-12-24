@@ -14,11 +14,12 @@ import qualified Data.Map.Strict as Map
 import qualified Data.Set as Set
 import qualified Data.Text as Text
 import Evaluation.Strict (StrictValue (..), evalStrictClosedErased)
+import Core.Gate (axiomUses)
 import Parser (parseExpression, parseProgram)
 import Pretty (prettyExpression)
 import ProbeSupport (assertAccepted, assertRejected, checkText)
 import Support (assert, orFail, unwrap)
-import TypeChecker (Context (..))
+import TypeChecker (Context (..), emptyContext)
 import TypeChecker.ProofErasure (strictErasure)
 
 {- | propext as the elaborator sees it: typing, the identifications it allows
@@ -32,6 +33,7 @@ testPropext preludeContext = do
     mapM_ (assertRejected base) rejectedProbes
     assert (either (const True) (const False) (parseProgram "propext = Zero\n")) "the name of the axiom cannot be defined"
     testSpelling
+    testTrustFootprint base
     testStrictRun base
     testCompiledCast base
 
@@ -129,3 +131,40 @@ testCompiledCast base =
                 truth = fmap (\tag -> LValCon tag []) (Map.lookup (Identifier "True") (lmoduleConstructors lmodule))
             assert (truth /= Nothing && fmap Right truth == Just (call "castBool")) "a compiled cast along the identification is its base value"
             assert (truth /= Nothing && fmap Right truth == Just (call "stuckTag")) ("a compiled tag of a value moved along the identification is the tag of the value: " ++ show (call "stuckTag"))
+
+-- | declarations that reach the axiom in every way a dependency can be written, and one that does not.
+trustSource :: Text
+trustSource =
+    Text.unlines
+        [ "direct :: Id Prop Truth (Id Nat Zero Zero)"
+        , "direct = propext (\\_ -> Refl Nat Zero) (\\_ -> TruthIntro)"
+        , ""
+        , "throughDefinition :: Id Prop Truth (Id Nat Zero Zero)"
+        , "throughDefinition = direct"
+        , ""
+        , "throughType :: Id (Id Prop Truth (Id Nat Zero Zero)) direct direct -> Nat"
+        , "throughType _ = Zero"
+        , ""
+        , "data Holder :: Type where"
+        , "    MkHolder :: Id (Id Prop Truth (Id Nat Zero Zero)) direct direct -> Holder"
+        , ""
+        , "throughConstructor :: Holder -> Nat"
+        , "throughConstructor _ = Zero"
+        , ""
+        , "independent :: Nat"
+        , "independent = Zero"
+        ]
+
+-- | the footprint lists every definition that depends on the axiom, through values, types and constructors, and through names the prelude vouches for.
+testTrustFootprint :: Context -> IO ()
+testTrustFootprint base = do
+    context <- checkText "trust footprint" base trustSource
+    let listed = lookup "propext" (axiomUses context)
+        names = map Identifier
+    assert (fmap (filter (`elem` names ["direct", "throughDefinition", "throughType", "throughConstructor", "independent", "MkHolder", "Holder"])) listed == Just (names ["Holder", "MkHolder", "direct", "throughConstructor", "throughDefinition", "throughType"])) ("the footprint lists the dependents of propext: " ++ show listed)
+    assert (lookup "Quot.sound" (axiomUses context) == Nothing) "an axiom nothing uses is not listed"
+    assert (lookup "propext" (axiomUses emptyContext) == Nothing) "a context without the axiom lists nothing"
+    let vouched = context{contextTrustedNames = Set.fromList (names ["direct"])}
+        throughVouched = lookup "propext" (axiomUses vouched)
+    assert (fmap (elem (Identifier "throughDefinition")) throughVouched == Just True) "a dependency through a name the prelude vouches for is still listed"
+    assert (fmap (elem (Identifier "direct")) throughVouched == Just False) "a name the prelude vouches for is not printed"

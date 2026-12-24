@@ -22,7 +22,7 @@ module Core.Gate (
     expressionUsesProp,
 ) where
 
-import AST (CaseBranch (..), Clause (..), Expression (..), Guard (..), GuardedRhs (..), Identifier, QuotientConstant (..), RecordField (..), RecordInfo (..), Statement (..), UniverseLevel (..))
+import AST (AxiomConstant (..), CaseBranch (..), Clause (..), Expression (..), Guard (..), GuardedRhs (..), Identifier, QuotientConstant (..), RecordField (..), RecordInfo (..), Statement (..), UniverseLevel (..), axiomName, quotientName)
 import qualified Core.Check as Core
 import Core.Explain (explainCoreError, explainLowerError, explainValidationError)
 import Core.Lower (LowerError, lowerCheckedContext, lowerCheckedTermWithType)
@@ -100,30 +100,72 @@ contextUsesProp context =
             || any (expressionUsesProp . thirdOf) (recordParams info)
             || any (expressionUsesProp . recordFieldType) (recordFields info)
 
-{- | the definitions of a context that depend on the axiom of quotient soundness.
+{- | the definitions of a context that depend on each axiom of the kernel.
 
-soundness is the one axiom of the language: it gives a closed proof that two
-different classes are identical, which no computation produces. a definition
-that uses it, directly or through other definitions, keeps its type, but its
-proof does not compute, so the trust footprint of a module lists every
-definition that depends on it. names of the standard prelude are left out, as
-for the proposition gate, and an alias of a definition is listed only under the
-name it stands for.
+an axiom gives a closed proof of a statement that no computation produces, so a
+definition that uses one, directly or through other definitions, keeps its
+type but its proof does not compute, and the trust footprint of a module lists
+every definition that depends on it. the axioms are propext and the soundness
+of quotients, listed in that order, and an axiom nothing uses is left out.
+
+a name depends on an axiom when its type, its value, its witness, the
+declaration of the data type or record it belongs to, or the default methods of
+its class mention the axiom or a name that depends on it. the dependencies are
+followed through every name of the context, the standard prelude included, so a
+definition that reaches an axiom through a prelude theorem is still listed; only
+names that are not part of the prelude are printed, and an alias of a definition
+is listed only under the name it stands for.
 -}
-axiomUses :: Context -> [Identifier]
-axiomUses context = Set.toAscList (dependents direct)
+axiomUses :: Context -> [(Text, [Identifier])]
+axiomUses context =
+    [ (name, Set.toAscList listed)
+    | (name, direct) <- axioms
+    , let listed = Set.filter printable (dependents direct)
+    , not (Set.null listed)
+    ]
   where
-    values = Map.filterWithKey eligible (contextValues context)
-    eligible name _ = Set.notMember name (contextTrustedNames context) && Map.notMember name (contextAliases context)
-    direct = Set.fromList [name | (name, value) <- Map.toList values, anyExpression isSoundness value]
+    axioms =
+        [ (axiomName AxiomPropext, directUses (Axiom AxiomPropext))
+        , (quotientName QuotientSound, directUses (Quotient QuotientSound))
+        ]
+    owned = ownedExpressions context
+    references = Map.map (Set.unions . map freeVariables) owned
+    directUses axiom = Set.fromList [name | (name, expressions) <- Map.toList owned, any (anyExpression (== axiom)) expressions]
+    printable name = Set.notMember name (contextTrustedNames context) && Map.notMember name (contextAliases context)
     dependents known
         | Set.null added = known
         | otherwise = dependents (Set.union known added)
       where
-        added = Set.fromList [name | (name, value) <- Map.toList values, Set.notMember name known, not (Set.disjoint known (freeVariables value))]
-    isSoundness expression = case expression of
-        Quotient QuotientSound -> True
-        _ -> False
+        added = Set.fromList [name | (name, used) <- Map.toList references, Set.notMember name known, not (Set.disjoint known used)]
+
+{- | the expressions each global name of a context stands behind.
+
+a name owns its type, its value and its witness. a data type, a record and
+their constructors and fields share the expressions of the declaration, since a
+constructor type that mentions an axiom is a dependency of every use of the
+type, and a class owns the default methods it declares.
+-}
+ownedExpressions :: Context -> Map.Map Identifier [Expression]
+ownedExpressions context =
+    Map.unionsWith
+        (++)
+        ( Map.map pure (contextTypes context)
+            : Map.map pure (contextValues context)
+            : Map.map pure (contextPartialWitnesses context)
+            : Map.map (map snd) (contextClassDefaults context)
+            : [Map.fromList (declarationOwners name (dataExpressions info) (map fst (dataConstructors info))) | (name, info) <- Map.toList (contextData context)]
+                ++ [Map.fromList (declarationOwners name (recordExpressions info) [recordConName info]) | (name, info) <- Map.toList (contextRecords context)]
+        )
+  where
+    declarationOwners name expressions members = [(owner, expressions) | owner <- name : members]
+    dataExpressions info =
+        dataUniverse info
+            : map thirdOf (dataParams info ++ dataIndices info)
+            ++ map snd (dataConstructors info)
+    recordExpressions info =
+        recordUniverse info
+            : map thirdOf (recordParams info)
+            ++ map recordFieldType (recordFields info)
 
 -- | find the proposition sort or a quotient constant anywhere in an expression tree.
 -- a quotient takes a relation into propositions and produces an identity proof,
