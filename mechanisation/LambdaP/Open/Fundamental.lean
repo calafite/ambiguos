@@ -1,7 +1,7 @@
 /-
 author: Walter Linhares
 created: 2026-12-23
-modified: 2026-12-23
+modified: 2026-12-24
 -/
 
 import LambdaP.Open.Tables
@@ -31,6 +31,10 @@ theorem Operations.empty : Operations .empty S := by
 /-- a definition inlines its already interpreted kernel body. -/
 theorem Operations.define (h : Operations U S) : Operations (U.define g A b) S :=
   ⟨h.family, h.primitive⟩
+
+/-- a higher-order primitive needs nothing besides its definition. -/
+theorem Operations.higher {ks : List Bool} (h : Operations U S) :
+    Operations (U.callable g ks) S := ⟨h.family, h.primitive⟩
 
 /-- extend a prefix by one family model. -/
 theorem Operations.addFamily (h : Operations U S) (m : FamilyModel S f F) :
@@ -63,6 +67,9 @@ theorem _root_.LambdaP.Full.Ordered.openOperations (d : Ordered U) (sig : Ground
   | @define V g A b _ fresh _ ih =>
     have old := ih ((Extends.define A b fresh).trans ext)
     exact ⟨old.1.define, old.2⟩
+  | higher _ fresh _ _ ih =>
+    have old := ih ((Extends.higher _ fresh).trans ext)
+    exact ⟨old.1.higher, old.2⟩
   | @family V f F prev fresh check ih =>
     have e := (Extends.family F fresh).trans ext
     have old := ih e

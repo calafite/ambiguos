@@ -1,7 +1,7 @@
 /-
 author: Walter Linhares
 created: 2026-12-23
-modified: 2026-12-23
+modified: 2026-12-24
 -/
 
 import LambdaP.Open.Fundamental
@@ -156,6 +156,7 @@ theorem _root_.LambdaP.Full.Ordered.table {o : Nat} {p : Primitive} (h : Ordered
   | empty => cases found
   | family _ fresh _ ih => exact (ih found).extend (.family _ fresh)
   | define _ fresh _ ih => exact (ih found).extend (.define _ _ fresh)
+  | higher _ fresh _ _ ih => exact (ih found).extend (.higher _ fresh)
   | operation _ fresh check ih =>
     change insertAt _ _ _ _ = _ at found
     unfold insertAt at found

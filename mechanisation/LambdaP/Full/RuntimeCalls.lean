@@ -1,10 +1,10 @@
 /-
 author: Walter Linhares
 created: 2026-12-23
-modified: 2026-12-23
+modified: 2026-12-24
 -/
 
-import LambdaP.Full.RealInduction
+import LambdaP.Full.RealClauses
 
 /-!
 # inverting the generated calls
@@ -98,6 +98,24 @@ theorem Invoke.binders {n} (h : Invoke R env (abstractions n e) ws v) (size : n 
       obtain ⟨_, _, ev⟩ := run
       cases ev
       exact ih next
+
+/-- reconstruct a sequence of applications from a run of the body. -/
+theorem RunsTo.binders (h : RunsTo R (pushAll env ws) e v) :
+    Invoke R env (abstractions ws.length e) ws v := by
+  induction ws generalizing env with
+  | nil => exact .done h
+  | cons w ws ih => exact .more ⟨_, _, .lam⟩ (ih (env := .pair w env) h)
+
+/-- replace a closed body by a call to its global name. -/
+theorem Invoke.name {g} (h : Invoke R .nil e ws v) (found : R.globals g = some e) :
+    Invoke R env (.glob g) ws v := by
+  cases h with
+  | done run =>
+    obtain ⟨_, _, d⟩ := run
+    exact .done ⟨_, _, .glob found d⟩
+  | more run next =>
+    obtain ⟨_, _, d⟩ := run
+    exact .more ⟨_, _, .glob found d⟩ next
 
 /-- each generated argument has one result. -/
 theorem Many.length (h : Many R env es ws) : ws.length = es.length := by

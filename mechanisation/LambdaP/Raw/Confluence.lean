@@ -1,7 +1,7 @@
 /-
 author: Walter Linhares
 created: 2026-12-23
-modified: 2026-12-23
+modified: 2026-12-24
 -/
 
 import LambdaP.Raw.Parallel
@@ -288,6 +288,18 @@ theorem Tm.develops (t : Tm) : (∃ d, Develops S t d) ∧
     | splitElim a b c d e =>
       exact .elim (ihp.1.choose_spec _ a) (ihms.1.choose_spec _ b) (ihhs.1.choose_spec _ c)
         (ihix.1.choose_spec _ d) (ih.1.choose_spec _ e)
+  case call g ks a ih =>
+    obtain ⟨⟨da, ha⟩, _⟩ := ih
+    refine ⟨?_, fun _ _ e => by cases e⟩
+    by_cases fits : a.Fits ks
+    · refine ⟨apps (.const g) ks da, fun u step => ?_⟩
+      cases step with
+      | call h => exact .callApps (h.fits fits) (ha _ h)
+      | callApps _ h => exact (ha _ h).apps (h.fits fits).isSpine ks (.const g)
+    · refine ⟨.call g ks da, fun u step => ?_⟩
+      cases step with
+      | call h => exact .call (ha _ h)
+      | callApps full => exact absurd full fits
   case branch w b rest ihb ihr =>
     obtain ⟨⟨db, hb⟩, _⟩ := ihb
     obtain ⟨⟨dr, hr⟩, each⟩ := ihr

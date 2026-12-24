@@ -1,7 +1,7 @@
 /-
 author: Walter Linhares
 created: 2026-12-23
-modified: 2026-12-23
+modified: 2026-12-24
 -/
 
 import LambdaP.Simulation
@@ -52,6 +52,13 @@ theorem Val.extend_mapNames (fields env : Val) :
   | pair a b _ ih => simp only [Val.extend, Val.mapNames, ih]
   | _ => rfl
 
+/-- renaming an environment extended by the members of a tuple. -/
+theorem Val.bindAll_mapNames (w env : Val) :
+    (w.bindAll env).mapNames ν = (w.mapNames ν).bindAll (env.mapNames ν) := by
+  induction w generalizing env with
+  | pair a b _ ih => exact ih (.pair a env)
+  | _ => rfl
+
 /-- a renamed table selects the renamed branch. -/
 theorem Expr.select_mapNames (table : Expr) (t : Nat) :
     (table.mapNames ν).select t = (table.select t).map (Expr.mapNames ν) := by
@@ -100,7 +107,9 @@ theorem Eval.mapNames (h : Carries ν R R') {env : Val} {e : Expr} {s u : Nat} {
     rw [ground.mapNames] at a
     rw [out.mapNames]
     exact .prim a ground found'
-  | hprim _ _ a b => exact .hprim a (h.higher _ ▸ b)
+  | hprim _ _ a b =>
+    rw [Val.bindAll_mapNames] at b
+    exact .hprim a (h.higher _ ▸ b)
 
 /-- a run counts at most as many partial unfoldings as steps. -/
 theorem Eval.unfoldings_le {env : Val} {e : Expr} {s u : Nat} {v : Val}
@@ -125,19 +134,37 @@ def erasedTable (B : Base) (r : Stages) : LambdaP.Program where
   witnesses p := witnessCode B r p
   block p := blockOf r p
   delta := B.tables
-  higher _ := .trap
+  higher := B.program.entry
 
 /-- its source environment is the environment of the signature. -/
 theorem erasedTable_source (B : Base) (r : Stages) : (erasedTable B r).source = machine B r := by
   simp only [LambdaP.Program.source, erasedTable, machine]
   congr 1
 
-/-- the runtime tables of a formed base answer with ground values. -/
+/-- a name which is not partial is kept, and a partial name is replaced. -/
+def withoutPartials : Name → Name
+  | .part _ => .total 0
+  | n => n
+
+/-- an expression whose names are kept mentions no partial constant. -/
+theorem pure_of_names {e : Expr} (h : e.mapNames withoutPartials = e) : e.Pure := by
+  induction e <;> simp only [Expr.mapNames, Expr.lam.injEq, Expr.app.injEq, Expr.letE.injEq,
+    Expr.pair.injEq, Expr.con.injEq, Expr.case.injEq, Expr.alt.injEq, Expr.dflt.injEq,
+    Expr.jay.injEq, Expr.prim.injEq, Expr.hprim.injEq, Expr.glob.injEq, true_and] at h
+  case glob n => cases n <;> first | trivial | cases h
+  all_goals simp_all only [Expr.Pure, and_self, forall_const]
+
+/-- the body of a higher-order primitive of a formed base mentions no partial constant. -/
+theorem Base.Formed.clean (h : B.Formed) (g : Nat) : (B.program.entry g).Pure :=
+  pure_of_names (h.pure.entry_mapNames (fun _ _ => rfl) (fun _ => rfl) g)
+
+/-- the runtime tables of a formed base answer with ground values, and the bodies of its
+higher-order primitives mention no partial constant. -/
 theorem Base.Formed.grounded (h : B.Formed) (r : Stages) : (erasedTable B r).WellFormed where
   grounded o v w found := by
     obtain ⟨_, _, _, _, _, _, out⟩ := h.tables o v w found
     exact out.closed.2
-  clean _ := trivial
+  clean := h.clean
 
 /-- **the runtime environment of the presentation**, with the same tables of primitives. -/
 def presentedMachine (B : Base) (aux : Nat → Nat → Nat) (k : Nat) (r : Stages) : Runtime :=
@@ -191,7 +218,7 @@ theorem bodies_known {K : Calculus} (wf : WellFormed K B r) {g : Nat}
     intro P pure
     induction pure with
     | empty => intro _ _ no; cases no
-    | family _ _ _ ih | operation _ _ _ ih => exact ih
+    | family _ _ _ ih | operation _ _ _ ih | higher _ _ _ _ _ _ ih => exact ih
     | define _ _ _ _ _ ih =>
       intro g c h
       simp only [Signature.define, insertAt] at h ⊢
@@ -290,7 +317,9 @@ theorem Presented.square (h : Presented run B aux k r) (wf : WellFormed (stratif
   delta {o v w} found := ⟨found, by
     obtain ⟨_, _, _, _, _, _, out⟩ := wf.formed.tables o v w found
     exact out.closed.2⟩
-  higher _ := rfl
+  higher g :=
+    (h.extension.entry wf.formed.pure g).trans
+      (wf.formed.pure.entry_mapNames (fun _ _ => rfl) (fun _ => rfl) g).symm
 
 /-- **the simulation before any run fact is interpreted.** the translated environment is given by
 the equations of the paper alone. it needs the ground tables of the base and no typing of the

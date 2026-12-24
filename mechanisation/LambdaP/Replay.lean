@@ -1,7 +1,7 @@
 /-
 author: Walter Linhares
 created: 2026-12-23
-modified: 2026-12-23
+modified: 2026-12-24
 -/
 
 import LambdaP.Basic
@@ -67,7 +67,7 @@ inductive Counted (run : Runtime) : CountedCache → Val → Expr → CountedCac
       Counted run c env (.prim operation arguments) c' u w
   | hprim {c c₁ c₂ env operation arguments u₁ w u₂ v} :
       Counted run c env arguments c₁ u₁ w →
-      Counted run c₁ (.pair w .nil) (run.higher operation) c₂ u₂ v →
+      Counted run c₁ (w.bindAll .nil) (run.higher operation) c₂ u₂ v →
       Counted run c env (.hprim operation arguments) c₂ (u₁ + u₂) v
 
 /-- every cached entry is the value and the count of an unshared evaluation of

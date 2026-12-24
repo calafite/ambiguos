@@ -1,7 +1,7 @@
 /-
 author: Walter Linhares
 created: 2026-12-23
-modified: 2026-12-23
+modified: 2026-12-24
 -/
 
 import LambdaP.Stages.Equivalence
@@ -32,6 +32,7 @@ structure Plain (K : Calculus) (B : Base) (r : Stages) (S : Signature) : Prop wh
   families : ∀ {f F}, (load B r).sig.families f = some F → S.families f = some F
   primitives : ∀ {f F}, (load B r).sig.primitives f = some F → S.primitives f = some F
   definitions : ∀ {f F}, (load B r).sig.definitions f = some F → S.definitions f = some F
+  operations : ∀ {g ks}, (load B r).sig.operations g = some ks → S.operations g = some ks
   noPartial : ∀ p, opaques r p = none
   noFact : ∀ {i e b n}, ¬ K.scope r i e b n
 
@@ -86,6 +87,9 @@ theorem Plain.pure {S : Signature} (h : Plain K B r S) (d : Judge K B r Γ J) : 
   | splitCong f m g _ _ _ _ _ p ms hs ix s =>
     exact .splitCong (h.families f) m g (p h) (ms h) (hs h) (ix h) (s h)
   | splitElim _ _ a b => exact .splitElim (a h) (b h)
+  | call o fits _ a => exact .call (h.operations o) fits (a h)
+  | callCong o fits fits' _ a => exact .callCong (h.operations o) fits fits' (a h)
+  | callApps o fits _ a => exact .callApps (h.operations o) fits (a h)
   | beta _ _ _ _ a b c d => exact .beta (a h) (b h) (c h) (d h)
   | zeta _ _ _ a b c => exact .zeta (a h) (b h) (c h)
   | jRefl _ _ a b => exact .jRefl (a h) (b h)
@@ -104,7 +108,7 @@ theorem Plain.pure {S : Signature} (h : Plain K B r S) (d : Judge K B r Γ J) : 
 
 /-- **with no stage the source judgement is the pure judgement of the base.** -/
 theorem base_exact : Judge strict B [] Γ J ↔ Judg B.program.sig Γ J :=
-  ⟨Plain.pure ⟨id, id, id, fun _ => rfl, fun h => by cases h⟩, fun d => d.source rfl⟩
+  ⟨Plain.pure ⟨id, id, id, id, fun _ => rfl, fun h => by cases h⟩, fun d => d.source rfl⟩
 
 /-! ## later stages -/
 
@@ -115,6 +119,8 @@ structure Grows (K : Calculus) (B : Base) (r r' : Stages) : Prop where
     (load B r').sig.primitives f = some F
   definitions : ∀ {f F}, (load B r).sig.definitions f = some F →
     (load B r').sig.definitions f = some F
+  operations : ∀ {g ks}, (load B r).sig.operations g = some ks →
+    (load B r').sig.operations g = some ks
   partials : ∀ {p d}, opaques r p = some d → opaques r' p = some d
   facts : ∀ {i e b n}, K.scope r i e b n → K.scope r' i e b n
 
@@ -169,6 +175,9 @@ theorem Judge.lift {r' : Stages} (h : Grows K B r r') (d : Judge K B r Γ J) : J
   | splitCong f m g _ _ _ _ _ p ms hs ix s =>
     exact .splitCong (h.families f) m g (p h) (ms h) (hs h) (ix h) (s h)
   | splitElim _ _ a b => exact .splitElim (a h) (b h)
+  | call o fits _ a => exact .call (h.operations o) fits (a h)
+  | callCong o fits fits' _ a => exact .callCong (h.operations o) fits fits' (a h)
+  | callApps o fits _ a => exact .callApps (h.operations o) fits (a h)
   | beta _ _ _ _ a b c d => exact .beta (a h) (b h) (c h) (d h)
   | zeta _ _ _ a b c => exact .zeta (a h) (b h) (c h)
   | jRefl _ _ a b => exact .jRefl (a h) (b h)
@@ -191,7 +200,8 @@ theorem WellFormed.grows {run} {st : Stage} (wf : WellFormed (stratified run) B 
     Grows (stratified run) B r (st :: r) := by
   have tab := load_tables B r
   have tab' := load_tables B (st :: r)
-  refine ⟨fun f => ?_, fun f => ?_, fun {g d} f => ?_, fun {p d} f => ?_, fun s => .there s⟩
+  refine ⟨fun f => ?_, fun f => ?_, fun {g d} f => ?_, fun f => ?_, fun {p d} f => ?_,
+    fun s => .there s⟩
   · rw [tab'.1, ← tab.1]; exact f
   · rw [tab'.2, ← tab.2]; exact f
   · cases wf with
@@ -207,6 +217,7 @@ theorem WellFormed.grows {run} {st : Stage} (wf : WellFormed (stratified run) B 
       rw [e, (check j M m).1.1] at f; cases f
     | partials => exact f
     | fact => exact f
+  · rw [load_operations B (st :: r), ← load_operations B r]; exact f
   · cases wf with
     | partials _ _ fresh =>
       simp only [opaques, fresh_member fresh (.inr (by rw [f]; rfl)), Option.none_or]; exact f

@@ -1,7 +1,7 @@
 /-
 author: Walter Linhares
 created: 2026-12-23
-modified: 2026-12-23
+modified: 2026-12-24
 -/
 
 import LambdaP.Stages.Names
@@ -129,6 +129,8 @@ structure Translates (K : Calculus) (B : Base) (r : Stages) (T : Signature) (κ 
   families : ∀ {f F}, (load B r).sig.families f = some F → T.families f = some F ∧ F.Fixed κ
   primitives : ∀ {o p}, (load B r).sig.primitives o = some p →
     T.primitives o = some p ∧ p.Fixed κ
+  operations : ∀ {g ks}, (load B r).sig.operations g = some ks →
+    T.operations g = some ks ∧ κ.name g = .const g
   total : ∀ {g A t}, (load B r).sig.definitions g = some (A, t) →
     Judg T [] (.typed (κ.name g) (A.close κ)) ∧
       Judg T [] (.equal (κ.name g) (t.close κ) (A.close κ))
@@ -325,6 +327,21 @@ theorem Translates.judg {Γ : Ctx} {J : Form} (h : Translates K B r T κ)
     rw [Tm.close_inst c, Tm.close_inst c]; exact .zeta (ihA h) (iha h) (ihb h)
   case jRefl _ _ ih₁ ih₂ => exact .jRefl (ih₁ h) (ih₂ h)
   case splitElim _ _ ih₁ ih₂ => exact .splitElim (ih₁ h) (ih₂ h)
+  case call found fits _ ih =>
+    obtain ⟨found', name⟩ := h.operations found
+    have app := ih h
+    rw [apps_close _ fits.isSpine, Tm.close, name] at app
+    exact .call found' (fits.close κ) app
+  case callCong found fits fits' _ ih =>
+    obtain ⟨found', name⟩ := h.operations found
+    have app := ih h
+    rw [apps_close _ fits.isSpine, apps_close _ fits'.isSpine, Tm.close, name] at app
+    exact .callCong found' (fits.close κ) (fits'.close κ) app
+  case callApps found fits _ ih =>
+    obtain ⟨found', name⟩ := h.operations found
+    have app := ih h
+    rw [apps_close _ fits.isSpine, Tm.close, name] at app ⊢
+    exact .callApps found' (fits.close κ) app
   case litCaseBranch branches _ found _ ih₁ ih₂ =>
     refine .litCaseBranch (branches.close κ) (ih₁ h) ?_ (ih₂ h)
     rw [find_close _ branches, found]; rfl

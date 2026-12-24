@@ -1,7 +1,7 @@
 /-
 author: Walter Linhares
 created: 2026-12-22
-modified: 2026-12-22
+modified: 2026-12-24
 -/
 import LambdaP.Basic
 
@@ -271,6 +271,13 @@ theorem ValRel.extend {k h fields fields' env env'} (bound : ValRel k h fields f
   | lit => exact outer
   | erased => exact outer
 
+/-- binding the members of related tuples preserves related environments. -/
+theorem ValRel.bindAll {k h w w'} (bound : ValRel k h w w') :
+    ∀ {env env'}, ValRel k h env env' → ValRel k h (w.bindAll env) (w'.bindAll env') := by
+  induction bound with
+  | pair head _ _ ihTail => exact fun outer => ihTail (.pair head outer)
+  | _ => exact fun outer => outer
+
 /-- related branch tables select related branches. -/
 theorem Rel.select {k h table table'} (related : Rel k h table table') :
     ∀ {tag branch}, table.select tag = some branch →
@@ -427,7 +434,7 @@ theorem simulation {program : Program} (formed : program.WellFormed) {k env e s 
       | hprim args =>
           obtain ⟨a', runA, relA⟩ := ihA (by omega) top args envs
           obtain ⟨b', runB, relB⟩ := ihB (h := h - u₁) (by omega) (by omega)
-            (Rel.refl_pure (formed.clean operation)) (.pair relA .nil)
+            (Rel.refl_pure (formed.clean operation)) (relA.bindAll .nil)
           exact ⟨b', .hprim runA runB, relB.weaken (by omega)⟩
 
 /-- removing the depth-zero globals only removes runs. -/

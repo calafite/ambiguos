@@ -1,7 +1,7 @@
 /-
 author: Walter Linhares
 created: 2026-12-23
-modified: 2026-12-23
+modified: 2026-12-24
 -/
 
 import LambdaP.Full.Statement
@@ -251,6 +251,11 @@ theorem Ordered.plainBack (sig : Ordered U) :
   | @define V g₀ A body prev fresh check ih =>
     intro S R ext ih' plain g G j M found member
     have e : Extends V (V.define g₀ A body) := Extends.define A body fresh
+    exact ih (e.trans ext) (fun d => ih' (d.extend e)) (fun g G h => plain g G (e.families h))
+      g G j M found member
+  | @higher V _ ks _ _ prev fresh _ _ ih =>
+    intro S R ext ih' plain g G j M found member
+    have e := Extends.higher ks fresh
     exact ih (e.trans ext) (fun d => ih' (d.extend e)) (fun g G h => plain g G (e.families h))
       g G j M found member
 

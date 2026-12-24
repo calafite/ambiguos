@@ -1,7 +1,7 @@
 /-
 author: Walter Linhares
 created: 2026-12-23
-modified: 2026-12-23
+modified: 2026-12-24
 -/
 
 import LambdaP.Full.Signature
@@ -278,5 +278,14 @@ inductive Judg : Ctx → Form → Prop where
   | splitElim {Γ f j p ms hs ix s T} : Judg Γ (.typed (.split f j p ms hs ix s) T) →
       Judg Γ (.typed (.elim f j p ms hs ix s) T) →
       Judg Γ (.equal (.split f j p ms hs ix s) (.elim f j p ms hs ix s) T)
+  -- a higher-order primitive abbreviates the application of its definition to all the arguments
+  | call {Γ g ks a T} : Sg.operations g = some ks → a.Fits ks →
+      Judg Γ (.typed (apps (.const g) ks a) T) → Judg Γ (.typed (.call g ks a) T)
+  | callCong {Γ g ks a a' T} : Sg.operations g = some ks → a.Fits ks → a'.Fits ks →
+      Judg Γ (.equal (apps (.const g) ks a) (apps (.const g) ks a') T) →
+      Judg Γ (.equal (.call g ks a) (.call g ks a') T)
+  | callApps {Γ g ks a T} : Sg.operations g = some ks → a.Fits ks →
+      Judg Γ (.typed (apps (.const g) ks a) T) →
+      Judg Γ (.equal (.call g ks a) (apps (.const g) ks a) T)
 
 end LambdaP.Full

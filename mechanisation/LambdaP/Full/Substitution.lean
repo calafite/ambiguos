@@ -1,7 +1,7 @@
 /-
 author: Walter Linhares
 created: 2026-12-23
-modified: 2026-12-23
+modified: 2026-12-24
 -/
 
 import LambdaP.Full.Metatheory
@@ -172,6 +172,18 @@ theorem Judg.rename {Γ J} (d : Judg Sg Γ J) :
     rw [Tm.rename_inst, Tm.rename_inst]; exact .zeta (ihA h) (iha h) (ihb (h.up _))
   case jRefl _ _ ih₁ ih₂ => exact .jRefl (ih₁ h) (ih₂ h)
   case splitElim _ _ ih₁ ih₂ => exact .splitElim (ih₁ h) (ih₂ h)
+  case call op fits _ ih =>
+    have app := ih h
+    rw [apps_rename] at app
+    exact .call op (fits.rename r) app
+  case callCong op fits fits' _ ih =>
+    have app := ih h
+    rw [apps_rename, apps_rename] at app
+    exact .callCong op (fits.rename r) (fits'.rename r) app
+  case callApps op fits _ ih =>
+    have app := ih h
+    rw [apps_rename] at app ⊢
+    exact .callApps op (fits.rename r) app
   case litCaseBranch branches _ found _ ih₁ ih₂ =>
     refine .litCaseBranch (branches.rename r) (ih₁ h) ?_ (ih₂ h)
     rw [find_rename r _ branches, found]; rfl
@@ -389,6 +401,18 @@ theorem Judg.subst {Γ J} (d : Judg Sg Γ J) :
     rw [Tm.subst_inst, Tm.subst_inst]; exact .zeta (ihA h) (iha h) (ihb (h.up _))
   case jRefl _ _ ih₁ ih₂ => exact .jRefl (ih₁ h) (ih₂ h)
   case splitElim _ _ ih₁ ih₂ => exact .splitElim (ih₁ h) (ih₂ h)
+  case call op fits _ ih =>
+    have app := ih h
+    rw [apps_subst σ _ fits.isSpine] at app
+    exact .call op (fits.subst σ) app
+  case callCong op fits fits' _ ih =>
+    have app := ih h
+    rw [apps_subst σ _ fits.isSpine, apps_subst σ _ fits'.isSpine] at app
+    exact .callCong op (fits.subst σ) (fits'.subst σ) app
+  case callApps op fits _ ih =>
+    have app := ih h
+    rw [apps_subst σ _ fits.isSpine] at app ⊢
+    exact .callApps op (fits.subst σ) app
   case litCaseBranch branches _ found _ ih₁ ih₂ =>
     refine .litCaseBranch (branches.subst σ) (ih₁ h) ?_ (ih₂ h)
     rw [find_subst σ _ branches, found]; rfl
@@ -517,6 +541,10 @@ theorem Judg.functional {Γ J} (d : Judg Sg Γ J) :
     rw [spineSub_subst' _ _ dp.isSpine] at indices
     exact .splitCong found member (get_subst σ _ _ _ motive) (ihp hs he) motives methods indices
       (ihs hs he)
+  case call op fits _ ih =>
+    have app := ih hs he
+    rw [apps_subst σ _ fits.isSpine, apps_subst τ _ fits.isSpine] at app
+    exact .callCong op (fits.subst σ) (fits.subst τ) app
   case conv _ dAB iht _ => exact .convEq (iht hs he) (dAB.subst hs)
   case litCase P bs fallback s i branches dP db dd ds ihP ihb ihd ihs =>
     refine .litCaseCong (branches.subst σ) (branches.subst τ) (ihP hs he) (fun v => ?_)

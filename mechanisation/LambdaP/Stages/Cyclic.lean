@@ -1,7 +1,7 @@
 /-
 author: Walter Linhares
 created: 2026-12-23
-modified: 2026-12-23
+modified: 2026-12-24
 -/
 
 import LambdaP.Stages.Adequacy
@@ -664,6 +664,9 @@ theorem ran {K : Calculus} {B : Base} {r : Stages} {Γ : Ctx} {J : Form} (d : Ju
   case litCase branches _ _ _ _ p bs d s =>
     obtain ⟨n, hn⟩ := Tm.fresh _
     exact ⟨p, branches.uses bs, d n (hn n (Nat.le_refl _)), s⟩
+  case call fits _ ih =>
+    obtain ⟨name, arguments⟩ := Tm.Uses.apps_parts fits.isSpine ih
+    exact ⟨name, fits.isSpine, arguments⟩
   all_goals grind
 
 /-- **the relaxed calculus rejects the block with the other orientation.** -/

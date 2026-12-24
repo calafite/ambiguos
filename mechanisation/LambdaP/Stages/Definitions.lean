@@ -1,7 +1,7 @@
 /-
 author: Walter Linhares
 created: 2026-12-23
-modified: 2026-12-23
+modified: 2026-12-24
 -/
 
 import LambdaP.Stages.Translation
@@ -31,6 +31,7 @@ theorem Ordered.definition (h : Ordered S) {g : Nat} {A t : Tm}
   | empty => cases found
   | family _ fresh _ ih => exact extend (Extends.family _ fresh) (ih found)
   | operation _ fresh _ ih => exact extend (Extends.operation _ fresh) (ih found)
+  | higher _ fresh _ _ ih => exact extend (Extends.higher _ fresh) (ih found)
   | define _ fresh check ih =>
     refine extend (Extends.define _ _ fresh) ?_
     simp only [Signature.define, insertAt] at found
@@ -55,6 +56,7 @@ theorem Ordered.primitive (h : Ordered S) {o : Nat} {p : Primitive}
   | empty => cases found
   | family _ fresh _ ih => exact extend (Extends.family _ fresh) (ih found)
   | define _ fresh _ ih => exact extend (Extends.define _ _ fresh) (ih found)
+  | higher _ fresh _ _ ih => exact extend (Extends.higher _ fresh) (ih found)
   | operation _ fresh check ih =>
     refine extend (Extends.operation _ fresh) ?_
     simp only [Signature.operation, insertAt] at found
@@ -63,6 +65,26 @@ theorem Ordered.primitive (h : Ordered S) {o : Nat} {p : Primitive}
       refine ⟨fun a b c e => (check.args a b c e).1, check.result.1, fun key out e => ?_⟩
       obtain ⟨a, v, w, _, _, _, typed, _⟩ := check.entries key out e
       exact ⟨_, typed⟩
+    · exact ih found
+
+/-- every higher-order primitive of an ordered signature is one of its definitions. -/
+theorem Ordered.called (h : Ordered S) {g : Nat} {ks : List Bool}
+    (found : S.operations g = some ks) : (S.definitions g).isSome = true := by
+  induction h with
+  | empty => cases found
+  | family _ _ _ ih => exact ih found
+  | operation _ _ _ ih => exact ih found
+  | define _ _ _ ih =>
+    have old := ih found
+    simp only [Signature.define, insertAt]
+    split
+    · rfl
+    · exact old
+  | higher _ _ here _ ih =>
+    simp only [Signature.callable, insertAt] at found
+    split at found
+    · subst g
+      exact Option.isSome_iff_exists.2 ⟨_, here⟩
     · exact ih found
 
 /-- a base with a given signature, used to read a pure judgement as a source judgement. -/
@@ -148,7 +170,7 @@ theorem DefinesOver.ordered (h : DefinesOver S T) (sig : Ordered S) : Ordered T 
 /-- a signature obtained by definitions is an extension. -/
 theorem DefinesOver.extends (h : DefinesOver S T) : Extends S T := by
   induction h with
-  | refl => exact ⟨id, id, id⟩
+  | refl => exact ⟨id, id, id, id⟩
   | define _ fresh _ ih => exact ih.trans (.define _ _ fresh)
 
 /-- definitions add no family and no primitive. -/
@@ -156,6 +178,12 @@ theorem DefinesOver.tables (h : DefinesOver S T) :
     T.families = S.families ∧ T.primitives = S.primitives := by
   induction h with
   | refl => exact ⟨rfl, rfl⟩
+  | define _ _ _ ih => exact ih
+
+/-- definitions add no higher-order primitive. -/
+theorem DefinesOver.operations (h : DefinesOver S T) : T.operations = S.operations := by
+  induction h with
+  | refl => rfl
   | define _ _ _ ih => exact ih
 
 /-- definitional extensions compose. -/
@@ -181,9 +209,12 @@ theorem Stages.Translates.pure {Γ : Ctx} {J : Form} (h : Expands T S κ) (d : J
     Judg S (closeCtx κ Γ) (J.close κ) :=
   h.judg (d.source (K := bareCalculus) (B := bareBase T) (r := []) rfl)
 
-/-- a closing which replaces every definition by a term convertible to it. -/
-def Unfolds (T : Signature) (κ : Closing) : Prop :=
-  ∀ {g A t}, T.definitions g = some (A, t) → Judg T [] (.equal (.const g) (κ.name g) A)
+/-- a closing which replaces every definition by a term convertible to it, and which keeps the names
+of the higher-order primitives. -/
+structure Unfolds (T : Signature) (κ : Closing) : Prop where
+  definitions : ∀ {g A t}, T.definitions g = some (A, t) →
+    Judg T [] (.equal (.const g) (κ.name g) A)
+  operations : ∀ {g ks}, T.operations g = some ks → κ.name g = .const g
 
 /-- what unfolding means for each judgement: the subject is convertible to its translation. -/
 def Unfolded (T : Signature) (κ : Closing) (Γ : Ctx) : Form → Prop
@@ -212,7 +243,7 @@ theorem Unfolds.judg {Γ : Ctx} {J : Form} (h : Unfolds T κ) (d : Judg T Γ J) 
   case litTy => exact .reflexive .litTy
   case lit => exact .reflexive .lit
   case prim found _ type a _ => exact .primCong found a type
-  case const found _ _ _ _ _ _ => exact (h found).equalInContext
+  case const found _ _ _ _ _ _ => exact (h.definitions found).equalInContext
   case data found mem dp dix targets params small types uses p ix _ _ _ =>
     exact .dataCong found mem p ix (.data found mem dp dix targets params small types uses)
   case con found mem ctor _ _ type p a _ => exact .conCong found mem ctor p a type
@@ -221,6 +252,9 @@ theorem Unfolds.judg {Γ : Ctx} {J : Form} (h : Unfolds T κ) (d : Judg T Γ J) 
   case split found mem motive _ _ _ _ _ p ms hs ix s =>
     exact .splitCong found mem motive p ms hs ix s
   case conv eq t _ => exact .convEq t eq
+  case call found fits _ eq =>
+    rw [apps_close _ fits.isSpine, Tm.close, h.operations found] at eq
+    exact .callCong found fits (fits.close κ) eq
   case litCase branches _ _ _ _ p b d s =>
     refine .litCaseCong branches (branches.close κ) p (fun v => ?_) (fun v x x' f f' => ?_) d s
     · rw [find_close _ branches, Option.isSome_map]
@@ -237,8 +271,9 @@ theorem DefinesOver.eliminate (h : DefinesOver S T) (sig : Ordered S) :
   | refl =>
     have keep : Closing.names.Keeps S := fun _ _ => rfl
     refine ⟨Closing.names, keep, ⟨⟨fun _ => trivial, fun _ => trivial⟩, fun found => ⟨found, ?_⟩,
-      fun found => ⟨found, (sig.primitive found).fixed keep⟩, fun {g A t} found => ?_,
-      fun found => (by cases found), fun scope => scope.elim⟩, fun {g A t} found => ?_⟩
+      fun found => ⟨found, (sig.primitive found).fixed keep⟩, fun found => ⟨found, rfl⟩,
+      fun {g A t} found => ?_, fun found => (by cases found), fun scope => scope.elim⟩,
+      fun {g A t} found => ?_, fun _ => rfl⟩
     · exact (sig.checked.family found).fixed keep
     · obtain ⟨ca, cb, ⟨i, dA⟩, dt⟩ := sig.definition found
       rw [show A.close _ = A from dA.fixed keep, show t.close _ = t from dt.fixed keep]
@@ -274,9 +309,12 @@ theorem DefinesOver.eliminate (h : DefinesOver S T) (sig : Ordered S) :
         cases found
       simp only [Closing.set, ite_eq_right ne]
     have ext : Extends T (T.define g A t) := .define A t fresh
+    have called : ∀ {h' ks}, (T.define g A t).operations h' = some ks →
+        (κ.set g (t.close κ)).name h' = .const h' := fun found =>
+      keep' _ (sig.called (prev.operations ▸ found))
     refine ⟨κ.set g (t.close κ), keep', ⟨⟨fun h' => ?_, elim.closed.fact⟩, fun {f F} found => ?_,
-      fun {o p} found => ?_, fun {h' A' t'} found => ?_, fun found => (by cases found),
-      fun scope => scope.elim⟩, fun {h' A' t'} found => ?_⟩
+      fun {o p} found => ?_, fun found => ?_, fun {h' A' t'} found => ?_,
+      fun found => (by cases found), fun scope => scope.elim⟩, fun {h' A' t'} found => ?_, called⟩
     · simp only [Closing.set]
       split
       · exact Tm.close_scoped elim.closed check.2.1
@@ -289,6 +327,7 @@ theorem DefinesOver.eliminate (h : DefinesOver S T) (sig : Ordered S) :
         have : T.primitives o = some p := found
         rwa [prev.tables.2] at this
       exact ⟨found', (sig.primitive found').fixed keep'⟩
+    · exact ⟨prev.operations ▸ found, called found⟩
     · change insertAt _ _ _ _ = _ at found
       unfold insertAt at found
       split at found
@@ -317,7 +356,7 @@ theorem DefinesOver.eliminate (h : DefinesOver S T) (sig : Ordered S) :
           ((unfolds.judg dt : Judg T [] (.equal t (t.close κ) A)).extend ext)
       · rename_i ne
         simp only [Closing.set, ite_eq_right ne]
-        exact (unfolds found).extend ext
+        exact (unfolds.definitions found).extend ext
 
 /-- **a definitional extension is conservative**: a closed type of the smaller signature with an
 inhabitant in the extension has one in the smaller signature. -/

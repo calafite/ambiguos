@@ -1,7 +1,7 @@
 /-
 author: Walter Linhares
 created: 2026-12-23
-modified: 2026-12-23
+modified: 2026-12-24
 -/
 
 /-!
@@ -39,6 +39,9 @@ inductive Tm where
   | elim (family member : Nat) (params motives methods indices major : Tm)
   /-- a source case: the recursor of the kernel with another runtime code. -/
   | split (family member : Nat) (params motives methods indices major : Tm)
+  /-- a higher-order primitive applied to all its arguments: a definition called in one step. each
+  argument has a mark, as in an application. -/
+  | call (operation : Nat) (marks : List Bool) (arguments : Tm)
   | nil
   | cons (head tail : Tm)
   | branch (value : Nat) (body rest : Tm)
@@ -81,6 +84,7 @@ def Tm.rename (r : Ren) : Tm → Tm
       .elim f m (p.rename r) (ms.rename r) (hs.rename r) (i.rename r) (s.rename r)
   | .split f m p ms hs i s =>
       .split f m (p.rename r) (ms.rename r) (hs.rename r) (i.rename r) (s.rename r)
+  | .call g ks a => .call g ks (a.rename r)
   | .nil => .nil
   | .cons h t => .cons (h.rename r) (t.rename r)
   | .branch v b rest => .branch v (b.rename r) (rest.rename r)
@@ -122,6 +126,7 @@ def Tm.subst (σ : Sub) : Tm → Tm
       .elim f m (p.subst σ) (ms.subst σ) (hs.subst σ) (i.subst σ) (s.subst σ)
   | .split f m p ms hs i s =>
       .split f m (p.subst σ) (ms.subst σ) (hs.subst σ) (i.subst σ) (s.subst σ)
+  | .call g ks a => .call g ks (a.subst σ)
   | .nil => .nil
   | .cons h t => .cons (h.subst σ) (t.subst σ)
   | .branch v b rest => .branch v (b.subst σ) (rest.subst σ)
@@ -252,7 +257,7 @@ def Tm.Scoped : Nat → Tm → Prop
   | _, .litTy => True
   | _, .lit _ => True
   | n, .litCase p bs d s => p.Scoped n ∧ bs.Scoped n ∧ d.Scoped n ∧ s.Scoped n
-  | n, .prim _ a => a.Scoped n
+  | n, .prim _ a | n, .call _ _ a => a.Scoped n
   | _, .const _ => True
   | _, .byRun _ => True
   | n, .data _ _ p i => p.Scoped n ∧ i.Scoped n
@@ -309,6 +314,9 @@ theorem Tm.subst_scoped (t : Tm) : ∀ (n : Nat) (σ τ : Sub), t.Scoped n →
   | prim o a ih =>
       intro n σ τ bound agree
       simp only [Tm.subst, ih n σ τ bound agree]
+  | call g ks a ih =>
+      intro n σ τ bound agree
+      simp only [Tm.subst, ih n σ τ bound agree]
   | elim f m p ms hs i s ih₁ ih₂ ih₃ ih₄ ih₅ =>
       intro n σ τ bound agree
       obtain ⟨h₁, h₂, h₃, h₄, h₅⟩ := bound
@@ -332,6 +340,41 @@ theorem Tm.IsSpine.subst {s : Tm} (h : s.IsSpine) (σ : Sub) : (s.subst σ).IsSp
   | nil => trivial
   | cons a t _ ih => exact ih h
   | _ => exact h.elim
+
+/-- a full argument tuple for a list of marks: a spine with one member for each mark. -/
+def Tm.Fits : List Bool → Tm → Prop
+  | [], .nil => True
+  | _ :: ks, .cons _ t => t.Fits ks
+  | _, _ => False
+
+/-- a full argument tuple is a spine. -/
+theorem Tm.Fits.isSpine {ks : List Bool} {s : Tm} (h : s.Fits ks) : s.IsSpine := by
+  induction ks generalizing s with
+  | nil => cases s <;> first | trivial | exact h.elim
+  | cons k ks ih =>
+      cases s with
+      | cons x t => exact ih (s := t) h
+      | _ => exact h.elim
+
+/-- renaming keeps the number of arguments. -/
+theorem Tm.Fits.rename {ks : List Bool} {s : Tm} (h : s.Fits ks) (r : Ren) :
+    (s.rename r).Fits ks := by
+  induction ks generalizing s with
+  | nil => cases s <;> first | trivial | exact h.elim
+  | cons k ks ih =>
+      cases s with
+      | cons x t => exact ih (s := t) h
+      | _ => exact h.elim
+
+/-- substitution keeps the number of arguments. -/
+theorem Tm.Fits.subst {ks : List Bool} {s : Tm} (h : s.Fits ks) (σ : Sub) :
+    (s.subst σ).Fits ks := by
+  induction ks generalizing s with
+  | nil => cases s <;> first | trivial | exact h.elim
+  | cons k ks ih =>
+      cases s with
+      | cons x t => exact ih (s := t) h
+      | _ => exact h.elim
 
 /-- the substitution which a spine denotes. its last member is the variable
 zero, and other variables are left alone. -/

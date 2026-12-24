@@ -1,7 +1,7 @@
 /-
 author: Walter Linhares
 created: 2026-12-23
-modified: 2026-12-23
+modified: 2026-12-24
 -/
 
 import LambdaP.Full.Adequacy
@@ -104,6 +104,9 @@ inductive Early : Signature → Bool → Prop where
       Early (S.operation o p) false
   | define {S g A body b} : Early S b → S.definitions g = none → DefinitionChecked S A body →
       Early (S.define g A body) b
+  | higher {S g ks A body b} : Early S b → S.operations g = none →
+      S.definitions g = some (A, body) → (methodBody ks body).isSome = true →
+      Early (S.callable g ks) b
 
 /-- an early signature is ordered. -/
 theorem Early.ordered {b} (h : Early S b) : Ordered S := by
@@ -113,6 +116,7 @@ theorem Early.ordered {b} (h : Early S b) : Ordered S := by
   | indexed _ fresh check ih => exact .family ih fresh check
   | operation _ fresh check ih => exact .operation ih fresh check
   | define _ fresh check ih => exact .define ih fresh check
+  | higher _ fresh found binders ih => exact .higher ih fresh found binders
 
 /-- while the flag is off every family is unindexed. -/
 theorem Early.unindexed (h : Early S false) : Unindexed S := by
@@ -131,6 +135,7 @@ theorem Early.unindexed (h : Early S false) : Unindexed S := by
   | indexed => cases hb
   | operation _ _ _ ih => exact ih rfl
   | define _ _ _ ih => exact ih hb
+  | higher _ _ _ _ ih => exact ih hb
 
 /-- the induction over an early signature: the prefix of each table has no indexed family, so the
 reflection of closed index conversions is empty. -/
@@ -140,6 +145,7 @@ theorem Early.operations {U b} (d : Early U b) (sig : Ordered S) (ext : Extends 
   | empty => exact .empty
   | @define V g A body b prev fresh check ih =>
     exact (ih ((Extends.define A body fresh).trans ext)).define
+  | higher _ fresh _ _ ih => exact (ih ((Extends.higher _ fresh).trans ext)).higher
   | @family V f F b prev fresh check flat ih =>
     have e := (Extends.family F fresh).trans ext
     have ops := ih e

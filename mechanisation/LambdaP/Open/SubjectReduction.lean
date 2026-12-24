@@ -1,7 +1,7 @@
 /-
 author: Walter Linhares
 created: 2026-12-23
-modified: 2026-12-23
+modified: 2026-12-24
 -/
 
 import LambdaP.Open.Heads
@@ -133,6 +133,12 @@ theorem _root_.LambdaP.Full.Judg.stable {J : Form} (d : Judg U Γ J) (sig : Orde
         (.elim found mem get dp dms dhs dix ds))
         (.elimCong found mem get (ihp wf _ a) (ihms wf _ b) (ihhs wf _ c) (ihix wf _ d)
           (ihs wf _ e))
+  case call op fits app ih =>
+    intro u r
+    cases r with
+    | call h => exact .callCong op fits (h.fits fits) (ih wf _ (h.apps fits.isSpine _ (.const _)))
+    | callApps _ h =>
+      exact .trans (.callApps op fits app) (ih wf _ (h.apps fits.isSpine _ (.const _)))
   case conv e ih _ => exact fun u r => .convEq (ih wf u r) e
   case litCase table _ _ _ _ ihp ihb ihd ihs =>
     intro u r

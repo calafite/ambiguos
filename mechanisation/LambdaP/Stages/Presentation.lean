@@ -1,7 +1,7 @@
 /-
 author: Walter Linhares
 created: 2026-12-23
-modified: 2026-12-23
+modified: 2026-12-24
 -/
 
 import LambdaP.Stages.ErasureMap
@@ -90,6 +90,34 @@ theorem Extension.defines {P : Program} (h : Extension B P) :
   | block _ check ih =>
     exact ih.trans (Program.addBlock_defines _ totalName fun j M m =>
       ⟨(check.2 j M m).1, (check.2 j M m).2.1⟩)
+
+/-- a pure extension keeps the runtime code of the definitions of the base. -/
+theorem Extension.bodies {P : Program} (h : Extension B P) {g : Nat}
+    (known : (B.program.sig.definitions g).isSome = true) : P.bodies g = B.program.bodies g := by
+  obtain ⟨d, found⟩ := Option.isSome_iff_exists.1 known
+  induction h with
+  | base => rfl
+  | @total P h A t prev fresh _ _ _ ih =>
+    have ne : g ≠ h := by
+      rintro rfl
+      rw [prev.defines.extends.definitions found] at fresh
+      cases fresh
+    simp only [Program.addTotal, ite_eq_right ne]
+    exact ih
+  | @block P Bl F types prev check ih =>
+    refine (P.addBlock_old totalName types fun j M m e => ?_).2.trans ih
+    have free := (check.2 j M m).1
+    rw [← e, prev.defines.extends.definitions found] at free
+    cases free
+
+/-- a pure extension has the higher-order primitives of the base, with the same bodies. -/
+theorem Extension.entry {P : Program} (h : Extension B P) (base : Pure B.program) (g : Nat) :
+    P.entry g = B.program.entry g := by
+  unfold Program.entry
+  rw [h.defines.operations]
+  cases found : B.program.sig.operations g with
+  | none => rfl
+  | some ks => rw [h.bodies (base.ordered.called found)]
 
 /-- what a program knows after a list of definitions. -/
 structure Batched (B : Base) (P Q : Program) (l : List (Nat × Tm × Tm)) : Prop where
@@ -736,7 +764,7 @@ theorem _root_.LambdaP.Full.Ordered.bounded {S : Signature} (h : Ordered S) :
     ∃ n, ∀ g, (S.definitions g).isSome → g < n := by
   induction h with
   | empty => exact ⟨0, fun _ no => by cases no⟩
-  | family _ _ _ ih | operation _ _ _ ih => exact ih
+  | family _ _ _ ih | operation _ _ _ ih | higher _ _ _ _ ih => exact ih
   | @define S g A body _ _ _ ih =>
     obtain ⟨n, small⟩ := ih
     refine ⟨max n (g + 1), fun g' some' => ?_⟩

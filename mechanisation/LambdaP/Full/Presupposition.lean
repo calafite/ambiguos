@@ -1,7 +1,7 @@
 /-
 author: Walter Linhares
 created: 2026-12-23
-modified: 2026-12-23
+modified: 2026-12-24
 -/
 
 import LambdaP.Full.Conversions
@@ -148,6 +148,11 @@ theorem Judg.presupposition {J} (d : Judg S Γ J) (tables : CheckedTables S) :
     exact ⟨.letE A a b, b.subst a.single, (body (.cons wf A)).inst a⟩
   case jRefl a b ty _ => exact ⟨a, b, ty wf⟩
   case splitElim a b ty _ => exact ⟨a, b, ty wf⟩
+  case call _ _ _ ih => exact ih wf
+  case callCong op fits fits' _ ih =>
+    obtain ⟨left, right, ty⟩ := ih wf
+    exact ⟨.call op fits left, .call op fits' right, ty⟩
+  case callApps op fits a ih => exact ⟨.call op fits a, a, ih wf⟩
   case litCaseBranch _ a _ b ty _ => exact ⟨a, b, ty wf⟩
   case litCaseFallback _ a _ b ty _ => exact ⟨a, b, ty wf⟩
   case primCompute found _ _ _ _ a result out _ _ ty =>

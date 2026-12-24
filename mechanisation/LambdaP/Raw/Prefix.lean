@@ -1,7 +1,7 @@
 /-
 author: Walter Linhares
 created: 2026-12-23
-modified: 2026-12-23
+modified: 2026-12-24
 -/
 
 import LambdaP.Raw.Conversion
@@ -29,6 +29,7 @@ def Tm.In (U : Signature) : Tm → Prop
   | .litCase p bs d s => p.In U ∧ bs.In U ∧ d.In U ∧ s.In U
   | .prim o a => (∃ p, U.primitives o = some p) ∧ a.In U
   | .const g => ∃ d, U.definitions g = some d
+  | .call g _ a => (∃ d, U.definitions g = some d) ∧ a.In U
   | .data f _ p ix => (∃ F, U.families f = some F) ∧ p.In U ∧ ix.In U
   | .con f _ _ p a => (∃ F, U.families f = some F) ∧ p.In U ∧ a.In U
   | .elim f _ p ms hs ix s | .split f _ p ms hs ix s =>
@@ -40,6 +41,7 @@ theorem Tm.In.extend {t : Tm} (h : t.In U) (ext : Extends U S) : t.In S := by
   induction t <;> simp only [Tm.In] at * <;> try grind
   case prim ih => exact ⟨⟨_, ext.primitives h.1.choose_spec⟩, ih h.2⟩
   case const => exact ⟨_, ext.definitions h.choose_spec⟩
+  case call ih => exact ⟨⟨_, ext.definitions h.1.choose_spec⟩, ih h.2⟩
   case data iha ihb => exact ⟨⟨_, ext.families h.1.choose_spec⟩, iha h.2.1, ihb h.2.2⟩
   case con iha ihb => exact ⟨⟨_, ext.families h.1.choose_spec⟩, iha h.2.1, ihb h.2.2⟩
   case elim ihp ihm ihh ihi ih =>
@@ -105,6 +107,16 @@ theorem Tm.In.apps {s : Tm} (h : s.In U) : ∀ {f : Tm} (ks : List Bool), f.In U
   case cons.nil ih => exact ih h.2 [] ⟨hf, h.1⟩
   case cons.cons ih k ks => exact ih h.2 ks ⟨hf, h.1⟩
 
+/-- the parts of an application over the signature. -/
+theorem Tm.In.apps_parts {s : Tm} : ∀ {f : Tm} {ks : List Bool}, s.IsSpine →
+    (LambdaP.Full.apps f ks s).In U → f.In U ∧ s.In U := by
+  induction s with
+  | cons a t _ ih =>
+    intro f ks spine h
+    cases ks <;> obtain ⟨⟨hf, ha⟩, ht⟩ := ih spine h <;> exact ⟨hf, ha, ht⟩
+  | nil => intro f ks _ h; cases ks <;> exact ⟨h, trivial⟩
+  | _ => intro _ _ spine; exact spine.elim
+
 /-- a member of a spine over the signature. -/
 theorem Tm.In.get {s m : Tm} (h : s.In U) : ∀ {n}, s.get n = some m → m.In U := by
   induction s <;> intro n e <;> try (simp only [Tm.get, reduceCtorEq] at e)
@@ -144,6 +156,7 @@ theorem Judg.declared {Γ : Ctx} {J : Form} (d : Judg U Γ J) : J.Names U := by
   case litCase branches _ _ _ _ p bs d s =>
     obtain ⟨n, hn⟩ := Tm.fresh _
     exact ⟨p, branches.declared bs, d n (hn n (Nat.le_refl _)), s⟩
+  case call fits _ ih => exact Tm.In.apps_parts fits.isSpine ih
   all_goals grind
 
 /-- what the declarations of a signature mention. -/
@@ -179,6 +192,7 @@ theorem Ordered.named (sig : Ordered U) : U.Named := by
         split at found
         · cases found; exact ⟨_, .operation _ fresh, check⟩
         · exact (ih found).imp fun _ h => ⟨h.1.trans (.operation _ fresh), h.2⟩
+      | higher _ fresh _ _ ih => exact (ih found).imp fun _ h => ⟨h.1.trans (.higher _ fresh), h.2⟩
     obtain ⟨V, ext, check⟩ := fromPrefix
     obtain ⟨_, _, _, _, _, _, ty, _⟩ := check.entries key out entry
     exact ty.declared.extend ext
@@ -187,6 +201,7 @@ theorem Ordered.named (sig : Ordered U) : U.Named := by
     | empty => cases found
     | family _ fresh _ ih => exact (ih found).extend (.family _ fresh)
     | operation _ fresh _ ih => exact (ih found).extend (.operation _ fresh)
+    | higher _ fresh _ _ ih => exact (ih found).extend (.higher _ fresh)
     | define _ fresh check ih =>
       change insertAt _ _ _ _ = _ at found
       unfold insertAt at found
@@ -298,6 +313,8 @@ theorem Par.restrict {t u : Tm} (named : U.Named) (ext : Extends U S) (h : Par S
     exact ⟨.litCase p.1 b.1 d.1 s.1, p.2, b.2, d.2, s.2⟩
   case prim ih => exact ⟨.prim (ih known.2).1, known.1, (ih known.2).2⟩
   case const => exact ⟨.const _, known⟩
+  case call ih => exact ⟨.call (ih known.2).1, known.1, (ih known.2).2⟩
+  case callApps fits _ ih => exact ⟨.callApps fits (ih known.2).1, (ih known.2).2.apps _ known.1⟩
   case jElim iha ihx ihp ihd ihy ihq =>
     obtain ⟨ka, kx, kp, kd, ky, kq⟩ := known
     exact ⟨.jElim (iha ka).1 (ihx kx).1 (ihp kp).1 (ihd kd).1 (ihy ky).1 (ihq kq).1,

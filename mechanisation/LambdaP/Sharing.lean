@@ -1,7 +1,7 @@
 /-
 author: Walter Linhares
 created: 2026-12-22
-modified: 2026-12-22
+modified: 2026-12-24
 -/
 import LambdaP.Basic
 
@@ -66,7 +66,7 @@ inductive Shared (run : Runtime) : Cache → Val → Expr → Cache → Nat → 
       Shared run c env (.prim operation arguments) c' u w
   | hprim {c c₁ c₂ env operation arguments u₁ w u₂ v} :
       Shared run c env arguments c₁ u₁ w →
-      Shared run c₁ (.pair w .nil) (run.higher operation) c₂ u₂ v →
+      Shared run c₁ (w.bindAll .nil) (run.higher operation) c₂ u₂ v →
       Shared run c env (.hprim operation arguments) c₂ (u₁ + u₂) v
 
 /-- every cached value is what an unshared evaluation of the global returns. -/

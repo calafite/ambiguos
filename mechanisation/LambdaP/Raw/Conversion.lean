@@ -1,7 +1,7 @@
 /-
 author: Walter Linhares
 created: 2026-12-23
-modified: 2026-12-23
+modified: 2026-12-24
 -/
 
 import LambdaP.Raw.Confluence
@@ -138,6 +138,10 @@ theorem Judg.converts {Γ : Ctx} {J : Form} (d : Judg S Γ J) : J.Converts S := 
   case jRefl => exact Par.conv (.jRefl (.rfl' _))
   case splitElim =>
     exact Par.conv (.splitElim (.rfl' _) (.rfl' _) (.rfl' _) (.rfl' _) (.rfl' _))
+  case callCong fits fits' _ h =>
+    exact (Par.conv (.callApps fits (.rfl' _))).trans
+      (h.trans (Par.conv (.callApps fits' (.rfl' _))).symm)
+  case callApps fits _ _ => exact Par.conv (.callApps fits (.rfl' _))
   case litCaseBranch table _ found _ _ _ => exact Par.conv (.litBranch table found (.rfl' _))
   case litCaseFallback table _ found _ _ _ => exact Par.conv (.litFallback table found (.rfl' _))
   case primCompute found entry _ closed _ _ _ _ _ _ _ => exact Par.conv (.compute found entry closed)

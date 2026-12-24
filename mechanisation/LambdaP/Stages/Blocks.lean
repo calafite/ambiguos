@@ -1,7 +1,7 @@
 /-
 author: Walter Linhares
 created: 2026-12-23
-modified: 2026-12-23
+modified: 2026-12-24
 -/
 
 import LambdaP.Stages.Definitions
@@ -70,6 +70,14 @@ theorem Program.addBlock_tables (P : Program) (names : Nat → Name) (B : Block)
     Q.sig.families = P.sig.families ∧ Q.sig.primitives = P.sig.primitives)
   · rintro _ ⟨_, _⟩ _ prev; exact prev
   · exact .inl ⟨rfl, rfl⟩
+
+/-- a structural block adds no higher-order primitive. -/
+theorem Program.addBlock_operations (P : Program) (names : Nat → Name) (B : Block) (F : Family)
+    (types : Nat → Tm) : (P.addBlock names B F types).sig.operations = P.sig.operations := by
+  unfold Program.addBlock
+  apply fold_property (fun Q : Program => Q.sig.operations = P.sig.operations)
+  · rintro _ ⟨_, _⟩ _ prev; exact prev
+  · exact .inl rfl
 
 /-- a definition of a signature with a block is old or a member of the block. -/
 theorem Program.addBlock_cases (P : Program) (names : Nat → Name) (types : Nat → Tm) {g : Nat} :

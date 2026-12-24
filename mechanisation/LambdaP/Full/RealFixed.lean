@@ -1,7 +1,7 @@
 /-
 author: Walter Linhares
 created: 2026-12-23
-modified: 2026-12-23
+modified: 2026-12-24
 -/
 
 import LambdaP.Full.RealBlockBranch
@@ -14,24 +14,6 @@ namespace LambdaP.Full
 
 variable {S U : Signature} {R : Runtime} {Γ : Ctx} {σ : Sub} {ρ : Layout}
   {env v : Val} {t T : Tm} {e : Expr} {fixed : List Val}
-
-/-- reconstruct a sequence of applications from a run of the body. -/
-theorem RunsTo.binders (h : RunsTo R (pushAll env fixed) e v) :
-    Invoke R env (abstractions fixed.length e) fixed v := by
-  induction fixed generalizing env with
-  | nil => exact .done h
-  | cons w ws ih => exact .more ⟨_, _, .lam⟩ (ih (env := .pair w env) h)
-
-/-- replace a closed body by a call to its global name. -/
-theorem Invoke.name {g} (h : Invoke R .nil e fixed v) (found : R.globals g = some e) :
-    Invoke R env (.glob g) fixed v := by
-  cases h with
-  | done run =>
-    obtain ⟨_, _, d⟩ := run
-    exact .done ⟨_, _, .glob found d⟩
-  | more run next =>
-    obtain ⟨_, _, d⟩ := run
-    exact .more ⟨_, _, .glob found d⟩ next
 
 /-- the terminal body is checked with all the fixed variables in scope. -/
 def AfterFixed (U S : Signature) (R : Runtime) (t : Tm) (e : Expr)

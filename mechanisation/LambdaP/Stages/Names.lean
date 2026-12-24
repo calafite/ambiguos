@@ -1,7 +1,7 @@
 /-
 author: Walter Linhares
 created: 2026-12-23
-modified: 2026-12-23
+modified: 2026-12-24
 -/
 
 import LambdaP.Stages.Source
@@ -28,6 +28,7 @@ def Tm.Uses (N K : Nat → Prop) : Tm → Prop
       a.Uses N K ∧ x.Uses N K ∧ p.Uses N K ∧ d.Uses N K ∧ y.Uses N K ∧ q.Uses N K
   | .litCase p bs d s => p.Uses N K ∧ bs.Uses N K ∧ d.Uses N K ∧ s.Uses N K
   | .prim _ a => a.IsSpine ∧ a.Uses N K
+  | .call g _ a => N g ∧ a.IsSpine ∧ a.Uses N K
   | .const g => N g
   | .byRun i => K i
   | .data _ _ p ix => p.IsSpine ∧ p.Uses N K ∧ ix.IsSpine ∧ ix.Uses N K
@@ -44,6 +45,16 @@ variable {N N' K K' : Nat → Prop} {κ κ' : Closing}
 theorem Tm.Uses.mono {t : Tm} (h : t.Uses N K) (hn : ∀ g, N g → N' g) (hk : ∀ i, K i → K' i) :
     t.Uses N' K' := by
   induction t <;> simp only [Tm.Uses] at * <;> grind
+
+/-- an application to a full tuple uses the names of the function and of the tuple. -/
+theorem Tm.Uses.apps_parts {s : Tm} : ∀ {f : Tm} {ks : List Bool}, s.IsSpine →
+    (apps f ks s).Uses N K → f.Uses N K ∧ s.Uses N K := by
+  induction s with
+  | cons a t _ ih =>
+      intro f ks spine h
+      cases ks <;> obtain ⟨⟨hf, ha⟩, ht⟩ := ih spine h <;> exact ⟨hf, ha, ht⟩
+  | nil => intro f ks _ h; cases ks <;> exact ⟨h, trivial⟩
+  | _ => intro _ _ spine; exact spine.elim
 
 /-- a branch table uses the names of its selectable branches. -/
 theorem Tm.IsBranches.uses {bs : Tm} (h : bs.IsBranches)
@@ -85,6 +96,7 @@ theorem eraseWith_congr {S S' : Signature} (fam : S.families = S'.families)
   case jElim ihd _ _ => simp only [eraseWith, ihd h.2.2.2.1]
   case litCase _ ihb ihd ihs => simp only [eraseWith, ihb h.2.1, ihd h.2.2.1, ihs h.2.2.2]
   case prim ih => simp only [eraseWith, ih h.2]
+  case call ih => simp only [eraseWith, ih h.2.2]
   case con iha => simp only [eraseWith, iha h.2.2.2, fam]
   case elim ihh _ ihs => simp only [eraseWith, ihh h.2.2.1.2, ihs h.2.2.2.2]
   case split ihh _ ihs => simp only [eraseWith, ihh h.2.2.1.2, ihs h.2.2.2.2, fam]
@@ -125,6 +137,9 @@ theorem Judge.named (d : Judge K B r Γ J) : Named (Known B r) (InScope K r) J :
   case litCase branches _ _ _ _ p bs d s =>
     obtain ⟨n, hn⟩ := Tm.fresh _
     exact ⟨p, branches.uses bs, d n (hn n (Nat.le_refl _)), s⟩
+  case call fits _ ih =>
+    obtain ⟨name, arguments⟩ := Tm.Uses.apps_parts fits.isSpine ih
+    exact ⟨name, fits.isSpine, arguments⟩
   all_goals grind
 
 /-- typing scopes both single terms and argument lists. -/
@@ -134,6 +149,7 @@ theorem Judge.inScope (d : Judge K B r Γ J) : LambdaP.Full.InScope Γ J := by
   case litCase branches _ _ _ _ p bs d s =>
     obtain ⟨n, hn⟩ := Tm.fresh _
     exact ⟨p, branches.scoped bs, d n (hn n (Nat.le_refl _)), s⟩
+  case call fits _ ih => exact (apps_scoped fits.isSpine ih).2
   all_goals first | trivial | (repeat' first | assumption | constructor)
 
 /-- a typed term is scoped. so a term checked in the empty context is closed, and the calculus
@@ -195,6 +211,9 @@ theorem _root_.LambdaP.Full.Judg.source {S : Signature} (d : Judg S Γ J)
   | zeta _ _ _ a b c => exact .zeta a b c
   | jRefl _ _ a b => exact .jRefl a b
   | splitElim _ _ a b => exact .splitElim a b
+  | call o fits _ a => exact .call o fits a
+  | callCong o fits fits' _ a => exact .callCong o fits fits' a
+  | callApps o fits _ a => exact .callApps o fits a
   | litCaseBranch bs _ e _ a b => exact .litCaseBranch bs a e b
   | litCaseFallback bs _ e _ a b => exact .litCaseFallback bs a e b
   | primCompute o e c d s _ _ _ a t b => exact .primCompute o e c d s a t b

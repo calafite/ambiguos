@@ -1,7 +1,7 @@
 /-
 author: Walter Linhares
 created: 2026-12-23
-modified: 2026-12-23
+modified: 2026-12-24
 -/
 
 import LambdaP.Basic
@@ -18,9 +18,9 @@ and their answers have to agree after dropping the parameters.
 namespace LambdaP.Full
 
 /-- the signature before the first declaration. -/
-def Signature.empty : Signature := ⟨fun _ => none, fun _ => none, fun _ => none⟩
+def Signature.empty : Signature := ⟨fun _ => none, fun _ => none, fun _ => none, fun _ => none⟩
 
-/-- extends one of the three name spaces. -/
+/-- extends one of the name spaces. -/
 def insertAt {α : Type} (table : Nat → Option α) (i : Nat) (a : α) (j : Nat) : Option α :=
   if j = i then some a else table j
 
@@ -35,6 +35,10 @@ def Signature.operation (S : Signature) (o : Nat) (p : Primitive) : Signature :=
 /-- adds a transparent constant. -/
 def Signature.define (S : Signature) (g : Nat) (A body : Tm) : Signature :=
   { S with definitions := insertAt S.definitions g (A, body) }
+
+/-- lets a definition be called as a higher-order primitive, with the marks of its arguments. -/
+def Signature.callable (S : Signature) (g : Nat) (ks : List Bool) : Signature :=
+  { S with operations := insertAt S.operations g ks }
 
 /-- all checks for the declaration of a mutual family. -/
 inductive Family.Checked (S : Signature) (F : Family) : Prop where
@@ -202,7 +206,8 @@ def DefinitionChecked (S : Signature) (A body : Tm) : Prop :=
     Judg S [] (.typed body A)
 
 /-- finite pure signatures in declaration order. structural definitions enter
-here by their kernel recursor terms. runtime checks are separate. -/
+here by their kernel recursor terms. a higher-order primitive abbreviates an earlier
+definition with a binder for each of its arguments. runtime checks are separate. -/
 inductive Ordered : Signature → Prop where
   | empty : Ordered .empty
   | family {S f F} : Ordered S → S.families f = none → F.Checked S →
@@ -211,5 +216,8 @@ inductive Ordered : Signature → Prop where
       Ordered (S.operation o p)
   | define {S g A body} : Ordered S → S.definitions g = none → DefinitionChecked S A body →
       Ordered (S.define g A body)
+  | higher {S g ks A body} : Ordered S → S.operations g = none →
+      S.definitions g = some (A, body) → (methodBody ks body).isSome = true →
+      Ordered (S.callable g ks)
 
 end LambdaP.Full

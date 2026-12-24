@@ -1,7 +1,7 @@
 /-
 author: Walter Linhares
 created: 2026-12-23
-modified: 2026-12-23
+modified: 2026-12-24
 -/
 
 import LambdaP.Full.Erasure
@@ -100,9 +100,38 @@ inductive Pure : Program → Prop where
       DefinitionChecked P.sig A body → Erasable P.sig body → erase P.sig body = some e →
       Pure ⟨P.sig.define g A body, insertAt P.bodies g e⟩
   | block {P B F types} : Pure P → B.Checked P.sig F types → Pure (P.block B F types)
+  /-- a higher-order primitive abbreviates an earlier acyclic definition, whose runtime body is the
+  erasure of its kernel body. -/
+  | higher {P g ks A body e} : Pure P → P.sig.operations g = none →
+      P.sig.definitions g = some (A, body) → (methodBody ks body).isSome = true →
+      P.bodies g = some e → erase P.sig body = some e → Pure ⟨P.sig.callable g ks, P.bodies⟩
+
+/-- the code under a given number of abstractions. -/
+def underLams : Nat → Expr → Option Expr
+  | 0, e => some e
+  | n + 1, .lam e => underLams n e
+  | _, _ => none
+
+/-- the code under generated abstractions. -/
+theorem underLams_abstractions (n : Nat) (e : Expr) : underLams n (abstractions n e) = some e := by
+  induction n with
+  | zero => rfl
+  | succ n ih => exact ih
+
+/-- the runtime body of a higher-order primitive: the code of its definition under the binders of
+the retained arguments. -/
+def Program.entry (P : Program) (g : Nat) : Expr :=
+  ((P.sig.operations g).bind fun ks =>
+    (P.bodies g).bind (underLams (ks.count true))).getD .trap
+
+/-- the code of every definition which can be called abstracts its retained arguments. -/
+def Program.Callable (P : Program) : Prop :=
+  ∀ g ks, P.sig.operations g = some ks →
+    ∃ e, P.bodies g = some (abstractions (ks.count true) e)
 
 /-- a runtime for a pure program gives declarations their derived bodies,
-recursors their global cases, and primitives restrictions of their tables. -/
+recursors their global cases, atomic primitives restrictions of their tables, and higher-order
+primitives the bodies of their definitions under the arguments. -/
 structure Program.Runs (P : Program) (R : Runtime) : Prop where
   definitions : ∀ g, R.globals (totalName g) = P.bodies g
   recursors : ∀ f j, R.globals (recName f j) = do
@@ -110,6 +139,8 @@ structure Program.Runs (P : Program) (R : Runtime) : Prop where
     let M ← F.members[j]?
     return recBody f F j M
   primitives : ∀ o p, P.sig.primitives o = some p → p.Restriction P.sig (R.delta o)
+  higher : ∀ g ks e, P.sig.operations g = some ks →
+    P.bodies g = some (abstractions (ks.count true) e) → R.higher g = e
 
 /-- decodes the pair of numbers with a bound on the low bits to read. -/
 def decode : Nat → Nat → Nat × Nat
@@ -144,7 +175,7 @@ def Program.recursor (P : Program) (n : Nat) : Option Expr := do
 def Program.machine (P : Program) (δ : Nat → Val → Option Val) : Runtime :=
   ⟨fun name => match name with
     | .total i => if i % 2 = 0 then P.bodies (i / 2) else P.recursor (i / 2)
-    | _ => none, δ, fun _ => .trap⟩
+    | _ => none, δ, P.entry⟩
 
 /-- the generated environment has the required bodies. -/
 theorem Program.runs (P : Program) (δ : Nat → Val → Option Val)
@@ -158,5 +189,9 @@ theorem Program.runs (P : Program) (δ : Nat → Val → Option Val)
     unfold recursor
     rw [decode_code _ _ _ (code_bound _ _)]
   primitives := ok
+  higher := by
+    intro g ks e found body
+    simp only [machine, entry, found, body, Option.bind_some, underLams_abstractions,
+      Option.getD_some]
 
 end LambdaP.Full

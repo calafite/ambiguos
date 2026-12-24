@@ -1,7 +1,7 @@
 /-
 author: Walter Linhares
 created: 2026-12-23
-modified: 2026-12-23
+modified: 2026-12-24
 -/
 
 import LambdaP.Full.Structural
@@ -13,18 +13,19 @@ import LambdaP.Full.Generation
 
 namespace LambdaP.Full
 
-/-- all three tables preserve entries of the earlier signature. -/
+/-- all tables preserve entries of the earlier signature. -/
 structure Extends (S T : Signature) : Prop where
   families : ∀ {f F}, S.families f = some F → T.families f = some F
   primitives : ∀ {o p}, S.primitives o = some p → T.primitives o = some p
   definitions : ∀ {g d}, S.definitions g = some d → T.definitions g = some d
+  operations : ∀ {g ks}, S.operations g = some ks → T.operations g = some ks
 
 variable {S T U : Signature}
 
 /-- extensions compose. -/
 theorem Extends.trans (h : Extends S T) (k : Extends T U) : Extends S U :=
   ⟨fun e => k.families (h.families e), fun e => k.primitives (h.primitives e),
-    fun e => k.definitions (h.definitions e)⟩
+    fun e => k.definitions (h.definitions e), fun e => k.operations (h.operations e)⟩
 
 /-- adding a fresh entry preserves lookups. -/
 theorem insertAt_old {α : Type} {t : Nat → Option α} {i j a} (b : α) (fresh : t i = none)
@@ -36,15 +37,19 @@ theorem insertAt_old {α : Type} {t : Nat → Option α} {i j a} (b : α) (fresh
 
 /-- adding a fresh family extends a signature. -/
 theorem Extends.family {f} (F : Family) (fresh : S.families f = none) :
-    Extends S (S.family f F) := ⟨insertAt_old F fresh, id, id⟩
+    Extends S (S.family f F) := ⟨insertAt_old F fresh, id, id, id⟩
 
 /-- adding a fresh operation extends a signature. -/
 theorem Extends.operation {o} (p : Primitive) (fresh : S.primitives o = none) :
-    Extends S (S.operation o p) := ⟨id, insertAt_old p fresh, id⟩
+    Extends S (S.operation o p) := ⟨id, insertAt_old p fresh, id, id⟩
 
 /-- adding a fresh definition extends a signature. -/
 theorem Extends.define {g} (A b : Tm) (fresh : S.definitions g = none) :
-    Extends S (S.define g A b) := ⟨id, id, insertAt_old (A, b) fresh⟩
+    Extends S (S.define g A b) := ⟨id, id, insertAt_old (A, b) fresh, id⟩
+
+/-- declaring a fresh higher-order primitive extends a signature. -/
+theorem Extends.higher {g} (ks : List Bool) (fresh : S.operations g = none) :
+    Extends S (S.callable g ks) := ⟨id, id, id, insertAt_old ks fresh⟩
 
 /-- all judgements persist in an extended signature. -/
 theorem Judg.extend {Γ J} (d : Judg S Γ J) (h : Extends S T) : Judg T Γ J := by
@@ -95,6 +100,9 @@ theorem Judg.extend {Γ J} (d : Judg S Γ J) (h : Extends S T) : Judg T Γ J := 
   | zeta _ _ _ a b c => exact .zeta a b c
   | jRefl _ _ a b => exact .jRefl a b
   | splitElim _ _ a b => exact .splitElim a b
+  | call o fits _ a => exact .call (h.operations o) fits a
+  | callCong o fits fits' _ a => exact .callCong (h.operations o) fits fits' a
+  | callApps o fits _ a => exact .callApps (h.operations o) fits a
   | litCaseBranch bs _ e _ a b => exact .litCaseBranch bs a e b
   | litCaseFallback bs _ e _ a b => exact .litCaseFallback bs a e b
   | primCompute o e c d s _ _ _ a t b => exact .primCompute (h.primitives o) e c d s a t b
@@ -149,6 +157,12 @@ theorem Ordered.checked (h : Ordered S) : CheckedTables S := by
       intro o p found a t c e
       obtain ⟨i, d⟩ := ih.arguments found a t c e
       exact ⟨i, d.extend ext⟩
+  | @higher S g ks _ _ _ fresh _ _ ih =>
+      have ext := Extends.higher ks fresh
+      refine ⟨fun found => (ih.family found).extend ext, ?_⟩
+      intro o p found a t c e
+      obtain ⟨i, d⟩ := ih.arguments found a t c e
+      exact ⟨i, d.extend ext⟩
 
 /-- adding the simultaneous recursor terms one by one gives an ordered
 signature, since each term was already checked before the block. -/
@@ -158,6 +172,7 @@ theorem Pure.ordered {P} (d : Pure P) : Ordered P.sig := by
   | family _ fresh checked ih => exact .family ih fresh checked
   | operation _ fresh checked ih => exact .operation ih fresh checked
   | define _ fresh checked _ _ ih => exact .define ih fresh checked
+  | higher _ fresh found binders _ _ ih => exact .higher ih fresh found binders
   | @block P B F types _ checked ih =>
       unfold Program.block
       suffices ∀ (ms : List Member) (i : Nat) (Q : Program), Ordered Q.sig →
@@ -168,7 +183,7 @@ theorem Pure.ordered {P} (d : Pure P) : Ordered P.sig := by
             (⟨R.sig.define (B.first + j) (types j) (B.kernel j M),
               fun g => if g = B.first + j then B.runtime P.sig F j M else R.bodies g⟩ : Program))
               Q).sig by
-        exact this F.members 0 P ih ⟨id, id, id⟩ (by simp) (fun _ _ => rfl)
+        exact this F.members 0 P ih ⟨id, id, id, id⟩ (by simp) (fun _ _ => rfl)
       intro ms
       induction ms with
       | nil => exact fun _ _ ord _ _ _ => ord

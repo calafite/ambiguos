@@ -1,7 +1,7 @@
 /-
 author: Walter Linhares
 created: 2026-12-23
-modified: 2026-12-23
+modified: 2026-12-24
 -/
 
 import LambdaP.Full.RealSpineUnique
@@ -73,6 +73,9 @@ theorem Early.primitivePrefix {b} (d : Early S b) (found : S.primitives o = some
   | define prev fresh check ih =>
     obtain ⟨U, early, ext, ok⟩ := ih found
     exact ⟨U, early, ext.trans (.define _ _ fresh), ok⟩
+  | higher prev fresh _ _ ih =>
+    obtain ⟨U, early, ext, ok⟩ := ih found
+    exact ⟨U, early, ext.trans (.higher _ fresh), ok⟩
   | operation prev fresh check ih =>
     change insertAt _ _ _ _ = _ at found
     unfold insertAt at found

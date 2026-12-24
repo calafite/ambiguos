@@ -1,7 +1,7 @@
 /-
 author: Walter Linhares
 created: 2026-12-23
-modified: 2026-12-23
+modified: 2026-12-24
 -/
 
 import LambdaP.Full.Staged
@@ -28,7 +28,7 @@ theorem Pure.literal_realisation (pure : Pure P) (lit : LiteralTables P.sig) (R 
   pure.realisation_of_world
     ⟨⟨pure.ordered, pure.ordered.literalTablesModel lit R⟩,
       fun runs => Literal.reads pure.ordered
-        ⟨pure.ordered, pure.ordered.literalTablesModel lit R⟩ lit runs⟩
+        ⟨pure.ordered, pure.ordered.literalTablesModel lit R⟩ lit runs, pure.callable⟩
 
 /-- **the pure theorem for every family with tables on literals**: consistency, disjoint
 constructors, canonicity at data types, and adequacy of erasure at every observation type and for

@@ -1,7 +1,7 @@
 /-
 author: Walter Linhares
 created: 2026-12-23
-modified: 2026-12-23
+modified: 2026-12-24
 -/
 
 import LambdaP.Full.Prefixes
@@ -57,6 +57,7 @@ theorem Judg.inScope {S Γ J} (h : Judg S Γ J) : InScope Γ J := by
   case litCase branches _ _ _ _ p bs d s =>
     obtain ⟨n, hn⟩ := Tm.fresh _
     exact ⟨p, branches.scoped bs, d n (hn n (Nat.le_refl _)), s⟩
+  case call fits _ ih => exact (apps_scoped fits.isSpine ih).2
   all_goals first | trivial | (repeat' first | assumption | constructor)
 
 /-- a typed term is scoped. -/

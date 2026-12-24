@@ -1,7 +1,7 @@
 /-
 author: Walter Linhares
 created: 2026-12-23
-modified: 2026-12-23
+modified: 2026-12-24
 -/
 
 import LambdaP.Stages.Fixed
@@ -129,14 +129,15 @@ def partialCode (B : Base) : Stages → Nat → Option Expr
     | none => partialCode B r p
   | _ :: r, p => partialCode B r p
 
-/-- the erased runtime environment of a signature. -/
+/-- the erased runtime environment of a signature. the higher-order primitives are those of the
+base, so their bodies mention no partial constant. -/
 def machine (B : Base) (r : Stages) : Runtime where
   globals
     | .total i => if i % 2 = 0 then (load B r).bodies (i / 2) else (load B r).recursor (i / 2)
     | .part p => partialCode B r p
     | .aux _ _ => none
   delta := B.tables
-  higher _ := .trap
+  higher := B.program.entry
 
 /-- fact `i` of a signature, with the prefix before it. the number of a stage is the length of its
 prefix. -/
@@ -374,6 +375,15 @@ inductive Judge : Stages → Ctx → Form → Prop where
   | splitElim {r Γ f j p ms hs ix s T} : Judge r Γ (.typed (.split f j p ms hs ix s) T) →
       Judge r Γ (.typed (.elim f j p ms hs ix s) T) →
       Judge r Γ (.equal (.split f j p ms hs ix s) (.elim f j p ms hs ix s) T)
+  -- a higher-order primitive of the base abbreviates the application of its definition
+  | call {r Γ g ks a T} : (load B r).sig.operations g = some ks → a.Fits ks →
+      Judge r Γ (.typed (apps (.const g) ks a) T) → Judge r Γ (.typed (.call g ks a) T)
+  | callCong {r Γ g ks a a' T} : (load B r).sig.operations g = some ks → a.Fits ks → a'.Fits ks →
+      Judge r Γ (.equal (apps (.const g) ks a) (apps (.const g) ks a') T) →
+      Judge r Γ (.equal (.call g ks a) (.call g ks a') T)
+  | callApps {r Γ g ks a T} : (load B r).sig.operations g = some ks → a.Fits ks →
+      Judge r Γ (.typed (apps (.const g) ks a) T) →
+      Judge r Γ (.equal (.call g ks a) (apps (.const g) ks a) T)
 
 /-- the source code of a boolean run returns true within the budget. -/
 def Succeeds (r : Stages) (b : Tm) (budget steps unfoldings : Nat) : Prop :=

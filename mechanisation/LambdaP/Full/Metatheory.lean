@@ -1,7 +1,7 @@
 /-
 author: Walter Linhares
 created: 2026-12-23
-modified: 2026-12-23
+modified: 2026-12-24
 -/
 
 import LambdaP.Full.Judgement
@@ -36,6 +36,16 @@ theorem apps_subst (σ : Sub) (s : Tm) : s.IsSpine → ∀ (f : Tm) (ks : List B
       cases ks <;> simp only [apps, Tm.subst] <;> exact ih spine _ _
   | nil => intro _ f ks; cases ks <;> simp [apps, Tm.subst]
   | _ => intro spine; exact spine.elim
+
+/-- the parts of an application to a spine are scoped with it. -/
+theorem apps_scoped {n : Nat} {s : Tm} : ∀ {f : Tm} {ks : List Bool}, s.IsSpine →
+    (apps f ks s).Scoped n → f.Scoped n ∧ s.Scoped n := by
+  induction s with
+  | cons a t _ ih =>
+      intro f ks spine h
+      cases ks <;> obtain ⟨⟨hf, ha⟩, ht⟩ := ih spine h <;> exact ⟨hf, ha, ht⟩
+  | nil => intro f ks _ h; cases ks <;> exact ⟨h, trivial⟩
+  | _ => intro _ _ spine; exact spine.elim
 
 /-- renaming keeps a spine a spine. -/
 theorem Tm.IsSpine.rename {s : Tm} (h : s.IsSpine) (r : Ren) : (s.rename r).IsSpine := by

@@ -909,7 +909,7 @@ Representation choices. A run proof is named by the number of its stage (`Tm.byR
 boolean, so two facts with one boolean have two proofs. The placeholders of a block are constants
 without an unfolding rule, not context variables. The booleans are family 0 of the base. Erasure is
 a partial function on raw syntax, so a stage also records that the code exists, as `Pure` does.
-Higher-order primitives with their own cost are absent from `Full/` and so from here. A source case
+Higher-order primitives with their own cost were added later; see the section with that name. A source case
 without recursion is `Tm.split` since 2026-12-23, see "Source cases".
 
 ## B. Witnesses and unrolling (done, 2026-12-23)
@@ -1034,7 +1034,7 @@ not at the translated signature, because the definitions of the target are elimi
 
 ### What remains
 
-- Higher-order primitives with their own cost. See the section with that name.
+- The derived rules and the example for higher-order primitives. See the section with that name.
 
 ### Points for the paper
 
@@ -1222,8 +1222,14 @@ pure declarations, and the runtime body is the erasure of that term. Operations 
 ## Order of work
 
 1. The rule of evaluation, and the three rules in the kernel (`Full/`, `Raw/`, `Open/`, `Stages/`).
-2. The erasure and its realisation, so thm:pure.
-3. The runtime of a signature, the simulation, adequacy, conservativity and cor:iff.
+   **Done**. In the kernel: `Judg.call`, `Judg.callCong`, `Judg.callApps`, the step `Red.call`, and
+   `Par.callApps` for confluence. The declaration is `Ordered.higher`, and `Pure.higher` with its code.
+2. The erasure and its realisation, so thm:pure. **Done**: `RealTerm.call` in `Full/RealCalls.lean`, by
+   the fact that a run of the call gives a run of the application with the same value.
+3. The runtime of a signature, the simulation, adequacy, conservativity and cor:iff. **Done**. The body of an
+   operation is `Program.entry`. `Base.Formed.clean`: it mentions no partial constant. `Extension.entry`: a
+   pure extension of the base has the same operations with the same bodies. No statement of a main theorem
+   changed. `Translates` has one more field: a translation keeps the operations and their names.
 4. The derived rules of the paper, and an example with a callback which unfolds a partial constant.
 
 # Lean's own theory

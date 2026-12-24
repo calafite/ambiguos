@@ -1,7 +1,7 @@
 /-
 author: Walter Linhares
 created: 2026-12-23
-modified: 2026-12-23
+modified: 2026-12-24
 -/
 
 import LambdaP.Stages.Blocks
@@ -84,6 +84,20 @@ theorem load_tables (B : Base) (r : Stages) :
       split
       · obtain ⟨a, b⟩ := (load B r).addBlock_tables (runtimeName r) Bl _ types
         exact ⟨a.trans ih.1, b.trans ih.2⟩
+      · exact ih
+
+/-- the higher-order primitives of a signature are those of its base. -/
+theorem load_operations (B : Base) (r : Stages) :
+    (load B r).sig.operations = B.program.sig.operations := by
+  induction r with
+  | nil => rfl
+  | cons st r ih =>
+    cases st with
+    | total | partials | fact => exact ih
+    | block Bl types =>
+      simp only [load]
+      split
+      · exact ((load B r).addBlock_operations (runtimeName r) Bl _ types).trans ih
       · exact ih
 
 /-- a structural block over a known family. -/
@@ -275,6 +289,7 @@ theorem Translates.extend (h : Translates K B r T κ) (ext : Extends T T') :
   closed := h.closed
   families found := ⟨ext.families (h.families found).1, (h.families found).2⟩
   primitives found := ⟨ext.primitives (h.primitives found).1, (h.primitives found).2⟩
+  operations found := ⟨ext.operations (h.operations found).1, (h.operations found).2⟩
   total found := ⟨(h.total found).1.extend ext, (h.total found).2.extend ext⟩
   partialConst found := (h.partialConst found).extend ext
   runFact scope := (h.runFact scope).extend ext
@@ -314,8 +329,9 @@ theorem Translates.block (h : Translates (stratified run) B r T κ) (formed : B.
       Bool.false_eq_true, ite_false]
     exact keep g found
   obtain ⟨fam, prims⟩ := formed.fixed (r := .partials M :: r) keep' ext
-  refine ⟨⟨fun g => ?_, h.closed.fact⟩, fam, prims, fun {g A t} found => ?_, fun {p d} found => ?_,
-    fun scope => ?_⟩
+  refine ⟨⟨fun g => ?_, h.closed.fact⟩, fam, prims, fun found => ⟨(h.operations found).1,
+    keep' _ (formed.pure.ordered.called (load_operations B r ▸ found))⟩, fun {g A t} found => ?_,
+    fun {p d} found => ?_, fun scope => ?_⟩
   · simp only [Closing.extend]
     split
     · rename_i e
@@ -443,8 +459,8 @@ theorem Translates.total_stage {g : Nat} {A t : Tm} (h : Translates (stratified 
     (look : T'.definitions g = some (A.close κ, t.close κ)) :
     Translates (stratified run) B (.total g A t :: r) T' κ := by
   have tr' := h.extend ext
-  refine ⟨tr'.closed, tr'.families, tr'.primitives, fun {g' A' t'} found => ?_, tr'.partialConst,
-    fun scope => ?_⟩
+  refine ⟨tr'.closed, tr'.families, tr'.primitives, tr'.operations, fun {g' A' t'} found => ?_,
+    tr'.partialConst, fun scope => ?_⟩
   · change insertAt _ _ _ _ = _ at found
     unfold insertAt at found
     split at found
@@ -470,11 +486,13 @@ theorem Translates.block_stage {Bl : Block} {types : Nat → Tm} {F : Family}
       some ((types j).close κ, (Bl.kernel j M).close κ)) :
     Translates (stratified run) B (.block Bl types :: r) T' κ := by
   have tr' := h.extend ext
-  refine ⟨tr'.closed, ?_, ?_, fun {g A t} here => ?_, tr'.partialConst, fun scope => ?_⟩
+  refine ⟨tr'.closed, ?_, ?_, ?_, fun {g A t} here => ?_, tr'.partialConst, fun scope => ?_⟩
   · rw [(load_tables B (.block Bl types :: r)).1, ← (load_tables B r).1]
     exact tr'.families
   · rw [(load_tables B (.block Bl types :: r)).2, ← (load_tables B r).2]
     exact tr'.primitives
+  · rw [load_operations B (.block Bl types :: r), ← load_operations B r]
+    exact tr'.operations
   · rw [load_block found] at here
     rcases (load B r).addBlock_cases (B := Bl) (F := F) (runtimeName r) types (g := g) with
       ⟨j, M, m, rfl⟩ | ⟨old, same⟩
@@ -493,7 +511,8 @@ theorem Translates.block_stage {Bl : Block} {types : Nat → Tm} {F : Family}
 theorem Translates.fact_stage {b : Tm} {budget : Nat} (h : Translates (stratified run) B r T κ)
     (proof : Judg T [] (.typed (κ.fact r.length) (.id boolType (b.close κ) truth))) :
     Translates (stratified run) B (.fact b budget :: r) T κ := by
-  refine ⟨h.closed, h.families, h.primitives, h.total, h.partialConst, fun scope => ?_⟩
+  refine ⟨h.closed, h.families, h.primitives, h.operations, h.total, h.partialConst,
+    fun scope => ?_⟩
   cases scope with
   | here => exact proof
   | there scope => exact h.runFact scope
@@ -503,9 +522,9 @@ theorem Base.Formed.translates (formed : B.Formed) (keep : ∀ g, κ.name g = .c
     (fact : ∀ i, (κ.fact i).Scoped 0) :
     Translates (stratified run) B [] B.program.sig κ := by
   have keep' : κ.Keeps B.program.sig := fun g _ => keep g
-  obtain ⟨fam, prims⟩ := formed.fixed (r := []) keep' ⟨id, id, id⟩
-  refine ⟨⟨fun g => keep g ▸ trivial, fact⟩, fam, prims, fun {g A t} found => ?_,
-    fun found => (by cases found), fun scope => (by cases scope)⟩
+  obtain ⟨fam, prims⟩ := formed.fixed (r := []) keep' (.refl _)
+  refine ⟨⟨fun g => keep g ▸ trivial, fact⟩, fam, prims, fun found => ⟨found, keep _⟩,
+    fun {g A t} found => ?_, fun found => (by cases found), fun scope => (by cases scope)⟩
   obtain ⟨ca, cb, ⟨i, dA⟩, dt⟩ := formed.pure.ordered.definition found
   rw [show A.close _ = A from dA.fixed keep', show t.close _ = t from dt.fixed keep', keep]
   exact ⟨.const found ca cb dA dt, .unfold found ca cb dA dt⟩

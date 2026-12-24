@@ -1,7 +1,7 @@
 /-
 author: Walter Linhares
 created: 2026-12-23
-modified: 2026-12-23
+modified: 2026-12-24
 -/
 
 import LambdaP.Full.RealStrip
@@ -73,6 +73,7 @@ theorem Layout.Along.erase (h : ρ.Along τ r) (S : Signature) (t : Tm) (mode : 
   case jElim _ _ _ _ _ _ _ _ _ base _ _ => simp only [Tm.rename, eraseWith, base h]
   case litCase _ _ _ _ _ bs d s => simp only [Tm.rename, eraseWith, bs h, d h, s h]
   case prim _ _ args => simp only [Tm.rename, eraseWith, args h]
+  case call _ _ _ args => simp only [Tm.rename, eraseWith, args h]
   case con _ _ _ _ _ _ args => simp only [Tm.rename, eraseWith, args h]
   case elim _ _ _ _ _ _ _ _ _ hs _ s => simp only [Tm.rename, eraseWith, hs h, s h]
   case split _ _ _ _ _ _ _ _ _ hs _ s => simp only [Tm.rename, eraseWith, hs h, s h]

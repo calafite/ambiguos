@@ -1,9 +1,10 @@
 /-
 author: Walter Linhares
 created: 2026-12-23
-modified: 2026-12-23
+modified: 2026-12-24
 -/
 
+import LambdaP.Full.RealInduction
 import LambdaP.Full.RealMethod
 
 /-!

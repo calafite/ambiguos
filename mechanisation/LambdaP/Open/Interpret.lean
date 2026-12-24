@@ -1,7 +1,7 @@
 /-
 author: Walter Linhares
 created: 2026-12-23
-modified: 2026-12-23
+modified: 2026-12-24
 -/
 
 import LambdaP.Open.Operations
@@ -111,6 +111,17 @@ theorem _root_.LambdaP.Full.Judg.meaning (d : Judg U Γ J) (sig : Ground S)
       (fun _ => .split) (fun _ => .split) l r
   case splitElim a b _ body =>
     exact Linked.compute sig ((Judg.splitElim a b).extend ext) body (fun _ => .split) l r
+  case call op fits a app =>
+    have eq := (Judg.callApps op fits a).extend ext
+    exact Linked.stepBoth sig (.reflexive ((Judg.call op fits a).extend ext)) eq app
+      (callStep fits) (callStep fits) l r
+  case callCong op fits fits' a app =>
+    have eq := a.extend ext
+    exact Linked.stepBoth sig (.callCong (ext.operations op) fits fits' eq)
+      (.callApps (ext.operations op) fits (eq.ends sig.tables l.formed).1) app
+      (callStep fits) (callStep fits') l r
+  case callApps op fits a app =>
+    exact Linked.compute sig ((Judg.callApps op fits a).extend ext) app (callStep fits) l r
   case beta A B b a ty _ body arg =>
     exact Linked.beta sig (A.extend ext) (B.extend ext) (b.extend ext) (a.extend ext)
       ty arg body l r

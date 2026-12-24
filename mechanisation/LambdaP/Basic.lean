@@ -1,7 +1,7 @@
 /-
 author: Walter Linhares
 created: 2026-12-22
-modified: 2026-12-22
+modified: 2026-12-24
 -/
 
 /-!
@@ -67,6 +67,11 @@ def Val.extend : Val → Val → Val
   | .pair head tail, env => .pair head (tail.extend env)
   | _, env => env
 
+/-- binds the members of a tuple in order, so the last one is the newest variable. -/
+def Val.bindAll : Val → Val → Val
+  | .pair head tail, env => tail.bindAll (.pair head env)
+  | _, env => env
+
 /-- selects the branch for a tag, falling back to a default branch. -/
 def Expr.select : Expr → Nat → Option Expr
   | .alt tag branch rest, wanted => if tag = wanted then some branch else rest.select wanted
@@ -86,7 +91,8 @@ def Name.weight : Name → Nat
   | .part _ => 1
   | _ => 0
 
-/-- a runtime environment: global bodies and primitive tables. -/
+/-- a runtime environment: global bodies, tables of the atomic primitives, and the fixed bodies of
+the higher-order primitives, which read their arguments as variables. -/
 structure Runtime where
   globals : Name → Option Expr
   delta : Nat → Val → Option Val
@@ -133,7 +139,7 @@ inductive Eval (run : Runtime) : Val → Expr → Nat → Nat → Val → Prop w
       Eval run env (.prim operation arguments) (s + 1) u w
   | hprim {env operation arguments s₁ u₁ w s₂ u₂ v} :
       Eval run env arguments s₁ u₁ w →
-      Eval run (.pair w .nil) (run.higher operation) s₂ u₂ v →
+      Eval run (w.bindAll .nil) (run.higher operation) s₂ u₂ v →
       Eval run env (.hprim operation arguments) (s₁ + s₂ + 1) (u₁ + u₂) v
 
 /-- evaluation is deterministic in its value, cost and unfolding count. -/

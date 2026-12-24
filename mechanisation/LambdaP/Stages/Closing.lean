@@ -1,7 +1,7 @@
 /-
 author: Walter Linhares
 created: 2026-12-23
-modified: 2026-12-23
+modified: 2026-12-24
 -/
 
 import LambdaP.Full.Presupposition
@@ -55,6 +55,7 @@ def Tm.close (κ : Closing) : Tm → Tm
       .elim f m (p.close κ) (ms.close κ) (hs.close κ) (i.close κ) (s.close κ)
   | .split f m p ms hs i s =>
       .split f m (p.close κ) (ms.close κ) (hs.close κ) (i.close κ) (s.close κ)
+  | .call g ks a => .call g ks (a.close κ)
   | .nil => .nil
   | .cons h t => .cons (h.close κ) (t.close κ)
   | .branch v b rest => .branch v (b.close κ) (rest.close κ)
@@ -150,6 +151,16 @@ theorem Tm.IsSpine.close {s : Tm} (h : s.IsSpine) (κ : Closing) : (s.close κ).
   | nil => trivial
   | cons a t _ ih => exact ih h
   | _ => exact h.elim
+
+/-- a full argument tuple stays full. -/
+theorem Tm.Fits.close {ks : List Bool} {s : Tm} (h : s.Fits ks) (κ : Closing) :
+    (s.close κ).Fits ks := by
+  induction ks generalizing s with
+  | nil => cases s <;> first | trivial | exact h.elim
+  | cons k ks ih =>
+    cases s with
+    | cons x t => exact ih (s := t) h
+    | _ => exact h.elim
 
 /-- the closed default is not affected. -/
 theorem blank_close : Sub.close κ blank = blank := rfl

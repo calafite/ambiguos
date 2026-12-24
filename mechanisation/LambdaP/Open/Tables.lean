@@ -1,7 +1,7 @@
 /-
 author: Walter Linhares
 created: 2026-12-23
-modified: 2026-12-23
+modified: 2026-12-24
 -/
 
 import LambdaP.Open.Elimination
@@ -252,6 +252,7 @@ theorem _root_.LambdaP.Full.Judg.reading {Γ : Ctx} {J : Form} (d : Judg V Γ J)
     exact ⟨model.closedTerm (.litCase bs m b d s), fun _ e => by cases e⟩
   case split f m g p ms hs ix s _ _ _ _ _ =>
     exact ⟨model.closedTerm (.split f m g p ms hs ix s), fun _ e => by cases e⟩
+  case call op fits app _ => exact ⟨model.closedTerm (.call op fits app), fun _ e => by cases e⟩
   all_goals
     refine ⟨model.closedTerm (by constructor! <;> assumption), fun key e => ?_⟩
     cases e

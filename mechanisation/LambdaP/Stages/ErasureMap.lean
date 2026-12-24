@@ -1,7 +1,7 @@
 /-
 author: Walter Linhares
 created: 2026-12-23
-modified: 2026-12-23
+modified: 2026-12-24
 -/
 
 import LambdaP.Stages.Unrolling
@@ -164,6 +164,11 @@ theorem eraseWith_names (same : ∀ g, names' g = ν (names g))
     simp only [Output.mapNames] at h
     simp only [eraseWith, h]
     cases eraseWith S names ρ .term _ <;> rfl
+  case call _ ks _ ih =>
+    have h := ih ρ (.fields ks)
+    simp only [Output.mapNames] at h
+    simp only [eraseWith, h]
+    cases eraseWith S names ρ (.fields ks) _ <;> rfl
   case con f j c _ _ _ ih =>
     simp only [eraseWith]
     cases S.families f with
@@ -573,7 +578,7 @@ theorem Pure.bodies_mapNames {P : Program} (h : Pure P)
     (g : Nat) : (P.bodies g).map (Expr.mapNames ν) = P.bodies g := by
   induction h with
   | empty => rfl
-  | family _ _ _ ih | operation _ _ _ ih => exact ih
+  | family _ _ _ ih | operation _ _ _ ih | higher _ _ _ _ _ _ ih => exact ih
   | @define P g' A body e _ _ _ _ code ih =>
     simp only [insertAt]
     split
@@ -596,6 +601,36 @@ theorem Pure.bodies_mapNames {P : Program} (h : Pure P)
       exact this.symm
     · rw [(P.addBlock_old totalName types old).2]
       exact ih
+
+/-- the code under a number of abstractions, with its names changed. -/
+theorem underLams_mapNames (n : Nat) (e : Expr) :
+    underLams n (e.mapNames ν) = (underLams n e).map (Expr.mapNames ν) := by
+  induction n generalizing e with
+  | zero => rfl
+  | succ n ih => cases e <;> first | rfl | exact ih _
+
+/-- **the body of a higher-order primitive of a pure program mentions only total names.** -/
+theorem Pure.entry_mapNames {P : Program} (h : Pure P)
+    (recs : ∀ f j, ν (recName f j) = recName f j) (keep : ∀ g, ν (totalName g) = totalName g)
+    (g : Nat) : (P.entry g).mapNames ν = P.entry g := by
+  have same := h.bodies_mapNames recs keep g
+  unfold Program.entry
+  cases P.sig.operations g with
+  | none => rfl
+  | some ks =>
+    cases code : P.bodies g with
+    | none => rfl
+    | some e =>
+      rw [code] at same
+      simp only [Option.map_some, Option.some.injEq] at same
+      have out := underLams_mapNames (ν := ν) (ks.count true) e
+      rw [same] at out
+      simp only [Option.bind_some]
+      cases inner : underLams (ks.count true) e with
+      | none => rfl
+      | some b =>
+        rw [inner] at out
+        exact (Option.some.inj out).symm
 
 end Full
 

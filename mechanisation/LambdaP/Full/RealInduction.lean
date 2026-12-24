@@ -1,10 +1,10 @@
 /-
 author: Walter Linhares
 created: 2026-12-23
-modified: 2026-12-23
+modified: 2026-12-24
 -/
 
-import LambdaP.Full.RealClauses
+import LambdaP.Full.RealCalls
 
 /-!
 # induction on erased typing rules
@@ -119,6 +119,9 @@ theorem Judg.erased (d : Judg U Γ J) (world : RealWorld P R) (runs : P.Runs R)
     exact recs f m g p ms hs ix s methods.1 major.1
   case split f m g p ms hs ix s _ _ methods _ major =>
     exact splits f m g p ms hs ix s methods.2 major.1
+  case call op fits app ih =>
+    exact RealTerm.call world.model runs world.calls (ext.operations op) fits
+      ((Judg.callApps op fits app).extend ext) ih.1
   case litCase labels m b d _ _ br df scr =>
     exact RealTerm.litCase world.sig world.model labels (m.extend ext)
       (fun v t e => (b v t e).extend ext) (fun v e => (d v e).extend ext)

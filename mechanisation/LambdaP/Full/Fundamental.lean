@@ -1,7 +1,7 @@
 /-
 author: Walter Linhares
 created: 2026-12-23
-modified: 2026-12-23
+modified: 2026-12-24
 -/
 
 import LambdaP.Full.PrimitiveModel
@@ -16,7 +16,7 @@ variable {U S : Signature} {R : Runtime} {p : Primitive} {F : Family} {f o g : N
   {A b : Tm} {Γ : Ctx} {J : Form}
 
 /-- every signature extends itself. -/
-theorem Extends.refl (S : Signature) : Extends S S := ⟨id, id, id⟩
+theorem Extends.refl (S : Signature) : Extends S S := ⟨id, id, id, id⟩
 
 /-- the derivation induction supplies the hypotheses for the next declaration. -/
 theorem Operations.interprets (h : Operations U S R) (sig : Ordered S) (ext : Extends U S) :
@@ -29,6 +29,10 @@ theorem Operations.empty : Operations .empty S R := by
 /-- a definition inlines its already interpreted kernel body. -/
 theorem Operations.define (h : Operations U S R) : Operations (U.define g A b) S R :=
   ⟨h.family, h.primitive⟩
+
+/-- a higher-order primitive needs nothing besides its definition. -/
+theorem Operations.higher {ks : List Bool} (h : Operations U S R) :
+    Operations (U.callable g ks) S R := ⟨h.family, h.primitive⟩
 
 /-- extend a prefix by one family model. -/
 theorem Operations.addFamily (h : Operations U S R) (m : F.Model S R f) :
@@ -64,6 +68,7 @@ theorem Ordered.operations (d : Ordered U) (sig : Ordered S) (ext : Extends U S)
   | empty => exact .empty
   | @define V g A b _ fresh _ ih =>
     exact (ih ((Extends.define A b fresh).trans ext)).define
+  | higher _ fresh _ _ ih => exact (ih ((Extends.higher _ fresh).trans ext)).higher
   | @family V f F prev fresh check ih =>
     have e := (Extends.family F fresh).trans ext
     have ops := ih e

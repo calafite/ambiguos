@@ -1,7 +1,7 @@
 /-
 author: Walter Linhares
 created: 2026-12-23
-modified: 2026-12-23
+modified: 2026-12-24
 -/
 
 import LambdaP.Stages.Conservativity
@@ -29,6 +29,7 @@ structure Total (K : Calculus) (B : Base) (r : Stages) (P : Program) : Prop wher
   loads : load B r = P
   opaque_free : ∀ g, opaques r g = none
   code_free : ∀ p, partialCode B r p = none
+  calls : ∀ g, P.entry g = B.program.entry g
 
 /-- without partial constants the runtime names are the total names. -/
 theorem Total.names {P : Program} (h : Total K B r P) : runtimeName r = totalName := by
@@ -39,34 +40,36 @@ theorem Total.names {P : Program} (h : Total K B r P) : runtimeName r = totalNam
 theorem Total.machine {P : Program} (h : Total K B r P) : machine B r = P.machine B.tables := by
   simp only [Stages.machine, Program.machine, h.loads]
   congr 1
-  funext n
-  cases n with
-  | part p => exact h.code_free p
-  | _ => rfl
+  · funext n
+    cases n with
+    | part p => exact h.code_free p
+    | _ => rfl
+  · exact funext fun g => (h.calls g).symm
 
 /-- **every pure extension of a base is a well-formed signature** without partial constants and
 run facts. -/
 theorem Extension.staged {P : Program} (h : Extension B P) (formed : B.Formed) (K : Calculus) :
     ∃ r, Total K B r P := by
   induction h with
-  | base => exact ⟨[], .base formed, rfl, fun _ => rfl, fun _ => rfl⟩
-  | @total P g A t _ fresh check ok code ih =>
+  | base => exact ⟨[], .base formed, rfl, fun _ => rfl, fun _ => rfl, fun _ => rfl⟩
+  | @total P g A t ext fresh check ok code ih =>
     obtain ⟨r, prev⟩ := ih
     have names := prev.names
     refine ⟨.total g A t :: r, .total prev.formed ⟨by rw [prev.loads]; exact fresh,
-      prev.opaque_free g⟩ ?_ ?_, ?_, prev.opaque_free, prev.code_free⟩
+      prev.opaque_free g⟩ ?_ ?_, ?_, prev.opaque_free, prev.code_free,
+      (Extension.total ext fresh check ok code).entry formed.pure⟩
     · obtain ⟨_, _, ⟨i, dA⟩, dt⟩ := check
       exact ⟨⟨i, dA.source (by rw [prev.loads])⟩, dt.source (by rw [prev.loads])⟩
     · unfold Runnable sourceCode
       rw [prev.loads, names]
       exact ⟨ok, code⟩
     · simp only [load, prev.loads, names]
-  | @block P Bl F types _ check ih =>
+  | @block P Bl F types ext check ih =>
     obtain ⟨r, prev⟩ := ih
     have names := prev.names
     have found : (load B r).sig.families Bl.family = some F := by rw [prev.loads]; exact check.1
     refine ⟨.block Bl types :: r, .block prev.formed found fun j M m => ?_, ?_, prev.opaque_free,
-      prev.code_free⟩
+      prev.code_free, (Extension.block ext check).entry formed.pure⟩
     · obtain ⟨fresh, ⟨_, _, ⟨i, dA⟩, dt⟩, ok, code⟩ := check.2 j M m
       refine ⟨⟨by rw [prev.loads]; exact fresh, prev.opaque_free _⟩,
         ⟨⟨i, dA.source (by rw [prev.loads])⟩, dt.source (by rw [prev.loads])⟩, ?_, ?_⟩

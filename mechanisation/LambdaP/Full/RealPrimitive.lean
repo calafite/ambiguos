@@ -1,7 +1,7 @@
 /-
 author: Walter Linhares
 created: 2026-12-23
-modified: 2026-12-23
+modified: 2026-12-24
 -/
 
 import LambdaP.Full.RealTrees
@@ -26,6 +26,9 @@ theorem Ordered.primitivePrefix (h : Ordered S) (found : S.primitives o = some p
   | define _ fresh _ ih =>
     obtain ⟨U, prev, ext, check⟩ := ih found
     exact ⟨U, prev, ext.trans (.define _ _ fresh), check⟩
+  | higher _ fresh _ _ ih =>
+    obtain ⟨U, prev, ext, check⟩ := ih found
+    exact ⟨U, prev, ext.trans (.higher _ fresh), check⟩
   | operation prev fresh check ih =>
     change insertAt _ _ _ _ = _ at found
     unfold insertAt at found
@@ -64,10 +67,13 @@ def PrimitiveReads (P : Program) (R : Runtime) : Prop :=
   ∀ {o p a v w}, P.sig.primitives o = some p → Values P.sig R (bound p.args) blank a v →
     R.delta o v = some w → Real P.sig R (p.result.instSpine a) (.prim o a) w
 
-/-- the kernel and model facts, and the reading of tables, for a program with a model. -/
+/-- the kernel and model facts, the reading of tables and the shape of the code of the higher-order
+primitives, for a program with a model. -/
 structure RealWorld (P : Program) (R : Runtime) : Prop extends ModelWorld P.sig R where
   /-- a runtime which runs the program reads each table at realised arguments. -/
   prims : P.Runs R → PrimitiveReads P R
+  /-- the code of a definition which can be called abstracts its retained arguments. -/
+  calls : P.Callable
 
 /-- plain programs read their tables through the canonical trees of plain data. -/
 theorem PlainWorld.reads (world : PlainWorld P.sig R) (runs : P.Runs R) : PrimitiveReads P R :=

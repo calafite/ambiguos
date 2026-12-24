@@ -1,7 +1,7 @@
 /-
 author: Walter Linhares
 created: 2026-12-23
-modified: 2026-12-23
+modified: 2026-12-24
 -/
 
 import LambdaP.Open.SubjectReduction
@@ -41,7 +41,7 @@ theorem Ordered.tableReads (sig : Ordered S) (R : Runtime) : TableReads S R := b
 theorem Pure.realised (pure : Pure P) (R : Runtime) : Realisation P R :=
   have world : ModelWorld P.sig R := ⟨pure.ordered, pure.ordered.model R⟩
   pure.realisation_of_world ⟨world, fun runs =>
-    world.primitive (pure.ordered.tableReads R) runs⟩
+    world.primitive (pure.ordered.tableReads R) runs, pure.callable⟩
 
 /-- **canonicity and adequacy of erasure**, the theorem of the paper on the pure target, for every
 pure program. -/

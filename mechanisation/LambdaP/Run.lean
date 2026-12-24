@@ -1,7 +1,7 @@
 /-
 author: Walter Linhares
 created: 2026-12-22
-modified: 2026-12-22
+modified: 2026-12-24
 -/
 import LambdaP.Basic
 import LambdaP.Sharing
@@ -75,6 +75,13 @@ def eval (run : Runtime) : Nat → Val → Expr → Option (Val × Nat × Nat)
     | .jay base =>
       match eval run fuel env base with
       | some (v, s, u) => some (v, s + 1, u)
+      | none => none
+    | .hprim operation arguments =>
+      match eval run fuel env arguments with
+      | some (w, s, u) =>
+        match eval run fuel (w.bindAll .nil) (run.higher operation) with
+        | some (v, t, z) => some (v, s + t + 1, u + z)
+        | none => none
       | none => none
     | _ => none
 
@@ -173,7 +180,16 @@ theorem eval_sound (run : Runtime) :
       | dflt => simp [eval] at found
       | noalt => simp [eval] at found
       | prim => simp [eval] at found
-      | hprim => simp [eval] at found
+      | hprim operation arguments =>
+          simp only [eval] at found
+          split at found
+          · rename_i w a b first
+            split at found
+            · rename_i x y z second
+              cases found
+              exact .hprim (ih _ _ _ _ _ first) (ih _ _ _ _ _ second)
+            · cases found
+          · cases found
       | trap => simp [eval] at found
 
 /-- the sharing evaluator: value, cache and partial unfoldings performed. -/

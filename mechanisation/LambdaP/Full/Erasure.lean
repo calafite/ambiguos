@@ -1,7 +1,7 @@
 /-
 author: Walter Linhares
 created: 2026-12-23
-modified: 2026-12-23
+modified: 2026-12-24
 -/
 
 import LambdaP.Full.Declarations
@@ -41,12 +41,6 @@ def Layout.place (ρ : Layout) (position : Option Nat) : Layout
 
 /-- the older variables under a number of new entries of the environment. -/
 def Layout.under (ρ : Layout) (count : Nat) : Layout := fun i n => ρ i (count + n)
-
-/-- strips exactly the binders of the method telescope, checking the marks. -/
-def methodBody : List Bool → Tm → Option Tm
-  | [], body => some body
-  | k :: ks, .lam k' _ b => if k = k' then methodBody ks b else none
-  | _, _ => none
 
 /-- the number of retained fields preceding a field, also its position in
 the runtime environment of the branch. -/
@@ -110,6 +104,7 @@ def eraseWith (S : Signature) (names : Nat → Name) (ρ : Layout) (mode : Outpu
         (← eraseWith S names ρ (.branches fallback) bs)
   | .prim o a => .prim o <$> eraseWith S names ρ .term a
   | .const g => some (.glob (names g))
+  | .call g ks a => .hprim g <$> eraseWith S names ρ (.fields ks) a
   | .con f j c _ a => do
       let F ← S.families f
       let M ← F.members[j]?
@@ -168,7 +163,7 @@ def Erasable (S : Signature) : Tm → Prop
   | .jElim a x p d y q =>
       Erasable S a ∧ Erasable S x ∧ Erasable S p ∧ Erasable S d ∧ Erasable S y ∧ Erasable S q
   | .litCase p bs d s => Erasable S p ∧ Erasable S bs ∧ Erasable S d ∧ Erasable S s
-  | .prim _ a => Erasable S a
+  | .prim _ a | .call _ _ a => Erasable S a
   | .elim _ _ p ms hs ix s | .split _ _ p ms hs ix s =>
       Erasable S p ∧ Erasable S ms ∧ Erasable S hs ∧ Erasable S ix ∧ Erasable S s
   | _ => True

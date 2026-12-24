@@ -1,7 +1,7 @@
 /-
 author: Walter Linhares
 created: 2026-12-23
-modified: 2026-12-23
+modified: 2026-12-24
 -/
 
 import LambdaP.Full.Trees
@@ -59,6 +59,9 @@ inductive Par (S : Signature) : Tm → Tm → Prop where
   | splitElim {f j p p' ms ms' hs hs' ix ix' s s'} : Par S p p' → Par S ms ms' → Par S hs hs' →
       Par S ix ix' → Par S s s' →
       Par S (.split f j p ms hs ix s) (.elim f j p' ms' hs' ix' s')
+  | call {g ks a a'} : Par S a a' → Par S (.call g ks a) (.call g ks a')
+  /-- a call of a higher-order primitive is the application of its definition. -/
+  | callApps {g ks a a'} : a.Fits ks → Par S a a' → Par S (.call g ks a) (apps (.const g) ks a')
   | nil : Par S .nil .nil
   | cons {h h' t t'} : Par S h h' → Par S t t' → Par S (.cons h t) (.cons h' t')
   | branch {v b b' rest rest'} : Par S b b' → Par S rest rest' →
@@ -96,6 +99,11 @@ theorem Par.rfl' (t : Tm) : Par S t t := by
 theorem Par.isSpine {t u : Tm} (h : Par S t u) (sp : t.IsSpine) : u.IsSpine := by
   induction h <;> first | exact sp.elim | trivial | skip
   case cons ih => exact ih sp
+
+/-- a full argument tuple reduces to a full argument tuple. -/
+theorem Par.fits {t u : Tm} (h : Par S t u) {ks : List Bool} (fit : t.Fits ks) : u.Fits ks := by
+  induction h generalizing ks <;> cases ks <;> first | exact fit.elim | trivial | skip
+  case cons.cons ih k ks => exact ih (ks := ks) fit
 
 /-- a member of a spine reduces to the member of its reduct. -/
 theorem Par.get {t u : Tm} (h : Par S t u) : ∀ {n m}, t.get n = some m →
@@ -227,6 +235,7 @@ theorem Par.rename {t u : Tm} (step : Par S t u) : ∀ r : Ren, Par S (t.rename 
     rw [elimReduct_rename r _ _ _ _ _ _ _ _ (hp.isSpine ps) (ha.isSpine as_)]
     exact .iota family member ctor (ps.rename r) (as_.rename r) (get_rename r _ _ _ here) (ihp r)
       (ihms r) (ihhs r) (iha r) (get_rename r _ _ _ get)
+  case callApps fits _ ih => rw [apps_rename]; exact .callApps (fits.rename r) (ih r)
   case litCase ihp ihb ihd ihs => exact .litCase (ihp r) (ihb r) (ihd r) (ihs r)
   all_goals simp only [Tm.rename]; constructor! <;> (first | apply_assumption)
 
@@ -271,6 +280,9 @@ theorem Par.subst {t u : Tm} (step : Par S t u) :
     rw [elimReduct_subst τ _ _ _ _ _ _ _ _ (hp.isSpine ps) (ha.isSpine as_)]
     exact .iota family member ctor (ps.subst σ) (as_.subst σ) (get_subst σ _ _ _ here) (ihp h)
       (ihms h) (ihhs h) (iha h) (get_subst τ _ _ _ get)
+  case callApps fits step ih =>
+    rw [apps_subst τ _ (step.fits fits).isSpine]
+    exact .callApps (fits.subst σ) (ih h)
   case litCase ihp ihb ihd ihs => exact .litCase (ihp h) (ihb h) (ihd h) (ihs h)
   all_goals
     simp only [Tm.subst]

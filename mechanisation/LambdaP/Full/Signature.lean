@@ -1,7 +1,7 @@
 /-
 author: Walter Linhares
 created: 2026-12-23
-modified: 2026-12-23
+modified: 2026-12-24
 -/
 
 import LambdaP.Full.Syntax
@@ -70,11 +70,13 @@ structure Primitive where
 def Primitive.lookup (p : Primitive) (a : Tm) : Option Tm :=
   a.skeleton.bind p.table
 
-/-- the pure signature. a definition has a type and a kernel body. -/
+/-- the pure signature. a definition has a type and a kernel body. a higher-order primitive is a
+definition which may be called with all its arguments, and `operations` gives their marks. -/
 structure Signature where
   families : Nat → Option Family
   primitives : Nat → Option Primitive
   definitions : Nat → Option (Tm × Tm)
+  operations : Nat → Option (List Bool)
 
 /-- one entry of a telescope: its mark, its type and whether later entries may
 refer to it. -/
@@ -107,6 +109,13 @@ def pis : List (Bool × Tm) → Tm → Tm
 def lams : List (Bool × Tm) → Tm → Tm
   | (k, a) :: rest, body => .lam k a (lams rest body)
   | [], body => body
+
+/-- strips one binder for each mark, checking the marks: the binders of a method, or those of a
+higher-order primitive. -/
+def methodBody : List Bool → Tm → Option Tm
+  | [], body => some body
+  | k :: ks, .lam k' _ b => if k = k' then methodBody ks b else none
+  | _, _ => none
 
 /-- a renaming under several binders. -/
 def Ren.upN : Nat → Ren → Ren

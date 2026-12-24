@@ -1,7 +1,7 @@
 /-
 author: Walter Linhares
 created: 2026-12-23
-modified: 2026-12-23
+modified: 2026-12-24
 -/
 
 import LambdaP.Full.Substitution
@@ -48,6 +48,7 @@ inductive Red : Mode → Tm → Tm → Prop where
   | major {f j p ms hs ix s s'} : Red .step s s' →
       Red .step (.elim f j p ms hs ix s) (.elim f j p ms hs ix s')
   | split {f j p ms hs ix s} : Red .step (.split f j p ms hs ix s) (.elim f j p ms hs ix s)
+  | call {g ks a} : Red .step (.call g ks a) (apps (.const g) ks a)
   -- canonical trees
   | deepStep {t u v} : Red .step t u → Red .deep u v → Red .deep t v
   | deepLit {v} : Red .deep (.lit v) (.lit v)
@@ -124,6 +125,7 @@ theorem Red.deterministic {m t u} (first : Red Sg m t u) :
         rfl
     | major h => exact absurd trivial (Red.value Sg h rfl)
   case split => cases second; rfl
+  case call => cases second; rfl
   case major h ih =>
     cases second with
     | iota _ _ _ _ => exact absurd trivial (Red.value Sg h rfl)
@@ -159,6 +161,12 @@ theorem Red.deterministic {m t u} (first : Red Sg m t u) :
 inductive Steps : Tm → Tm → Prop where
   | refl (t) : Steps t t
   | step {t u v} : Red Sg .step t u → Steps u v → Steps t v
+
+/-- a call under a substitution takes one step to the application under the substitution. -/
+theorem callStep {Sg g ks a} (fits : a.Fits ks) (σ : Sub) :
+    Red Sg .step ((Tm.call g ks a).subst σ) ((apps (.const g) ks a).subst σ) := by
+  rw [apps_subst σ _ fits.isSpine]
+  exact .call
 
 /-- two reductions to values from one term end at the same value. -/
 theorem Steps.unique {t u v} (first : Steps Sg t u) (uv : u.IsValue) (vv : v.IsValue) :

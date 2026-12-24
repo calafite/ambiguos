@@ -1,7 +1,7 @@
 /-
 author: Walter Linhares
 created: 2026-12-23
-modified: 2026-12-23
+modified: 2026-12-24
 -/
 
 import LambdaP.Full.RealBlock
@@ -78,6 +78,14 @@ theorem Block.Checked.old {d} (checked : B.Checked P.sig F types)
   obtain ⟨a, b⟩ := P.block_old types old
   exact ⟨a.trans found, b⟩
 
+/-- a block adds no higher-order primitive. -/
+theorem Program.block_operations (P : Program) (B : Block) (F : Family) (types : Nat → Tm) :
+    (P.block B F types).sig.operations = P.sig.operations := by
+  unfold Program.block
+  apply fold_property (fun Q : Program => Q.sig.operations = P.sig.operations)
+  · rintro _ ⟨_, _⟩ _ prev; exact prev
+  · exact .inl rfl
+
 /-- the two signatures on either side of a checked block are ordered by inclusion. -/
 theorem Extends.block (checked : B.Checked P.sig F types) :
     Extends P.sig (P.block B F types).sig := by
@@ -88,7 +96,7 @@ theorem Extends.block (checked : B.Checked P.sig F types) :
     · rintro _ ⟨_, _⟩ _ prev; exact prev
     · exact .inl ⟨rfl, rfl⟩
   exact ⟨fun h => by rw [same.1]; exact h, fun h => by rw [same.2]; exact h,
-    fun h => (checked.old h).1⟩
+    fun h => (checked.old h).1, fun h => by rw [P.block_operations B F types]; exact h⟩
 
 /-- agreement with the runtime at just the names already declared. -/
 def Program.Matches (P : Program) (R : Runtime) : Prop :=

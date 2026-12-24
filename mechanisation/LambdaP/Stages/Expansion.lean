@@ -1,7 +1,7 @@
 /-
 author: Walter Linhares
 created: 2026-12-23
-modified: 2026-12-23
+modified: 2026-12-24
 -/
 
 import LambdaP.Stages.Presentation
@@ -202,7 +202,7 @@ theorem Unrolled.grows {st : Stage} {depth : Nat → Nat} (h : Unrolled run B de
   | total _ fresh _ _ => exact .define _ _ (h.domain _ fresh.1)
   | @block _ Bl types F wf found check =>
     rw [target_block found]
-    refine ⟨fun f => ?_, fun f => ?_, fun {g d} f => ?_⟩
+    refine ⟨fun f => ?_, fun f => ?_, fun {g d} f => ?_, fun f => ?_⟩
     · rw [((target B depth r).addBlock_tables _ _ F _).1]; exact f
     · rw [((target B depth r).addBlock_tables _ _ F _).2]; exact f
     · refine ((target B depth r).addBlock_old (B := Bl.close (unrolling depth r)) totalName _
@@ -210,7 +210,8 @@ theorem Unrolled.grows {st : Stage} {depth : Nat → Nat} (h : Unrolled run B de
       have none := h.domain _ (check j M m).1.1
       rw [show g = Bl.first + j from e, none] at f
       cases f
-  | partials | fact => exact ⟨id, id, id⟩
+    · rw [(target B depth r).addBlock_operations _ _ F _]; exact f
+  | partials | fact => exact .refl _
 
 /-- **every unrolling of a declared constant has the translated type** in the target. -/
 theorem unrollAt_typed (wf : WellFormed (stratified run) B r)
@@ -275,8 +276,8 @@ theorem Presented.expands (h : Presented run B aux k r) (names : Auxiliary B r a
     ex.other g (.inl (wf.base_known found).1) (wf.base_known found).2
   obtain ⟨fam, prims⟩ := wf.formed.fixed (r := []) keep u.defines.extends
   refine ⟨⟨fun g => ?_, fun _ => by simp [expand, Tm.Scoped]⟩, fun {f F} found => fam ?_,
-    fun {o p} found => prims ?_, fun {g A t} found => ?_, fun found => (by cases found),
-    fun scope => scope.elim⟩
+    fun {o p} found => prims ?_, fun {g ks} found => ?_, fun {g A t} found => ?_,
+    fun found => (by cases found), fun scope => scope.elim⟩
   · simp only [expand]
     split
     · exact unrollAt_scoped wf _ _
@@ -285,6 +286,8 @@ theorem Presented.expands (h : Presented run B aux k r) (names : Auxiliary B r a
     rwa [h.defines.tables.1] at this
   · have : (present B aux k r).sig.primitives o = some p := found
     rwa [h.defines.tables.2] at this
+  · have old : B.program.sig.operations g = some ks := h.defines.operations ▸ found
+    exact ⟨u.defines.extends.operations old, keep g (wf.formed.pure.ordered.called old)⟩
   · rcases h.definitions found with ⟨A', t', look, e⟩ | ⟨p, j, _, known, rfl, e⟩
     · cases e
       obtain ⟨ua, ut⟩ := wf.closed.definitions look
