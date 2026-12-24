@@ -57,6 +57,7 @@ import TypeChecker.Types (
     UnivConstraint (..),
     throwError,
     weakHeadNormalType,
+    orderedMetaIds,
     zonkExpr,
     zonkUnivInExpr,
  )
@@ -298,40 +299,14 @@ generalizeWith recursiveName context body0 expressionType0 = do
         Tuple elements -> Tuple (map (replaceMetas replacements) elements)
         other -> other
 
-orderedMetaIds :: Expression -> [Int]
-orderedMetaIds expression = case expression of
-    MetaVar mId -> [mId]
-    Application _ f a -> orderedMetaIds f ++ orderedMetaIds a
-    Lambda _ _ maybeType term -> maybe [] orderedMetaIds maybeType ++ orderedMetaIds term
-    Pi _ _ domain codomain -> orderedMetaIds domain ++ orderedMetaIds codomain
-    Let _ maybeType definition term -> maybe [] orderedMetaIds maybeType ++ orderedMetaIds definition ++ orderedMetaIds term
-    Case target motive branches ->
-        orderedMetaIds target
-            ++ maybe [] (orderedMetaIds . snd) motive
-            ++ concatMap branchMetaIds branches
-      where
-        branchMetaIds (CaseBranch _ rhss wheres) =
-            concatMap rhsMetaIds rhss ++ concatMap stmtMetaIds wheres
-        rhsMetaIds (GuardedRhs guards body) = concatMap guardMetaIds guards ++ orderedMetaIds body
-        guardMetaIds (BoolGuard g) = orderedMetaIds g
-        guardMetaIds (PatGuard _ g) = orderedMetaIds g
-        stmtMetaIds (Definition _ _ mTy e) = maybe [] orderedMetaIds mTy ++ orderedMetaIds e
-        stmtMetaIds (FunctionDefinition _ _ mTy cs) = maybe [] orderedMetaIds mTy ++ concatMap clauseMetaIds cs
-        stmtMetaIds (FunctionClause c) = clauseMetaIds c
-        stmtMetaIds (TypeSignature _ ty) = orderedMetaIds ty
-        stmtMetaIds _ = []
-        clauseMetaIds (Clause _ _ rhss ws) = concatMap rhsMetaIds rhss ++ concatMap stmtMetaIds ws
-    Annotation term ty -> orderedMetaIds term ++ orderedMetaIds ty
-    ByRun inner -> orderedMetaIds inner
-    Located _ inner -> orderedMetaIds inner
-    Projection term _ -> orderedMetaIds term
-    RecordLiteral _ fields -> concatMap (orderedMetaIds . snd) fields
-    Tuple elements -> concatMap orderedMetaIds elements
-    _ -> []
-
+{- | registers a meta with the expected type, the source span and the trace
+active when it was created, so an error about it can name its place.
+-}
 recordMeta :: Bool -> Int -> Maybe Identifier -> Context -> Expression -> Elab ()
 recordMeta isUserHole mId mName context expType = do
-    let info = MetaInfo mName isUserHole expType context False
+    placeSpan <- gets activeSpan
+    placeTrace <- gets elabTrace
+    let info = MetaInfo mName isUserHole expType context False placeSpan placeTrace
     modify (\s -> s{metaRegistry = Map.insert mId info (metaRegistry s)})
 
 collectUnsolvedGoals :: Elab [Goal]

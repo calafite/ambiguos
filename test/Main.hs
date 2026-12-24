@@ -49,6 +49,7 @@ import InjectivityTests (testInjectivity)
 import IrrelevanceTests (testIrrelevance)
 import ModuleMergeTests (testModuleMerge)
 import PreludeTrustTests (testPreludeTrust)
+import UnsolvedImplicitTests (testUnsolvedImplicit)
 import PropGuardTests (testPropGuard)
 import QuotientTests (testQuotients)
 import ProofErasureTests (testProofErasure)
@@ -128,6 +129,7 @@ main = do
     testModuleMerge
     testPreludeTrust
     testCoreExplain preludeContext
+    testUnsolvedImplicit preludeContext
     testRegressions preludeContext
     testProperties preludeContext
     putStrLn "ok"

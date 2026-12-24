@@ -533,7 +533,7 @@ testRegressions prelude = do
                 , Evaluates "vhead (vmap (\\x -> x + 1) (VCons 4 VNil))" "5"
                 , Evaluates "vhead2 (VCons2 99 VNil2)" "99"
                 , Evaluates "vhead3 (VCons3 77 VNil3)" "77"
-                , Evaluates "finToNat (FS FZ)" "Succ Zero"
+                , Evaluates "finToNat (FS (FZ {Zero}))" "Succ Zero"
                 , Evaluates "sym (Refl Nat Zero)" "Refl Nat Zero"
                 , Evaluates "trans (Refl Nat Zero) (Refl Nat Zero)" "Refl Nat Zero"
                 , Evaluates "cong Succ (Refl Nat Zero)" "Refl Nat (Succ Zero)"
@@ -791,7 +791,7 @@ testRegressions prelude = do
                 , Evaluates "applyImplicit (\\{_} x -> x)" "3"
                 , Evaluates "((\\{a} x -> x) :: {a :: Type} -> a -> a) 4" "4"
                 , Evaluates "useEq (\\{{d}} x -> x == x)" "True"
-                , Evaluates "(\\{a} (x :: Int) -> x) 5" "5"
+                , Evaluates "(\\{a} (x :: Int) -> x) {Int} 5" "5"
                 , Rejects "notId :: Int\nnotId = applyImplicit (\\{a} x -> 3)"
                 , Rejects "wrongVisibility :: Int\nwrongVisibility = applyExplicit (\\{a} x -> x)"
                 ]

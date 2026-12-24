@@ -124,6 +124,7 @@ errorMetaIds typeError = case typeError of
     ByRunStepLimitExceeded expr _ -> exprMetaIds expr
     ByRunEvaluationFailed expr _ -> exprMetaIds expr
     UnsolvedMetavariable i -> Set.singleton i
+    CannotSynthesizeImplicit _ expected -> exprMetaIds expected
     _ -> Set.empty
 
 exprMetaIds :: Expression -> Set Int
@@ -332,6 +333,16 @@ renderTypeError rawMetaNames typeError =
                     <> " because it was bound outside the metavariable's scope."
             UnsolvedMetavariable i ->
                 "Unsolved metavariable: " <> renderMeta resolvedNames i
+            CannotSynthesizeImplicit (Just (Identifier name)) expected ->
+                "Cannot synthesize implicit argument '"
+                    <> name
+                    <> "' of type:\n  "
+                    <> exprText expected
+                    <> "\nNothing determines it. Write it explicitly with {...} or add a type annotation."
+            CannotSynthesizeImplicit Nothing expected ->
+                "Cannot synthesize a placeholder argument of type:\n  "
+                    <> exprText expected
+                    <> "\nNothing determines it. Write it explicitly or add a type annotation."
             UniverseInconsistency msg ->
                 "Universe inconsistency: " <> msg
             ByRunNotClosed expr vars ->

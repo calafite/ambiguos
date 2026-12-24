@@ -331,6 +331,8 @@ Top-level declarations cannot replace a name already declared or imported, inclu
 | `f {x}` | Explicit override for an implicit argument |
 | `f {{dict}}` | Explicit override for a type class dictionary argument |
 
+An implicit argument that nothing determines is an error, as in Lean (`don't know how to synthesize implicit argument`): `f Zero` with `f :: {v :: Void} -> Nat -> Void` is refused with `Cannot synthesize implicit argument 'v' of type: Void`, and so is `finToNat FZ` for a constructor whose index is free. The check runs once for every result of elaboration, so it covers definitions, local `where` and `let` definitions, instance methods, mutual and `partial` definitions, data and record declarations, run facts, REPL expressions and `main`. Inferred definitions still generalise (`emptyList = []`), and a written hole `?` is still reported as a goal.
+
 ### Literals, Patterns & Sugar
 
 | Construct | Meaning |

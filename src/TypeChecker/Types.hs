@@ -29,7 +29,9 @@ module TypeChecker.Types (
     resolveAlias,
     ElabState (..),
     Elab,
+    StoredResult (..),
     runElab,
+    orderedMetaIds,
     plainDiagnostic,
     zonkExpr,
     zonkUnivInExpr,
@@ -51,13 +53,14 @@ import AST (
     GuardedRhs (..),
     Identifier (..),
     PrimOp (..),
+    RecordField (..),
     RecordInfo (..),
     Statement (..),
     UniverseLevel (..),
     Visibility (..),
     isInternalName,
  )
-import Control.Monad.State.Strict (StateT (..), evalStateT, gets, modify)
+import Control.Monad.State.Strict (StateT (..), gets, modify)
 import Control.Monad.Trans (lift)
 import Data.Map.Strict (Map)
 
@@ -98,6 +101,10 @@ data MetaInfo = MetaInfo
     , metaInfoExpected :: !Expression
     , metaInfoContext :: !Context
     , metaIsDeclared :: !Bool
+    , metaInfoSpan :: !(Maybe SourceSpan)
+    {- ^ the source span that was active when the meta was created. -}
+    , metaInfoTrace :: ![Text]
+    {- ^ the trace that was active when the meta was created. -}
     }
     deriving (Eq, Show)
 
@@ -148,6 +155,9 @@ data TypeError
     | MissingPartialWitness Identifier Expression
     | DependentMutualPartial Identifier Identifier
     | UnsolvedMetavariable Int
+    | -- | a meta that nothing determined, left in a stored declaration: the
+      -- name of the implicit argument it stands for and its expected type.
+      CannotSynthesizeImplicit (Maybe Identifier) Expression
     | UniverseInconsistency Text
     | -- | a class that cannot be derived for a type, and why.
       CannotDerive Identifier Identifier Text
@@ -487,8 +497,149 @@ mergeRunFacts :: [(Identifier, Expression, Integer)] -> Context -> Context
 mergeRunFacts facts ctx =
     ctx{contextRunFacts = contextRunFacts ctx ++ facts}
 
-runElab :: Elab a -> Either TypeDiagnostic a
-runElab action = evalStateT action initialElabState
+{- | runs an elaboration and refuses to hand back a result that keeps a
+meta nothing determined. every declaration, definition, instance, run fact and
+repl expression leaves the checker through this function, so a hole cannot be
+stored in a context: a stored meta would stand for any term of its type.
+metas that came from a written hole stay legal, since they are reported as
+goals. the result is scanned only when the final state has such a meta.
+-}
+runElab :: StoredResult a => Elab a -> Either TypeDiagnostic a
+runElab action = do
+    (result, finalState) <- runStateT action initialElabState
+    requireNoLeftoverMetas finalState (storedExpressions result)
+    pure result
+
+{- | decides whether stored expressions keep an implicit argument or an
+instance that nothing determined, and builds the error for the first one.
+a leftover instance is reported as a missing instance, any other meta as
+an implicit argument that cannot be synthesized.
+-}
+requireNoLeftoverMetas :: ElabState -> [Expression] -> Either TypeDiagnostic ()
+requireNoLeftoverMetas finalState stored
+    | Map.null leftovers = Right ()
+    | otherwise = case [(mId, info) | mId <- storedIds, Just info <- [Map.lookup mId leftovers]] of
+        [] -> Right ()
+        (mId, info) : _ -> Left (leftoverDiagnostic finalState mId info)
+  where
+    substitutions = metaSubst finalState
+    leftovers =
+        Map.filterWithKey
+            (\mId info -> not (metaIsUserHole info) && Map.notMember mId substitutions)
+            (metaRegistry finalState)
+    storedIds = concatMap (orderedMetaIds . zonkExpr substitutions) stored
+
+{- | builds the diagnostic for one leftover meta at the place it was created. -}
+leftoverDiagnostic :: ElabState -> Int -> MetaInfo -> TypeDiagnostic
+leftoverDiagnostic finalState mId info =
+    TypeDiagnostic
+        { diagSpan = metaInfoSpan info
+        , diagTrace = metaInfoTrace info
+        , diagError = leftoverError
+        , diagMetaNames = metaNames
+        }
+  where
+    substitutions = metaSubst finalState
+    expected = zonkExpr substitutions (metaInfoExpected info)
+    metaNames = Map.fromList [(i, name) | (i, other) <- Map.toList (metaRegistry finalState), Just name <- [metaInfoName other]]
+    pendingConstraints =
+        [zonkExpr substitutions constraint | (MetaVar pendingId, _, constraint) <- pendingInstances finalState, pendingId == mId]
+    leftoverError = case pendingConstraints of
+        constraint : _ -> NoInstanceFound constraint
+        [] -> CannotSynthesizeImplicit (metaInfoName info) expected
+
+{- | the expressions a checked declaration keeps, listed so the runner can look
+for metas that nothing determined. a context lists everything it stores, and
+the entries already present were scanned when they were added.
+-}
+class StoredResult a where
+    storedExpressions :: a -> [Expression]
+
+instance StoredResult Expression where
+    storedExpressions expression = [expression]
+
+instance StoredResult Bool where
+    storedExpressions _ = []
+
+instance StoredResult () where
+    storedExpressions _ = []
+
+instance StoredResult Identifier where
+    storedExpressions _ = []
+
+instance StoredResult Goal where
+    storedExpressions _ = []
+
+instance StoredResult Visibility where
+    storedExpressions _ = []
+
+instance StoredResult RecordField where
+    storedExpressions field = [recordFieldType field]
+
+instance StoredResult a => StoredResult [a] where
+    storedExpressions = concatMap storedExpressions
+
+instance StoredResult a => StoredResult (Maybe a) where
+    storedExpressions = concatMap storedExpressions
+
+instance (StoredResult a, StoredResult b) => StoredResult (a, b) where
+    storedExpressions (first, second) = storedExpressions first ++ storedExpressions second
+
+instance (StoredResult a, StoredResult b, StoredResult c) => StoredResult (a, b, c) where
+    storedExpressions (first, second, third) = storedExpressions first ++ storedExpressions second ++ storedExpressions third
+
+instance StoredResult Context where
+    storedExpressions context =
+        Map.elems (contextTypes context)
+            ++ Map.elems (contextValues context)
+            ++ Map.elems (contextPartialWitnesses context)
+            ++ concatMap dataExpressions (Map.elems (contextData context))
+            ++ concatMap recordExpressions (Map.elems (contextRecords context))
+            ++ concatMap (map snd) (Map.elems (contextClassDefaults context))
+            ++ [expression | (_, expression, _) <- contextRunFacts context]
+      where
+        dataExpressions info =
+            [ty | (_, _, ty) <- dataParams info ++ dataIndices info]
+                ++ dataUniverse info
+                : map snd (dataConstructors info)
+        recordExpressions info =
+            [ty | (_, _, ty) <- recordParams info]
+                ++ recordUniverse info
+                : map recordFieldType (recordFields info)
+
+{- | lists every meta of an expression in order of appearance, reading binder
+types, motives, case branches, where definitions and record fields.
+-}
+orderedMetaIds :: Expression -> [Int]
+orderedMetaIds expression = case expression of
+    MetaVar mId -> [mId]
+    Application _ f a -> orderedMetaIds f ++ orderedMetaIds a
+    Lambda _ _ maybeType term -> maybe [] orderedMetaIds maybeType ++ orderedMetaIds term
+    Pi _ _ domain codomain -> orderedMetaIds domain ++ orderedMetaIds codomain
+    Let _ maybeType definition term -> maybe [] orderedMetaIds maybeType ++ orderedMetaIds definition ++ orderedMetaIds term
+    Case target motive branches ->
+        orderedMetaIds target
+            ++ maybe [] (orderedMetaIds . snd) motive
+            ++ concatMap branchMetaIds branches
+      where
+        branchMetaIds (CaseBranch _ rhss wheres) =
+            concatMap rhsMetaIds rhss ++ concatMap stmtMetaIds wheres
+        rhsMetaIds (GuardedRhs guards body) = concatMap guardMetaIds guards ++ orderedMetaIds body
+        guardMetaIds (BoolGuard g) = orderedMetaIds g
+        guardMetaIds (PatGuard _ g) = orderedMetaIds g
+        stmtMetaIds (Definition _ _ mTy e) = maybe [] orderedMetaIds mTy ++ orderedMetaIds e
+        stmtMetaIds (FunctionDefinition _ _ mTy cs) = maybe [] orderedMetaIds mTy ++ concatMap clauseMetaIds cs
+        stmtMetaIds (FunctionClause c) = clauseMetaIds c
+        stmtMetaIds (TypeSignature _ ty) = orderedMetaIds ty
+        stmtMetaIds _ = []
+        clauseMetaIds (Clause _ _ rhss ws) = concatMap rhsMetaIds rhss ++ concatMap stmtMetaIds ws
+    Annotation term ty -> orderedMetaIds term ++ orderedMetaIds ty
+    ByRun inner -> orderedMetaIds inner
+    Located _ inner -> orderedMetaIds inner
+    Projection term _ -> orderedMetaIds term
+    RecordLiteral _ fields -> concatMap (orderedMetaIds . snd) fields
+    Tuple elements -> concatMap orderedMetaIds elements
+    _ -> []
 
 throwError :: TypeError -> Elab a
 throwError err = do
@@ -512,6 +663,7 @@ zonkTypeError substMap err = case err of
     ExpectedDataType term -> ExpectedDataType (zonkExpr substMap term)
     NotARecordValue subject term -> NotARecordValue subject (zonkExpr substMap term)
     NoInstanceFound domain -> NoInstanceFound (zonkExpr substMap domain)
+    CannotSynthesizeImplicit name expected -> CannotSynthesizeImplicit name (zonkExpr substMap expected)
     AmbiguousInstance domain names -> AmbiguousInstance (zonkExpr substMap domain) names
     OccursCheckFailed i term -> OccursCheckFailed i (zonkExpr substMap term)
     ScopeEscapeFailed i var term -> ScopeEscapeFailed i var (zonkExpr substMap term)

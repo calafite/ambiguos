@@ -3,7 +3,7 @@
 {-
 author: Walter Linhares
 created: 2026-12-07
-modified: 2026-12-18
+modified: 2026-12-23
 -}
 
 module CompilerIndexTests (testCompilerIndex) where
@@ -113,8 +113,8 @@ testCompilerIndex prelude = do
                     == Right (value m "VCons" [LValLit (LitInt 2), value m "VCons" [LValLit (LitInt 3), value m "VNil" []]])
                     && evaluates m "vappend (VCons 1 VNil) (VCons 2 VNil)"
                         == Right (value m "VCons" [LValLit (LitInt 1), value m "VCons" [LValLit (LitInt 2), value m "VNil" []]])
-                    && evaluates m "finToNat (FS FZ)" == Right (nat m 1)
-                    && evaluates m "finToNat FZ" == Right (nat m 0)
+                    && evaluates m "finToNat (FS (FZ {Zero}))" == Right (nat m 1)
+                    && evaluates m "finToNat (FZ {Zero})" == Right (nat m 0)
             Left _ -> False
         )
         "indexed-family functions evaluate"

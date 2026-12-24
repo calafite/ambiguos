@@ -198,6 +198,7 @@ test-suite ambiguos-test
                     , CoreIrrelevanceTests
                     , CoreExplainTests
                     , PreludeTrustTests
+                    , UnsolvedImplicitTests
                     , SharedGlobalTests
                     , WellFoundedTests
                     , FunctionFieldTests
