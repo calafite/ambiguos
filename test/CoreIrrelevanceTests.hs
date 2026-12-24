@@ -2,7 +2,7 @@
 
 -- author: Walter Linhares
 -- created: 2026-12-23
--- modified: 2026-12-23
+-- modified: 2026-12-24
 module CoreIrrelevanceTests (testCoreIrrelevance) where
 
 import AST (Identifier (..), Visibility (..))
@@ -112,7 +112,7 @@ testSharedProofs = do
     assert (check deep [] (constructor "Wrap" "MkWrap") (wrapOf (chainTerm "right" depth)) == Right ()) "a member of a family checks at a large proof"
     assert (convertible deep (idxOf (chainTerm "total" 3)) (idxOf (chainTerm "other" 3)) == Right False) "large data stays distinct"
 
--- | alternative bodies sit in a scope whose binders are not tracked, so only closed terms are proofs there.
+-- | alternative bodies sit in a scope that gives every field the type of its declaration, so a field of data is never a proof there.
 testAlternativeScopes :: IO ()
 testAlternativeScopes = do
     let natCase zeroBody succBody =

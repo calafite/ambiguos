@@ -2,7 +2,7 @@
 
 -- author: Walter Linhares
 -- created: 2026-11-16
--- modified: 2026-12-23
+-- modified: 2026-12-24
 
 module TypeChecker.PatternCheck (
     checkCaseBranches,
@@ -31,7 +31,7 @@ import Control.Monad.State.Strict (get, put)
 import qualified Data.Map.Strict as Map
 import qualified Data.Set as Set
 import qualified Data.Text as Text
-import Evaluation (Environment, Neutral (..), Value (..), areDefinitionallyEqual, evaluate, insertWheres, unwrapGlued)
+import Evaluation (Environment, Neutral (..), Value (..), evaluate, insertWheres, unwrapGlued)
 import Evaluation.Value (insertVar)
 import PatternMatch (normalizePattern)
 import Pretty (prettyPrimType)
@@ -44,11 +44,11 @@ import TypeChecker.Types (
     Elab,
     TypeError (..),
     catchElab,
+    definitionallyEqual,
     extendContextDefinition,
     extendContextType,
     resolveAlias,
     throwError,
-    typeConstructorContext,
     weakHeadNormalType,
  )
 import TypeChecker.Unify (interchangeableProofs, unify)
@@ -605,7 +605,7 @@ unifyDependentIndices context impVars = go []
                                     then pure (StuckUnify t u)
                                     else pure AbsurdClash
                 _
-                    | areDefinitionallyEqual (contextEnv (typeConstructorContext context)) t u ->
+                    | definitionallyEqual context t u ->
                         go subst rest
                     | isCanonicalHead context h1 && isCanonicalHead context h2 && not (isProofHead context t || isProofHead context u) ->
                         pure AbsurdClash
@@ -622,7 +622,7 @@ unifyDependentIndices context impVars = go []
     refines a variable, because that is inference and not an assumption.
     anything else is stuck. -}
     settleTypeFormers t u subst rest
-        | areDefinitionallyEqual (contextEnv (typeConstructorContext context)) t u = go subst rest
+        | definitionallyEqual context t u = go subst rest
         | not (null (orderedMetaIds t) && null (orderedMetaIds u)) = tryMeta t u subst rest
         | otherwise = pure (StuckUnify t u)
 
@@ -714,7 +714,7 @@ canonicalReflexivityBranch context lhs rhs branch = case branchPattern branch of
         | endsAgree -> branch{branchPattern = PatWild}
     _ -> branch
   where
-    endsAgree = areDefinitionallyEqual (contextEnv (typeConstructorContext context)) lhs rhs
+    endsAgree = definitionallyEqual context lhs rhs
 
 checkIdentityCaseBranches ::
     (Context -> Expression -> Elab (Expression, Expression)) ->

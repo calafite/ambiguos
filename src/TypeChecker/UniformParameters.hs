@@ -2,7 +2,7 @@
 
 -- author: Walter Linhares
 -- created: 2026-12-23
--- modified: 2026-12-23
+-- modified: 2026-12-24
 
 module TypeChecker.UniformParameters
     ( uniformPrefixCount
@@ -12,10 +12,9 @@ import AST (Expression, Identifier, Visibility)
 import qualified AST
 import qualified Data.Map.Strict as Map
 import qualified Data.Set as Set
-import Evaluation (areDefinitionallyEqual)
 import Substitution (freeVariables, freshLocalIdentifier, substitute)
 import TypeChecker.Meta (stripLocated, unfoldApp)
-import TypeChecker.Types (Context (..), DataInfo (..), extendContextType, typeConstructorContext, weakHeadNormalType)
+import TypeChecker.Types (Context (..), DataInfo (..), definitionallyEqual, extendContextType, typeConstructorContext, weakHeadNormalType)
 
 -- | how many leading parameters of a datatype every constructor repeats
 -- unchanged in its result. a parameter after the first one that a
@@ -59,7 +58,7 @@ constructorPrefix context dataName params conType =
         let (_, paramName, paramDomain) = param
             (binderName, binderDomain) = binder
             expectedDomain = foldl (\e (old, new) -> substitute old (AST.Variable new) e) paramDomain renamings
-            domainOk = areDefinitionallyEqual (contextEnv (typeConstructorContext resCtx)) expectedDomain binderDomain
+            domainOk = definitionallyEqual resCtx expectedDomain binderDomain
             argOk = stripLocated (weakHeadNormalType (typeConstructorContext resCtx) retArg) == AST.Variable binderName
          in if domainOk && argOk
                 then matchingPrefix resCtx (count + 1) (renamings ++ [(paramName, binderName)]) restParams restBinders restArgs

@@ -84,6 +84,7 @@ library
                     , Evaluation.Primitive
                     , Evaluation.Eval
                     , Evaluation.Quote
+                    , Evaluation.TypeSort
                     , Evaluation.Equality
                     , Evaluation.Strict
                     , Substitution.FreeVariables
@@ -200,6 +201,7 @@ test-suite ambiguos-test
                     , DeclarationOrderTests
                     , TerminationTests
                     , CoreTerminationTests
+                    , CoreProofConversionTests
                     , CorePropTests
                     , CoreIdentityTests
                     , CoreDictionaryTests
@@ -218,6 +220,7 @@ test-suite ambiguos-test
                     , PropGuardTests
                     , CoreGateTests
                     , PropextTests
+                    , ProofConversionTests
                     , CoreCaseTests
                     , CoreSpecialCaseTests
                     , CoreTests

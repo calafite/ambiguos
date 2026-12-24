@@ -35,6 +35,7 @@ import CoreIdentityTests (testCoreIdentity)
 import CoreQuotientTests (testCoreQuotients)
 import CorePropextTests (testCorePropext)
 import CorePrimitiveTests (testCorePrimitives)
+import CoreProofConversionTests (testCoreProofConversion)
 import CoreIrrelevanceTests (testCoreIrrelevance)
 import CorePropTests (testCoreProp)
 import CoreSpecialCaseTests (testCoreSpecialCase)
@@ -57,6 +58,7 @@ import CoreGateTests (testCoreGate)
 import PropGuardTests (testPropGuard)
 import PropextTests (testPropext)
 import QuotientTests (testQuotients)
+import ProofConversionTests (testProofConversion)
 import ProofErasureTests (testProofErasure)
 import PropertyTests (testProperties)
 import Regressions (testRegressions)
@@ -105,6 +107,7 @@ main = do
     testCoreQuotients
     testCorePropext
     testCorePrimitives
+    testCoreProofConversion
     testCoreIrrelevance
     testCoreSpecialCase
     testSyntax
@@ -131,6 +134,7 @@ main = do
     testInjectivity preludeContext
     testQuotients preludeContext
     testPropext preludeContext
+    testProofConversion preludeContext
     testDeclarationOrder preludeContext
     testTermination preludeContext
     testRunCasts preludeContext

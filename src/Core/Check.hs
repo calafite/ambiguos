@@ -2,7 +2,7 @@
 
 -- author: Walter Linhares
 -- created: 2026-12-07
--- modified: 2026-12-23
+-- modified: 2026-12-24
 
 module Core.Check (
     CoreError (..),
@@ -22,7 +22,7 @@ import Control.Monad.State.Strict (StateT (..), evalStateT, get, put)
 import Core.Check.Case (CaseOps (..), inferCase, reduceCase, termToStringLiteral)
 import Core.Check.Primitive (PrimitiveValue (..), integerArity, integerOperation)
 import Core.Error (CoreError (..))
-import Core.Syntax (CaseAlt (..), DataDecl (coreDataConstructors, coreDataType), GlobalEnv (..), GlobalRef (..), Term (..), alternativeBody, globalTypeOf, typeSort)
+import Core.Syntax (CaseAlt (..), DataDecl (coreDataConstructors, coreDataParameterCount, coreDataType), GlobalEnv (..), GlobalRef (..), Term (..), alternativeBody, globalTypeOf, typeSort)
 import Core.Term (applicationSpine, applyMany, isClosedCore, shift, substituteTop)
 import qualified Data.Map.Strict as Map
 import Data.Maybe (fromMaybe)
@@ -71,8 +71,7 @@ whnf env scope unfolding term =
             , Just definition <- Map.lookup name (globalDefinitions env) ->
                 whnf env scope (Set.insert name unfolding) definition
         Case scrutinee motive alternatives -> do
-            scrutinee' <- whnf env scope unfolding scrutinee
-            contracted <- contractCase env scope scrutinee' alternatives
+            (scrutinee', contracted) <- contractCase env scope unfolding scrutinee alternatives
             case contracted of
                 Just reduced -> whnf env scope unfolding reduced
                 Nothing -> pure (Case scrutinee' motive alternatives)
@@ -101,8 +100,7 @@ whnfNoDelta env scope term =
             (res, _) <- whnfNoDelta env scope (substituteTop value body)
             pure (res, True)
         Case scrutinee motive alternatives -> do
-            scrutinee' <- whnf env scope Set.empty scrutinee
-            contracted <- contractCase env scope scrutinee' alternatives
+            (scrutinee', contracted) <- contractCase env scope Set.empty scrutinee alternatives
             case contracted of
                 Just reduced -> do
                     (res, _) <- whnfNoDelta env scope reduced
@@ -168,12 +166,13 @@ booleanConstructor env truth = do
 -- an equality eliminator. it fires on reflexivity, and also on any other proof
 -- whose two ends are definitionally equal, because every proof of such an
 -- identity is the reflexivity proof. a proof between ends that differ stays
--- stuck, so an assumed identity never moves a value across types.
+-- stuck, so an assumed identity never moves a value across types. the proof is
+-- never reduced to find out: a proof that reduces to reflexivity has equal ends
+-- by its type, and one that never stops reducing says nothing more than they do.
 contractPath :: GlobalEnv -> Scope -> Term -> Normalize (Maybe Term)
 contractPath env scope term = case applicationSpine term of
     (J, [(Explicit, _), (Explicit, left), _, (Explicit, base), (Explicit, right), (Explicit, proof)]) -> do
-        normalized <- whnf env scope Set.empty proof
-        canonical <- if isReflexivityProof normalized then pure True else conv env scope Set.empty Set.empty left right
+        canonical <- if isReflexivityProof proof then pure True else conv env scope Set.empty Set.empty left right
         pure (if canonical then Just base else Nothing)
     _ -> pure Nothing
 
@@ -199,31 +198,46 @@ isReflexivityProof term = case applicationSpine term of
     (Reflexivity, [(Explicit, _), (Explicit, _)]) -> True
     _ -> False
 
--- | contract a case: the ordinary rule first, then the rule for a match on an
--- identity proof that is not reflexivity but whose ends are definitionally equal.
-contractCase :: GlobalEnv -> Scope -> Term -> [CaseAlt] -> Normalize (Maybe Term)
-contractCase env scope scrutinee alternatives = case reduceCase env scrutinee alternatives of
-    Just body -> pure (Just body)
-    Nothing -> case alternatives of
-        [ReflAlt body] -> do
-            agreeing <- identityEndsAgree env scope scrutinee
-            pure (if agreeing then Just body else Nothing)
-        _ -> pure Nothing
+{- | contract a case, returning its scrutinee as far as it was reduced and the body it computes to.
 
--- | tell whether a term is a proof of an identity whose two ends are
--- definitionally equal. the type of the proof is inferred by the core itself in
--- a nested run; a proof whose type cannot be read in the scope answers no.
-identityEndsAgree :: GlobalEnv -> Scope -> Term -> Normalize Bool
-identityEndsAgree env scope proof = do
+a match with one branch for reflexivity follows the rule for the path
+eliminator: it reads the type of the proof and compares the two ends, and the
+proof itself is not reduced. only when the core cannot read that type, because
+the proof mentions a variable of an unknown scope, is the proof reduced to see
+whether it is reflexivity. every other match reduces its scrutinee, also when
+the scrutinee is a proof, as recursion on accessibility needs.
+-}
+contractCase :: GlobalEnv -> Scope -> Set Identifier -> Term -> [CaseAlt] -> Normalize (Term, Maybe Term)
+contractCase env scope unfolding scrutinee alternatives = case alternatives of
+    [ReflAlt body]
+        | isReflexivityProof scrutinee -> pure (scrutinee, Just body)
+        | otherwise -> do
+            ends <- identityEnds env scope scrutinee
+            case ends of
+                Nothing -> reduced
+                Just (left, right) -> do
+                    agreeing <- conv env scope Set.empty Set.empty left right
+                    pure (scrutinee, if agreeing then Just body else Nothing)
+    _ -> reduced
+  where
+    reduced = do
+        scrutinee' <- whnf env scope unfolding scrutinee
+        pure (scrutinee', reduceCase env scrutinee' alternatives)
+
+-- | the two ends of the identity that a term is a proof of. the type of the
+-- proof is inferred by the core itself in a nested run; a proof whose type
+-- cannot be read in the scope has no known ends.
+identityEnds :: GlobalEnv -> Scope -> Term -> Normalize (Maybe (Term, Term))
+identityEnds env scope proof = do
     nested <- nestedEnvironment env
     proofType <- inferOrUnknown nested (fromMaybe [] scope) proof
     case proofType of
-        Nothing -> pure False
+        Nothing -> pure Nothing
         Just inferred -> do
             normalized <- liftCore (whnfIn nested (fromMaybe [] scope) inferred)
-            case applicationSpine normalized of
-                (Identity, [(Explicit, _), (Explicit, left), (Explicit, right)]) -> conv env scope Set.empty Set.empty left right
-                _ -> pure False
+            pure $ case applicationSpine normalized of
+                (Identity, [(Explicit, _), (Explicit, left), (Explicit, right)]) -> Just (left, right)
+                _ -> Nothing
 
 unfoldHead :: GlobalEnv -> Set Identifier -> Term -> Maybe (Identifier, Term)
 unfoldHead env unfolded term = case applicationSpine term of
@@ -252,25 +266,38 @@ type Scope = Maybe [Term]
 enterBinder :: Term -> Scope -> Scope
 enterBinder domain = fmap (domain :)
 
--- | compare two terms up to definitional equality and proof irrelevance.
--- the order is the one the reference checker uses: terms equal after reductions
--- that need no definition are accepted at once, then two proofs of one
--- proposition are accepted without looking inside them, and only then are
--- definitions unfolded and the structures compared.
+{- | compare two terms up to definitional equality and proof irrelevance.
+
+identical terms are accepted at once, and then the question is asked whether
+they are proofs, before either one is reduced: two proofs of one proposition are
+equal whatever they contain, and reducing a proof may never end. so a term known
+to be a proof is decided by its proposition alone. every other pair is reduced
+without definitions, and only when that leaves a difference are definitions
+unfolded and the structures compared. reduction can remove a variable that kept
+the core from reading a type, so an open question is asked once more after it.
+-}
 conv :: GlobalEnv -> Scope -> Set Identifier -> Set Identifier -> Term -> Term -> Normalize Bool
 conv env scope unfoldedL unfoldedR left right = do
     tick
-    (l, reducedL) <- whnfNoDelta env scope left
-    (r, reducedR) <- whnfNoDelta env scope right
-    if sameCoreTerm l r
+    if sameCoreTerm left right
         then pure True
         else do
-            proofs <- sameProposition env scope l r
-            if proofs
-                then pure True
-                else convStructure env scope (unfoldedAfter reducedL unfoldedL) (unfoldedAfter reducedR unfoldedR) l r
+            before <- compareAsProofs env scope left right
+            settledBy before $ do
+                (l, reducedL) <- whnfNoDelta env scope left
+                (r, reducedR) <- whnfNoDelta env scope right
+                if sameCoreTerm l r
+                    then pure True
+                    else do
+                        after <- if before == NotReadable then compareAsProofs env scope l r else pure before
+                        settledBy after (convStructure env scope (unfoldedAfter reducedL unfoldedL) (unfoldedAfter reducedR unfoldedR) l r)
   where
     unfoldedAfter reduced unfolded = if reduced then Set.empty else unfolded
+    settledBy comparison undecided = case comparison of
+        ProofsOfOne -> pure True
+        ProofsOfTwo -> pure False
+        NotProofs -> undecided
+        NotReadable -> undecided
 
 -- | the structural part of conversion on terms already reduced without
 -- definitions and already found different: literal text, congruence under one
@@ -319,7 +346,7 @@ convStructure env scope unfoldedL unfoldedR l r =
             pure (length alts1 == length alts2)
                 &&^ conv env scope Set.empty Set.empty s1 s2
                 &&^ conv env scope Set.empty Set.empty m1 m2
-                &&^ allM (uncurry sameAlt) (zip alts1 alts2)
+                &&^ allM (uncurry (sameAlt s1)) (zip alts1 alts2)
         _ -> pure (sameCoreTerm l r)
 
     -- | compares a function written as a lambda with any other term by applying the other term to the bound variable, which is the eta rule; the flag says which side the lambda came from.
@@ -330,9 +357,11 @@ convStructure env scope unfoldedL unfoldedR l r =
                 then conv env inner Set.empty Set.empty applied body
                 else conv env inner Set.empty Set.empty body applied
 
-    sameAlt alt1 alt2 = case (alt1, alt2) of
+    sameAlt scrutinee alt1 alt2 = case (alt1, alt2) of
         (ConstructorAlt r1 c1 b1, ConstructorAlt r2 c2 b2)
-            | r1 == r2 && c1 == c2 -> conv env Nothing unfoldedL unfoldedR b1 b2
+            | r1 == r2 && c1 == c2 -> do
+                inner <- alternativeScope env scope scrutinee r1 c1
+                conv env inner unfoldedL unfoldedR b1 b2
         (LiteralAlt (LitFloat a) b1, LiteralAlt (LitFloat b) b2)
             | sameFloat a b -> conv env scope unfoldedL unfoldedR b1 b2
         (LiteralAlt l1 b1, LiteralAlt l2 b2)
@@ -341,33 +370,97 @@ convStructure env scope unfoldedL unfoldedR l r =
         (ReflAlt b1, ReflAlt b2) -> conv env scope unfoldedL unfoldedR b1 b2
         _ -> pure False
 
--- | decide whether two terms are proofs of one proposition.
+-- | what the types of two terms say about them as proofs.
+data ProofComparison
+    = -- | both are proofs of one proposition, so they are equal.
+      ProofsOfOne
+    | -- | both are proofs, of propositions that differ, so they are not.
+      ProofsOfTwo
+    | -- | the first is data, a type or a proposition, and so is the second in a well typed comparison.
+      NotProofs
+    | -- | the type of one of them cannot be read in the scope.
+      NotReadable
+    deriving (Eq)
+
+-- | decide whether two terms are proofs of one proposition, without reducing either.
 -- the core derives everything itself: it infers the type of the left term in
 -- the given scope, requires that type to live in the proposition sort by
 -- inferring that sort, and requires the right term's inferred type to be
--- convertible with it. a type that cannot be inferred, data in a type, and a
--- proposition itself all answer no. an unknown scope has no known local, so
+-- convertible with it. a type former and a literal are never proofs, so nothing
+-- is inferred for them. an unknown scope has no known local, so
 -- only terms that mention no local variable can be inferred in it, and any
 -- other term has no type there. only an exhausted conversion budget is
 -- reported as a failure.
-sameProposition :: GlobalEnv -> Scope -> Term -> Term -> Normalize Bool
-sameProposition env scope left right = do
-    tick
-    nested <- nestedEnvironment env
-    leftType <- inferOrUnknown nested locals left
-    case leftType of
-        Nothing -> pure False
-        Just proposition -> do
-            isProposition <- liftCore (sortIsProposition nested locals proposition)
-            if not isProposition
-                then pure False
-                else do
-                    rightType <- inferOrUnknown nested locals right
-                    case rightType of
-                        Nothing -> pure False
-                        Just other -> conv env (Just locals) Set.empty Set.empty proposition other
+compareAsProofs :: GlobalEnv -> Scope -> Term -> Term -> Normalize ProofComparison
+compareAsProofs env scope left right
+    | neverProof left || neverProof right = pure NotProofs
+    | otherwise = do
+        tick
+        nested <- nestedEnvironment env
+        leftType <- inferOrUnknown nested locals left
+        case leftType of
+            Nothing -> pure NotReadable
+            Just proposition -> do
+                isProposition <- liftCore (sortIsProposition nested locals proposition)
+                if not isProposition
+                    then pure NotProofs
+                    else do
+                        rightType <- inferOrUnknown nested locals right
+                        case rightType of
+                            Nothing -> pure NotReadable
+                            Just other -> do
+                                same <- conv env (Just locals) Set.empty Set.empty proposition other
+                                pure (if same then ProofsOfOne else ProofsOfTwo)
   where
     locals = fromMaybe [] scope
+    neverProof term = case term of
+        Prop -> True
+        Sort _ -> True
+        Pi{} -> True
+        Literal _ -> True
+        PrimitiveType _ -> True
+        _ -> False
+
+{- | the scope of a constructor alternative: the types of its fields, innermost first, over the scope of the match.
+
+the core reads them from the declaration, with the parameters that the type of
+the scrutinee gives. when the scope of the match is unknown, or anything does
+not fit, the scope of the alternative is unknown, which only makes the
+comparison weaker.
+-}
+alternativeScope :: GlobalEnv -> Scope -> Term -> GlobalRef -> Int -> Normalize Scope
+alternativeScope env scope scrutinee constructor count = case scope of
+    Nothing -> pure Nothing
+    Just locals -> do
+        nested <- nestedEnvironment env
+        scrutineeType <- inferOrUnknown nested locals scrutinee
+        arguments <- maybe (pure Nothing) (fmap (familyArguments . applicationSpine) . liftCore . whnfIn nested locals) scrutineeType
+        case (,) <$> arguments <*> globalTypeOf env constructor of
+            Nothing -> pure Nothing
+            Just (parameters, constructorType) -> do
+                fields <- afterParameters nested locals parameters constructorType
+                maybe (pure Nothing) (bindFields nested count locals) fields
+  where
+    familyArguments (headTerm, arguments) = case (headTerm, constructor) of
+        (Global (DataRef name), ConstructorRef owner _)
+            | name == owner
+            , Just declaration <- Map.lookup owner (globalDataDeclarations env) ->
+                Just (map snd (take (coreDataParameterCount declaration) arguments))
+        _ -> Nothing
+    afterParameters nested locals parameters constructorType = case parameters of
+        [] -> pure (Just constructorType)
+        parameter : rest -> do
+            normalized <- liftCore (whnfIn nested locals constructorType)
+            case normalized of
+                Pi _ _ codomain -> afterParameters nested locals rest (substituteTop parameter codomain)
+                _ -> pure Nothing
+    bindFields nested remaining locals fieldTypes
+        | remaining == 0 = pure (Just locals)
+        | otherwise = do
+            normalized <- liftCore (whnfIn nested locals fieldTypes)
+            case normalized of
+                Pi _ domain codomain -> bindFields nested (remaining - 1) (domain : locals) codomain
+                _ -> pure Nothing
 
 -- | infer a type, answering nothing when the term has none in this scope.
 -- an exhausted budget still fails, because it says nothing about the term.

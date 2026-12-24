@@ -2,7 +2,7 @@
 
 -- author: Walter Linhares
 -- created: 2026-12-23
--- modified: 2026-12-23
+-- modified: 2026-12-24
 
 {- | elaborator side of definitional proof irrelevance.
 
@@ -78,7 +78,9 @@ proofTypes context left right = do
 variables and applications of them are understood: an application needs its
 function type to be a product with the same visibility. a function whose
 parameter type is written has the product type of that parameter over the type
-of its body. every other form answers nothing.
+of its body. the path eliminator and the empty eliminator are read through their
+signatures, whose result is the motive or the type they are given. every other
+form answers nothing.
 -}
 knownType :: Context -> Expression -> Maybe Expression
 knownType context expression = case stripLocated expression of
@@ -86,6 +88,8 @@ knownType context expression = case stripLocated expression of
     Application Explicit function endpoint
         | (Reflexivity, [(Explicit, domain)]) <- unfoldApp function ->
             Just (Application Explicit (Application Explicit (Application Explicit Identity domain) endpoint) endpoint)
+    J -> pathSignature J lowestTypeSort lowestTypeSort
+    Abort -> pathSignature Abort lowestTypeSort lowestTypeSort
     Quotient constant -> pathSignature (Quotient constant) lowestTypeSort lowestTypeSort
     Axiom constant -> Just (axiomSignature constant)
     Application visibility function argument -> do

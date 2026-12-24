@@ -3,7 +3,7 @@
 
 -- author: Walter Linhares
 -- created: 2026-11-29
--- modified: 2026-12-23
+-- modified: 2026-12-24
 
 module Repl.Statement (
     processStatement,
@@ -46,7 +46,7 @@ import TypeChecker (
     renderTypeDiagnostic,
     synthesize
   )
-import TypeChecker.RunEnvironment (runtimeEnvironment)
+import TypeChecker.RunEnvironment (resultEnvironment, runtimeEnvironment)
 
 processStatement :: IORef ReplState -> Text -> InputT IO ()
 processStatement contextRef input
@@ -101,7 +101,8 @@ processStatementsChunked contextRef input stmts = do
     isAttachedTypeSig _ _ = False
 
 -- | elaborate one expression, verify it with the core when propositions are in
--- scope, then evaluate it. io actions are executed and their result is printed.
+-- scope, then evaluate it. io actions are executed and their result is printed,
+-- and a proof is printed without being run.
 -- any type, core or evaluation failure is shown and leaves the session untouched.
 processEvaluation :: IORef ReplState -> Context -> PrettyConfig -> Text -> Expression -> InputT IO ()
 processEvaluation contextRef ctx cfg input expression =
@@ -111,8 +112,7 @@ processEvaluation contextRef ctx cfg input expression =
         Right (elaboratedExpr, inferredType, goals) | Left message <- verifyExpression goals ctx elaboratedExpr inferredType ->
             outputError (coreVerificationFailure message)
         Right (elaboratedExpr, inferredType, goals) -> do
-            let values = runtimeEnvironment ctx
-                typeEnv = contextEnv ctx
+            let typeEnv = contextEnv ctx
             case evaluateWeakHeadNormalForm typeEnv inferredType of
                 Application Explicit (PrimType PTIO) innerType -> do
                     normRes <-
@@ -127,7 +127,7 @@ processEvaluation contextRef ctx cfg input expression =
                             outputError ("Evaluation exception: " <> Text.pack (show ex))
                         Right (normType, normInner) -> do
                             outputInferredType cfg normType
-                            ioResult <- liftIO (Exception.try (executeIO (evaluate values elaboratedExpr)))
+                            ioResult <- liftIO (Exception.try (executeIO (evaluate (runtimeEnvironment ctx) elaboratedExpr)))
                             case ioResult of
                                 Left (ex :: Exception.SomeException) ->
                                     outputError ("IO exception: " <> Text.pack (show ex))
@@ -143,7 +143,7 @@ processEvaluation contextRef ctx cfg input expression =
                             Exception.try $
                                 Exception.evaluate
                                     ( normalize typeEnv inferredType
-                                    , normalize values elaboratedExpr
+                                    , normalize (resultEnvironment ctx inferredType) elaboratedExpr
                                     )
                     case evalResult of
                         Left (ex :: Exception.SomeException) ->

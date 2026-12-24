@@ -2,7 +2,7 @@
 
 -- author: Walter Linhares
 -- created: 2026-12-23
--- modified: 2026-12-23
+-- modified: 2026-12-24
 module CoreIdentityTests (testCoreIdentity) where
 
 import AST (Identifier (..), Visibility (..))
@@ -115,11 +115,15 @@ testEmptyElimination = do
 -- | a reduction that does not stop is cut off with the readable budget error in every path that can start one.
 testBudgetBoundsNestedReduction :: IO ()
 testBudgetBoundsNestedReduction = do
-    let omega = apply (Lambda Explicit natType (apply (Bound 0) (Bound 0))) (Lambda Explicit natType (apply (Bound 0) (Bound 0)))
-        locals = [identityOf natType omega omega]
-        eliminator = pathJ natType omega (Lambda Explicit natType (Lambda Explicit (identityOf natType omega (Bound 0)) natType)) zero omega (Bound 0)
+    let selfApplied domain = apply (Lambda Explicit domain (apply (Bound 0) (Bound 0))) (Lambda Explicit domain (apply (Bound 0) (Bound 0)))
+        omega = selfApplied natType
+        otherOmega = selfApplied unitType
+        locals = [identityOf natType omega otherOmega]
+        eliminatorTo right = pathJ natType omega (Lambda Explicit natType (Lambda Explicit (identityOf natType omega (Bound 0)) natType)) zero right (Bound 0)
+        eliminator = eliminatorTo otherOmega
         matcher = Case (Bound 0) (Lambda Explicit natType (Lambda Explicit (identityOf natType omega (Bound 0)) natType)) [ReflAlt zero]
     assert (convertibleIn env locals eliminator zero == Left ConversionFuelExhausted) "ends that never reduce stop the eliminator with the budget error"
+    assert (convertibleIn env [identityOf natType omega omega] (eliminatorTo omega) zero == Right True) "ends that are one term are equal without a reduction"
     assert (convertibleIn env locals matcher zero == Left ConversionFuelExhausted) "ends that never reduce stop the match with the budget error"
     assert (weakHeadNormalize env eliminator == Left ConversionFuelExhausted) "weak head normalisation of the eliminator stops with the budget error"
     let tight = env{globalReductionBudget = 40}

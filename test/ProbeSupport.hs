@@ -8,13 +8,16 @@ module ProbeSupport (
     assertAccepted,
     assertRejected,
     assertProbes,
+    assertProbesWithin,
     constructorNames,
     strictNat,
 ) where
 
 import AST (Identifier (..))
+import Control.Exception (evaluate)
 import Core.Gate (verifyCoreContext)
 import qualified Data.Map.Strict as Map
+import Data.Maybe (fromMaybe)
 import Data.Set (Set)
 import qualified Data.Set as Set
 import Data.Text (Text)
@@ -22,6 +25,7 @@ import qualified Data.Text as Text
 import Evaluation.Strict (StrictValue (..))
 import Parser (parseProgram)
 import Support (assert, orFail)
+import System.Timeout (timeout)
 import TypeChecker (Context (..), checkStatements, renderTypeDiagnostic)
 import TypeChecker.Types (DataInfo (..))
 
@@ -45,14 +49,36 @@ assertProbes :: Context -> [(String, Text)] -> [(String, Text, Text)] -> IO ()
 assertProbes base accepted refused =
     assert (null failures) (unlines failures)
   where
-    failures = concatMap acceptedFailure accepted ++ concatMap refusedFailure refused
-    outcome source = either (Left . Text.pack . show) (either (Left . renderTypeDiagnostic Nothing Nothing) (\(updated, _, _) -> Right updated) . checkStatements base) (parseProgram source)
-    acceptedFailure (label, source) = case outcome source of
-        Left message -> [label ++ ": refused: " ++ Text.unpack message]
-        Right updated -> [label ++ ": the core rejected an accepted program" | verifyCoreContext updated /= Right ()]
-    refusedFailure (label, source, expected) = case outcome source of
-        Left message -> [label ++ ": diagnostic does not mention " ++ Text.unpack expected ++ ": " ++ Text.unpack message | not (expected `Text.isInfixOf` message)]
-        Right _ -> [label ++ ": the elaborator accepted the program"]
+    failures = concatMap (acceptedFailure base) accepted ++ concatMap (refusedFailure base) refused
+
+{- | the same check for programs that a faulty checker would never finish.
+each probe has the given number of microseconds, and one that is still running then is a failure of its own.
+-}
+assertProbesWithin :: Int -> Context -> [(String, Text)] -> [(String, Text, Text)] -> IO ()
+assertProbesWithin limit base accepted refused = do
+    failures <- traverse finished ([(label, acceptedFailure base probe) | probe@(label, _) <- accepted] ++ [(label, refusedFailure base probe) | probe@(label, _, _) <- refused])
+    assert (all null failures) (unlines (concat failures))
+  where
+    finished (label, failures) = fromMaybe [label ++ ": the check did not end"] <$> timeout limit (evaluate (length (concat failures) `seq` failures))
+
+-- | what is wrong with a program that both checkers must accept, or nothing.
+acceptedFailure :: Context -> (String, Text) -> [String]
+acceptedFailure base (label, source) = case probeOutcome base source of
+    Left message -> [label ++ ": refused: " ++ Text.unpack message]
+    Right updated -> [label ++ ": the core rejected an accepted program: " ++ show failure | Left failure <- [verifyCoreContext updated]]
+
+-- | what is wrong with a program that the elaborator must refuse with the given text, or nothing.
+refusedFailure :: Context -> (String, Text, Text) -> [String]
+refusedFailure base (label, source, expected) = case probeOutcome base source of
+    Left message -> [label ++ ": diagnostic does not mention " ++ Text.unpack expected ++ ": " ++ Text.unpack message | not (expected `Text.isInfixOf` message)]
+    Right _ -> [label ++ ": the elaborator accepted the program"]
+
+-- | the context a program leads to, or the text of the refusal.
+probeOutcome :: Context -> Text -> Either Text Context
+probeOutcome base source = do
+    statements <- either (Left . Text.pack . show) Right (parseProgram source)
+    (updated, _, _) <- either (Left . renderTypeDiagnostic Nothing Nothing) Right (checkStatements base statements)
+    pure updated
 
 -- | assert that the elaborator rejects a program with the expected diagnostic text.
 assertRejected :: Context -> (String, Text, Text) -> IO ()

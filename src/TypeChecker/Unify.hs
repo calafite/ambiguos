@@ -2,7 +2,7 @@
 
 -- author: Walter Linhares
 -- created: 2026-11-16
--- modified: 2026-12-23
+-- modified: 2026-12-24
 
 module TypeChecker.Unify
     ( unify
@@ -25,7 +25,6 @@ import Control.Monad.State.Strict (get, gets, modify, put)
 import Control.Monad (foldM, when)
 import qualified Data.Map.Strict as Map
 import qualified Data.Set as Set
-import Evaluation (areDefinitionallyEqual)
 import Substitution (alphaEquivalent, freeVariables, freshIdentifier, substitute)
 import TypeChecker.CaseCongruence (AlignedBranch (..), alignBranches)
 import TypeChecker.Irrelevance (proofTypes, withUnknownBinders)
@@ -49,10 +48,10 @@ import TypeChecker.Types
     , MetaInfo (..)
     , TypeError (..)
     , UnivConstraint (..)
+    , definitionallyEqual
     , extendContextType
     , throwError
     , weakHeadNormalType
-    , typeConstructorContext
     , tryElab
     , catchElab
     )
@@ -179,8 +178,7 @@ unify ctx e1 e2 = do
     metavariable head when one side has one. -}
     unfoldAndRetry :: Expression -> Expression -> Elab ()
     unfoldAndRetry t1 t2 = do
-        let env = contextEnv (typeConstructorContext ctx)
-            w1 = weakHeadNormalType ctx t1
+        let w1 = weakHeadNormalType ctx t1
             w2 = weakHeadNormalType ctx t2
             (wh1, wsp1) = unfoldApp w1
             (wh2, wsp2) = unfoldApp w2
@@ -188,7 +186,7 @@ unify ctx e1 e2 = do
                 if not (alphaEquivalent w1 t1) || not (alphaEquivalent w2 t2)
                     then unify ctx w1 w2
                     else
-                        if areDefinitionallyEqual env w1 w2
+                        if definitionallyEqual ctx w1 w2
                             then pure ()
                             else throwError (TypeMismatch t2 t1)
         reg <- gets metaRegistry
@@ -260,7 +258,7 @@ agreeUpToProofs context left right
         interchangeable <- interchangeableProofs context left right
         if interchangeable || sameValue then pure True else agreeInParts context (stripLocated left) (stripLocated right)
   where
-    sameValue = areDefinitionallyEqual (contextEnv (typeConstructorContext context)) left right
+    sameValue = definitionallyEqual context left right
 
 -- | tell whether two expressions of one outer form agree in every part.
 agreeInParts :: Context -> Expression -> Expression -> Elab Bool

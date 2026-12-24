@@ -2,7 +2,7 @@
 
 -- author: Walter Linhares
 -- created: 2026-12-23
--- modified: 2026-12-23
+-- modified: 2026-12-24
 
 {- | the environment that programs are run in.
 
@@ -14,6 +14,7 @@ changed, so conversion keeps a cast stuck and still reads every proof.
 -}
 module TypeChecker.RunEnvironment (
     runtimeEnvironment,
+    resultEnvironment,
     proofConstructorTable,
 ) where
 
@@ -21,8 +22,19 @@ import AST (Expression (..), Identifier)
 import qualified Data.Map.Lazy as Map
 import Evaluation (evaluate)
 import Evaluation.Value (Environment, erasingCasts, insertVar, withProofConstructors)
+import TypeChecker.Irrelevance (isProposition)
 import TypeChecker.ProofErasure (soleProofConstructors)
 import TypeChecker.Types (Context (..))
+
+{- | the environment in which an expression of the given type is brought to the form that is shown.
+
+data is run as a program is. a proof is never run, since it holds nothing to compute and running it
+may never end: it is shown as the checker sees it, where a cast along a proof stays as written.
+-}
+resultEnvironment :: Context -> Expression -> Environment
+resultEnvironment context resultType
+    | isProposition context resultType = contextEnv context
+    | otherwise = runtimeEnvironment context
 
 {- | the environment that programs are run in.
 

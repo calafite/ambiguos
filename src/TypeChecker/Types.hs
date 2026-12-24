@@ -16,6 +16,7 @@ module TypeChecker.Types (
     claimGlobalNames,
     typeConstructorContext,
     weakHeadNormalType,
+    definitionallyEqual,
     extendContextType,
     extendContextDefinition,
     extendContextLet,
@@ -75,6 +76,7 @@ import Evaluation (
     Environment,
     Neutral (..),
     Value (..),
+    areConvertible,
     deleteVar,
     emptyEnvironment,
     environmentFromList,
@@ -321,6 +323,19 @@ weakHeadNormalType context =
   where
     constructorNames = Set.fromList [constructor | info <- Map.elems (contextData context), (constructor, _) <- dataConstructors info]
     typeOnlyNames = filter (`Set.notMember` constructorNames) (Map.keys (contextData context))
+
+{- | tell whether two terms have one value under the definitions of a context.
+
+names of datatypes stand for their types. the declared types of the context let
+the comparison see which stuck eliminators return a proof, and those it never
+contracts. two different proofs of one proposition compare as different here, so
+a caller that may meet proofs asks about irrelevance first.
+-}
+definitionallyEqual :: Context -> Expression -> Expression -> Bool
+definitionallyEqual context =
+    areConvertible (\name -> Map.lookup name (contextTypes typesInScope)) (contextEnv typesInScope)
+  where
+    typesInScope = typeConstructorContext context
 
 extendContextType :: Identifier -> Expression -> Context -> Context
 extendContextType identifier expressionType context =

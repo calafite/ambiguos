@@ -43,7 +43,6 @@ import qualified Data.Maybe as Maybe
 import Data.Set (Set)
 import qualified Data.Set as Set
 import qualified Data.Text as Text
-import Evaluation (areDefinitionallyEqual)
 import Parser.Decl (groupStatements)
 import PatternMatch (compileClauses)
 import Pretty (prettyExpression, prettyIdentifier)
@@ -68,6 +67,7 @@ import TypeChecker.Types (
     UnivConstraint (..),
     catchElab,
     claimGlobalNames,
+    definitionallyEqual,
     extendContextDefinition,
     extendContextMutualDefinitions,
     extendContextPartialDefinition,
@@ -77,7 +77,6 @@ import TypeChecker.Types (
     mergeRunFacts,
     recordPartialWitness,
     throwError,
-    typeConstructorContext,
     weakHeadNormalType,
  )
 import TypeChecker.Unify (instanceReady, requireNoPendingInstances, resolveOrDeferInstance, solvePendingInstances, unify)
@@ -486,7 +485,7 @@ checkMutualCore ops isTopLevel excludedMetas context items = do
 checkPartialWitness :: ElabOps -> Context -> Identifier -> Expression -> Elab Expression
 checkPartialWitness ops baseContext name defType = do
     (telescopeBinders, witnessCtx, codomain) <- peelBinders baseContext [] defType
-    witnessBody <- case List.find (\(_, dom) -> areDefinitionallyEqual (contextEnv (typeConstructorContext witnessCtx)) dom codomain) (reverse [(p', dom) | (_, p', dom) <- telescopeBinders]) of
+    witnessBody <- case List.find (\(_, dom) -> definitionallyEqual witnessCtx dom codomain) (reverse [(p', dom) | (_, p', dom) <- telescopeBinders]) of
         Just (p', _) -> pure (Variable p')
         Nothing -> do
             let hasInhabited =
