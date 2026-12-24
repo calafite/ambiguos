@@ -22,6 +22,8 @@ axiom besides `propext`, `Classical.choice` and `Quot.sound`.
 | Conservativity by unrolling, for an adequate evaluator | `unrolling`, `unrolling_conservative` | `Unrolling.lean` |
 | The example after the theorem: the depth of a fact must cover the earlier facts, over a consistent base | `Dependency.depth_covers_dependencies` | `Dependency.lean` |
 | An explicit well-formed base with booleans and equality | `booleans_ordered`, `booleans_has` | `Explicit.lean` |
+| Necessity: over a base with choice, a conservative extension by declarations without universe parameters has an interpretation | `necessity` | `Necessity.lean` |
+| So such an extension is conservative exactly when it has an interpretation | `conservative_iff` | `Necessity.lean` |
 | This base is consistent if the judgement with no constants does not prove `∀ P : Prop, P`, and the example over it | `booleans_consistent`, `Dependency.explicit` | `Consistency.lean` |
 
 ## Dependencies

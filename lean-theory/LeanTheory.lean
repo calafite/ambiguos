@@ -12,3 +12,6 @@ import LeanTheory.Booleans
 import LeanTheory.Dependency
 import LeanTheory.Explicit
 import LeanTheory.Consistency
+import LeanTheory.Abstraction
+import LeanTheory.Choice
+import LeanTheory.Necessity
