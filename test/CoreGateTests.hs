@@ -2,7 +2,7 @@
 
 -- author: Walter Linhares
 -- created: 2026-12-23
--- modified: 2026-12-23
+-- modified: 2026-12-24
 
 module CoreGateTests (testCoreGate) where
 
@@ -12,7 +12,7 @@ import Core.Error (CoreError (..))
 import Core.Finding (CoreFinding (..), eraseLevels, lowerFinding, validationFinding)
 import Core.Gate (coreLimits, verifyExpression, verifyModuleContext)
 import Core.Lower (LowerError (..), lowerCheckedContextCollecting)
-import Core.Syntax (GlobalEnv (..), Term (..), emptyGlobalEnv, typeAt, typeSort)
+import Core.Syntax (DataDecl (..), GlobalEnv (..), GlobalRef (..), Term (..), emptyGlobalEnv, typeAt, typeSort)
 import Core.Validate (ValidationError (..), collectGlobalEnvErrors)
 import Data.Either (isLeft)
 import qualified Data.Map.Strict as Map
@@ -38,6 +38,7 @@ testCoreGate preludeContext = do
     testModuleGate preludeContext limitContext tamperContext
     testExpressionGate preludeContext
     testCollection limitContext
+    testNothingHidden preludeContext
     testClassification
 
 -- | parses and checks a source text over a context, stopping the suite on a failure.
@@ -93,6 +94,80 @@ testCollection limitContext = do
                 , globalDefinitions = Map.fromList [(Identifier "f", typeAt 3), (Identifier "g", typeAt 4)]
                 }
     assert (length (collectGlobalEnvErrors twoBad) == 2) "the validation reports every ill typed definition"
+
+{- | a failure never hides another one: each phase of the validation runs on every item whatever the
+phases before it found, and a datatype that cannot be lowered does not empty the environment.
+the first group has one failure that is only a limit of the core beside one that is a disagreement.
+-}
+testNothingHidden :: Context -> IO ()
+testNothingHidden preludeContext = do
+    let findings environment = map validationFinding (collectGlobalEnvErrors environment)
+        disagrees environment = any findingIsDisagreement (findings environment)
+        looping = withDefinition "loop" typeSort (global "loop") emptyGlobalEnv
+        illTyped = withDefinition "bad" typeSort (Lambda Explicit typeSort (Bound 0)) emptyGlobalEnv
+        negative = plainData [("MkNegative", Pi Explicit (Pi Explicit (dataRef "Negative") (dataRef "Negative")) (dataRef "Negative"))]
+        selfIndexed = DataDecl (Pi Explicit Prop Prop) 0 (Map.singleton (Identifier "MkSelf") (Pi Explicit Prop (Application Explicit (dataRef "Self") (Application Explicit (dataRef "Self") (Bound 0)))))
+        addData name declaration environment = environment{globalDataDeclarations = Map.insert (Identifier name) declaration (globalDataDeclarations environment)}
+    assert (map isLimit (findings looping) == [True]) "a definition that loops is one limit"
+    assert (map isLimit (findings illTyped) == [True]) "an ill typed definition is one limit"
+    assert (disagrees (addData "Negative" negative looping)) "a loop does not hide a datatype that is not strictly positive"
+    assert (disagrees (addData "Negative" negative illTyped)) "an ill typed definition does not hide a datatype that is not strictly positive"
+    assert (disagrees (addData "Self" selfIndexed illTyped)) "an ill typed definition does not hide a datatype in the index of its own result"
+    assert (elem (NonTerminatingCoreDefinition (Identifier "loop")) (collectGlobalEnvErrors (withDefinition "bad" typeSort (Lambda Explicit typeSort (Bound 0)) looping))) "an ill typed definition does not hide a loop"
+    testItemsOfOnePhase
+    testLoweringKeepsGoing preludeContext
+  where
+    isLimit = not . findingIsDisagreement
+
+-- | a definition of the fixtures added to an environment.
+withDefinition :: Text -> Term -> Term -> GlobalEnv -> GlobalEnv
+withDefinition name declaredType body environment =
+    environment
+        { globalTypes = Map.insert (Identifier name) declaredType (globalTypes environment)
+        , globalDefinitions = Map.insert (Identifier name) body (globalDefinitions environment)
+        }
+
+-- | a reference to a definition of the fixtures.
+global :: Text -> Term
+global = Global . DefinitionRef . Identifier
+
+-- | a reference to a datatype of the fixtures.
+dataRef :: Text -> Term
+dataRef = Global . DataRef . Identifier
+
+-- | a datatype without parameters in the lowest type universe.
+plainData :: [(Text, Term)] -> DataDecl
+plainData constructors = DataDecl typeSort 0 (Map.fromList [(Identifier name, constructorType) | (name, constructorType) <- constructors])
+
+-- | one phase reports every item that fails, and every field and constructor of a datatype.
+testItemsOfOnePhase :: IO ()
+testItemsOfOnePhase = do
+    let errorsOf datatypes = collectGlobalEnvErrors emptyGlobalEnv{globalDataDeclarations = Map.fromList [(Identifier name, declaration) | (name, declaration) <- datatypes]}
+        negative owner constructor = (constructor, Pi Explicit (Pi Explicit (dataRef owner) (dataRef owner)) (dataRef owner))
+        twoNegative = [("First", plainData [negative "First" "MkFirst"]), ("Second", plainData [negative "Second" "MkSecond", negative "Second" "MkThird"])]
+        large = plainData [("MkLarge", Pi Explicit (dataRef "Missing") (Pi Explicit typeSort (dataRef "Large"))), ("MkOther", Pi Explicit (typeAt 2) (dataRef "Large"))]
+        loops = withDefinition "one" typeSort (global "one") (withDefinition "two" typeSort (global "two") emptyGlobalEnv)
+        facts = emptyGlobalEnv{globalRunFacts = Map.fromList [(Identifier "first", typeSort), (Identifier "second", typeSort)]}
+        witnesses = emptyGlobalEnv{globalTypes = Map.fromList [(Identifier "first", typeAt 2), (Identifier "second", typeAt 2)], globalPartialWitnesses = Map.fromList [(Identifier "first", Prop), (Identifier "second", Prop)]}
+    assert (length [() | NonStrictlyPositive{} <- errorsOf twoNegative] == 3) "every constructor that is not strictly positive is reported"
+    assert (length [() | ConstructorFieldUniverseTooLarge{} <- errorsOf [("Large", large)]] == 2) "a field that cannot be read hides neither the next field nor the next constructor"
+    assert (all ((`elem` collectGlobalEnvErrors loops) . NonTerminatingCoreDefinition . Identifier) ["one", "two"]) "every loop is reported"
+    assert (length [() | InvalidRunFact{} <- collectGlobalEnvErrors facts] == 2) "every invalid run is reported"
+    assert (length [() | InvalidPartialWitness{} <- collectGlobalEnvErrors witnesses] == 2) "every invalid witness is reported"
+
+-- | a datatype with a constructor type the core cannot read keeps its kind, and the rest of the context is still checked.
+testLoweringKeepsGoing :: Context -> IO ()
+testLoweringKeepsGoing preludeContext = do
+    checked <- checkSource "datatype" preludeContext "data Holder :: Type where\n    MkHolder :: Nat -> Holder\n    MkSecond :: Holder\n\nuniverseHolder :: Type 1\nuniverseHolder = Type\n"
+    let unreadable = AST.Pi Explicit (Identifier "x") (AST.Hole Nothing) (Variable (Identifier "Holder"))
+        tampered = checked{contextTypes = Map.insert (Identifier "MkHolder") unreadable (contextTypes checked)}
+        wrongUniverse = tampered{contextTypes = Map.insert (Identifier "universeHolder") (Universe TypeLevel) (contextTypes tampered)}
+        (failures, environment) = lowerCheckedContextCollecting tampered
+    assert (map fst failures == [Just (Identifier "Holder")]) ("only the datatype fails to lower, and the failure names it: " ++ show failures)
+    assert (Map.member (Identifier "universeHolder") (globalDefinitions environment)) "the definitions are still lowered"
+    assert (fmap (Map.keys . coreDataConstructors) (Map.lookup (Identifier "Holder") (globalDataDeclarations environment)) == Just [Identifier "MkSecond"]) "the datatype keeps its kind and the constructor that lowers"
+    assert (verifyModuleContext [] tampered == Right ()) "an unreadable datatype alone is a limit"
+    assert (isLeft (verifyModuleContext [] wrongUniverse)) "an unreadable datatype does not hide a mismatch of universes"
 
 -- | which failures are disagreements with the elaborator and which are limits.
 testClassification :: IO ()

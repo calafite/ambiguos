@@ -9,7 +9,7 @@ well-sorted types, inductive-family telescopes with uniform parameters,
 conservative strict positivity per mutual group, and checked definitions.
 errors are reported in a fixed order: namespaces, ordinary types, data
 declarations, definitions, termination, positivity, declaration order, partial witnesses, and
-run facts.
+run facts. every phase looks at every item, whatever the phases before it found.
 -}
 module Core.Validate (
     GlobalNamespace (..),
@@ -30,11 +30,10 @@ import Core.Error (CoreError (ByRunNotClosed, ConversionFuelExhausted, ExpectedS
 import Core.Syntax (DataDecl (..), GlobalEnv (..), GlobalRef (..), Term (..), alternativeBody)
 import Core.Term (applicationSpine, isClosedCore, substituteTop)
 import Core.Termination (unjustifiedDefinitions)
-import Data.Either (lefts)
+import Data.Either (lefts, partitionEithers)
 import Data.Graph (SCC (..), stronglyConnComp)
-import Data.List (sort)
+import Data.List (nub, sort)
 import qualified Data.Map.Strict as Map
-import Data.Maybe (listToMaybe)
 import Data.Set (Set)
 import qualified Data.Set as Set
 
@@ -72,37 +71,38 @@ data ValidationError
     | InvalidRunFact !Identifier !CoreError
     deriving (Eq, Show)
 
-{- | validate a global environment in dependency-safe order. the environment is
-immutable; the first error of the collected list is returned, and no positivity
-decision runs before termination has been established.
+{- | validate a global environment. the environment is immutable, and the first
+error of the collected list is returned.
 -}
 validateGlobalEnv :: GlobalEnv -> Either ValidationError ()
 validateGlobalEnv env = case collectGlobalEnvErrors env of
     [] -> Right ()
     firstError : _ -> Left firstError
 
-{- | collect every error of the open-environment checks. the namespace, type,
-data and definition phases each report every failing item, in that order.
-termination, then positivity, declaration order, partial witnesses and run facts run only when
-nothing failed before them, because they assume a well typed environment, and
-each of those reports its first error.
+{- | collect every error of the open-environment checks, phase after phase.
+
+no phase waits for the one before it, because an error of an earlier phase may
+be a mere limit of the core that the caller lets pass, and it must not hide an
+error of a later phase that the caller would refuse. this is safe on an
+environment that is not well typed: each analysis is total, reductions have a
+budget, and an analysis that cannot finish reports that as its own error, so a
+bad environment can only add errors. a definition is checked as a whole and
+reports its first error; every other item reports all it can.
 -}
 collectGlobalEnvErrors :: GlobalEnv -> [ValidationError]
-collectGlobalEnvErrors env
-    | not (null earlier) = earlier
-    | otherwise = either pure (const []) laterPhases
+collectGlobalEnvErrors env =
+    concat
+        [ namespaceErrors env
+        , lefts (map validateType (Map.toAscList (globalTypes env)))
+        , concatMap (dataErrors env) (Map.toAscList (globalDataDeclarations env))
+        , lefts (map validateDefinition (Map.toAscList (globalDefinitions env)))
+        , map NonTerminatingCoreDefinition (unjustifiedDefinitions env)
+        , positivityErrors env
+        , declarationOrderErrors env
+        , partialErrors env
+        , runFactErrors env
+        ]
   where
-    earlier =
-        namespaceErrors env
-            ++ lefts (map validateType (Map.toAscList (globalTypes env)))
-            ++ lefts (map (validateData env) (Map.toAscList (globalDataDeclarations env)))
-            ++ lefts (map validateDefinition (Map.toAscList (globalDefinitions env)))
-    laterPhases = do
-        validateTermination env
-        validatePositivity env
-        validateDeclarationOrder env
-        validatePartialWitnesses env
-        validateRunFacts env
     validateType (name, ty) =
         either (Left . InvalidGlobalType name) (const (Right ())) (inferSort env [] ty)
     validateDefinition (name, body) = case Map.lookup name (globalTypes env) of
@@ -110,22 +110,29 @@ collectGlobalEnvErrors env
         Just ty -> either (Left . InvalidGlobalDefinition name) Right (check env [] body ty)
 
 {- | require every declared type to have a definition or partial witness. the
-open-environment checks run first; the first missing inhabitant is returned.
+open-environment checks come first; the first missing inhabitant is returned
+when they all pass.
 -}
 validateClosedGlobalEnv :: GlobalEnv -> Either ValidationError ()
 validateClosedGlobalEnv env = case collectClosedGlobalEnvErrors Set.empty env of
     [] -> Right ()
     firstError : _ -> Left firstError
 
-{- | collect every error of the open checks and, when they all pass, every type
-that has neither a definition nor a partial witness. the names given are left
-out of that last list, because their body could not be lowered and that failure
-is already reported where it happened.
+{- | collect every error of the open checks and every type that has neither a
+definition nor a partial witness. the names given are left out of that last
+list, because their body could not be lowered and that failure is already
+reported where it happened.
 -}
 collectClosedGlobalEnvErrors :: Set Identifier -> GlobalEnv -> [ValidationError]
-collectClosedGlobalEnvErrors skipped env = case collectGlobalEnvErrors env of
-    [] -> [UnjustifiedGlobalAxiom name | name <- Map.keys (globalTypes env), Map.notMember name (globalDefinitions env), Map.notMember name (globalPartialWitnesses env), Set.notMember name skipped]
-    errors -> errors
+collectClosedGlobalEnvErrors skipped env = collectGlobalEnvErrors env ++ map UnjustifiedGlobalAxiom missing
+  where
+    missing =
+        [ name
+        | name <- Map.keys (globalTypes env)
+        , Map.notMember name (globalDefinitions env)
+        , Map.notMember name (globalPartialWitnesses env)
+        , Set.notMember name skipped
+        ]
 
 -- | every namespace error, one per offending name, constructors first.
 namespaceErrors :: GlobalEnv -> [ValidationError]
@@ -170,65 +177,96 @@ peelNormalized env term = do
             pure ((visibility, domain) : rest, result)
         _ -> Right ([], normalized)
 
-{- | validate one inductive declaration. its result must be a sort, parameters
-must be uniform, and Type fields must fit the declared universe. Prop fields
-have no universe bound; invalid constructor shapes return their first error.
+-- | what the constructors of a datatype are checked against: its name, the binders of its kind, its sort, and how many binders are parameters.
+data DataHeader = DataHeader
+    { headerName :: !Identifier
+    , headerBinders :: ![(Visibility, Term)]
+    , headerSort :: !Term
+    , headerParameters :: !Int
+    }
+
+{- | every error of one inductive declaration. a kind that is not a telescope
+ending in a sort leaves nothing to compare the constructors with, so it is the
+only error then; otherwise each constructor is checked on its own.
 -}
-validateData :: GlobalEnv -> (Identifier, DataDecl) -> Either ValidationError ()
-validateData env (name, declaration) = do
+dataErrors :: GlobalEnv -> (Identifier, DataDecl) -> [ValidationError]
+dataErrors env (name, declaration) = case dataHeader env name declaration of
+    Left failure -> [failure]
+    Right header -> concatMap (constructorErrors env header) (Map.toAscList (coreDataConstructors declaration))
+
+-- | read the kind of a datatype: it must be well sorted, end in a sort, and have room for its parameters.
+dataHeader :: GlobalEnv -> Identifier -> DataDecl -> Either ValidationError DataHeader
+dataHeader env name declaration = do
     either (Left . InvalidDataType name) (const (Right ())) (inferSort env [] (coreDataType declaration))
-    (dataBinders, dataResult) <- either (Left . InvalidDataType name) Right (peelNormalized env (coreDataType declaration))
-    dataSort <- case dataResult of
+    (binders, result) <- either (Left . InvalidDataType name) Right (peelNormalized env (coreDataType declaration))
+    dataSort <- case result of
         Prop -> Right Prop
         Sort level | level >= typeRank -> Right (Sort level)
-        _ -> Left (DataResultNotSort name dataResult)
-    let total = length dataBinders
+        _ -> Left (DataResultNotSort name result)
+    let total = length binders
         parameters = coreDataParameterCount declaration
     if parameters < 0 || parameters > total then Left (InvalidDataParameterCount name parameters total) else Right ()
-    mapM_ (validateConstructor dataSort total parameters dataBinders) (Map.toAscList (coreDataConstructors declaration))
+    pure (DataHeader name binders dataSort parameters)
+
+{- | every error of one constructor: its type as a whole, the type it returns, and
+each parameter and field. they do not depend on each other, so one that cannot
+be decided leaves the others to be reported; the same error found twice is
+listed once.
+-}
+constructorErrors :: GlobalEnv -> DataHeader -> (Identifier, Term) -> [ValidationError]
+constructorErrors env header (constructor, constructorType) =
+    nub (lefts [invalid (() <$ inferSort env [] constructorType)] ++ telescopeErrors)
   where
-    -- | check constructor parameters and fields against the enclosing datatype.
-    validateConstructor dataSort total parameters dataBinders (constructor, constructorType) = do
-        either (Left . InvalidConstructorType name constructor) (const (Right ())) (inferSort env [] constructorType)
-        (binders, normalized) <- either (Left . InvalidConstructorType name constructor) Right (peelNormalized env constructorType)
-        let binderCount = length binders
-        if binderCount < parameters then Left (ConstructorTelescopeTooShort name constructor binderCount parameters) else Right ()
-        let (headTerm, arguments) = applicationSpine normalized
-        if headTerm /= Global (DataRef name) then Left (ConstructorResultMismatch name constructor normalized) else Right ()
-        if length arguments /= total then Left (ConstructorResultArity name constructor total (length arguments)) else Right ()
-        mapM_
-            ( \(position, expected, (actual, _)) ->
-                if expected /= actual then Left (ConstructorResultVisibility name constructor position expected actual) else Right ()
-            )
-            (zip3 [0 ..] (map fst dataBinders) arguments)
-        mapM_
-            ( \position -> do
-                let expected = Bound (binderCount - 1 - position)
-                    actual = snd (arguments !! position)
-                same <- either (Left . InvalidConstructorType name constructor) Right (convertible env expected actual)
-                if same then Right () else Left (NonUniformDataParameter name constructor position expected actual)
-            )
-            [0 .. parameters - 1]
-        checkBinders parameters [] (zip [0 ..] binders)
-      where
-        checkBinders _ _ [] = Right ()
-        checkBinders parametersCount locals ((position, (_, fieldDomain)) : rest) = do
-            if position < parametersCount
-                then do
-                    let expectedDomain = snd (dataBinders !! position)
-                    same <- either (Left . InvalidConstructorType name constructor) Right (convertible env expectedDomain fieldDomain)
-                    unless same (Left (ConstructorParameterDomainMismatch name constructor position expectedDomain fieldDomain))
-                else do
-                    fieldSort <- either (Left . InvalidConstructorType name constructor) Right (inferSort env locals fieldDomain)
-                    checkFieldSort dataSort fieldSort
-            checkBinders parametersCount (fieldDomain : locals) rest
-        -- | compare a field sort with the explicit proposition or numeric sort.
-        checkFieldSort Prop _ = Right ()
-        checkFieldSort (Sort _) Prop = Right ()
-        checkFieldSort (Sort dataLevel) (Sort fieldLevel)
-            | fieldLevel <= dataLevel = Right ()
-            | otherwise = Left (ConstructorFieldUniverseTooLarge name constructor fieldLevel dataLevel)
-        checkFieldSort _ fieldSort = Left (InvalidConstructorType name constructor (ExpectedSort fieldSort))
+    invalid = either (Left . InvalidConstructorType (headerName header) constructor) Right
+    telescopeErrors = case invalid (peelNormalized env constructorType) of
+        Left failure -> [failure]
+        Right (binders, result) ->
+            lefts [checkConstructorResult env header constructor (length binders) result]
+                ++ lefts (zipWith3 (checkConstructorBinder env header constructor) [0 ..] (scopes (map snd binders)) (map snd binders))
+    scopes = scanl (flip (:)) []
+
+{- | the type a constructor returns must be its datatype, applied to as many
+arguments as the kind takes, with the same visibilities, and the parameters
+must be the first variables of the constructor in their order.
+-}
+checkConstructorResult :: GlobalEnv -> DataHeader -> Identifier -> Int -> Term -> Either ValidationError ()
+checkConstructorResult env header constructor binderCount result = do
+    unless (binderCount >= parameters) (Left (ConstructorTelescopeTooShort name constructor binderCount parameters))
+    unless (headTerm == Global (DataRef name)) (Left (ConstructorResultMismatch name constructor result))
+    unless (length arguments == total) (Left (ConstructorResultArity name constructor total (length arguments)))
+    forM_ (zip3 [0 ..] (map fst (headerBinders header)) arguments) $ \(position, expected, (actual, _)) ->
+        unless (expected == actual) (Left (ConstructorResultVisibility name constructor position expected actual))
+    forM_ (zip [0 .. parameters - 1] (map snd arguments)) $ \(position, actual) -> do
+        let expected = Bound (binderCount - 1 - position)
+        same <- either (Left . InvalidConstructorType name constructor) Right (convertible env expected actual)
+        unless same (Left (NonUniformDataParameter name constructor position expected actual))
+  where
+    name = headerName header
+    parameters = headerParameters header
+    total = length (headerBinders header)
+    (headTerm, arguments) = applicationSpine result
+
+{- | a binder of a constructor, in the scope of the binders before it. a parameter
+must have the type the kind gives it, and a field must fit the universe of the
+datatype. a proposition takes a field of any universe.
+-}
+checkConstructorBinder :: GlobalEnv -> DataHeader -> Identifier -> Int -> [Term] -> Term -> Either ValidationError ()
+checkConstructorBinder env header constructor position locals domain
+    | position < headerParameters header = do
+        let expected = snd (headerBinders header !! position)
+        same <- invalid (convertible env expected domain)
+        unless same (Left (ConstructorParameterDomainMismatch name constructor position expected domain))
+    | otherwise = invalid (inferSort env locals domain) >>= checkFieldSort (headerSort header)
+  where
+    name = headerName header
+    invalid = either (Left . InvalidConstructorType name constructor) Right
+    checkFieldSort dataSort fieldSort = case (dataSort, fieldSort) of
+        (Prop, _) -> Right ()
+        (Sort _, Prop) -> Right ()
+        (Sort dataLevel, Sort fieldLevel)
+            | fieldLevel <= dataLevel -> Right ()
+            | otherwise -> Left (ConstructorFieldUniverseTooLarge name constructor fieldLevel dataLevel)
+        _ -> Left (InvalidConstructorType name constructor (ExpectedSort fieldSort))
 
 {- | collect every datatype reachable through a term and its transparent
 definitions. normalization and traversal share a fuel budget; repeated stuck
@@ -321,57 +359,54 @@ fieldsOf env owner constructor declaration constructorType =
         (Right . drop (coreDataParameterCount declaration) . map snd . fst)
         (peelNormalized env constructorType)
 
-{- | build strongly connected data groups, then check every field against its
-group's positivity rule. occurrence-analysis failures are wrapped as
-validation errors and cannot be interpreted as an empty dependency set.
+{- | the errors of strict positivity. the datatypes are grouped by the
+datatypes their fields can reach, and every field is checked against its group.
+a field whose reachable datatypes cannot be computed is an error, so it is never
+read as a field that reaches nothing.
 -}
-validatePositivity :: GlobalEnv -> Either ValidationError ()
-validatePositivity env = do
-    edges <- traverse dependencies (Map.toAscList declarations)
-    let groups =
-            sort
-                [ sort members
-                | component <- stronglyConnComp [(name, name, Set.toAscList targets) | (name, targets) <- edges]
-                , let members = case component of
-                        AcyclicSCC single -> [single]
-                        CyclicSCC several -> several
-                ]
-    mapM_ checkGroup groups
+positivityErrors :: GlobalEnv -> [ValidationError]
+positivityErrors env = concatMap fst reached ++ concatMap groupErrors groups
   where
     declarations = globalDataDeclarations env
-    dependencies (name, declaration) = do
-        fields <- traverse (\(constructor, constructorType) -> fieldsOf env name constructor declaration constructorType) (Map.toAscList (coreDataConstructors declaration))
-        sets <- traverse (occurrencesOf name) (concat fields)
-        pure (name, Set.unions sets)
+    reached = [reachedBy name declaration | (name, declaration) <- Map.toAscList declarations]
+    groups =
+        sort
+            [ sort members
+            | component <- stronglyConnComp (map snd reached)
+            , let members = case component of
+                    AcyclicSCC single -> [single]
+                    CyclicSCC several -> several
+            ]
+    reachedBy name declaration =
+        let (failures, sets) = partitionEithers (concatMap (either (pure . Left) (map (occurrencesOf name))) (fieldLists name declaration))
+         in (failures, (name, name, Set.toAscList (Set.unions sets)))
     occurrencesOf name field = either (Left . InvalidDataType name) Right (occurrences env field)
-    checkGroup members = mapM_ (checkData (Set.fromList members)) members
-    checkData group name = case Map.lookup name declarations of
-        Nothing -> Right ()
-        Just declaration ->
-            mapM_
-                (\(constructor, constructorType) -> fieldsOf env name constructor declaration constructorType >>= mapM_ (positive group name constructor))
-                (Map.toAscList (coreDataConstructors declaration))
-    positive group owner constructor field = do
-        normalized <- either (Left . InvalidConstructorType owner constructor) Right (weakHeadNormalize env field)
-        case normalized of
-            Pi _ domain codomain -> do
-                domainOccurs <- found owner constructor domain
-                rejectIf group owner constructor domainOccurs
-                positive group owner constructor codomain
-            _ -> do
-                let (headTerm, arguments) = applicationSpine normalized
-                case headTerm of
-                    Global (DataRef name)
-                        | Set.member name group -> do
-                            argumentOccurs <- Set.unions <$> mapM (found owner constructor . snd) arguments
-                            rejectIf group owner constructor argumentOccurs
-                    _ -> do
-                        everything <- found owner constructor normalized
-                        rejectIf group owner constructor everything
-    found owner constructor term = either (Left . InvalidConstructorType owner constructor) Right (occurrences env term)
-    rejectIf group owner constructor occurring = case Set.toAscList (Set.intersection group occurring) of
-        offender : _ -> Left (NonStrictlyPositive owner constructor offender)
-        [] -> Right ()
+    fieldLists name declaration = [fieldsOf env name constructor declaration constructorType | (constructor, constructorType) <- Map.toAscList (coreDataConstructors declaration)]
+    groupErrors members =
+        [ failure
+        | name <- members
+        , Just declaration <- [Map.lookup name declarations]
+        , (constructor, constructorType) <- Map.toAscList (coreDataConstructors declaration)
+        , Right fields <- [fieldsOf env name constructor declaration constructorType]
+        , failure <- concatMap (fieldPositivityErrors env (Set.fromList members) name constructor) fields
+        ]
+
+{- | the errors of one field: the group may occur only as the head of the field,
+or of the result when the field is a function. each part of the field is looked
+at on its own, so a part that cannot be decided does not hide the others.
+-}
+fieldPositivityErrors :: GlobalEnv -> Set Identifier -> Identifier -> Identifier -> Term -> [ValidationError]
+fieldPositivityErrors env group owner constructor = positive
+  where
+    positive field = case weakHeadNormalize env field of
+        Left failure -> [InvalidConstructorType owner constructor failure]
+        Right (Pi _ domain codomain) -> absent domain ++ positive codomain
+        Right normalized -> case applicationSpine normalized of
+            (Global (DataRef name), arguments) | Set.member name group -> concatMap (absent . snd) arguments
+            _ -> absent normalized
+    absent term = case occurrences env term of
+        Left failure -> [InvalidConstructorType owner constructor failure]
+        Right occurring -> map (NonStrictlyPositive owner constructor) (take 1 (Set.toAscList (Set.intersection group occurring)))
 
 {- | refuse a datatype that is used where only earlier declarations may be.
 
@@ -381,94 +416,55 @@ no meaning there: an index that mentions the datatype states an equation between
 part of itself, which with an axiom that identifies types is a paradox. an environment read from a
 source file always has such an order for kinds, since each declaration is checked in the context of
 the earlier ones, so that half of the rule only speaks to an environment that was built otherwise.
-the first offending name of the first datatype is reported.
+each kind and each constructor reports its first offending name.
 -}
-validateDeclarationOrder :: GlobalEnv -> Either ValidationError ()
-validateDeclarationOrder env = mapM_ checkDatatype (Map.toAscList (globalDataDeclarations env))
+declarationOrderErrors :: GlobalEnv -> [ValidationError]
+declarationOrderErrors env = concatMap datatypeErrors (Map.toAscList (globalDataDeclarations env))
   where
-    checkDatatype (name, declaration) = do
+    datatypeErrors (name, declaration) =
         let later = dependentsOf env name
-        refuse (DatatypeInOwnKind name) later (coreDataType declaration)
-        mapM_ (checkConstructor name later) (Map.toAscList (coreDataConstructors declaration))
-    checkConstructor owner later (constructor, constructorType) = do
-        (_, result) <- either (Left . InvalidConstructorType owner constructor) Right (peelNormalized env constructorType)
-        mapM_ (refuse (DatatypeInResultArgument owner constructor) later . snd) (snd (applicationSpine result))
-    refuse failure later term = case Set.toAscList (Set.intersection later (globalReferences term)) of
-        offender : _ -> Left (failure offender)
-        [] -> Right ()
+         in refuse (DatatypeInOwnKind name) later (coreDataType declaration)
+                ++ concatMap (resultErrors name later) (Map.toAscList (coreDataConstructors declaration))
+    resultErrors owner later (constructor, constructorType) = case peelNormalized env constructorType of
+        Left failure -> [InvalidConstructorType owner constructor failure]
+        Right (_, result) -> take 1 (concatMap (refuse (DatatypeInResultArgument owner constructor) later . snd) (snd (applicationSpine result)))
+    refuse failure later term = map failure (take 1 (Set.toAscList (Set.intersection later (globalReferences term))))
 
 -- | the definitions a term names.
 definitionRefs :: Term -> Set Identifier
 definitionRefs term = Set.fromList [name | DefinitionRef name <- Set.toList (globalReferences term)]
 
-{- | type check the real body of every partial constant against its declared
-type. a body may recurse without terminating, so it is only checked here and
-never unfolded; conversion keeps using the witness. a body without a declared
-type is an error, never skipped.
+{- | the errors of the partial constants. every witness is checked against its
+declared type, and so is every real body: it may recurse without terminating, so
+it is only checked here and never unfolded, and conversion keeps using the
+witness. a constant without a declared type is an error, never skipped. last
+come the witnesses that need themselves.
 -}
-validatePartialBodies :: GlobalEnv -> Either ValidationError ()
-validatePartialBodies env =
-    forM_ (Map.toAscList (globalPartialBodies env)) $ \(name, body) ->
-        case Map.lookup name (globalTypes env) of
-            Nothing -> Left (PartialWitnessWithoutType name)
-            Just ty -> either (Left . InvalidPartialBody name) Right (check env [] body ty)
+partialErrors :: GlobalEnv -> [ValidationError]
+partialErrors env =
+    lefts (map (checked InvalidPartialWitness) (Map.toAscList (globalPartialWitnesses env)))
+        ++ lefts (map (checked InvalidPartialBody) (Map.toAscList (globalPartialBodies env)))
+        ++ map CyclicPartialWitness (cyclicWitnesses env)
+  where
+    checked failure (name, term) = case Map.lookup name (globalTypes env) of
+        Nothing -> Left (PartialWitnessWithoutType name)
+        Just ty -> either (Left . failure name) Right (check env [] term ty)
 
-{- | check every partial witness against its declared type, then every partial
-body, then the cycle and dependency rules that keep witnesses well founded.
-the first error is returned.
+{- | the partial constants whose witness needs the constant itself, through any
+chain of types, definitions and witnesses. the real body does not count, since
+nothing unfolds it.
 -}
-validatePartialWitnesses :: GlobalEnv -> Either ValidationError ()
-validatePartialWitnesses env = do
-    forM_ (Map.toAscList (globalPartialWitnesses env)) $ \(name, witness) ->
-        case Map.lookup name (globalTypes env) of
-            Nothing -> Left (PartialWitnessWithoutType name)
-            Just ty -> either (Left . InvalidPartialWitness name) Right (check env [] witness ty)
-    validatePartialBodies env
-    let partials = Map.keysSet (globalPartialWitnesses env)
-        allNames = Set.union (Map.keysSet (globalDefinitions env)) partials
-        termFor name = case Map.lookup name (globalPartialWitnesses env) of
-            Just witness -> Just witness
-            Nothing -> Map.lookup name (globalDefinitions env)
-        edgeMap =
-            Map.fromList
-                [ ( name
-                  , Set.intersection
-                        allNames
-                        ( Set.union
-                            (maybe Set.empty definitionRefs (Map.lookup name (globalTypes env)))
-                            (maybe Set.empty definitionRefs (termFor name))
-                        )
-                  )
-                | name <- Set.toAscList allNames
-                ]
-        components =
-            stronglyConnComp
-                [ (name, name, Set.toAscList (Map.findWithDefault Set.empty name edgeMap))
-                | name <- Set.toAscList allNames
-                ]
-        cyclicPartials =
-            sort
-                [ name
-                | component <- components
-                , name <- case component of
-                    CyclicSCC members -> filter (`Set.member` partials) members
-                    AcyclicSCC single
-                        | Set.member single partials
-                        , Set.member single (Map.findWithDefault Set.empty single edgeMap) ->
-                            [single]
-                        | otherwise -> []
-                ]
-    case cyclicPartials of
-        offender : _ -> Left (CyclicPartialWitness offender)
-        [] -> Right ()
+cyclicWitnesses :: GlobalEnv -> [Identifier]
+cyclicWitnesses env = sort [name | CyclicSCC members <- stronglyConnComp nodes, name <- members, Map.member name (globalPartialWitnesses env)]
+  where
+    meanings = Map.union (globalPartialWitnesses env) (globalDefinitions env)
+    nodes = [(name, name, Set.toAscList (uses name meaning)) | (name, meaning) <- Map.toAscList meanings]
+    uses name meaning = Set.intersection (Map.keysSet meanings) (Set.union (definitionRefs meaning) (foldMap definitionRefs (Map.lookup name (globalTypes env))))
 
-validateRunFacts :: GlobalEnv -> Either ValidationError ()
-validateRunFacts env =
-    forM_ (Map.toAscList (globalRunFacts env)) $ \(factName, boolTerm) ->
-        either (Left . InvalidRunFact factName) Right $ do
-            unless (isClosedCore boolTerm) (Left (ByRunNotClosed boolTerm))
-            check env [] boolTerm (Global (DataRef (Identifier "Bool")))
-
--- | refuse the first definition whose recursion the termination analysis cannot justify.
-validateTermination :: GlobalEnv -> Either ValidationError ()
-validateTermination env = mapM_ (Left . NonTerminatingCoreDefinition) (listToMaybe (unjustifiedDefinitions env))
+-- | the errors of the recorded runs: each fact must be a closed term of the booleans.
+runFactErrors :: GlobalEnv -> [ValidationError]
+runFactErrors env = lefts (map checkFact (Map.toAscList (globalRunFacts env)))
+  where
+    checkFact (factName, boolTerm) = either (Left . InvalidRunFact factName) Right $ do
+        unless (isClosedCore boolTerm) (Left (ByRunNotClosed boolTerm))
+        check env [] boolTerm (Global (DataRef (Identifier "Bool")))

@@ -2,7 +2,7 @@
 
 -- author: Walter Linhares
 -- created: 2026-12-07
--- modified: 2026-12-23
+-- modified: 2026-12-24
 
 {- | the untrusted adapter from elaborated surface expressions into core terms.
 
@@ -25,11 +25,12 @@ module Core.Lower (
 
 import AST (CaseBranch (..), Expression, GuardedRhs (..), Identifier (..), Pattern (..), PrimType (..), Statement (..), UniverseLevel (..), Visibility (..), typeRank)
 import qualified AST
-import Control.Monad (foldM, unless, zipWithM)
+import Control.Monad (unless, zipWithM)
 import qualified Core.Check as Core
 import Core.Syntax (DataDecl (..), GlobalEnv (..), Term)
 import qualified Core.Syntax as Core
 import qualified Core.Term as Core
+import Data.Either (partitionEithers)
 import Data.Graph (SCC (..), stronglyConnComp)
 import Data.List (elemIndex, sort)
 import Data.Map.Strict (Map)
@@ -159,41 +160,47 @@ lowerGlobalEnv types definitions =
 
 {- | lowers checked-context data declarations, rebuilding their types from
 parameters and universes while retaining constructor types and dependencies.
+the first failure is returned.
 -}
 lowerDataDeclarations :: Context -> Either LowerError (Map Identifier DataDecl)
-lowerDataDeclarations context = do
-    let declared = Map.difference (contextData context) (contextData emptyContext)
-        dataNames = Map.keysSet declared
-        surfaceTypeOf info =
-            foldr (\(visibility, parameter, domain) codomain -> AST.Pi visibility parameter domain codomain) (dataUniverse info) (dataParams info)
-        typeDeps name = case Map.lookup name declared of
-            Nothing -> []
-            Just info -> Set.toAscList (Set.intersection dataNames (Set.map (resolveAlias context) (freeVariables (surfaceTypeOf info))))
-        dataSccs = stronglyConnComp [(name, name, typeDeps name) | name <- Map.keys declared]
-        sccNames (AcyclicSCC n) = [n]
-        sccNames (CyclicSCC ns) = ns
-        lowerSignature env name = case Map.lookup name declared of
-            Nothing -> Right env
-            Just info -> do
-                dataType <- lowerCheckedTermWith True env TypeMode context [] [] Nothing (surfaceTypeOf info)
-                let paramCount = uniformPrefixCount context name info
-                    decl = DataDecl dataType paramCount Map.empty
-                pure env{Core.globalDataDeclarations = Map.insert name decl (Core.globalDataDeclarations env)}
-    baseDataEnv <- foldM (\env scc -> foldM lowerSignature env (sccNames scc)) Core.emptyGlobalEnv dataSccs
-    let lowerConstructors (name, info) = do
-            let baseDecl = fromMaybe (DataDecl Core.typeSort 0 Map.empty) (Map.lookup name (Core.globalDataDeclarations baseDataEnv))
-            constructors <-
-                traverse
-                    ( \(constructor, _) ->
-                        (,) constructor
-                            <$> maybe
-                                (Left (MissingConstructorType name constructor))
-                                (lowerCheckedTermWith True baseDataEnv TypeMode context [] [] Nothing)
-                                (Map.lookup constructor (contextTypes context))
-                    )
-                    (dataConstructors info)
-            pure baseDecl{Core.coreDataConstructors = Map.fromList constructors}
-    traverse lowerConstructors (Map.mapWithKey (,) declared)
+lowerDataDeclarations context = case lowerDataDeclarationsCollecting context of
+    ([], declarations) -> Right declarations
+    ((_, failure) : _, _) -> Left failure
+
+{- | lowers every data declaration and keeps going after a failure. a datatype
+whose kind does not lower is left out, and one with a constructor that does not
+lower keeps its kind and its other constructors, so the rest of the context can
+still be checked. every failure is returned with the name of its datatype.
+-}
+lowerDataDeclarationsCollecting :: Context -> ([(Identifier, LowerError)], Map Identifier DataDecl)
+lowerDataDeclarationsCollecting context =
+    (kindFailures ++ concatMap fst lowered, Map.fromList (map snd lowered))
+  where
+    declared = Map.difference (contextData context) (contextData emptyContext)
+    dataNames = Map.keysSet declared
+    surfaceTypeOf info =
+        foldr (\(visibility, parameter, domain) codomain -> AST.Pi visibility parameter domain codomain) (dataUniverse info) (dataParams info)
+    typeDependencies info = Set.toAscList (Set.intersection dataNames (Set.map (resolveAlias context) (freeVariables (surfaceTypeOf info))))
+    ordered = concatMap (foldr (:) []) (stronglyConnComp [(entry, name, typeDependencies info) | entry@(name, info) <- Map.toList declared])
+    (kindFailures, kindEnvironment) = foldl lowerKind ([], Core.emptyGlobalEnv) ordered
+    lowerKind (failures, environment) (name, info) =
+        case lowerCheckedTermWith True environment TypeMode context [] [] Nothing (surfaceTypeOf info) of
+            Left failure -> (failures ++ [(name, failure)], environment)
+            Right dataType ->
+                let declaration = DataDecl dataType (uniformPrefixCount context name info) Map.empty
+                 in (failures, environment{Core.globalDataDeclarations = Map.insert name declaration (Core.globalDataDeclarations environment)})
+    lowered =
+        [ (map ((,) name) failures, (name, declaration{Core.coreDataConstructors = Map.fromList constructors}))
+        | (name, declaration) <- Map.toList (Core.globalDataDeclarations kindEnvironment)
+        , Just info <- [Map.lookup name declared]
+        , let (failures, constructors) = partitionEithers (map (lowerConstructor name . fst) (dataConstructors info))
+        ]
+    lowerConstructor name constructor =
+        (,) constructor
+            <$> maybe
+                (Left (MissingConstructorType name constructor))
+                (lowerCheckedTermWith True kindEnvironment TypeMode context [] [] Nothing)
+                (Map.lookup constructor (contextTypes context))
 
 {- | lowers an elaborated term and tracks local binders by identity. supported
 cases require unconditional branches with flat variable patterns or
@@ -280,16 +287,17 @@ lowerCheckedContext context = case lowerCheckedContextCollecting context of
     ([], environment) -> Right environment
     ((_, failure) : _, _) -> Left failure
 
-{- | lowers a checked context and keeps going after a failure. a failure of the
-data declarations leaves an empty environment. a definition whose type does not
+{- | lowers a checked context and keeps going after a failure. a datatype or a
+constructor that does not lower is left out. a definition whose type does not
 lower is left out, and one whose body does not lower keeps its type and loses
 its body, so the rest of the context can still be checked. every failure is
-returned with the name of the definition it belongs to, in lowering order.
+returned with the name of the declaration it belongs to, in lowering order.
 -}
 lowerCheckedContextCollecting :: Context -> ([(Maybe Identifier, LowerError)], GlobalEnv)
-lowerCheckedContextCollecting context = case lowerDataDeclarations context of
-    Left failure -> ([(Nothing, failure)], Core.emptyGlobalEnv)
-    Right declarations -> lowerItemsCollecting context declarations
+lowerCheckedContextCollecting context = ([(Just name, failure) | (name, failure) <- dataFailures] ++ itemFailures, environment)
+  where
+    (dataFailures, declarations) = lowerDataDeclarationsCollecting context
+    (itemFailures, environment) = lowerItemsCollecting context declarations
 
 -- | lowers every ordinary item and run fact over lowered data declarations.
 lowerItemsCollecting :: Context -> Map Identifier DataDecl -> ([(Maybe Identifier, LowerError)], GlobalEnv)
