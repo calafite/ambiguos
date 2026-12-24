@@ -1014,9 +1014,33 @@ No statement was found false and no premise was added to a rule.
 
 # Tables over data after an indexed family
 
-What is needed is `ReflectsIndices` (Full/TreeOrder) at the prefix of each table: a closed equality
-of the final signature between index tuples typed in the prefix is an equality of the prefix. The
-route is untyped confluence, then subject reduction in the prefix.
+What is needed is `ReflectsIndices U S` (Full/TreeOrder) at the prefix `U` of each table: a closed
+equality of the final signature `S` between index tuples typed in `U` is an equality of `U`.
+
+## The argument
+
+1. Raw confluence. Every typed equality of `S` is a raw conversion: the two sides have a common
+   reduct under untyped parallel reduction. A term typed in `U` mentions only names of `U`, and so do
+   its reducts, so the conversion is a conversion of `U`. **Proved** (`Judg.reflectRaw`).
+2. Interpretation with blocked terms. Types are interpreted at a signature and a context, with a case
+   for terms whose weak head reduction stops at a term which is not a value (a variable, or a table
+   call which waits). It makes no claim on canonical forms, so it does not use that the tables are
+   total, and it exists for every ordered signature, in any order of tables and families. **Proved**
+   for closed terms in the last commit (`Layered.interprets`); the version over any formed context
+   (`Ordered.openInterprets`) compiles in the working tree and is the next commit.
+3. Contexts. The first idea was to replace a context by names with empty tables, interpret the closed
+   terms, and abstract the names again. The interpretation at a context makes both steps unnecessary:
+   a variable is a blocked term, so the identity substitution is related to itself.
+4. Injectivity in open contexts. A semantic type records the head of the type with the classes of its
+   parts, so convertible products have convertible parts, and the same holds for identity types and
+   members of families. **Left**, by reading the heads.
+5. Subject reduction. Raw parallel reduction from a term typed in `U` is a typed equality of `U`, by
+   induction on typing. Congruences use the congruence rules. Each contraction uses 4, and the
+   contraction of an eliminator uses that the interpretation types the reduct. **Left**.
+6. By 1 and 5, two terms of one type in `U` which `S` proves equal are equal in `U`. For index tuples
+   this is `ReflectsIndices U S`. **Left**.
+7. The statements without `Covered`: thm:pure, conservativity and consistency for every pure base.
+   **Left**.
 
 ## A1. Raw conversion (done, 2026-12-23)
 
@@ -1031,20 +1055,14 @@ Files in `LambdaP/Raw/`. Standard axioms only. No definition of `Full/` changed.
   `Conv.restrict` and `Judg.reflectRaw`: **later declarations prove no new raw conversion between
   typed terms of a prefix**. This is the untyped half of the reflection.
 
-## A2. An interpretation with blocked terms (done, 2026-12-23)
+## A2. An interpretation with blocked terms (closed terms done, 2026-12-23)
 
 Files in `LambdaP/Open/`. Standard axioms only. No definition of `Full/` or `Stages/` changed. The
 files follow the closed model of `Full/` one by one, without realisers, and with a case for blocked
-terms (weak head reduction stops at a term which is not a value).
+terms.
 
-- Open/Layered: `Layered`, signatures in declaration order whose tables are typed and may be
-  partial. Every `Ordered` signature is layered.
 - Open/Model: `Interp`, `Meaning`. A semantic type records the head of the type with the classes of
   its parts up to typed equality.
 - Open/Tables: a table call at related arguments computes on both sides or on neither.
-- Open/Fundamental: `Layered.interprets`, **every layered signature interprets all its judgements**,
-  with no hypothesis on the tables.
-
-Left: (a) a context becomes names with empty tables, so the closed interpretation gives injectivity
-of the type formers in every context; (b) subject reduction of raw parallel reduction; (c)
-`ReflectsIndices` for every prefix; (d) the statements without `Covered`.
+- Open/Fundamental: every signature in declaration order interprets all its judgements, with no
+  hypothesis on the tables.
