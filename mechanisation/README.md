@@ -158,5 +158,7 @@ The pure target in `Pure/` differs from the paper's:
 - The model gives the denotation of a boolean. It does not give the paper's
   adequacy theorem, which concludes definitional equality in λP.
 - The refutation of the uniform statement after thm:omega is not mechanised for the typed calculus.
+- Higher-order primitives with their own cost are not in the typed calculus of `Full/` and `Stages/`.
+- thm:interp, thm:converse and thm:unroll, about Lean's own type theory, are not mechanised.
 - Nothing is proved about Lean's compiler.
 - Nothing relates these definitions to the Haskell implementation.
