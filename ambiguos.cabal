@@ -194,6 +194,7 @@ test-suite ambiguos-test
                     , CoreDictionaryTests
                     , CoreFunctionFieldTests
                     , CoreQuotientTests
+                    , CorePropextTests
                     , CorePrimitiveTests
                     , CoreIrrelevanceTests
                     , CoreExplainTests
@@ -204,6 +205,7 @@ test-suite ambiguos-test
                     , FunctionFieldTests
                     , ProbeSupport
                     , PropGuardTests
+                    , PropextTests
                     , CoreCaseTests
                     , CoreSpecialCaseTests
                     , CoreTests

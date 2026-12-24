@@ -33,6 +33,7 @@ import CoreDictionaryTests (testCoreDictionaries)
 import CoreFunctionFieldTests (testCoreFunctionFields)
 import CoreIdentityTests (testCoreIdentity)
 import CoreQuotientTests (testCoreQuotients)
+import CorePropextTests (testCorePropext)
 import CorePrimitiveTests (testCorePrimitives)
 import CoreIrrelevanceTests (testCoreIrrelevance)
 import CorePropTests (testCoreProp)
@@ -51,6 +52,7 @@ import ModuleMergeTests (testModuleMerge)
 import PreludeTrustTests (testPreludeTrust)
 import UnsolvedImplicitTests (testUnsolvedImplicit)
 import PropGuardTests (testPropGuard)
+import PropextTests (testPropext)
 import QuotientTests (testQuotients)
 import ProofErasureTests (testProofErasure)
 import PropertyTests (testProperties)
@@ -96,6 +98,7 @@ main = do
     testCoreIdentity
     testCoreFunctionFields
     testCoreQuotients
+    testCorePropext
     testCorePrimitives
     testCoreIrrelevance
     testCoreSpecialCase
@@ -121,6 +124,7 @@ main = do
     testIdentity preludeContext
     testInjectivity preludeContext
     testQuotients preludeContext
+    testPropext preludeContext
     testRunCasts preludeContext
     testSharedGlobals preludeContext
     testFunctionFields preludeContext

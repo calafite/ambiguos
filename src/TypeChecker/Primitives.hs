@@ -11,6 +11,7 @@ module TypeChecker.Primitives (
     primitiveOpType,
     isPathConstant,
     pathSignature,
+    axiomSignature,
     lowestTypeSort,
     propositionSort,
     numericOperator,
@@ -20,6 +21,7 @@ module TypeChecker.Primitives (
 ) where
 
 import AST (
+    AxiomConstant (..),
     Expression (..),
     Identifier (..),
     PrimOp (..),
@@ -235,6 +237,23 @@ isPathConstant expression = case expression of
     Abort -> True
     Quotient _ -> True
     _ -> False
+
+{- | the type of a kernel axiom.
+
+propext takes two propositions that imply each other, one proof for each
+direction, and returns a proof that they are the same proposition. the two
+propositions are implicit and live in the proposition sort, so nothing is
+decided by the sort of a type argument and the signature is closed.
+-}
+axiomSignature :: AxiomConstant -> Expression
+axiomSignature constant = case constant of
+    AxiomPropext ->
+        resolveExpression $
+            Pi Implicit (Identifier "p") (Universe propositionSort) $
+                Pi Implicit (Identifier "q") (Universe propositionSort) $
+                    Pi Explicit (Identifier "_") (Pi Explicit (Identifier "_") (Variable (Identifier "p")) (Variable (Identifier "q"))) $
+                        Pi Explicit (Identifier "_") (Pi Explicit (Identifier "_") (Variable (Identifier "q")) (Variable (Identifier "p"))) $
+                            Application Explicit (Application Explicit (Application Explicit Identity (Universe propositionSort)) (Variable (Identifier "p"))) (Variable (Identifier "q"))
 
 {- | the signature of a path constant over a type of the given sort.
 

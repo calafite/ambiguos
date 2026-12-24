@@ -267,6 +267,7 @@ evalStrict env expression = case unfoldStrictApp expression of
         Abort -> pure SValErased
         J -> pure (SValJ [])
         Quotient constant -> pure (strictQuotientHead constant)
+        Axiom _ -> pure SValProof
         Hole _ -> throwStrict (StrictRuntimeError "encountered unsolved hole during strict evaluation")
         MetaVar _ -> throwStrict (StrictRuntimeError "encountered unsolved metavariable during strict evaluation")
         Literal lit -> pure (SValLit lit)

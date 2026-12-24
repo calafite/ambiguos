@@ -435,6 +435,7 @@ stripLocations expression = case expression of
     Reflexivity -> expression
     J -> expression
     Quotient _ -> expression
+    Axiom _ -> expression
     VoidType -> expression
     Abort -> expression
     Hole _ -> expression

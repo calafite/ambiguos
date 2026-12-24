@@ -67,6 +67,8 @@ evaluate env expression = case expression of
         | otherwise -> VPrimJ []
     Quotient constant ->
         VPrimQuotient constant []
+    Axiom constant ->
+        VAxiom constant
     VoidType ->
         VVoidType
     Abort ->
@@ -195,6 +197,7 @@ tryMatch env (PatCon constructor patterns) value
             | length patterns == 2 -> zipWithMatched (tryMatch env) patterns [typeA, x]
             | otherwise -> MatchFailed
         (Identifier "Refl", _, VPrimQuotient QuotientSound _) -> MatchStuck
+        (Identifier "Refl", _, VAxiom _) -> MatchStuck
         (_, _, VCon actualConstructor args)
             | actualConstructor == constructor ->
                 let explicitArgs = [argument | (Explicit, argument) <- args]

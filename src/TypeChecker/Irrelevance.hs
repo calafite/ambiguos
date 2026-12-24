@@ -23,7 +23,7 @@ import AST (Expression (..), Identifier, QuotientConstant (..), Visibility (..))
 import qualified Data.Map.Strict as Map
 import Substitution (substitute)
 import TypeChecker.Meta (orderedMetaIds, stripLocated, unfoldApp)
-import TypeChecker.Primitives (lowestTypeSort, pathSignature)
+import TypeChecker.Primitives (axiomSignature, lowestTypeSort, pathSignature)
 import TypeChecker.Types (Context (..), DataInfo (..), extendContextType, resolveAlias, typeConstructorContext, weakHeadNormalType)
 import TypeChecker.Universe (isPropLevel)
 
@@ -87,6 +87,7 @@ knownType context expression = case stripLocated expression of
         | (Reflexivity, [(Explicit, domain)]) <- unfoldApp function ->
             Just (Application Explicit (Application Explicit (Application Explicit Identity domain) endpoint) endpoint)
     Quotient constant -> pathSignature (Quotient constant) lowestTypeSort lowestTypeSort
+    Axiom constant -> Just (axiomSignature constant)
     Application visibility function argument -> do
         functionType <- knownType context function
         instantiate context visibility argument functionType

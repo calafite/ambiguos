@@ -32,6 +32,7 @@ freeVariables expression = case expression of
     Reflexivity -> Set.empty
     J -> Set.empty
     Quotient _ -> Set.empty
+    Axiom _ -> Set.empty
     VoidType -> Set.empty
     Abort -> Set.empty
     ByRun e -> freeVariables e

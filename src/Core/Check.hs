@@ -16,7 +16,7 @@ module Core.Check (
     substituteTop,
 ) where
 
-import AST (Identifier (..), Literal (..), PrimOp (..), PrimType (..), QuotientConstant (..), Visibility (..))
+import AST (AxiomConstant (..), Identifier (..), Literal (..), PrimOp (..), PrimType (..), QuotientConstant (..), Visibility (..))
 import Control.Monad (when)
 import Control.Monad.State.Strict (StateT (..), evalStateT, get, put)
 import Core.Check.Case (CaseOps (..), inferCase, reduceCase, termToStringLiteral)
@@ -412,6 +412,7 @@ sameCoreTerm left right = case (left, right) of
     (Reflexivity, Reflexivity) -> True
     (J, J) -> True
     (Quotient a, Quotient b) -> a == b
+    (Axiom a, Axiom b) -> a == b
     (Void, Void) -> True
     (Abort, Abort) -> True
     (ByRun a, ByRun b) -> sameCoreTerm a b
@@ -511,6 +512,7 @@ infer env locals term = case term of
     Reflexivity -> Right (reflexivityTypeOver typeSort)
     J -> Right (jTypeOver typeSort)
     Quotient constant -> Right (quotientSignature constant typeSort)
+    Axiom constant -> Right (axiomSignature constant)
     Void -> Right typeSort
     Abort -> Right (abortTypeOver typeSort)
     ByRun body -> do
@@ -718,6 +720,21 @@ jTypeOver domainSort =
             Explicit
             (Application Explicit (Bound 0) (Bound 1))
             (Application Explicit (Application Explicit Reflexivity (Bound 2)) (Bound 1))
+
+{- | the signature of a kernel axiom, stated by the core itself.
+
+propext takes two implicit propositions and a proof of each implication, and
+returns a proof that the two propositions are identical. the core states it here
+so that no lowered context can name an axiom of its own.
+-}
+axiomSignature :: AxiomConstant -> Term
+axiomSignature constant = case constant of
+    AxiomPropext ->
+        Pi Implicit Prop
+            $ Pi Implicit Prop
+            $ Pi Explicit (Pi Explicit (Bound 1) (Bound 1))
+            $ Pi Explicit (Pi Explicit (Bound 1) (Bound 3))
+            $ identityApplied Prop (Bound 3) (Bound 2)
 
 {- | the signature of a quotient constant over a carrier of the given sort.
 

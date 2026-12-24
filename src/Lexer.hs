@@ -18,7 +18,7 @@ module Lexer (
     isConstructorOperator,
 ) where
 
-import AST (Identifier (..), QuotientConstant, quotientConstants, quotientName)
+import AST (AxiomConstant, Identifier (..), QuotientConstant, axiomConstants, axiomName, quotientConstants, quotientName)
 import Automata.DFA (compileNFAToDFA, matchPrefixDFA)
 import Automata.NFA (compileRegexToNFA)
 import Automata.Types (DFA, Regex (..), matchAny)
@@ -80,6 +80,7 @@ data Token
     | TokenKeywordClass
     | TokenKeywordInstance
     | TokenQuotient !QuotientConstant
+    | TokenAxiom !AxiomConstant
     | TokenKeywordInt
     | TokenKeywordFloat
     | TokenKeywordChar
@@ -223,6 +224,7 @@ prettyOtherToken tok = case tok of
     TokenOperator (Identifier op) -> "'" <> op <> "'"
     TokenIdentifier (Identifier ident) -> "'" <> ident <> "'"
     TokenQuotient constant -> "'" <> quotientName constant <> "'"
+    TokenAxiom constant -> "'" <> axiomName constant <> "'"
     _ -> error "prettyOtherToken: keyword token"
 
 compileRegex :: Regex -> DFA
@@ -354,10 +356,22 @@ variable. any other qualified name keeps its token.
 -}
 quotientToken :: Token -> Token
 quotientToken token = case token of
-    TokenIdentifier name -> maybe token TokenQuotient (lookup name quotientSpellings)
+    TokenIdentifier name -> maybe (axiomToken token) TokenQuotient (lookup name quotientSpellings)
     _ -> token
   where
     quotientSpellings = [(Identifier (quotientName constant), constant) | constant <- quotientConstants]
+
+{- | turn the identifier that spells an axiom into its own token.
+
+an axiom name is reserved like a quotient constant, so a definition cannot
+take it and nothing can pass for the axiom. any other identifier keeps its token.
+-}
+axiomToken :: Token -> Token
+axiomToken token = case token of
+    TokenIdentifier name -> maybe token TokenAxiom (lookup name axiomSpellings)
+    _ -> token
+  where
+    axiomSpellings = [(Identifier (axiomName constant), constant) | constant <- axiomConstants]
 
 -- | a whole run of operator characters: a reserved symbol if all of it is
 -- one, otherwise an operator.

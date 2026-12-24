@@ -30,7 +30,7 @@ module Evaluation.Value (
     unwrapGlued,
 ) where
 
-import AST (BindingKey, CaseBranch (..), Expression (..), Identifier (..), Literal (..), PrimOp (..), PrimType (..), QuotientConstant, UniverseLevel (..), Visibility (..), bindingKey, identifierForBindingKey, isSourceIdentifier)
+import AST (BindingKey, CaseBranch (..), Expression (..), Identifier (..), Literal (..), PrimOp (..), PrimType (..), AxiomConstant, QuotientConstant, UniverseLevel (..), Visibility (..), bindingKey, identifierForBindingKey, isSourceIdentifier)
 import qualified Data.Map.Lazy as Map
 import Data.Set (Set)
 import qualified Data.Set as Set
@@ -65,6 +65,7 @@ data Value
     | VPrimJ ![Value]
     | VPrimAbort ![Value]
     | VPrimQuotient !QuotientConstant ![Value]
+    | VAxiom !AxiomConstant
     | VNeutral !Neutral
     | VGlued !Neutral Value
     deriving (Eq, Show)

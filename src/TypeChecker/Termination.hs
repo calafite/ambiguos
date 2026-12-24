@@ -259,6 +259,7 @@ recursiveCalls name scope expression = case expression of
     Reflexivity -> []
     J -> []
     Quotient _ -> []
+    Axiom _ -> []
     VoidType -> []
     Abort -> []
     ByRun inner -> recursiveCalls name scope inner

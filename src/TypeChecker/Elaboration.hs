@@ -69,6 +69,7 @@ import TypeChecker.PropGuard (guardPropElimination, inspectsConstructors, verify
 import TypeChecker.ProofErasure (strictErasure)
 import TypeChecker.Primitives (
     isPathConstant,
+    axiomSignature,
     lowestTypeSort,
     numericOperator,
     pathSignature,
@@ -187,6 +188,7 @@ synthesizeElab context expression = case expression of
     Reflexivity -> synthesizeUnappliedConstant expression
     J -> synthesizeUnappliedConstant expression
     Quotient _ -> synthesizeUnappliedConstant expression
+    Axiom constant -> pure (expression, axiomSignature constant)
     Abort -> synthesizeUnappliedConstant expression
     VoidType -> pure (VoidType, Universe (UFixed (-1)))
     ByRun rawBool -> synthesizeByRun context rawBool

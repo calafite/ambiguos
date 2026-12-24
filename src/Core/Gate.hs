@@ -133,6 +133,7 @@ expressionUsesProp = anyExpression isProp
   where
     isProp (Universe (UFixed (-2))) = True
     isProp (Quotient _) = True
+    isProp (Axiom _) = True
     isProp _ = False
 
 {- | test a predicate on an expression and all of its subexpressions, including

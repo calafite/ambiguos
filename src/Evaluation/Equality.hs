@@ -100,6 +100,7 @@ equalStructure depth v1 v2 = case (v1, v2) of
         equalValList depth args1 args2
     (VPrimQuotient constant1 args1, VPrimQuotient constant2 args2) ->
         constant1 == constant2 && equalValList depth args1 args2
+    (VAxiom constant1, VAxiom constant2) -> constant1 == constant2
     (VNeutral n1, VNeutral n2) -> equalNeutral depth n1 n2
     _ -> False
 

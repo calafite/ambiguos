@@ -60,6 +60,7 @@ alphaEquivalent leftExpression rightExpression =
         (Reflexivity, Reflexivity) -> True
         (J, J) -> True
         (Quotient left, Quotient right) -> left == right
+        (Axiom left, Axiom right) -> left == right
         (VoidType, VoidType) -> True
         (Abort, Abort) -> True
         (ByRun e1, ByRun e2) -> alphaEquivalent e1 e2

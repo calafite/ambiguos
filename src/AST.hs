@@ -28,6 +28,9 @@ module AST (
     Clause (..),
     Expression (..),
     QuotientConstant (..),
+    AxiomConstant (..),
+    axiomName,
+    axiomConstants,
     quotientArity,
     quotientName,
     quotientConstants,
@@ -283,6 +286,7 @@ data Expression
     | Reflexivity
     | J
     | Quotient !QuotientConstant
+    | Axiom !AxiomConstant
     | VoidType
     | Abort
     | ByRun Expression
@@ -293,6 +297,25 @@ data Expression
     | RecordLiteral !Identifier ![(Identifier, Expression)]
     | Tuple ![Expression]
     deriving (Eq, Show)
+
+{- | the axioms of the kernel that are neither definitions nor data.
+
+an axiom is a constant with a type and no value: no rule computes with it, so
+a term built from one is stuck, and its only use is as a proof. propext is the
+one axiom for now: two propositions that imply each other are equal.
+-}
+data AxiomConstant
+    = AxiomPropext
+    deriving (Eq, Ord, Show, Enum, Bounded)
+
+-- | every axiom constant, in the order of the declaration.
+axiomConstants :: [AxiomConstant]
+axiomConstants = [minBound .. maxBound]
+
+-- | the name an axiom constant is written with in source text.
+axiomName :: AxiomConstant -> Text
+axiomName constant = case constant of
+    AxiomPropext -> Text.pack "propext"
 
 {- | the five constants that make up quotient types.
 

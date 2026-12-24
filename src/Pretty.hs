@@ -39,6 +39,7 @@ import AST
     , Visibility (..)
     , fieldOfFieldFunction
     , quotientName
+    , axiomName
     , recordUpdateBinder
     )
 import Data.Char (isAlphaNum, isUpper, ord)
@@ -319,6 +320,7 @@ prettyWithConfig c p e
         Reflexivity -> "Refl"
         J -> "J"
         Quotient constant -> quotientName constant
+        Axiom constant -> axiomName constant
         VoidType -> "Void"
         Abort -> "abort"
         ByRun expr -> parenthesizeIf (p > 10) ("byRun " <> prettyWithConfig c 11 expr)

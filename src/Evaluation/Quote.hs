@@ -92,6 +92,7 @@ quoteAt depth val = case val of
         foldAppExplicit Abort (map (quoteAt depth) args)
     VPrimQuotient constant args ->
         foldAppExplicit (Quotient constant) (map (quoteAt depth) args)
+    VAxiom constant -> pureQR (Axiom constant)
     VPrimIdentity args ->
         foldAppExplicit Identity (map (quoteAt depth) args)
     VPrimReflexivity args ->
@@ -457,6 +458,7 @@ quoteWeakHeadSub outerEnv val = case val of
         foldl (Application Explicit) Abort (map (quoteWeakHeadSub outerEnv) args)
     VPrimQuotient constant args ->
         foldl (Application Explicit) (Quotient constant) (map (quoteWeakHeadSub outerEnv) args)
+    VAxiom constant -> Axiom constant
     VPrimIdentity args ->
         foldl (Application Explicit) Identity (map (quoteWeakHeadSub outerEnv) args)
     VPrimReflexivity args ->

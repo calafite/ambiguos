@@ -38,6 +38,7 @@ shift amount cutoff term = case term of
     Reflexivity -> term
     J -> term
     Quotient _ -> term
+    Axiom _ -> term
     Void -> term
     Abort -> term
     ByRun body -> ByRun (shift amount cutoff body)
@@ -65,6 +66,7 @@ substitute depth replacement term = case term of
     Reflexivity -> term
     J -> term
     Quotient _ -> term
+    Axiom _ -> term
     Void -> term
     Abort -> term
     ByRun body -> ByRun (go body)
@@ -109,6 +111,7 @@ isClosedCore = go 0
         Reflexivity -> True
         J -> True
         Quotient _ -> True
+        Axiom _ -> True
         Void -> True
         Abort -> True
         ByRun body -> go depth body

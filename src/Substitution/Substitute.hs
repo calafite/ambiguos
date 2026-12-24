@@ -28,6 +28,7 @@ substitute targetVariable replacementExpression sourceExpression =
         Reflexivity -> Reflexivity
         J -> J
         Quotient constant -> Quotient constant
+        Axiom constant -> Axiom constant
         VoidType -> VoidType
         Abort -> Abort
         ByRun e -> ByRun (substitute targetVariable replacementExpression e)
