@@ -2,7 +2,7 @@
 
 -- author: Walter Linhares
 -- created: 2026-11-16
--- modified: 2026-12-23
+-- modified: 2026-12-24
 
 module TypeChecker.Diagnostics (
     renderGoals,
@@ -300,6 +300,12 @@ renderTypeError rawMetaNames typeError =
                     <> "' in constructor '"
                     <> cName
                     <> "'"
+            DatatypeInResultArgument (Identifier dName) (Identifier occurring) ->
+                "Invalid return type: a constructor of '"
+                    <> dName
+                    <> "' mentions '"
+                    <> occurring
+                    <> "' in an argument of the type it returns, and a data type cannot occur there while it is being declared"
             InvalidConstructorReturnType (Identifier dName) (Identifier cName) returnType ->
                 "Constructor '"
                     <> cName

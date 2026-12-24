@@ -2,7 +2,7 @@
 
 -- author: Walter Linhares
 -- created: 2026-12-23
--- modified: 2026-12-23
+-- modified: 2026-12-24
 
 {- | what the independent core found wrong with a checked context, and which of
 those findings are disagreements with the elaborator.
@@ -83,8 +83,9 @@ levelHasVariable level = case level of
     USucc inner -> levelHasVariable inner
 
 {- | the failures that are disagreements: a name clash, a constructor field in a
-larger universe than its datatype, a datatype that is not strictly positive, and
-a type error that is only a mismatch of universe levels.
+larger universe than its datatype, a datatype that is not strictly positive or
+that occurs in its own kind or in the arguments of a constructor's result, and a
+type error that is only a mismatch of universe levels.
 -}
 validationErrorIsDisagreement :: ValidationError -> Bool
 validationErrorIsDisagreement failure = case failure of
@@ -93,6 +94,8 @@ validationErrorIsDisagreement failure = case failure of
     DefinitionOfDataConstant{} -> True
     ConstructorFieldUniverseTooLarge{} -> True
     NonStrictlyPositive{} -> True
+    DatatypeInResultArgument{} -> True
+    DatatypeInOwnKind{} -> True
     InvalidGlobalType _ inner -> coreErrorIsDisagreement inner
     InvalidGlobalDefinition _ inner -> coreErrorIsDisagreement inner
     InvalidDataType _ inner -> coreErrorIsDisagreement inner

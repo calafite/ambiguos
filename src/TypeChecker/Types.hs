@@ -2,7 +2,7 @@
 
 -- author: Walter Linhares
 -- created: 2026-11-16
--- modified: 2026-12-23
+-- modified: 2026-12-24
 
 module TypeChecker.Types (
     Goal (..),
@@ -149,6 +149,7 @@ data TypeError
     | OccursCheckFailed Int Expression
     | ScopeEscapeFailed Int Identifier Expression
     | NonStrictlyPositive Identifier Identifier
+    | DatatypeInResultArgument Identifier Identifier
     | InvalidConstructorReturnType Identifier Identifier Expression
     | ReservedDataTypeName Identifier
     | CannotRedefineName Identifier

@@ -2,13 +2,14 @@
 
 -- author: Walter Linhares
 -- created: 2026-12-07
--- modified: 2026-12-23
+-- modified: 2026-12-24
 
 {- | independent validation of a core signature: deterministic namespaces,
 well-sorted types, inductive-family telescopes with uniform parameters,
 conservative strict positivity per mutual group, and checked definitions.
 errors are reported in a fixed order: namespaces, ordinary types, data
-declarations, definitions, termination, positivity, partial witnesses, and run facts.
+declarations, definitions, termination, positivity, declaration order, partial witnesses, and
+run facts.
 -}
 module Core.Validate (
     GlobalNamespace (..),
@@ -24,6 +25,7 @@ import Control.Monad (forM_, unless, when)
 import Control.Monad.State.Strict (StateT (..), evalStateT, get, put)
 import Core.Check (CoreError, check, convertible, inferSort, weakHeadNormalize)
 import Core.Check.Case (reduceCase)
+import Core.DeclarationOrder (dependentsOf, globalReferences)
 import Core.Dictionary (analysedDefinitions)
 import Core.Error (CoreError (ByRunNotClosed, ConversionFuelExhausted, ExpectedSort))
 import Core.Syntax (CaseAlt (..), DataDecl (..), GlobalEnv (..), GlobalRef (..), Term (..), alternativeBody)
@@ -58,6 +60,8 @@ data ValidationError
     | ConstructorParameterDomainMismatch !Identifier !Identifier !Int !Term !Term
     | ConstructorFieldUniverseTooLarge !Identifier !Identifier !Int !Int
     | NonStrictlyPositive !Identifier !Identifier !Identifier
+    | DatatypeInResultArgument !Identifier !Identifier !GlobalRef
+    | DatatypeInOwnKind !Identifier !GlobalRef
     | PartialWitnessWithoutType !Identifier
     | PartialAlsoDefined !Identifier
     | InvalidPartialWitness !Identifier !CoreError
@@ -79,7 +83,7 @@ validateGlobalEnv env = case collectGlobalEnvErrors env of
 
 {- | collect every error of the open-environment checks. the namespace, type,
 data and definition phases each report every failing item, in that order.
-termination, then positivity, partial witnesses and run facts run only when
+termination, then positivity, declaration order, partial witnesses and run facts run only when
 nothing failed before them, because they assume a well typed environment, and
 each of those reports its first error.
 -}
@@ -96,6 +100,7 @@ collectGlobalEnvErrors env
     laterPhases = do
         validateTermination env
         validatePositivity env
+        validateDeclarationOrder env
         validatePartialWitnesses env
         validateRunFacts env
     validateType (name, ty) =
@@ -243,7 +248,7 @@ occurrences env rootTerm = evalStateT (go [] rootTerm) 10000
             normalized <- whnfBounded Set.empty currentTerm
             let activeTerms' = currentTerm : activeTerms
             case normalized of
-                Global (DataRef name) -> pure (if Set.member name dataNames then Set.singleton name else Set.empty)
+                Global reference -> referenceOccurrences activeTerms' reference
                 Pi _ domain codomain -> Set.union <$> go activeTerms' domain <*> go activeTerms' codomain
                 Lambda _ domain body -> Set.union <$> go activeTerms' domain <*> go activeTerms' body
                 Application _ function argument -> Set.union <$> go activeTerms' function <*> go activeTerms' argument
@@ -252,14 +257,25 @@ occurrences env rootTerm = evalStateT (go [] rootTerm) 10000
                 ByRun body -> go activeTerms' body
                 _ -> pure Set.empty
 
+    -- \| the datatypes behind a name that does not reduce. a constructor stands for the datatype
+    -- that owns it, and a name without a body, which nothing can unfold, for what its type mentions.
+    referenceOccurrences activeTerms reference = case reference of
+        DataRef name -> pure (declared name)
+        ConstructorRef owner _ -> pure (declared owner)
+        DefinitionRef name -> maybe (pure Set.empty) (go activeTerms) (Map.lookup name (globalTypes env))
+
+    -- \| a name as the set of itself when it is a declared datatype.
+    declared name = if Set.member name dataNames then Set.singleton name else Set.empty
+
     -- \| scan all syntactic branches and referenced definitions with cycle-safe
     -- visitation. this over-approximates reachable datatype dependencies.
     dataSummary visited currentTerm = case currentTerm of
-        Global (DataRef name) -> if Set.member name dataNames then Set.singleton name else Set.empty
+        Global (DataRef name) -> declared name
+        Global (ConstructorRef owner _) -> declared owner
         Global (DefinitionRef name)
             | Set.notMember name visited
-            , Just definition <- Map.lookup name (globalDefinitions env) ->
-                dataSummary (Set.insert name visited) definition
+            , Just meaning <- Map.lookup name (Map.union (globalDefinitions env) (globalTypes env)) ->
+                dataSummary (Set.insert name visited) meaning
         Lambda _ domain body -> Set.union (dataSummary visited domain) (dataSummary visited body)
         Application _ function argument -> Set.union (dataSummary visited function) (dataSummary visited argument)
         Pi _ domain codomain -> Set.union (dataSummary visited domain) (dataSummary visited codomain)
@@ -357,17 +373,33 @@ validatePositivity env = do
         offender : _ -> Left (NonStrictlyPositive owner constructor offender)
         [] -> Right ()
 
+{- | refuse a datatype that is used where only earlier declarations may be.
+
+the kind of a datatype, and every argument of the type a constructor returns, must make sense before
+the datatype exists. a name that needs the datatype, however long the chain of declarations is, has
+no meaning there: an index that mentions the datatype states an equation between the datatype and a
+part of itself, which with an axiom that identifies types is a paradox. an environment read from a
+source file always has such an order for kinds, since each declaration is checked in the context of
+the earlier ones, so that half of the rule only speaks to an environment that was built otherwise.
+the first offending name of the first datatype is reported.
+-}
+validateDeclarationOrder :: GlobalEnv -> Either ValidationError ()
+validateDeclarationOrder env = mapM_ checkDatatype (Map.toAscList (globalDataDeclarations env))
+  where
+    checkDatatype (name, declaration) = do
+        let later = dependentsOf env name
+        refuse (DatatypeInOwnKind name) later (coreDataType declaration)
+        mapM_ (checkConstructor name later) (Map.toAscList (coreDataConstructors declaration))
+    checkConstructor owner later (constructor, constructorType) = do
+        (_, result) <- either (Left . InvalidConstructorType owner constructor) Right (peelNormalized env constructorType)
+        mapM_ (refuse (DatatypeInResultArgument owner constructor) later . snd) (snd (applicationSpine result))
+    refuse failure later term = case Set.toAscList (Set.intersection later (globalReferences term)) of
+        offender : _ -> Left (failure offender)
+        [] -> Right ()
+
+-- | the definitions a term names.
 definitionRefs :: Term -> Set Identifier
-definitionRefs term = case term of
-    Global (DefinitionRef name) -> Set.singleton name
-    Lambda _ domain body -> Set.union (definitionRefs domain) (definitionRefs body)
-    Application _ function argument -> Set.union (definitionRefs function) (definitionRefs argument)
-    Pi _ domain codomain -> Set.union (definitionRefs domain) (definitionRefs codomain)
-    Let annotation value body -> Set.unions [definitionRefs annotation, definitionRefs value, definitionRefs body]
-    Case scrutinee motive alternatives ->
-        Set.unions (definitionRefs scrutinee : definitionRefs motive : map (definitionRefs . alternativeBody) alternatives)
-    ByRun body -> definitionRefs body
-    _ -> Set.empty
+definitionRefs term = Set.fromList [name | DefinitionRef name <- Set.toList (globalReferences term)]
 
 {- | type check the real body of every partial constant against its declared
 type. a body may recurse without terminating, so it is only checked here and

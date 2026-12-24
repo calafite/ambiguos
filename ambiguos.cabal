@@ -1,7 +1,7 @@
 cabal-version:      3.4
 -- author: Walter Linhares
 -- created: 2026-10-31
--- modified: 2026-12-23
+-- modified: 2026-12-24
 name:               ambiguos
 version:            0.1.0.0
 license:            MIT
@@ -70,6 +70,7 @@ library
                     , Core.Finding
                     , Core.Gate
                     , Core.Explain
+                    , Core.DeclarationOrder
                     , Core.Dictionary
                     , Core.Error
                     , Core.Term
@@ -191,6 +192,7 @@ test-suite ambiguos-test
                     , CompilerTests
                     , CoreLowerTests
                     , CoreDataTests
+                    , DeclarationOrderTests
                     , CorePropTests
                     , CoreIdentityTests
                     , CoreDictionaryTests

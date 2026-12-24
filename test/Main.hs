@@ -1,6 +1,6 @@
 -- author: Walter Linhares
 -- created: 2026-11-13
--- modified: 2026-12-23
+-- modified: 2026-12-24
 module Main (main) where
 
 import CompilerCallTests (testCompilerCalls)
@@ -40,6 +40,7 @@ import CorePropTests (testCoreProp)
 import CoreSpecialCaseTests (testCoreSpecialCase)
 import CoreLowerTests (testCoreLowering)
 import CoreTests (testCore)
+import DeclarationOrderTests (testDeclarationOrder)
 import EtaTests (testEta)
 import EvaluationTests (testEvaluation)
 import FunctionFieldTests (testFunctionFields)
@@ -127,6 +128,7 @@ main = do
     testInjectivity preludeContext
     testQuotients preludeContext
     testPropext preludeContext
+    testDeclarationOrder preludeContext
     testRunCasts preludeContext
     testSharedGlobals preludeContext
     testFunctionFields preludeContext

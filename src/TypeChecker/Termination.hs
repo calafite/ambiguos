@@ -2,7 +2,7 @@
 
 -- author: Walter Linhares
 -- created: 2026-11-16
--- modified: 2026-12-23
+-- modified: 2026-12-24
 
 module TypeChecker.Termination
     ( checkPositive
@@ -59,7 +59,8 @@ checkPositive context dataName =
 {- | checks strict positivity of a constructor type against every name of a mutual group.
 a constructor field is read through the weak-head form of its type, and a computation that is
 stuck on a variable is inspected as written instead of being unfolded again, so a recursive
-function applied to a bound variable cannot make the check run forever.
+function applied to a bound variable cannot make the check run forever. the result of the
+constructor is checked last: no name of the group may occur in its arguments.
 -}
 checkPositiveGroup :: Context -> Set.Set Identifier -> Identifier -> Expression -> Elab ()
 checkPositiveGroup context groupNames dataName = checkFields context groupNames
@@ -68,7 +69,18 @@ checkPositiveGroup context groupNames dataName = checkFields context groupNames
         Pi _ p field rest -> do
             checkStrictlyPositiveField ctx names field
             checkFields (extendContextType p field ctx) (shadow p names) rest
-        _ -> pure ()
+        result -> checkResultArguments names result
+
+    {- | refuses a result type that mentions the group inside its arguments.
+    such a constructor states an equation between an index and the datatype that is being
+    declared, so the datatype would occur in its own definition where no positivity rule looks,
+    and an axiom that identifies types turns it into a paradox. the arguments are read as
+    written, as the reference checker does: a definition cannot mention a datatype that is
+    declared after it, so unfolding never brings the name in. -}
+    checkResultArguments names result =
+        forM_ (map snd (snd (unfoldApp result))) $ \argument ->
+            forM_ (Set.lookupMin (Set.intersection names (freeVariables argument))) $ \occurring ->
+                throwError (DatatypeInResultArgument dataName occurring)
 
     checkStrictlyPositiveField ctx names field =
         let whnfField = weakHeadNormalType ctx field

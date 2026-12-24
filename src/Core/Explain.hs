@@ -2,7 +2,7 @@
 
 -- author: Walter Linhares
 -- created: 2026-12-23
--- modified: 2026-12-23
+-- modified: 2026-12-24
 
 {- | readable text for failures of the independent core.
 
@@ -103,6 +103,8 @@ validationSentence validationError = case validationError of
     ConstructorParameterDomainMismatch owner name position expected found -> "the constructor " <> quotedName name <> " of " <> quotedName owner <> " declares parameter number " <> number position <> " as " <> termText found <> ", but the datatype declares " <> termText expected
     ConstructorFieldUniverseTooLarge owner name fieldLevel dataLevel -> "a field of the constructor " <> quotedName name <> " of " <> quotedName owner <> " lives in " <> prettySort fieldLevel <> ", which is larger than " <> prettySort dataLevel <> ", the sort of the datatype"
     NonStrictlyPositive owner name offender -> "the datatype " <> quotedName owner <> " is not strictly positive in its constructor " <> quotedName name <> ": " <> quotedName offender <> " occurs in a negative position"
+    DatatypeInResultArgument owner name offender -> "the constructor " <> quotedName name <> " of " <> quotedName owner <> " uses " <> quotedReference offender <> " in an argument of the type it returns, but " <> dependence owner offender
+    DatatypeInOwnKind owner offender -> "the kind of the datatype " <> quotedName owner <> " uses " <> quotedReference offender <> ", but " <> dependence owner offender
     PartialWitnessWithoutType name -> "the witness of " <> quotedName name <> " has no declared type"
     PartialAlsoDefined name -> "the name " <> quotedName name <> " is both partial and defined"
     InvalidPartialWitness name cause -> "the witness of the partial definition " <> quotedName name <> " is not valid: " <> explainCoreError cause
@@ -111,6 +113,12 @@ validationSentence validationError = case validationError of
     NonTerminatingCoreDefinition name -> "the definition " <> quotedName name <> " is not shown to terminate: a recursive call does not have a structurally smaller argument"
     UnjustifiedGlobalAxiom name -> "the name " <> quotedName name <> " has a type but no definition or witness"
     InvalidRunFact name cause -> "the run fact " <> quotedName name <> " is not valid: " <> explainCoreError cause
+
+-- | why a name cannot be used before a datatype exists: it is the datatype, or it needs the datatype.
+dependence :: Identifier -> GlobalRef -> Text
+dependence owner offender
+    | offender == DataRef owner = "a datatype cannot be used before it is declared"
+    | otherwise = quotedReference offender <> " needs " <> quotedName owner <> " to be declared first"
 
 {- | render a failure of the lowering from surface syntax to the core.
 these failures mean the independent checker cannot read the program yet, so the sentence says which
