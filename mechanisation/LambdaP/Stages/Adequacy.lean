@@ -57,7 +57,7 @@ theorem quote_in_base {P : Program} (formed : B.Formed) (h : Extension B P)
 
 /-- **adequacy for first-order observations, in the presentation and in the interpretation.** -/
 theorem adequacy_both (wf : WellFormed strict B r)
-    (pure : ∀ P, Extension B P → PureTheorem P (P.machine B.tables)) (names : Auxiliary B r aux)
+    (names : Auxiliary B r aux)
     (deep : Deep strictRun B k r) (obs : Observation B.program.sig A)
     (dec : Decoding B.program.sig A quote) (typed : Judge strict B r [] (.typed t A))
     (ok : Erasable (load B r).sig t) (code : sourceCode B r t = some e)
@@ -65,7 +65,7 @@ theorem adequacy_both (wf : WellFormed strict B r)
     (ground : Ground v) :
     Judg (present B aux k r).sig [] (.equal (t.close (dagger aux k r)) (quote v) A) ∧
       Judg (uniformTarget B k r).sig [] (.equal (t.close (uniform k r)) (quote v) A) := by
-  have adequate : BoolAdequate strictRun B := wf.formed.boolAdequate pure
+  have adequate : BoolAdequate strictRun B := wf.formed.boolAdequate
   have settled : Settled B aux k r :=
     WellFormed.settled wf names (strict_simulates B) adequate deep
   have pre : Presented strictRun B aux k r := WellFormed.presented wf names settled
@@ -81,7 +81,7 @@ theorem adequacy_both (wf : WellFormed strict B r)
   have code' : erase (present B aux k r).sig (t.close (dagger aux k r)) =
       some (e.mapNames (placeName aux fun _ => k)) := by
     rw [sourceCode_dagger fam, code]; rfl
-  obtain ⟨base, out⟩ := quote_in_base wf.formed pre.extension (pure _ pre.extension) obs dec typed'
+  obtain ⟨base, out⟩ := quote_in_base wf.formed pre.extension (wf.formed.pureTheorem _ pre.extension) obs dec typed'
     (ok.close (dagger_renames aux k r) (fun _ => by simp [dagger, Erasable]) fam) code'
     (pre.simulation_ground wf d small ground)
   refine ⟨out, ?_⟩
@@ -100,7 +100,6 @@ with `u` partial unfoldings. for every depth `k` which is at least `u` and cover
 of the run facts, the interpretation of `t` at depth `k` is convertible to the decoding of the
 value. -/
 theorem adequacy (wf : WellFormed strict B r)
-    (pure : ∀ P, Extension B P → PureTheorem P (P.machine B.tables))
     (deep : Deep strictRun B k r) (obs : Observation B.program.sig A)
     (dec : Decoding B.program.sig A quote) (typed : Judge strict B r [] (.typed t A))
     (ok : Erasable (load B r).sig t) (code : sourceCode B r t = some e)
@@ -108,12 +107,11 @@ theorem adequacy (wf : WellFormed strict B r)
     (ground : Ground v) :
     Judg (uniformTarget B k r).sig [] (.equal (t.close (uniform k r)) (quote v) A) := by
   obtain ⟨aux, names⟩ := wf.auxiliary
-  exact (adequacy_both wf pure names deep obs dec typed ok code d small ground).2
+  exact (adequacy_both wf names deep obs dec typed ok code d small ground).2
 
 /-- **the statement of the paper**: a signature without run facts. every depth types the
 interpretation, and every depth `k ≥ u` makes it convertible to the decoding of the value. -/
 theorem adequacy_without_facts (wf : WellFormed strict B r) (none : NoFacts r)
-    (pure : ∀ P, Extension B P → PureTheorem P (P.machine B.tables))
     (obs : Observation B.program.sig A) (dec : Decoding B.program.sig A quote)
     (typed : Judge strict B r [] (.typed t A)) (ok : Erasable (load B r).sig t)
     (code : sourceCode B r t = some e) (d : Eval (machine B r) .nil e steps unfoldings v)
@@ -124,12 +122,11 @@ theorem adequacy_without_facts (wf : WellFormed strict B r) (none : NoFacts r)
         Judg (uniformTarget B k r).sig [] (.equal (t.close (uniform k r)) (quote v) A) :=
   ⟨fun k => (WellFormed.unrolled (run := strictRun) (depth := fun _ => k) wf
       none.justified).translates.judg typed,
-    fun _ small => adequacy wf pure (fun f => (none f).elim) obs dec typed ok code d small ground⟩
+    fun _ small => adequacy wf (fun f => (none f).elim) obs dec typed ok code d small ground⟩
 
 /-- **a run refutes false equations.** let `a` be a term of the base, and let the base refute its
 equality with the decoding of the value. then the signature proves no equality of `t` with `a`. -/
 theorem adequacy_refutes (wf : WellFormed strict B r)
-    (pure : ∀ P, Extension B P → PureTheorem P (P.machine B.tables))
     (obs : Observation B.program.sig A) (dec : Decoding B.program.sig A quote)
     (typed : Judge strict B r [] (.typed t A)) (ok : Erasable (load B r).sig t)
     (code : sourceCode B r t = some e) (d : Eval (machine B r) .nil e steps unfoldings v)
@@ -139,10 +136,10 @@ theorem adequacy_refutes (wf : WellFormed strict B r)
   intro dq
   obtain ⟨k, deep⟩ := WellFormed.deep (run := strictRun) wf
   have deep' : Deep strictRun B (max k unfoldings) r := deep.mono (Nat.le_max_left _ _)
-  have adequate : BoolAdequate strictRun B := wf.formed.boolAdequate pure
+  have adequate : BoolAdequate strictRun B := wf.formed.boolAdequate
   have un : Unrolled strictRun B (fun _ => max k unfoldings) r :=
     WellFormed.interpretation wf (strict_simulates B) adequate deep'
-  have eq := adequacy wf pure deep' obs dec typed ok code d (Nat.le_max_right _ _) ground
+  have eq := adequacy wf deep' obs dec typed ok code d (Nat.le_max_right _ _) ground
   obtain ⟨_, dA⟩ := obs.1
   have keep := WellFormed.keeps wf fun _ => max k unfoldings
   have proof := un.translates.judg dq
@@ -152,6 +149,6 @@ theorem adequacy_refutes (wf : WellFormed strict B r)
   have absurd' := Judg.app (B := .void) (apart.extend ext) (.conv proof
     (.idCong (.reflexive (dA.extend ext)) eq (.reflexive (pureTerm.extend ext))))
   obtain ⟨w, dw⟩ := un.defines.conservative wf.formed.pure.ordered ⟨0, .void⟩ absurd'
-  exact (pure _ .base).kernel.consistent dw
+  exact (wf.formed.pureTheorem _ .base).kernel.consistent dw
 
 end LambdaP.Full.Stages

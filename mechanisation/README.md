@@ -49,7 +49,7 @@ It refuses inductive families which mention a partial constant and any axiom
 besides the three standard ones. It fails on facts whose evaluation needs a
 step the kernel cannot take, as in the examples with the opaque `mixHash`.
 
-## The calculus in the paper's own terms (in progress)
+## The calculus in the paper's own terms
 
 `Full/` states the pure target as the paper does: typed judgemental equality,
 arbitrary mutual indexed families, marks, primitives, literals and definitions.
@@ -69,10 +69,14 @@ tables (`Pure.literal_realisation`, `Pure.pure`, `Full/LiteralPure.lean`; the th
 a W type are run in `Full/LazyExamples.lean` and `Full/WExamples.lean`). The tree condition is also proved for unindexed families with any
 parameters (`Ordered.unindexedModel`, `Full/TreeTables.lean`), for tables with
 literal arguments only and for signatures without tables, with indexed families
-allowed (`Ordered.literalTablesModel`, `Full/Staged.lean`). For indexed families
-together with a table over data it reduces to `ReflectsIndices`, a conservativity
-of the rest of the signature over the prefix of the table, which is not proved
-and is not the elimination of definitions (see `PLAN.md`).
+allowed (`Ordered.literalTablesModel`, `Full/Staged.lean`). In general it needs
+`ReflectsIndices`: the whole signature proves no new equality between index terms
+of the prefix of a table. `Ordered.reflects` proves it for every ordered prefix
+(`Raw/` and `Open/`: confluence of raw reduction, an interpretation with blocked
+terms over every context, and subject reduction). So the fundamental lemma, the
+realisation of erasure and the whole theorem hold for every pure program, in any
+order of families, tables and definitions: `Ordered.model`, `Pure.realised` and
+`Pure.pureTheorem` in `Open/PureTheorem.lean`.
 `Full/Statement.lean` states the theorem of the paper on the pure target in
 full (`PureTheorem`: the kernel claims and `Adequate`, with `Observation`,
 `Decoding` at constructor trees and `Realisation`). `Full/Readback.lean` proves
@@ -82,10 +86,10 @@ to the term (families with parameters, indices and omitted fields included), so
 `Full/Adequacy.lean` gives adequacy for every decoding from `Realisation` alone
 (`Ordered.adequate_of_model`). `Realisation` itself is proved for plain programs
 (`Pure.plain_pure`, `Pure.realisation`) and for every program with tables on literals or no tables
-(`Pure.literal_realisation`). with tables over data it is proved when no family has indices
-(`Pure.pure_unindexed`) and when every table precedes every indexed family (`Pure.pure_early`,
-`Full/TablePure.lean`, run in `Full/TableExamples.lean`). the open part of the theorem is a table
-over data declared after an indexed family. `Full/Quote.lean` constructs the decoding of plain
+(`Pure.literal_realisation`), with tables over data when no family has indices
+(`Pure.pure_unindexed`) or every table precedes every indexed family (`Pure.pure_early`,
+`Full/TablePure.lean`, run in `Full/TableExamples.lean`), and for every pure program in
+`Open/PureTheorem.lean`. `Full/Quote.lean` constructs the decoding of plain
 signatures and `Full/BoolAdequacy.lean` instantiates it at the booleans.
 `Full/Shapes.lean` separates products, families and literals in the model.
 `Full/Examples.lean` types the thunked natural numbers and
@@ -100,6 +104,7 @@ rule and side condition of the paper to its Lean clause. No rule of `Full/` is c
 
 | Paper | Theorem | File in `Stages/` |
 | :--- | :--- | :--- |
+| thm:pure, for every pure base | `Pure.pureTheorem`, `Base.Formed.pureTheorem` | `../Open/PureTheorem.lean`, `Conservativity.lean` |
 | Elimination of definitions (part of lem:substitution) | `DefinesOver.eliminate`, `Unfolds.judg` | `Definitions.lean` |
 | lem:witness | `witness_translation`, `witness_consistent` | `Witness.lean` |
 | lem:typing | `unroll_typed`, `typing_any_depth`, `WellFormed.unrolled` | `Unrolling.lean`, `Witness.lean` |
@@ -108,15 +113,12 @@ rule and side condition of the paper to its Lean clause. No rule of `Full/` is c
 | lem:simulation | `simulation_erased`, `Presented.simulation` | `Simulate.lean` |
 | thm:adequacy | `adequacy_without_facts`, `adequacy_refutes`, `adequacy` (with run facts) | `Adequacy.lean` |
 | thm:conservativity | `conservativity`, `conservative`, `consistent` | `Conservativity.lean` |
-| cor:iff | `conservativity_iff`, `covered_iff` | `Equivalence.lean` |
+| cor:iff | `conservativity_iff` | `Equivalence.lean` |
 | prop:tight | `depth_is_tight` | `Tight.lean` |
 | prop:cycle | `cyclic_inconsistent`, `not_stratified`, `kept_rejected` | `Cyclic.lean` |
 
-`conservativity`, `adequacy` and `adequacy_without_facts` take the theorem on the pure target
-(`PureTheorem`) for every pure extension of the base as an explicit hypothesis. `conservative`,
-`consistent` and `covered_iff` replace it by a condition on the base, `Covered`, under which it is
-proved: tables on literals or no tables, no indexed family, or every table before every indexed
-family. `ExampleSound.lean` applies them to a signature with nested run facts.
+No theorem of the table has a hypothesis on the base besides that it is formed (`Base.Formed`), in
+any order of families, tables and definitions. `ExampleSound.lean` applies them to a signature with nested run facts.
 
 Differences from the paper's text. A run proof is named by the number of its stage. A stage records
 that the erased code of its terms exists. Higher-order primitives with their own cost are absent,
@@ -144,8 +146,6 @@ The pure target in `Pure/` differs from the paper's:
   or of Ambiguos into derivations.
 - The model gives the denotation of a boolean. It does not give the paper's
   adequacy theorem, which concludes definitional equality in λP.
-- Conservativity for a base with a table over data declared after an indexed family is conditional
-  on `PureTheorem`.
 - The remark on a vector of counts after prop:tight, and thm:omega for the typed calculus, are not
   mechanised.
 - Nothing is proved about Lean's compiler.

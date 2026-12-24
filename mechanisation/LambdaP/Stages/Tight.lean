@@ -255,10 +255,6 @@ theorem formed : base.Formed where
   booleans := rfl
   tables := fun _ _ _ h => by cases h
 
-/-- the base has no table, so the theorem on the pure target is proved for it. -/
-theorem covered : Covered base.program.sig :=
-  .literal (NoPrimitives.literal fun _ => rfl)
-
 /-- the two families in every prefix. -/
 theorem naturals_in (r : Stages) : Naturals (load base r).sig :=
   ⟨by rw [(load_tables base r).1]; rfl, by rw [(load_tables base r).1]; rfl⟩
@@ -569,6 +565,6 @@ theorem depth_is_tight (u : Nat) (pos : 1 ≤ u) :
       .app (B := .void) (refute_typed nat.booleans) (.conv proof
         (.idCong (.reflexive (nat.bool _)) value (.reflexive (boolRules nat.booleans _).2.1)))
     obtain ⟨w, dw⟩ := un.defines.conservative formed.pure.ordered ⟨0, .void⟩ wrong
-    exact (formed.pureTheorem covered _ .base).kernel.consistent dw
+    exact (formed.pureTheorem _ .base).kernel.consistent dw
 
 end LambdaP.Full.Stages.Tight

@@ -10,10 +10,9 @@ import LambdaP.Stages.Conservativity
 # conservativity and boolean adequacy are equivalent
 
 for any evaluator which has the simulation property, boolean adequacy, conservativity of every
-well-formed signature and consistency of every well-formed signature are equivalent. the kernel
-claims of the pure target are a hypothesis here and do not mention the evaluator. the last
-section gives the theorem without this hypothesis for the covered bases, and an evaluator which
-fails boolean adequacy.
+well-formed signature and consistency of every well-formed signature are equivalent. only the kernel
+claims of the pure target are used, and they do not mention the evaluator. the last section gives
+an evaluator which fails boolean adequacy.
 -/
 
 set_option autoImplicit false
@@ -116,11 +115,10 @@ theorem Extension.inconsistent {P : Program} (h : Extension B P) (formed : B.For
     (.conv proof (statement.source sig.symm))
   exact out
 
-/-- **conservativity and boolean adequacy.** for an evaluator with the simulation property and a
-base whose pure extensions have the kernel claims, the following are equivalent: boolean adequacy,
+/-- **conservativity and boolean adequacy.** for an evaluator with the simulation property
+the following are equivalent: boolean adequacy,
 conservativity of every well-formed signature, and consistency of every well-formed signature. -/
-theorem conservativity_iff (formed : B.Formed)
-    (kernel : ∀ P, Extension B P → PureKernel P.sig) (sim : Simulates run B) :
+theorem conservativity_iff (formed : B.Formed) (sim : Simulates run B) :
     (BoolAdequate run B ↔
       ∀ r, WellFormed (stratified run) B r → Conservative (stratified run) B r) ∧
     ((∀ r, WellFormed (stratified run) B r → Conservative (stratified run) B r) ↔
@@ -132,23 +130,14 @@ theorem conservativity_iff (formed : B.Formed)
   have two : (∀ r, WellFormed (stratified run) B r → Conservative (stratified run) B r) →
       ∀ r, WellFormed (stratified run) B r →
         ∀ t, ¬ Judge (stratified run) B r [] (.typed t .void) :=
-    fun cons r wf => (cons r wf).consistent fun _ d => (kernel _ .base).consistent d
+    fun cons r wf => (cons r wf).consistent fun _ d => (formed.pureTheorem _ .base).kernel.consistent d
   have three : (∀ r, WellFormed (stratified run) B r →
       ∀ t, ¬ Judge (stratified run) B r [] (.typed t .void)) → BoolAdequate run B := by
     intro sound P u e steps unfoldings h typed ok code success
     refine Classical.byContradiction fun no => ?_
-    obtain ⟨r, wf, t, d⟩ := h.inconsistent formed (kernel P h) typed ok code success no
+    obtain ⟨r, wf, t, d⟩ := h.inconsistent formed (formed.pureTheorem P h).kernel typed ok code success no
     exact sound r wf t d
   exact ⟨⟨one, fun cons => three (two cons)⟩, ⟨two, fun sound => one (three sound)⟩⟩
-
-/-- **the equivalence over a covered base**, where the kernel claims are proved. -/
-theorem covered_iff (formed : B.Formed) (cov : Covered B.program.sig) (sim : Simulates run B) :
-    (BoolAdequate run B ↔
-      ∀ r, WellFormed (stratified run) B r → Conservative (stratified run) B r) ∧
-    ((∀ r, WellFormed (stratified run) B r → Conservative (stratified run) B r) ↔
-      ∀ r, WellFormed (stratified run) B r →
-        ∀ t, ¬ Judge (stratified run) B r [] (.typed t .void)) :=
-  conservativity_iff formed (fun P h => (formed.pureTheorem cov P h).kernel) sim
 
 /-! ## an evaluator which is not adequate -/
 
@@ -173,12 +162,12 @@ theorem yes_inadequate (formed : B.Formed) (kernel : PureKernel B.program.sig) :
 
 /-- **the equivalence is not vacuous**: with this evaluator some well-formed signature has a closed
 term of the empty type. -/
-theorem yes_inconsistent (formed : B.Formed) (cov : Covered B.program.sig) :
+theorem yes_inconsistent (formed : B.Formed) :
     ∃ r, WellFormed (stratified yesRun) B r ∧
       ∃ t, Judge (stratified yesRun) B r [] (.typed t .void) := by
   refine Classical.byContradiction fun none => ?_
-  have iff := covered_iff formed cov (yes_simulates B)
-  refine yes_inadequate formed (formed.pureTheorem cov _ .base).kernel
+  have iff := conservativity_iff formed (yes_simulates B)
+  refine yes_inadequate formed (formed.pureTheorem _ .base).kernel
     (iff.1.mpr (iff.2.mpr fun r wf t d => none ⟨r, wf, t, d⟩))
 
 end LambdaP.Full.Stages

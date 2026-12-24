@@ -5,8 +5,7 @@ modified: 2026-12-23
 -/
 
 import LambdaP.Stages.Unrolling
-import LambdaP.Full.LiteralPure
-import LambdaP.Full.TablePure
+import LambdaP.Open.PureTheorem
 
 /-!
 # interpretation by witnesses, and typing of unrollings
@@ -121,36 +120,6 @@ theorem witness_consistent (h : WellFormed (stratified run) B r) (none : NoFacts
     ¬ Judge (stratified run) B r [] (.typed t .void) :=
   ((h.unrolled (depth := fun _ => 0) none.justified).conservative h).consistent
     (fun _ d => kernel.consistent d) t
-
-/-- the bases for which the theorem on the pure target is proved: tables on literals or no tables,
-no indexed family, or every table declared before every indexed family. -/
-inductive Covered (S : Signature) : Prop where
-  | literal : LiteralTables S → Covered S
-  | unindexed : Unindexed S → Covered S
-  | early {b : Bool} : Early S b → Covered S
-
-/-- definitions keep a signature in the covered class. -/
-theorem Covered.define {S T : Signature} (h : Covered S) (d : DefinesOver S T) : Covered T := by
-  cases h with
-  | literal h =>
-    refine .literal fun {o p} found => h (o := o) (p := p) ?_
-    rw [← d.tables.2]; exact found
-  | unindexed h =>
-    refine .unindexed fun {f F} found => h (f := f) (F := F) ?_
-    rw [← d.tables.1]; exact found
-  | @early b h =>
-    refine .early (b := b) ?_
-    induction d with
-    | refl => exact h
-    | define _ fresh check ih => exact .define ih fresh check
-
-/-- **the theorem on the pure target holds for every program over a covered signature.** -/
-theorem Covered.pure {P : Program} (h : Covered P.sig) (pure : Pure P) (R : Runtime) :
-    PureTheorem P R := by
-  cases h with
-  | literal h => exact pure.pure h R
-  | unindexed h => exact pure.pure_unindexed h R
-  | early h => exact pure.pure_early h R
 
 end Stages
 

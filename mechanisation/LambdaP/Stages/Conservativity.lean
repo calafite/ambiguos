@@ -155,23 +155,21 @@ theorem Base.Formed.runs (formed : B.Formed) {P : Program} (h : Extension B P) :
   cases found
   exact ⟨a, out, input.extend h.defines.extends, look, output.extend h.defines.extends⟩
 
+/-- **the theorem on the pure target holds for every pure extension of a formed base.** -/
+theorem Base.Formed.pureTheorem (formed : B.Formed) (P : Program) (h : Extension B P) :
+    PureTheorem P (P.machine B.tables) :=
+  (h.pure formed.pure).pureTheorem _
+
 /-- **boolean adequacy of strict evaluation** from the theorem on the pure target. -/
-theorem Base.Formed.boolAdequate (formed : B.Formed)
-    (pure : ∀ P, Extension B P → PureTheorem P (P.machine B.tables)) :
-    BoolAdequate strictRun B := by
+theorem Base.Formed.boolAdequate (formed : B.Formed) : BoolAdequate strictRun B := by
   intro P u e steps unfoldings h typed ok code d
   have found : P.sig.families 0 = some boolFamily := by
     rw [h.defines.tables.1]; exact formed.booleans
-  have thm := pure P h
+  have thm := formed.pureTheorem P h
   have out := thm.adequacy (formed.runs h) (boolObservation found) typed ok code d boolQuote
     (thm.kernel.boolDecoding found)
   have : boolQuote trueValue = truth := by simp [boolQuote]
   rwa [this] at out
-
-/-- the theorem on the pure target holds for every pure extension of a covered base. -/
-theorem Base.Formed.pureTheorem (formed : B.Formed) (cov : Covered B.program.sig) (P : Program)
-    (h : Extension B P) : PureTheorem P (P.machine B.tables) :=
-  (cov.define h.defines).pure (h.pure formed.pure) _
 
 /-- the recorded run of a fact is its only run, so a bound on its unfoldings covers it. -/
 theorem WellFormed.deep_of_bound (wf : WellFormed strict B r)
@@ -197,14 +195,12 @@ theorem WellFormed.deep_of_bound (wf : WellFormed strict B r)
   obtain ⟨s, u, ok⟩ := recorded wf f
   exact ⟨s, u, ok, bound f ok⟩
 
-/-- **conservativity and consistency.** let a finite well-formed signature be given over a base for
-which the theorem on the pure target holds in every pure extension, and let `k` be at least the
-number of partial unfoldings of the recorded run of every run fact. then the interpretation which
+/-- **conservativity and consistency.** let `k` be at least the number of partial unfoldings of
+the recorded run of every run fact of a finite well-formed signature. then the interpretation which
 uses depth `k` in every partial block and sends every run fact to reflexivity at `True` preserves
 typing and conversion. so the signature is conservative over its base and has no closed term of the
 empty type. -/
 theorem conservativity (wf : WellFormed strict B r)
-    (pure : ∀ P, Extension B P → PureTheorem P (P.machine B.tables))
     (bound : ∀ {i earlier b budget steps unfoldings}, HasFact r i earlier b budget →
       Succeeds strict B earlier b budget steps unfoldings → unfoldings ≤ k) :
     DefinesOver B.program.sig (uniformTarget B k r).sig ∧
@@ -213,26 +209,23 @@ theorem conservativity (wf : WellFormed strict B r)
       (∀ {p d}, opaques r p = some d → (uniform k r).name p = unrollAt k r p k) ∧
       (∀ i, (uniform k r).fact i = reflTrue) ∧
       Conservative strict B r ∧ ∀ t, ¬ Judge strict B r [] (.typed t .void) := by
-  have adequate : BoolAdequate strictRun B := wf.formed.boolAdequate pure
+  have adequate : BoolAdequate strictRun B := wf.formed.boolAdequate
   have u : Unrolled strictRun B (fun _ => k) r :=
     WellFormed.interpretation wf (strict_simulates B) adequate (wf.deep_of_bound bound)
   have cons : Conservative strict B r := u.conservative wf
-  have kernel := (pure B.program .base).kernel
+  have kernel := (wf.formed.pureTheorem B.program .base).kernel
   exact ⟨u.defines, fun d => u.translates.judg d,
     fun found => uniform_name (by rw [found]; rfl), fun i => unrolling_fact _ _ i, cons,
     cons.consistent fun _ d => kernel.consistent d⟩
 
-/-- **conservativity over a covered base**, with no premise besides the class of the base: tables on
-literals or no tables, no indexed family, or every table declared before every indexed family. -/
-theorem conservative (wf : WellFormed strict B r) (cov : Covered B.program.sig) :
-    Conservative strict B r :=
-  WellFormed.conservative wf (strict_simulates B) (wf.formed.boolAdequate
-    (wf.formed.pureTheorem cov))
+/-- **conservativity**: every finite well-formed signature is conservative over its base. -/
+theorem conservative (wf : WellFormed strict B r) : Conservative strict B r :=
+  WellFormed.conservative wf (strict_simulates B) wf.formed.boolAdequate
 
-/-- **consistency over a covered base.** -/
-theorem consistent (wf : WellFormed strict B r) (cov : Covered B.program.sig) (t : Tm) :
+/-- **consistency**: no finite well-formed signature has a closed term of the empty type. -/
+theorem consistent (wf : WellFormed strict B r) (t : Tm) :
     ¬ Judge strict B r [] (.typed t .void) :=
-  (conservative wf cov).consistent
-    (fun _ d => (wf.formed.pureTheorem cov _ .base).kernel.consistent d) t
+  (conservative wf).consistent
+    (fun _ d => (wf.formed.pureTheorem _ .base).kernel.consistent d) t
 
 end LambdaP.Full.Stages

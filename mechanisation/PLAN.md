@@ -606,21 +606,22 @@ What each model theorem covers (any order of declarations unless stated).
 | any families, tables with literal arguments only | `literalTablesModel` | none |
 | any families, no tables | `noPrimitivesModel` | none |
 | every table declared before every indexed family (`Early`), tables over any unindexed data | `Early.model`, `Early.kernel`, `Early.pure` | none |
-| indexed family declared before a table which reads data (the paper's order: families, tables, definitions, when some family is indexed) | `modelOfReflection` | `ReflectsIndices U S` at the prefix `U` of each table |
+| indexed family declared before a table which reads data (the paper's order: families, tables, definitions, when some family is indexed) | `modelOfReflection` | none, by `Ordered.reflects` |
+| **every ordered signature** | `Ordered.model`, `Ordered.kernel`, `Pure.pureTheorem` (Open/PureTheorem) | none |
 
 The statement `Interprets S S R` depends on the signature value, not on the order of the
 declarations, so a program of the paper's order (families, tables, definitions) is covered by
 `Early` whenever its declarations can be re-listed with every table before every indexed
-family and each declaration still checks in its smaller prefix. No lemma proves such a
-re-listing; the example `tableThenVec` builds the order by hand.
+family and each declaration still checks in its smaller prefix. This is not needed any more: the
+last row of the table covers every order.
 
 Not proved.
 
 1. `Realisation` outside the classes proved in steps 1 to 5 below. `Pure.literal_realisation` covers
    every family (step 4 removed the restriction to recursive fields without binders), with tables
    on literals or no tables. Step 5 adds tables over data for unindexed families and for the early
-   order. Still open: a table over data declared after an indexed family, where the model itself
-   needs item 3.
+   order. **Closed since 2026-12-23**: `Pure.realised` holds for every pure program, see "Tables over
+   data after an indexed family". The rest of this item is history.
    Outside those classes the closed form of thm:pure is: kernel claims unconditional for the
    classes above, adequacy conditional on `Realisation P R` (`Ordered.adequate_of_model`,
    `unindexed_adequate`, `literalTables_adequate`).
@@ -930,7 +931,7 @@ gives the runtime case).
 - Stages/Witness: `typing_any_depth` (**lem:typing** for signatures without run facts, any depths),
   `witness_translation` (**lem:witness**, depth zero, typing and conversion), `witness_consistent`
   (its last sentence), `unroll_succ` (the two-step defining equation of the paper),
-  `Unrolled.conservative`, `Covered` (the bases for which thm:pure is proved) with `Covered.pure`.
+  `Unrolled.conservative`.
 
 Difference in the proof. The last sentence of lem:witness needs thm:pure only at the pure base,
 not at the translated signature, because the definitions of the target are eliminated.
@@ -961,17 +962,16 @@ not at the translated signature, because the definitions of the target are elimi
 - Stages/Discriminate: `refute_typed`, a closed function from `Id Bool False True` to the empty type.
 - Stages/Conservativity: `BoolAdequate` and `Simulates` for any evaluator, `WellFormed.settled` (the
   induction on stages, a fact uses the presentation of its prefix), `WellFormed.interpretation`,
-  `WellFormed.conservative` ((i) to (ii) of cor:iff), `Base.Formed.boolAdequate` (from thm:pure),
-  `conservativity` (**thm:conservativity**, with `PureTheorem` at every pure extension of the base as
-  an explicit hypothesis), `conservative` and `consistent` (no hypothesis besides `Covered`: tables on
-  literals or no tables, no indexed family, or tables before indexed families).
+  `WellFormed.conservative` ((i) to (ii) of cor:iff), `Base.Formed.pureTheorem` (thm:pure at every
+  pure extension of a formed base), `Base.Formed.boolAdequate`, `conservativity`
+  (**thm:conservativity**), `conservative` and `consistent` (its last two claims). None has a
+  hypothesis on the base besides that it is formed.
 - Stages/Adequacy: `adequacy_without_facts` (**thm:adequacy**, the statement of the paper), `adequacy`
   (its extension to signatures with run facts, for depths which cover their recorded runs),
   `adequacy_both` (the same conversion in the presentation Σ'_k), `adequacy_refutes` (the last
   sentence: no closed proof of `Id A t a` when the base refutes `Id A (quote v) a`).
 - Stages/Equivalence: `conservativity_iff` (**cor:iff**, the three statements at a fixed base, for any
-  evaluator with `Simulates`, with the kernel claims of every pure extension as an explicit
-  hypothesis), `covered_iff` (the same without that hypothesis over a covered base),
+  evaluator with `Simulates`, at every formed base),
   `Extension.staged` (a pure extension is a well-formed signature without partial constants),
   `Extension.inconsistent` (a wrong boolean run gives one inconsistent run fact), `yesRun` (an
   evaluator which simulates and is not adequate, so the negative side is not vacuous). The assumption
@@ -993,8 +993,6 @@ not at the translated signature, because the definitions of the target are elimi
 
 ### What remains
 
-- `PureTheorem` for a base with a table over data after an indexed family (`ReflectsIndices`). Until
-  then `conservativity` and `adequacy` are conditional for such a base.
 - The remark on a vector of counts after prop:tight, `thm:omega` on the typed calculus, higher-order
   primitives with their own cost, and a separate source case without recursion.
 
@@ -1032,14 +1030,17 @@ equality of the final signature `S` between index tuples typed in `U` is an equa
    a variable is a blocked term, so the identity substitution is related to itself.
 4. Injectivity in open contexts. A semantic type records the head of the type with the classes of its
    parts, so convertible products have convertible parts, and the same holds for identity types and
-   members of families. **Left**, by reading the heads.
+   members of families. **Proved** where a contraction needs it (`TypePath.products`,
+   `Related.proof`, `Judg.iotaStep`).
 5. Subject reduction. Raw parallel reduction from a term typed in `U` is a typed equality of `U`, by
    induction on typing. Congruences use the congruence rules. Each contraction uses 4, and the
-   contraction of an eliminator uses that the interpretation types the reduct. **Left**.
-6. By 1 and 5, two terms of one type in `U` which `S` proves equal are equal in `U`. For index tuples
-   this is `ReflectsIndices U S`. **Left**.
-7. The statements without `Covered`: thm:pure, conservativity and consistency for every pure base.
-   **Left**.
+   contraction of an eliminator uses that the interpretation types the reduct. **Proved**
+   (`Judg.stable`, `Judg.subject`).
+6. By 1 and 5, two terms of one type in `U` which `S` proves equal are equal in `U`, in any context
+   (`Judg.reflectTerms`). For index tuples this is `ReflectsIndices U S`. **Proved**
+   (`Ordered.reflects`).
+7. The statements without a class of bases: thm:pure, adequacy, conservativity, consistency and
+   cor:iff for every pure base. **Proved** (`Pure.pureTheorem` and `Stages/`).
 
 ## A1. Raw conversion (done, 2026-12-23)
 
@@ -1067,3 +1068,23 @@ terms.
   over every formed context**, with no hypothesis on the order of tables and families. `Judg.openTerm`
   and `Judg.openEqual`: a typed term is related to itself over its own context, and typed equal terms
   are related.
+
+## A3. Subject reduction and the reflection (done, 2026-12-23)
+
+- Open/Heads: `TypePath.same`, `TypePath.products`, and each contraction as a typed equality at any
+  type of the redex, in any formed context: `Judg.betaStep`, `zetaStep`, `jStep`, `branchStep`,
+  `defaultStep`, `tableStep`, `unfoldStep`, `iotaStep`. The last one allows another spelling of the
+  parameters in the constructor.
+- Open/SubjectReduction: `Judg.stable` (one parallel step), `Judg.subject` (**subject reduction** for
+  open terms), `Conv.typed` (typed terms with a common raw reduct are equal), `Judg.reflectTerms`
+  (**later declarations prove no new equality between terms of a prefix**), `Judg.reflectFields` (the
+  same for tuples), `Ordered.reflects`.
+- Open/PureTheorem: `Ordered.model`, `Ordered.kernel`, `Ordered.tableReads`, `Pure.realised`,
+  `Pure.pureTheorem` (**thm:pure** with no hypothesis besides `Pure P`).
+- Stages: `Covered` and `covered_iff` are removed. `conservativity`, `conservative`, `consistent`,
+  `adequacy`, `adequacy_without_facts`, `adequacy_refutes` and `conservativity_iff` lost their
+  hypotheses on the pure target.
+
+For the paper: thm:pure is stated for every base and holds for every base. Its proof in the appendix
+should say how a table reads its arguments when an indexed family comes first: the index equalities
+of the whole signature reflect into the prefix of the table.

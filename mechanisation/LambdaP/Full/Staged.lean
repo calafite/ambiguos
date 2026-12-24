@@ -21,10 +21,9 @@ orders for which the lemma is proved with no hypothesis:
 * every table is declared before every indexed family, with arbitrary tables over unindexed data
   and definitions in any order (here, `Early`).
 
-the remaining class, indexed families together with tables, needs the reflection of closed
-index conversions from the ambient signature to the prefix of each table (`ReflectsIndices`). a
-signature obtained from the prefix by definitions alone does not supply it, because the ambient
-signature also contains the table itself.
+a table over data after an indexed family needs the reflection of closed index conversions from the
+ambient signature to the prefix of the table (`ReflectsIndices`). it is proved for every ordered
+prefix in `Open/SubjectReduction.lean`, and `Open/PureTheorem.lean` gives the lemma in every order.
 -/
 
 namespace LambdaP.Full

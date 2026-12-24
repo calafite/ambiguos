@@ -433,10 +433,6 @@ theorem formed : base.Formed where
   booleans := rfl
   tables := fun _ _ _ h => by cases h
 
-/-- the base has no table, so the theorem on the pure target is proved for it. -/
-theorem covered : Covered base.program.sig :=
-  .literal (NoPrimitives.literal fun _ => rfl)
-
 /-- the two families in every prefix. -/
 theorem records_in (r : Stages) : Records (load base r).sig :=
   ⟨by rw [(load_tables base r).1]; rfl, by rw [(load_tables base r).1]; rfl⟩
@@ -562,7 +558,7 @@ theorem cyclic_inconsistent :
 paper. -/
 theorem not_stratified : ¬ WellFormed strict base stages := by
   intro wf
-  refine consistent wf covered contradiction (contradiction_typed stages_after ?_)
+  refine consistent wf contradiction (contradiction_typed stages_after ?_)
   obtain ⟨_, e, code, run, small⟩ := probe_runs inner
   exact .byRun .here (probe_typed loop_after _) probe_scoped code run small
 

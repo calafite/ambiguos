@@ -21,17 +21,13 @@ namespace LambdaP.Full.Stages.Example
 
 open LambdaP.Full.PlainExamples
 
-/-- the base has no table, so the theorem on the pure target is proved for it. -/
-theorem covered : Covered base.program.sig :=
-  .literal (NoPrimitives.literal fun _ => rfl)
-
 /-- **the example is conservative over the booleans.** -/
 theorem stages_conservative : Conservative strict base stages :=
-  conservative stages_formed covered
+  conservative stages_formed
 
 /-- **the example is consistent.** -/
 theorem stages_consistent (t : Tm) : ¬ Judge strict base stages [] (.typed t .void) :=
-  consistent stages_formed covered t
+  consistent stages_formed t
 
 /-- every recorded run has at most two partial unfoldings. -/
 theorem unfoldings_bound {i : Nat} {earlier : Stages} {b : Tm} {budget steps unfoldings : Nat}
@@ -64,7 +60,7 @@ the theorem on conservativity met by a signature with nested run facts. -/
 theorem depth_two {Γ : Ctx} {J : Form} (d : Judge strict base stages Γ J) :
     Judg (uniformTarget base 2 stages).sig (closeCtx (uniform 2 stages) Γ)
       (J.close (uniform 2 stages)) :=
-  (conservativity stages_formed (formed.pureTheorem covered) unfoldings_bound).2.1 d
+  (conservativity stages_formed unfoldings_bound).2.1 d
 
 /-- **the interpretation with witnesses does not justify the run facts**: at depth zero the constant
 `answer` is `False`, and the first fact says that it is `True`. -/
@@ -72,6 +68,6 @@ theorem depth_zero : ¬ Justified base (fun _ => 0) stages := by
   intro just
   have wrong : Judg base.program.sig [] (.equal falsity truth boolType) :=
     just (.there (.there (.there .here)))
-  exact absurd ((formed.pureTheorem covered _ .base).kernel.disjoint wrong) (by decide)
+  exact absurd ((formed.pureTheorem _ .base).kernel.disjoint wrong) (by decide)
 
 end LambdaP.Full.Stages.Example

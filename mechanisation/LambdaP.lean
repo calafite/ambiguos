@@ -185,6 +185,9 @@ import LambdaP.Open.Recursion
 import LambdaP.Open.Elimination
 import LambdaP.Open.Tables
 import LambdaP.Open.Fundamental
+import LambdaP.Open.Heads
+import LambdaP.Open.SubjectReduction
+import LambdaP.Open.PureTheorem
 import LambdaP.Stages.Closing
 import LambdaP.Stages.Fixed
 import LambdaP.Stages.Source
