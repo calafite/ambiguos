@@ -103,6 +103,7 @@ import LambdaP.Full.RealConversion
 import LambdaP.Full.RealClauses
 import LambdaP.Full.RealInduction
 import LambdaP.Full.RuntimeCalls
+import LambdaP.Full.RealCalls
 import LambdaP.Full.RuntimeBranches
 import LambdaP.Full.RealHypotheses
 import LambdaP.Full.RealFeed
@@ -117,6 +118,7 @@ import LambdaP.Full.RealFixed
 import LambdaP.Full.RealBlock
 import LambdaP.Full.RealTables
 import LambdaP.Full.Realisation
+import LambdaP.Full.Calls
 import LambdaP.Full.RealExample
 import LambdaP.Full.TreePaths
 import LambdaP.Full.TreeOrder
@@ -219,5 +221,7 @@ import LambdaP.Stages.LazyNat
 import LambdaP.Stages.Omega
 import LambdaP.Stages.OmegaModel
 import LambdaP.Stages.Uniform
+import LambdaP.Stages.Substitute
+import LambdaP.Stages.Calls
 import LambdaP.Stages.Counts
 import LambdaP.Stages.Cyclic

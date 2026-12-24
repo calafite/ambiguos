@@ -67,26 +67,6 @@ theorem Ordered.primitive (h : Ordered S) {o : Nat} {p : Primitive}
       exact ⟨_, typed⟩
     · exact ih found
 
-/-- every higher-order primitive of an ordered signature is one of its definitions. -/
-theorem Ordered.called (h : Ordered S) {g : Nat} {ks : List Bool}
-    (found : S.operations g = some ks) : (S.definitions g).isSome = true := by
-  induction h with
-  | empty => cases found
-  | family _ _ _ ih => exact ih found
-  | operation _ _ _ ih => exact ih found
-  | define _ _ _ ih =>
-    have old := ih found
-    simp only [Signature.define, insertAt]
-    split
-    · rfl
-    · exact old
-  | higher _ _ here _ ih =>
-    simp only [Signature.callable, insertAt] at found
-    split at found
-    · subst g
-      exact Option.isSome_iff_exists.2 ⟨_, here⟩
-    · exact ih found
-
 /-- a base with a given signature, used to read a pure judgement as a source judgement. -/
 def bareBase (S : Signature) : Stages.Base := ⟨⟨S, fun _ => none⟩, fun _ _ => none⟩
 

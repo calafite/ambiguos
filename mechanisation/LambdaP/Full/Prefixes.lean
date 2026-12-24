@@ -203,4 +203,24 @@ theorem Pure.ordered {P} (d : Pure P) : Ordered P.sig := by
             simp only [Signature.define, insertAt, ite_eq_right (show B.first + j ≠ B.first + i by omega)]
             exact fresh j (by omega)
 
+/-- every higher-order primitive of an ordered signature is one of its definitions. -/
+theorem Ordered.called (h : Ordered S) {g : Nat} {ks : List Bool}
+    (found : S.operations g = some ks) : (S.definitions g).isSome = true := by
+  induction h with
+  | empty => cases found
+  | family _ _ _ ih => exact ih found
+  | operation _ _ _ ih => exact ih found
+  | define _ _ _ ih =>
+    have old := ih found
+    simp only [Signature.define, insertAt]
+    split
+    · rfl
+    · exact old
+  | higher _ _ here _ ih =>
+    simp only [Signature.callable, insertAt] at found
+    split at found
+    · subst g
+      exact Option.isSome_iff_exists.2 ⟨_, here⟩
+    · exact ih found
+
 end LambdaP.Full

@@ -81,22 +81,6 @@ theorem Layout.mapNames_under (ρ : Layout) (count : Nat) :
 theorem Output.mapNames_body (bs : List Binder) : (Output.body bs).mapNames ν = .body bs := by
   cases bs <;> rfl
 
-/-- a spine stops at anything other than a member, so erasure depends on the families only. -/
-theorem eraseWith_families (fam : T.families = S.families) (ρ : Layout) (m : Output) (t : Tm) :
-    eraseWith T names ρ m t = eraseWith S names ρ m t := by
-  induction t generalizing ρ m
-  case lam k _ _ _ ih => cases k <;> cases m <;> simp only [eraseWith, ih]
-  case app k _ _ ihf iha => cases k <;> simp only [eraseWith, ihf, iha]
-  case letE k _ _ _ _ iha ihb => cases k <;> simp only [eraseWith, iha, ihb]
-  case nil => cases m <;> simp only [eraseWith]
-  case cons iha iht =>
-    rcases m with _ | (_ | ⟨k, ks⟩) | _ | _ | (_ | ⟨_ | _, _⟩) | _
-    all_goals first
-      | (cases k <;> simp only [eraseWith, iha, iht])
-      | simp only [eraseWith, iha, iht]
-  case branch iha iht => cases m <;> simp only [eraseWith, iha, iht]
-  all_goals simp only [eraseWith, *]
-
 /-- **changing the runtime names changes the names of the code.** the recursor globals are kept. -/
 theorem eraseWith_names (same : ∀ g, names' g = ν (names g))
     (recs : ∀ f j, ν (recName f j) = recName f j) (ρ : Layout) (m : Output) (t : Tm) :

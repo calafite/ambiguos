@@ -1230,7 +1230,15 @@ pure declarations, and the runtime body is the erasure of that term. Operations 
    operation is `Program.entry`. `Base.Formed.clean`: it mentions no partial constant. `Extension.entry`: a
    pure extension of the base has the same operations with the same bodies. No statement of a main theorem
    changed. `Translates` has one more field: a translation keeps the operations and their names.
-4. The derived rules of the paper, and an example with a callback which unfolds a partial constant.
+4. The derived rules of the paper. **Done**. `Full/Calls.lean` states an operation as the paper does, with a
+   telescope of arguments, a result type and a term (`Abbreviation`), and declares it
+   (`Abbreviation.Checked.ordered`, `Abbreviation.Checked.pure`). `Signature.Offers.typed`, `.equal` and
+   `.unfolds` are the rules on the arguments and on the term. `Program.entry_abbreviate`: the runtime body is
+   the erasure of the term. `higher_eval`: the rule of evaluation with the cost `1 + s + s_1 + ... + s_n`.
+   `Stages/Calls.lean` proves the same rules for source arguments (`Offered.typed`, `Offered.equal`,
+   `Offered.unfolds`). They need substitution in the source calculus, `Judge.subst` in
+   `Stages/Substitute.lean`, which was not proved before.
+5. An example with a callback which unfolds a partial constant.
 
 # Lean's own theory
 
