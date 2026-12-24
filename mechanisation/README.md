@@ -116,6 +116,7 @@ rule and side condition of the paper to its Lean clause. No rule of `Full/` is c
 | cor:iff | `conservativity_iff` | `Equivalence.lean` |
 | prop:tight | `depth_is_tight` | `Tight.lean` |
 | A source case has no recursive result (lines 600 to 602) | `case_accepted`, `rec_refused` | `SourceCase.lean` |
+| The remark after prop:tight on a vector of counts | `counts_are_tight`, `no_smaller_depth`, `HasCounts.justified` | `Counts.lean` |
 | prop:cycle | `cyclic_inconsistent`, `not_stratified`, `only_the_body`, `kept_not_formed` | `Cyclic.lean` |
 | Remarks after thm:conservativity: depth max N_i, any typed interpretation | `budgets_suffice`, `any_interpretation` | `Remarks.lean` |
 | thm:omega, for the union of the finite parts | `union_conservative`, `union_consistent`, `no_standard` | `Omega.lean` |
@@ -155,7 +156,6 @@ The pure target in `Pure/` differs from the paper's:
   or of Ambiguos into derivations.
 - The model gives the denotation of a boolean. It does not give the paper's
   adequacy theorem, which concludes definitional equality in λP.
-- The remark on a vector of counts after prop:tight, and the refutation of the uniform statement after
-  thm:omega, are not mechanised for the typed calculus.
+- The refutation of the uniform statement after thm:omega is not mechanised for the typed calculus.
 - Nothing is proved about Lean's compiler.
 - Nothing relates these definitions to the Haskell implementation.

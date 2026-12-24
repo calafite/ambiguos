@@ -980,6 +980,12 @@ not at the translated signature, because the definitions of the target are elimi
   proof is not typed there), `walk_value` (the unrolling at depth j is `True` at n exactly when
   j ≥ n + 1), `check_runs` (the run takes 3 n + 3 steps and n + 1 unfoldings). The body is the source
   case of the paper: c Zero = True, c (Succ n) = c n.
+- Stages/Counts: the remark after prop:tight on a vector of counts. `counts_are_tight`: for every list
+  of numbers there is a signature with one run fact for each position, whose successful runs have the
+  number of unfoldings at that position, and the interpretation at depth k justifies its facts exactly
+  when k is at least every number. `no_smaller_depth`: a depth computed from the counts alone is at least
+  every count. `HasCounts.justified`: the largest count is enough for every signature with these counts.
+  The tests are calls of one constant at different numbers.
 - Stages/Cyclic: `cyclic_inconsistent` (**prop:cycle**, typed: the block and the later run fact are
   well-formed in the relaxed calculus, the run of `π₁ p` takes 11 steps and one unfolding, and a
   closed term has the empty type), `not_stratified` (the same signature is not well-formed in the
@@ -1017,7 +1023,7 @@ not at the translated signature, because the definitions of the target are elimi
 
 ### What remains
 
-- The remark on a vector of counts after prop:tight, higher-order primitives with their own cost.
+- Higher-order primitives with their own cost.
 - The closed term of the negation of `forall n, P n` after thm:omega.
 
 ### Points for the paper
