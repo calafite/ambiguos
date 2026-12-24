@@ -223,5 +223,6 @@ import LambdaP.Stages.OmegaModel
 import LambdaP.Stages.Uniform
 import LambdaP.Stages.Substitute
 import LambdaP.Stages.Calls
+import LambdaP.Stages.ExampleCall
 import LambdaP.Stages.Counts
 import LambdaP.Stages.Cyclic
