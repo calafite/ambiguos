@@ -4,7 +4,7 @@
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 [![Language: Haskell](https://img.shields.io/badge/Haskell-GHC%209.10-5e5086.svg)](https://www.haskell.org/)
 
-**Ambiguos** is a dependently typed functional programming language and interactive proof assistant founded on a predicative calculus of inductive constructions with an impredicative proposition sort in its trusted core, Martin-Löf identity types, constraint-solved floating universes (*typical ambiguity*), higher-kinded type classes, and a glued Normalization-by-Evaluation (NbE) kernel.
+**Ambiguos** is a dependently typed functional programming language and interactive proof assistant founded on a predicative calculus of inductive constructions with an impredicative proposition sort in its trusted core, Martin-Löf identity types, non-cumulative type universes, higher-kinded type classes, and a glued Normalization-by-Evaluation (NbE) kernel.
 
 ![Ambiguos interactive REPL showcase](docs/repl-showcase.jpg)
 
@@ -301,8 +301,8 @@ Top-level declarations cannot replace a name already declared or imported, inclu
 
 | Construct | Meaning |
 | :--- | :--- |
-| `Type` | Floating universe (constraint-solved *typical ambiguity*) |
-| `Type 0`, `Type 1`, … | Stratified explicit predicative universe levels, numbered as in Lean: `Type 0` is `Type`, and `Type 1` is the universe that contains `Type` |
+| `Type` | The lowest type universe, the same as `Type 0`; a definition or parameter written without a universe lives here, and there is no universe polymorphism |
+| `Type 0`, `Type 1`, … | Stratified explicit predicative universe levels, numbered as in Lean: `Type 0` is `Type`, and `Type 1` is the universe that contains `Type`. Universes are not cumulative: `Nat :: Type` does not have the type `Type 1`, so `up :: Type 1; up = Nat` is refused, and a type must be written in the universe it lives in |
 | `Prop` | Impredicative sort of propositions, `Prop : Type`; a product into `Prop` is in `Prop` whatever its domain, and `Prop` is not cumulative with `Type` |
 | `Id A x y` | Propositional identity type (`x = y` at type `A`), a proposition for `A` in any universe; all its proofs are definitionally equal |
 | `Refl A x` / `Refl` / `refl` | Reflexivity constructor (`Refl` / `refl` can also appear in patterns) |

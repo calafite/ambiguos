@@ -71,9 +71,12 @@ testCore = do
         idName = Identifier "id"
         withId = env{globalTypes = Map.singleton idName identityPi, globalDefinitions = Map.singleton idName identityLambda}
 
-    assert (infers typeSort == Right (typeAt 1)) "Type : Type 0"
-    assert (check env [] typeSort (typeAt 1) == Right ()) "Type checks against Type 0"
+    assert (infers typeSort == Right (typeAt 1)) "Type : Type 1"
+    assert (check env [] typeSort (typeAt 1) == Right ()) "Type checks against Type 1"
     assert (check env [] typeSort typeSort == Left (TypeMismatch typeSort (typeAt 1))) "Type : Type must fail"
+    assert (check env [] typeSort (typeAt 2) == Left (TypeMismatch (typeAt 2) (typeAt 1))) "Type : Type 2 must fail, universes are not cumulative"
+    assert (check env [] Void (typeAt 1) == Left (TypeMismatch (typeAt 1) typeSort)) "Void : Type 1 must fail, a type of one universe is not a type of another"
+    assert (check env [] Prop (typeAt 1) == Left (TypeMismatch (typeAt 1) typeSort)) "Prop : Type 1 must fail, Prop lives in Type only"
 
     assert (infers identityLambda == Right identityPi) "identity lambda infers its dependent Pi"
     assert (check env [] identityLambda identityPi == Right ()) "identity lambda checks against its type"

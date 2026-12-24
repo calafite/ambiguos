@@ -31,7 +31,7 @@ testCoreQuotients = do
 testQuotientTypes :: IO ()
 testQuotientTypes = do
     assert (infer env [] quotTotal == Right typeSort) "a quotient of numbers is a type"
-    assert (infer env [] (quotOf typeSort (Lambda Explicit typeSort (Lambda Explicit typeSort (identityOf (typeAt 1) (Bound 1) (Bound 0))))) == Right (typeAt 1)) "a quotient of a universe lives one universe up"
+    assert (infer env [] (quotOf typeSort (Lambda Explicit typeSort (Lambda Explicit typeSort (identityOf typeSort (Bound 1) (Bound 0))))) == Right (typeAt 1)) "a quotient of a universe lives one universe up"
     assert (infer env [] (quotOf (Pi Explicit natType natType) functionRelation) == Right typeSort) "a quotient of functions is a type"
     assert (infer env [] (Quotient QuotientType) == Right (quotientTypeSignature typeSort)) "the bare type former has the signature over the lowest sort"
     assert (infer env [] (quotOf (identityOf natType zero zero) propositionRelation) == Right Prop) "a quotient of a proposition is a proposition"

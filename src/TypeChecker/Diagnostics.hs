@@ -17,6 +17,7 @@ import AST (
     Guard (..),
     GuardedRhs (..),
     Identifier (..),
+    UniverseLevel (..),
     Visibility (..),
     identifierForBindingKey,
     recordUpdateBinder,
@@ -174,6 +175,21 @@ renderMismatch cfg expected actual =
             then "Type mismatch:\n  Expected: " <> expFinal <> "  |  Actual: " <> actFinal
             else "Type mismatch:\n  Expected: " <> expFinal <> "\n  Actual:   " <> actFinal
 
+{- | the note added to a mismatch between two different type universes. a type
+does not move up to a larger universe on its own, so the user is told to write
+the universe the value lives in. it names nothing but the language itself.
+-}
+universeHint :: Expression -> Expression -> Text
+universeHint expected actual = case (withoutLocations expected, withoutLocations actual) of
+    (Universe expectedLevel, Universe actualLevel)
+        | expectedLevel /= actualLevel && expectedLevel /= PropLevel && actualLevel /= PropLevel ->
+            "\nUniverses are not cumulative: a type in one universe is not a type in another. Write the universe that the type lives in, or declare the type in the larger universe."
+    _ -> ""
+  where
+    withoutLocations expression = case expression of
+        Located _ inner -> withoutLocations inner
+        other -> other
+
 renderTypeError :: Map Int Identifier -> TypeError -> Text
 renderTypeError rawMetaNames typeError =
     let resolvedNames = resolveMetaNames rawMetaNames typeError
@@ -192,7 +208,7 @@ renderTypeError rawMetaNames typeError =
                     <> "'; types and constructors are identified by"
                     <> " their module-internal name, so rename the local definition"
             TypeMismatch expected actual ->
-                renderMismatch cfg expected actual
+                renderMismatch cfg expected actual <> universeHint expected actual
             DependentEliminationFailed left right ->
                 "Dependent elimination failed: a match cannot solve the equation\n  "
                     <> exprText left

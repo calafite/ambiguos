@@ -64,8 +64,8 @@ testEliminationUniverses = do
         intoHighest = pathJ natType zero (motiveOver natType zero (typeAt 1)) typeSort zero proof
     assert (isRight (infer env locals intoType)) "the eliminator returns a type"
     assert (isRight (infer env locals intoProposition)) "the eliminator returns a proposition"
-    assert (check env locals intoHigher (typeAt 1) == Right ()) "the eliminator returns a type of types"
-    assert (check env locals intoHighest (typeAt 2) == Right ()) "the eliminator returns a type of a higher universe"
+    assert (check env locals intoHigher typeSort == Right ()) "the eliminator returns a type of types"
+    assert (check env locals intoHighest (typeAt 1) == Right ()) "the eliminator returns a type of a higher universe"
     assert (isLeft (infer env locals (pathJ natType zero (motiveOver natType zero natType) natType zero proof))) "the eliminator still checks its base case"
     assert (weakHeadNormalize env (pathJ natType zero (motiveOver natType zero typeSort) natType zero (reflOf natType zero)) == Right natType) "the eliminator reduces on reflexivity"
     let overUniverse = pathJ typeSort natType (Lambda Explicit typeSort (Lambda Explicit (identityOf typeSort natType (Bound 0)) (Bound 1))) zero unitType (Bound 0)

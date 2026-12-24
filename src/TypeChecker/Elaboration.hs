@@ -98,7 +98,7 @@ import TypeChecker.Types (
     weakHeadNormalType,
  )
 
-import TypeChecker.Unify (instantiateLeadingImplicits, solvePendingInstances, unify, unifySubtype)
+import TypeChecker.Unify (instantiateLeadingImplicits, solvePendingInstances, unify)
 import TypeChecker.Universe (
     addUnivConstraint,
     extractSort,
@@ -849,7 +849,7 @@ checkExpression context expression zonkedExpected whnfExpected = case (expressio
     (otherExpression, Universe _)
         | headsConstructorNamedType context otherExpression -> do
             (elaborated, synthesizedType) <- synthesizeConstructorNamedType context otherExpression
-            unifySubtype context synthesizedType zonkedExpected
+            unify context synthesizedType zonkedExpected
             pure elaborated
     (otherExpression, _) -> checkFallback context otherExpression zonkedExpected
 
@@ -937,7 +937,7 @@ checkCase context target motive branches expected = do
                 motiveCtx = extendContextType mv' whnfTargetType context
             (elabMtype0, _) <- checkIsType motiveCtx mtype'
             elabMtype <- zonk elabMtype0
-            unifySubtype context (substitute mv' elaboratedTarget elabMtype) expected
+            unify context (substitute mv' elaboratedTarget elabMtype) expected
             zonkedExpected <- zonk expected
             pure (Just (mv', elabMtype), weakHeadNormalType context zonkedExpected)
     elaboratedBranches <- checkCaseBranches synthesizeElab checkElab (checkWhereBlockElab ops) context elaboratedTarget whnfTargetType expectedAfterMotive elabMotive branches
@@ -1086,4 +1086,4 @@ checkFallback context expression zonkedExpected = do
             _ -> Nothing
     case coerced of
         Just term -> pure term
-        Nothing -> unifySubtype context synthesizedType zonkedExpected >> pure elaboratedExpression
+        Nothing -> unify context synthesizedType zonkedExpected >> pure elaboratedExpression

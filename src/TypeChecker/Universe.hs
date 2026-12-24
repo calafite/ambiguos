@@ -14,7 +14,6 @@ module TypeChecker.Universe
     , levelValue
     , universeLevelToInt
     , isPropLevel
-    , sortsComparable
     , checkConstructorUniverse
     , peelIndexTelescope
     , solveUnivConstraints
@@ -124,13 +123,6 @@ universes rather than below or above them.
 -}
 isPropLevel :: UniverseLevel -> Bool
 isPropLevel level = level == PropLevel
-
-{- | tell whether two sorts may be related by cumulativity. the proposition sort
-is only comparable with itself, so mixing it with a type universe is never
-comparable even though its numeric rank is lower.
--}
-sortsComparable :: UniverseLevel -> UniverseLevel -> Bool
-sortsComparable left right = isPropLevel left == isPropLevel right
 
 {- | a constructor may only store fields that live in the universe of the type
 it constructs; otherwise a small type could contain a larger universe.

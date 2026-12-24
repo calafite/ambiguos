@@ -637,22 +637,14 @@ sortLevel Prop = Right propRank
 sortLevel (Sort level) | level >= typeRank = Right level
 sortLevel term = Left (ExpectedSort term)
 
--- | check a term against a type using type-universe cumulativity only.
+-- | check a term against a type. the type of the term must be convertible to
+-- the expected one: sorts are not cumulative, so a type of one universe is not
+-- a type of another, and the sort of propositions is only itself.
 check :: GlobalEnv -> [Term] -> Term -> Term -> Either CoreError ()
 check env locals term expected = do
     actual <- infer env locals term
-    accepted <- subtype actual
+    accepted <- convertibleIn env locals actual expected
     when (not accepted) (Left (TypeMismatch expected actual))
-  where
-    subtype actual = do
-        actualHead <- whnfIn env locals actual
-        expectedHead <- whnfIn env locals expected
-        case (actualHead, expectedHead) of
-            (Prop, Prop) -> Right True
-            (Prop, Sort _) -> Right False
-            (Sort _, Prop) -> Right False
-            (Sort a, Sort b) -> Right (a <= b)
-            _ -> convertibleIn env locals actual expected
 
 checkBuiltinData :: GlobalEnv -> Identifier -> Term -> Either CoreError ()
 checkBuiltinData env name expectedKind = case Map.lookup name (globalDataDeclarations env) of

@@ -230,6 +230,7 @@ testInference = do
              in assert ("primitive type 'Int'" `Text.isInfixOf` rendered) ("primitive non-exhaustive match prints 'Int': " ++ Text.unpack rendered)
         Right _ -> assert False "non-exhaustive primitive case should fail"
     testHoleContextAndCaseSplit preludeContext
+    testUniverseHint preludeContext
     pure preludeContext
 
 testHoleContextAndCaseSplit :: Context -> IO ()
@@ -370,3 +371,20 @@ testBatch2Soundness preludeContext = do
     assert (null letInstGoals) "let-wrapped Instance leaves no unsolved goals"
     letInstVal <- evalOrDie letInstCtx "g 5 5"
     assert (letInstVal == VCon (Identifier "True") []) "let-wrapped Instance evaluates cleanly"
+
+-- | a mismatch between two type universes carries the note that universes are
+-- not cumulative, and a mismatch with the proposition sort does not.
+testUniverseHint :: Context -> IO ()
+testUniverseHint preludeContext = do
+    up <- renderedFailure "up :: Type 1\nup = Nat"
+    assert ("Expected: Type 1  |  Actual: Type" `Text.isInfixOf` up) ("the mismatch names both universes: " ++ Text.unpack up)
+    assert ("Universes are not cumulative" `Text.isInfixOf` up) ("the mismatch of two universes carries the hint: " ++ Text.unpack up)
+    assert (not ("ULift" `Text.isInfixOf` up)) "the hint names nothing that cannot be imported yet"
+    proposition <- renderedFailure "holder :: Prop\nholder = Nat"
+    assert (not ("Universes are not cumulative" `Text.isInfixOf` proposition)) ("a mismatch with the proposition sort has no universe hint: " ++ Text.unpack proposition)
+  where
+    renderedFailure source = do
+        statements <- orFail ("hint source " ++ Text.unpack source) (parseProgram source)
+        case checkStatements preludeContext statements of
+            Left diagnostic -> pure (renderTypeDiagnostic Nothing Nothing diagnostic)
+            Right _ -> assert False (Text.unpack source ++ " should be rejected") >> pure Text.empty

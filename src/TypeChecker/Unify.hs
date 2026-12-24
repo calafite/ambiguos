@@ -6,7 +6,6 @@
 
 module TypeChecker.Unify
     ( unify
-    , unifySubtype
     , interchangeableProofs
     , instantiateLeadingImplicits
     , resolveInstance
@@ -57,7 +56,7 @@ import TypeChecker.Types
     , tryElab
     , catchElab
     )
-import TypeChecker.Universe (addUnivConstraint, sortsComparable)
+import TypeChecker.Universe (addUnivConstraint, isPropLevel)
 
 {- | make two expressions definitionally equal, solving metavariables on the way.
 universe levels relate through constraints, except that distinct fixed levels,
@@ -114,12 +113,7 @@ unify ctx e1 e2 = do
             | Just spineVars <- checkPatternSpine reg ctx j sp2
             , isLinear spineVars ->
                 tryElab (solvePattern ctx j spineVars z1) (unfoldAndRetry z1 z2)
-        (Universe l1, [], Universe l2, []) -> case (l1, l2) of
-            (UFixed leftLevel, UFixed rightLevel)
-                | leftLevel /= rightLevel -> throwError (TypeMismatch (Universe l2) (Universe l1))
-            _ -> do
-                addUnivConstraint (ULeq l1 l2)
-                addUnivConstraint (ULeq l2 l1)
+        (Universe l1, [], Universe l2, []) -> unifyUniverses l1 l2
         _ -> do
             settled <- settledWithoutUnfolding ctx z1 z2
             if settled then pure () else unifyStructure z1 z2
@@ -207,9 +201,7 @@ unify ctx e1 e2 = do
                 | Just spineVars <- checkPatternSpine reg ctx j wsp2
                 , isLinear spineVars ->
                     tryElab (solvePattern ctx j spineVars w1) fallbackDefEq
-            (Universe l1, [], Universe l2, []) -> do
-                addUnivConstraint (ULeq l1 l2)
-                addUnivConstraint (ULeq l2 l1)
+            (Universe l1, [], Universe l2, []) -> unifyUniverses l1 l2
             _ -> fallbackDefEq
 
 {- | unify a function written as a lambda with any other expression, by the eta rule.
@@ -346,28 +338,23 @@ interchangeableProofs context left right = do
             put saved
             pure agreed
 
--- | unify an actual type with an expected one, allowing cumulativity among type
--- universes only.
-unifySubtype :: Context -> Expression -> Expression -> Elab ()
-unifySubtype ctx e1 e2 = do
-    z1 <- zonk (stripLocated e1)
-    z2 <- zonk (stripLocated e2)
-    case (z1, z2) of
-        (Universe l1, Universe l2) -> subtypeUniverses l1 l2
-        _ -> case (weakHeadNormalType ctx z1, weakHeadNormalType ctx z2) of
-            (Universe l1, Universe l2) -> subtypeUniverses l1 l2
-            _ -> unify ctx z1 z2
-
-{- | relate two sorts under cumulativity among type universes only.
-the proposition sort is below nothing and above nothing, so any pair that
-mixes it with a type universe is a mismatch rather than a level constraint.
-the first argument is the actual sort and the second the expected one, which
-is the order the mismatch diagnostic reports.
+{- | make two sorts equal, since a type universe is not a member of another.
+the sort of propositions is never a type universe, and two fixed levels that
+differ are a mismatch at once, so a caller that tries one reading after
+another sees the failure instead of a constraint that fails at the end. the
+first sort is the actual one and the second the expected one, which is the
+order the mismatch diagnostic reports.
 -}
-subtypeUniverses :: UniverseLevel -> UniverseLevel -> Elab ()
-subtypeUniverses actual expected
-    | not (sortsComparable actual expected) = throwError (TypeMismatch (Universe expected) (Universe actual))
-    | otherwise = addUnivConstraint (ULeq actual expected)
+unifyUniverses :: UniverseLevel -> UniverseLevel -> Elab ()
+unifyUniverses actual expected
+    | isPropLevel actual /= isPropLevel expected = mismatch
+    | otherwise = case (actual, expected) of
+        (UFixed actualLevel, UFixed expectedLevel) | actualLevel /= expectedLevel -> mismatch
+        _ -> do
+            addUnivConstraint (ULeq actual expected)
+            addUnivConstraint (ULeq expected actual)
+  where
+    mismatch = throwError (TypeMismatch (Universe expected) (Universe actual))
 
 instantiateLeadingImplicits :: Context -> Expression -> Expression -> Elab (Expression, Expression)
 instantiateLeadingImplicits context expr exprType = do

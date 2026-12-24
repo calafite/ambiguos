@@ -131,7 +131,7 @@ testCoreData = do
     let fieldAlias = ident "FieldAlias"
         negativeThroughAlias =
             (environment [("Bad", declaration typeSort 0 [("MkBad", Global (DefinitionRef fieldAlias))])])
-                { globalTypes = Map.singleton fieldAlias (typeAt 1)
+                { globalTypes = Map.singleton fieldAlias typeSort
                 , globalDefinitions = Map.singleton fieldAlias (Pi Explicit (Pi Explicit (dataType "Bad") int) (dataType "Bad"))
                 }
     assert (validateGlobalEnv negativeThroughAlias == Left (NonStrictlyPositive (ident "Bad") (ident "MkBad") (ident "Bad"))) "positivity sees fields hidden behind a definition"
@@ -255,9 +255,9 @@ testCoreData = do
         "constructor field universe cannot exceed datatype sort"
     assert
         ( validated [("D", declaration (Pi Explicit (typeAt 1) typeSort) 1 [("C", Pi Explicit typeSort (apply (dataType "D") (Bound 0)))])]
-            == Left (ConstructorParameterDomainMismatch (ident "D") (ident "C") 0 (typeAt 1) typeSort)
+            == Left (InvalidConstructorType (ident "D") (ident "C") (TypeMismatch (typeAt 1) typeSort))
         )
-        "constructor parameter domain must match datatype parameter domain"
+        "constructor parameter domain must match datatype parameter domain, and a smaller universe does not fit"
 
     let badVoid =
             emptyGlobalEnv

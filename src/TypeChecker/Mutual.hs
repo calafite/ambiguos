@@ -81,7 +81,7 @@ import TypeChecker.Types (
     weakHeadNormalType,
  )
 import TypeChecker.Unify (instanceReady, requireNoPendingInstances, resolveOrDeferInstance, solvePendingInstances, unify)
-import TypeChecker.Universe (addUnivConstraint, extractUniverseLevel, freshUnivVar, solveUnivConstraints, sortsComparable, universeLevelToInt)
+import TypeChecker.Universe (addUnivConstraint, extractUniverseLevel, freshUnivVar, isPropLevel, solveUnivConstraints, universeLevelToInt)
 
 data ElabOps = ElabOps
     { opSynthesize :: Context -> Expression -> Elab (Expression, Expression)
@@ -927,19 +927,22 @@ checkMetaUniversesWith ops = do
                                     )
                                 )
                         Just actualLevel
-                            | not (sortsComparable actualLevel expectedLevel) && metaIsDeclared info ->
-                                throwError (TypeMismatch (Universe expectedLevel) (Universe actualLevel))
-                            | hasUniverseVariable actualLevel || hasUniverseVariable expectedLevel ->
+                            | isPropLevel actualLevel /= isPropLevel expectedLevel ->
+                                when (metaIsDeclared info) (throwError (TypeMismatch (Universe expectedLevel) (Universe actualLevel)))
+                            | hasUniverseVariable actualLevel || hasUniverseVariable expectedLevel -> do
                                 addUnivConstraint (ULeq actualLevel expectedLevel)
-                            | otherwise ->
-                                when (universeLevelToInt actualLevel > universeLevelToInt expectedLevel) $
-                                    throwError
-                                        ( UniverseInconsistency
-                                            ( "inferred type '"
-                                                <> prettyExpression zonkedSolution
-                                                <> "' lives in a larger universe than the one it is used at"
-                                            )
+                                addUnivConstraint (ULeq expectedLevel actualLevel)
+                            | actualLevel == expectedLevel -> pure ()
+                            | universeLevelToInt actualLevel > universeLevelToInt expectedLevel ->
+                                throwError
+                                    ( UniverseInconsistency
+                                        ( "inferred type '"
+                                            <> prettyExpression zonkedSolution
+                                            <> "' lives in a larger universe than the one it is used at"
                                         )
+                                    )
+                            | otherwise ->
+                                throwError (TypeMismatch (Universe expectedLevel) (Universe actualLevel))
                 _ -> pure ()
   where
     hasUniverseVariable level = case level of
