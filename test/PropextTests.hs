@@ -84,7 +84,7 @@ acceptedProbes =
     , ("identification of empty propositions", "emptyAgree :: Id Prop Falsum Falsum\nemptyAgree = propext (\\x -> x) (\\x -> x)\n")
     , ("a proof moved along the identification", "moved :: Id Nat Zero Zero\nmoved = J Prop Truth (\\p _ -> p) TruthIntro (Id Nat Zero Zero) sameProp\n")
     , ("a cast of data along the identification", "castData :: Bool\ncastData = J Prop Truth (\\p _ -> Bool) False (Id Nat Zero Zero) sameProp\n")
-    , ("two identifications are equal", "unique :: Id (Id Prop Truth (Id Nat Zero Zero)) sameProp (propext (\\_ -> Refl Nat Zero) (\\_ -> TruthIntro))\nunique = Refl (Id Prop Truth (Id Nat Zero Zero)) sameProp\n")
+    , ("two identifications are equal", "unique :: Id (Id Prop Truth (Id Nat Zero Zero)) sameProp (propext (\\x -> case x of { TruthIntro -> Refl Nat Zero }) (\\_ -> TruthIntro))\nunique = Refl (Id Prop Truth (Id Nat Zero Zero)) sameProp\n")
     ]
 
 -- | programs that must be refused, with text the diagnostic must contain.
@@ -118,6 +118,8 @@ testStrictRun base = do
         constructors = Set.fromList (map name ["True", "False", "TaggedTruth", "TaggedEqual"])
         evaluates expression = fmap fst (evalStrictClosedErased (strictErasure base) 5000 (contextValues base) constructors expression)
     assert (evaluates (Variable (name "sameProp")) == Right SValProof) "a strict run never evaluates the identification"
+    written <- orFail "identification parse" (parseExpression "propext (\\_ -> Refl Nat Zero) (\\_ -> TruthIntro)")
+    assert (evaluates written == Right SValProof) "a strict run takes the axiom applied to its arguments as a proof without evaluating them"
     assert (evaluates (Variable (name "castBool")) == Right (SValCon (name "True") [])) "a strict run moves a value along the identification without reading it"
     assert (evaluates (Variable (name "stuckTag")) == Right (SValCon (name "True") [])) "a strict run reads the tag of the value moved along the identification"
 
