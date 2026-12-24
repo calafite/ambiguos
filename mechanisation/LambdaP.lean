@@ -211,4 +211,5 @@ import LambdaP.Stages.Adequacy
 import LambdaP.Stages.ExampleSound
 import LambdaP.Stages.Equivalence
 import LambdaP.Stages.Tight
+import LambdaP.Stages.SourceCase
 import LambdaP.Stages.Cyclic

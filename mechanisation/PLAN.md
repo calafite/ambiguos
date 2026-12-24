@@ -976,11 +976,10 @@ not at the translated signature, because the definitions of the target are elimi
   evaluator which simulates and is not adequate, so the negative side is not vacuous). The assumption
   that the unfoldings are at most the cost is not used, only that their number is finite.
 - Stages/Tight: `depth_is_tight` (**prop:tight**: for every u ≥ 1 one run fact, every successful run
-  with u partial unfoldings, `T_{u-1}(b)` convertible to `False`, and reflexivity without the
-  translated type), `walk_value` (U^j(c) n is `True` when j ≥ n + 1 and `False` otherwise),
-  `check_runs` (the run takes 7 n + 6 steps). The body of the paper is a source case; here the case
-  is a structural block whose hypothesis is not used, and the recursive call is passed as a thunk.
-  Its text on a vector of counts is not mechanised.
+  has u unfoldings, the interpretation at depth u - 1 makes the boolean equal to `False`, and the run
+  proof is not typed there), `walk_value` (the unrolling at depth j is `True` at n exactly when
+  j ≥ n + 1), `check_runs` (the run takes 3 n + 3 steps and n + 1 unfoldings). The body is the source
+  case of the paper: c Zero = True, c (Succ n) = c n.
 - Stages/Cyclic: `cyclic_inconsistent` (**prop:cycle**, typed: the block and the later run fact are
   well-formed in the relaxed calculus, the run of `π₁ p` takes 11 steps and one unfolding, and a
   closed term has the empty type), `not_stratified` (the same signature is not well-formed in the
@@ -1112,4 +1111,9 @@ retained position has no erasure, and such a term must be written with the recur
    - Full/RealInduction: `Judg.erased` proves the code and the clauses of a term together.
    - Full/RealSplit: `ModelWorld.splits`. The typing of the selected method at the fields and at the
      recursion hypotheses is the chain of the recursor, taken at names with no code.
-3. prop:tight with the body of the paper and its count of n + 1 unfoldings.
+3. prop:tight with the body of the paper and its count of n + 1 unfoldings. **Done**
+   (`Stages/Tight.lean`).
+4. The program of the audit, `Stages/SourceCase.lean`. The block `q Zero = q Zero`, `q (Succ m) = True`:
+   `case_accepted` (with a source case the fact at every successor is accepted, in 3 steps and one
+   unfolding), `rec_refused` (with the recursor no fact is accepted), `bodies_equal` (the kernel proves
+   the two bodies equal). **Done**.

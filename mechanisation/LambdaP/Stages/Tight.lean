@@ -15,10 +15,9 @@ constant `False`. the run at `n` unfolds the constant `n + 1` times and returns 
 unrolling at depth `j` returns `True` at `n` when `j` is at least `n + 1` and `False` otherwise. so
 the interpretation one level below the number of unfoldings gives the wrong boolean.
 
-a partial body has no case analysis of its own in the kernel, because the source case is lowered to
-the recursor or to a structural clause. here the case is a structural block `descend f` which
-returns `True` at zero and calls `f` at the predecessor. its recursion hypothesis is not used, so
-its runtime clause is a case without a recursive call.
+the body is the one of the paper, a source case: `True` at zero, and the constant at the predecessor
+of a successor. it runs as a case on the argument, so a call computes no recursive result, and the
+count is one for each call.
 -/
 
 set_option autoImplicit false
@@ -56,19 +55,14 @@ abbrev motive : Tm := .lam true natType boolType
 abbrev clause (f : Tm) : Tm :=
   .lam true natType (.lam true boolType (.app true f.shift.shift (.var 1)))
 
-/-- the case on a natural number. -/
+/-- the recursor of the kernel for the case on a natural number. -/
 abbrev branch (f t : Tm) : Tm :=
   .elim 1 0 .nil (.cons motive .nil) (.cons truth (.cons (clause f) .nil)) .nil t
 
-/-- the structural block of the case, with the test as a fixed argument. -/
-def descend : Block :=
-  ⟨0, 1, [(true, testType)], .nil, .cons motive .nil, .cons truth (.cons (clause (.var 0)) .nil)⟩
-
-/-- the kernel term of the block. -/
-abbrev descendBody : Tm := .lam true testType (.lam true natType (branch (.var 1) (.var 0)))
-
-/-- the type of the block. -/
-abbrev descendType : Tm := .pi true testType testType
+/-- the source case on a natural number: `True` at zero, and the test at the predecessor of a
+successor. -/
+abbrev caseOf (f t : Tm) : Tm :=
+  .split 1 0 .nil (.cons motive .nil) (.cons truth (.cons (clause f) .nil)) .nil t
 
 /-- numerals are closed. -/
 theorem numeral_scoped (n m : Nat) : (numeral n).Scoped m := by
@@ -123,31 +117,39 @@ theorem clause (h : Naturals S) {f : Tm} (df : Judg S Γ (.typed f testType)) :
   .lam (h.type _) (.pi (i := 0) (j := 0) (h.bool _) (h.bool _)) (.lam (h.bool _) (h.bool _)
     (.app (B := boolType) ((df.weaken _).weaken _) (.var (.there .here))))
 
-/-- the case is a boolean. -/
-theorem branch (h : Naturals S) {f t : Tm} (df : Judg S Γ (.typed f testType))
-    (dt : Judg S Γ (.typed t natType)) : Judg S Γ (.typed (branch f t) boolType) := by
+/-- the methods of the case are typed. -/
+theorem methods (h : Naturals S) {f : Tm} (df : Judg S Γ (.typed f testType)) :
+    Judg S Γ (.fields (.cons motive .nil) (motiveTele 1 naturals 0 0 naturals.members)
+      (Tm.spineSub .nil blank)) ∧
+    Judg S Γ (.fields (.cons truth (.cons (Tight.clause f) .nil)) (methodTele 1 naturals)
+      (Tm.spineSub (.cons motive .nil) (Tm.spineSub .nil blank))) := by
   have step : Judg S Γ (.typed (Tight.clause f) (.pi true natType
       (.pi true (.app true motive (.var 0)) (.app true motive (Tight.succ (.var 1)))))) :=
     .conv (h.clause df) (.piCong (.reflexive (h.type _)) (.piCong
       (.symm (h.at_motive (.var .here)))
       (.symm (h.at_motive (h.succ (.var (.there .here)))))))
-  exact .conv (.elim (F := naturals) (l := 0) (motive := motive) h.numbers rfl rfl .nil
-    (.cons (.lam (h.type _) .sort (h.bool _)) .nil)
-    (.cons (.conv (boolRules h.booleans _).2.1 (.symm (h.at_motive (h.zero _))))
-      (.cons step .nil)) .nil dt) (h.at_motive dt)
+  exact ⟨.cons (.lam (h.type _) .sort (h.bool _)) .nil,
+    .cons (.conv (boolRules h.booleans _).2.1 (.symm (h.at_motive (h.zero _)))) (.cons step .nil)⟩
 
-/-- the kernel term of the block is typed. -/
-theorem descend (h : Naturals S) (Γ : Ctx) : Judg S Γ (.typed descendBody descendType) :=
-  .lam (h.test _) (h.test _) (.lam (h.type _) (h.bool _)
-    (h.branch (.var (.there .here)) (.var .here)))
+/-- the recursor is a boolean. -/
+theorem branch (h : Naturals S) {f t : Tm} (df : Judg S Γ (.typed f testType))
+    (dt : Judg S Γ (.typed t natType)) : Judg S Γ (.typed (branch f t) boolType) :=
+  .conv (.elim (F := naturals) (l := 0) (motive := motive) h.numbers rfl rfl .nil
+    (h.methods df).1 (h.methods df).2 .nil dt) (h.at_motive dt)
 
-/-- the case at zero is `True`. -/
+/-- the source case is a boolean. -/
+theorem case_typed (h : Naturals S) {f t : Tm} (df : Judg S Γ (.typed f testType))
+    (dt : Judg S Γ (.typed t natType)) : Judg S Γ (.typed (caseOf f t) boolType) :=
+  .conv (.split (F := naturals) (l := 0) (motive := motive) h.numbers rfl rfl .nil
+    (h.methods df).1 (h.methods df).2 .nil dt) (h.at_motive dt)
+
+/-- the recursor at zero is `True`. -/
 theorem branch_zero (h : Naturals S) {f : Tm} (df : Judg S Γ (.typed f testType)) :
     Judg S Γ (.equal (Tight.branch f Tight.zero) truth boolType) :=
   .iota (F := naturals) (C := ⟨[], .nil⟩) (method := truth) h.numbers rfl rfl rfl trivial trivial
     (h.branch df (h.zero _)) (boolRules h.booleans _).2.1
 
-/-- the case at a successor calls the test at the predecessor. -/
+/-- the recursor at a successor calls the test at the predecessor. -/
 theorem branch_succ (h : Naturals S) {f : Tm} (df : Judg S [] (.typed f testType)) (n : Nat) :
     Judg S [] (.equal (Tight.branch f (Tight.succ (Tight.numeral n)))
       (.app true f (Tight.numeral n)) boolType) := by
@@ -192,29 +194,17 @@ theorem branch_succ (h : Naturals S) {f : Tm} (df : Judg S [] (.typed f testType
   have out := Judg.beta (k := true) (B := boolType) (h.bool []) (h.bool _) wide hyp
   simpa [Tm.subst, closed_subst df.scoped, closed_subst (numeral_scoped n 0)] using out
 
-/-- the block computes to the case. -/
-theorem descend_unfold (h : Naturals S) (found : S.definitions 0 = some (descendType, descendBody))
-    {f t : Tm} (df : Judg S [] (.typed f testType)) (dt : Judg S [] (.typed t natType)) :
-    Judg S [] (.equal (.app true (.app true (.const 0) f) t) (Tight.branch f t) boolType) := by
-  have closed : f.shift = f := closed_rename df.scoped _
-  have open' : Judg S [testType] (.typed (.lam true natType (Tight.branch (.var 1) (.var 0)))
-      testType) := .lam (h.type _) (h.bool _) (h.branch (.var (.there .here)) (.var .here))
-  have unfold : Judg S [] (.equal (.const 0) descendBody descendType) :=
-    .unfold found (by simp [Tm.Scoped]) (h.descend []).scoped
-      (.pi (i := 0) (j := 0) (h.test _) (h.test _)) (h.descend [])
-  have one : Judg S [] (.equal (.app true (.const 0) f)
-      (.lam true natType (Tight.branch f.shift (.var 0))) testType) :=
-    .trans (.appCong (B := testType) unfold (.reflexive df))
-      (.beta (B := testType) (h.test _) (h.test _) open' df)
-  refine .trans (.appCong (B := boolType) one (.reflexive dt)) ?_
-  have out := Judg.beta (k := true) (B := boolType) (h.type []) (h.bool _)
-    (h.branch (df.weaken natType) (.var .here)) dt
-  have inst : (Tight.branch f.shift (.var 0)).inst t = Tight.branch f t := by
-    rw [closed]
-    simp [Tm.inst, Tm.subst, Sub.up, Sub.cons, closed_subst df.scoped, closed]
-    rfl
-  rw [inst] at out
-  exact out
+/-- the source case at zero is `True`. -/
+theorem case_zero (h : Naturals S) {f : Tm} (df : Judg S Γ (.typed f testType)) :
+    Judg S Γ (.equal (caseOf f Tight.zero) truth boolType) :=
+  .trans (.splitElim (h.case_typed df (h.zero _)) (h.branch df (h.zero _))) (h.branch_zero df)
+
+/-- the source case at a successor is the test at the predecessor. -/
+theorem case_succ (h : Naturals S) {f : Tm} (df : Judg S [] (.typed f testType)) (n : Nat) :
+    Judg S [] (.equal (caseOf f (Tight.succ (Tight.numeral n)))
+      (.app true f (Tight.numeral n)) boolType) :=
+  .trans (.splitElim (h.case_typed df (h.succ (h.numeral _ n)))
+    (h.branch df (h.succ (h.numeral _ n)))) (h.branch_succ df n)
 
 end Naturals
 
@@ -224,30 +214,26 @@ end Naturals
 def base : Base := ⟨⟨signature.family 1 naturals, fun _ => none⟩, fun _ _ => none⟩
 
 /-- the partial constant. -/
-abbrev walk : Tm := .const 1
+abbrev walk : Tm := .const 0
 
 /-- its witness, the constant `False`. -/
 abbrev walkWitness : Tm := .lam true natType falsity
 
-/-- its body with a term in place of the constant. -/
-abbrev walkBody (c : Tm) : Tm :=
-  .lam true natType
-    (.app true (.app true (.const 0) (.lam true natType (.app true c (.var 0)))) (.var 0))
+/-- its body with a term in place of the constant: `True` at zero, and the term at the predecessor
+of a successor. -/
+abbrev walkBody (c : Tm) : Tm := .lam true natType (caseOf c (.var 0))
 
 /-- the partial block of one constant. -/
-def walkBlock : List Partial := [⟨1, testType, walkWitness, walkBody walk⟩]
-
-/-- the stage of the structural block. -/
-def caseStage : Stages := [.block descend fun _ => descendType]
+def walkBlock : List Partial := [⟨0, testType, walkWitness, walkBody walk⟩]
 
 /-- the prefix of the run fact. -/
-def stages : Stages := .partials walkBlock :: caseStage
+def stages : Stages := [.partials walkBlock]
 
 /-- the boolean of the run fact. -/
 abbrev check (n : Nat) : Tm := .app true walk (numeral n)
 
 /-- **the signature with one run fact**: the test at `n`, with its cost as the budget. -/
-def tight (n : Nat) : Stages := .fact (check n) (7 * n + 6) :: stages
+def tight (n : Nat) : Stages := .fact (check n) (3 * n + 3) :: stages
 
 /-- the base is formed. -/
 theorem formed : base.Formed where
@@ -259,58 +245,44 @@ theorem formed : base.Formed where
 theorem naturals_in (r : Stages) : Naturals (load base r).sig :=
   ⟨by rw [(load_tables base r).1]; rfl, by rw [(load_tables base r).1]; rfl⟩
 
-/-- the structural block is well-formed. -/
-theorem case_formed : WellFormed strict base caseStage := by
-  refine .block (F := naturals) (.base formed) rfl ?_
-  intro j M h
-  cases j with
-  | succ j => cases j <;> cases h
-  | zero =>
-    cases h
-    have nat := naturals_in []
-    refine ⟨⟨rfl, rfl⟩, ⟨⟨0, ?_⟩, ?_⟩, ?_, rfl⟩
-    · exact (Judg.pi (k := true) (i := 0) (j := 0) (nat.test []) (nat.test _)).source rfl
-    · exact (nat.descend []).source rfl
-    · change Erasable _ descendBody
-      simp [Erasable, Tm.rename]
-
-/-- the block is a definition after its stage. -/
-theorem case_defined : (load base caseStage).sig.definitions 0 = some (descendType, descendBody) :=
-  rfl
+/-- the source case over the constant is typed in the scope of the block. the typing of a kernel term
+holds for a test in a context, and the constant is such a test. -/
+theorem body_source (Γ : Ctx) : Judge strict base stages (natType :: Γ)
+    (.typed (caseOf walk (.var 0)) boolType) := by
+  have nat := naturals_in stages
+  have type : ∀ Δ, Judge strict base stages Δ (.typed natType (.sort 0)) :=
+    fun Δ => (nat.type Δ).source rfl
+  have bool : ∀ Δ, Judge strict base stages Δ (.typed boolType (.sort 0)) :=
+    fun Δ => (nat.bool Δ).source rfl
+  have call : ∀ Δ, Judge strict base stages Δ (.typed walk testType) :=
+    fun _ => .partialConst (d := ⟨0, testType, walkWitness, walkBody walk⟩) rfl
+  have step : Judge strict base stages (natType :: Γ) (.typed (clause walk) (.pi true natType
+      (.pi true (.app true motive (.var 0)) (.app true motive (succ (.var 1)))))) := by
+    refine .conv (.lam (type _) (.pi (i := 0) (j := 0) (bool _) (bool _)) (.lam (bool _) (bool _)
+      (Judge.app (call _) (.var (.there .here))))) (.piCong (.reflexive (type _)) (.piCong
+        (.symm ((nat.at_motive (.var .here)).source rfl))
+        (.symm ((nat.at_motive (nat.succ (.var (.there .here)))).source rfl))))
+  exact .conv (.split (F := naturals) (l := 0) (motive := motive) nat.numbers rfl rfl .nil
+    (.cons ((Judg.lam (nat.type _) .sort (nat.bool _)).source rfl) .nil)
+    (.cons (.conv ((boolRules nat.booleans _).2.1.source rfl)
+      (.symm ((nat.at_motive (nat.zero _)).source rfl))) (.cons step .nil)) .nil (.var .here))
+    ((nat.at_motive (.var .here)).source rfl)
 
 /-- the partial constant is well-formed. -/
 theorem stages_formed : WellFormed strict base stages := by
-  have nat := naturals_in caseStage
+  have nat := naturals_in []
   have nat' := naturals_in stages
-  refine .partials case_formed (by simp [walkBlock]) ?_ ?_ ?_ ?_ <;> intro d m <;>
+  refine .partials (.base formed) (by simp [walkBlock]) ?_ ?_ ?_ ?_ <;> intro d m <;>
     simp only [walkBlock, List.mem_singleton] at m <;> subst m
   · exact ⟨rfl, rfl⟩
   · exact ⟨⟨0, (nat.test []).source rfl⟩, (Judg.lam (nat.type []) (nat.bool _)
       (boolRules nat.booleans _).2.2).source rfl⟩
-  · have type : ∀ Γ, Judge strict base stages Γ (.typed natType (.sort 0)) :=
-      fun Γ => (nat'.type Γ).source rfl
-    have bool : ∀ Γ, Judge strict base stages Γ (.typed boolType (.sort 0)) :=
-      fun Γ => (nat'.bool Γ).source rfl
-    have call : ∀ Γ, Judge strict base stages Γ (.typed walk testType) :=
-      fun _ => .partialConst (d := ⟨1, testType, walkWitness, walkBody walk⟩) rfl
-    have head : ∀ Γ, Judge strict base stages Γ (.typed (.const 0) descendType) := by
-      intro Γ
-      have out : Judg (load base stages).sig Γ (.typed (.const 0) descendType) :=
-        .const (body := descendBody) rfl (by simp [Tm.Scoped]) (nat'.descend []).scoped
-          (.pi (i := 0) (j := 0) (nat'.test _) (nat'.test _)) (nat'.descend [])
-      exact out.source rfl
-    have inner : ∀ Γ, Judge strict base stages Γ
-        (.typed (.lam true natType (.app true walk (.var 0))) testType) := fun Γ =>
-      .lam (type _) (bool _) (Judge.app (call _) (.var .here))
-    have two : ∀ Γ, Judge strict base stages Γ (.typed (.app true (.const 0)
-        (.lam true natType (.app true walk (.var 0)))) testType) :=
-      fun Γ => Judge.app (head _) (inner _)
-    exact .lam (type _) (bool _) (Judge.app (two _) (.var .here))
-  · exact ⟨⟨by simp [Erasable], rfl⟩, ⟨by simp [Erasable], rfl⟩⟩
+  · exact .lam ((nat'.type _).source rfl) ((nat'.bool _).source rfl) (body_source [])
+  · exact ⟨⟨by simp [Erasable], rfl⟩, ⟨by simp [Erasable, Tm.shift, Tm.rename], rfl⟩⟩
 
 /-- the test is a boolean. -/
 theorem check_typed (n : Nat) : Judge strict base stages [] (.typed (check n) boolType) :=
-  Judge.app (.partialConst (d := ⟨1, testType, walkWitness, walkBody walk⟩) rfl)
+  Judge.app (.partialConst (d := ⟨0, testType, walkWitness, walkBody walk⟩) rfl)
     (((naturals_in stages).numeral [] n).source rfl)
 
 /-! ## the run -/
@@ -343,55 +315,40 @@ theorem numeral_runs (R : Runtime) (env : Val) (n : Nat) :
   | zero => exact .con .nil
   | succ n ih => exact .con (.pair ih .nil)
 
-/-- the runtime clause of the structural block. -/
-def descendCode : Expr :=
-  .lam (.lam (.case (.var 0) (.alt (tag 1 0 0) (.con (tag 0 0 1) .nil)
-    (.alt (tag 1 0 1) (.app (.var 2) (.var 0)) .noalt))))
-
-/-- the runtime body of the partial constant. -/
+/-- the runtime body of the partial constant: a case on the argument, with no recursive result. -/
 def walkCode : Expr :=
-  .lam (.app (.app (.glob (totalName 0)) (.lam (.app (.glob (.part 1)) (.var 0)))) (.var 0))
-
-/-- the compiled block. -/
-theorem descend_code : (machine base stages).globals (totalName 0) = some descendCode := rfl
+  .lam (.case (.var 0) (.alt (tag 1 0 0) (.con (tag 0 0 1) .nil)
+    (.alt (tag 1 0 1) (.app (.glob (.part 0)) (.var 0)) .noalt)))
 
 /-- the compiled partial constant. -/
-theorem walk_code : (machine base stages).globals (.part 1) = some walkCode := rfl
+theorem walk_code : (machine base stages).globals (.part 0) = some walkCode := rfl
 
-/-- **the run at `n`** unfolds the constant `n + 1` times in `7 n + 6` steps, wherever the argument
+/-- **the run at `n`** unfolds the constant `n + 1` times in `3 n + 3` steps, wherever the argument
 is a value of the environment or a numeral. -/
 theorem walk_runs (n : Nat) : ∀ (env : Val) (arg : Expr),
     Eval (machine base stages) env arg 0 0 (natValue n) →
-    Eval (machine base stages) env (.app (.glob (.part 1)) arg) (7 * n + 6) (n + 1) trueValue := by
+    Eval (machine base stages) env (.app (.glob (.part 0)) arg) (3 * n + 3) (n + 1) trueValue := by
   induction n with
   | zero =>
     intro env arg d
-    exact .app (s₁ := 1) (u₁ := 1) (s₂ := 0) (u₂ := 0) (s₃ := 4) (u₃ := 0)
-      (.glob (name := .part 1) (s := 0) (u := 0) walk_code .lam) d
-      (.app (s₁ := 2) (u₁ := 0) (s₂ := 0) (u₂ := 0) (s₃ := 1) (u₃ := 0)
-        (.app (s₁ := 1) (u₁ := 0) (s₂ := 0) (u₂ := 0) (s₃ := 0) (u₃ := 0)
-          (.glob (name := totalName 0) (s := 0) (u := 0) descend_code .lam) .lam .lam)
-        (.var rfl) (.caseCon (s₁ := 0) (u₁ := 0) (s₂ := 0) (u₂ := 0) (.var rfl) rfl (.con .nil)))
+    exact .app (s₁ := 1) (u₁ := 1) (s₂ := 0) (u₂ := 0) (s₃ := 1) (u₃ := 0)
+      (.glob (name := .part 0) (s := 0) (u := 0) walk_code .lam) d
+      (.caseCon (s₁ := 0) (u₁ := 0) (s₂ := 0) (u₂ := 0) (.var rfl) rfl (.con .nil))
   | succ n ih =>
     intro env arg d
     have inner := fun env' => ih (.pair (natValue n) env') (.var 0) (.var rfl)
     have out := Eval.app (s₁ := 1) (u₁ := 1) (s₂ := 0) (u₂ := 0)
-      (.glob (name := .part 1) (s := 0) (u := 0) walk_code .lam) d
-      (.app (s₁ := 2) (u₁ := 0) (s₂ := 0) (u₂ := 0)
-        (.app (s₁ := 1) (u₁ := 0) (s₂ := 0) (u₂ := 0) (s₃ := 0) (u₃ := 0)
-          (.glob (name := totalName 0) (s := 0) (u := 0) descend_code .lam) .lam .lam)
-        (.var rfl) (.caseCon (s₁ := 0) (u₁ := 0) (.var rfl) rfl
-          (.app (s₁ := 0) (u₁ := 0) (s₂ := 0) (u₂ := 0) (.var rfl) (.var rfl) (inner _))))
-    have steps : 1 + 0 + (2 + 0 + (0 + (0 + 0 + (7 * n + 6) + 1) + 1) + 1) + 1 =
-        7 * (n + 1) + 6 := by omega
-    have unfoldings : 1 + 0 + (0 + 0 + (0 + (0 + 0 + (n + 1)))) = n + 1 + 1 := by omega
+      (.glob (name := .part 0) (s := 0) (u := 0) walk_code .lam) d
+      (.caseCon (s₁ := 0) (u₁ := 0) (.var rfl) rfl (inner _))
+    have steps : 1 + 0 + (0 + (3 * n + 3) + 1) + 1 = 3 * (n + 1) + 3 := by omega
+    have unfoldings : 1 + 0 + (0 + (n + 1)) = n + 1 + 1 := by omega
     rw [steps, unfoldings] at out
     exact out
 
 /-- the recorded run of the fact. -/
 theorem check_runs (n : Nat) :
-    Succeeds strict base stages (check n) (7 * n + 6) (7 * n + 6) (n + 1) := by
-  refine ⟨.app (.glob (.part 1)) (natCode n), ?_, walk_runs n _ _ (numeral_runs _ _ n),
+    Succeeds strict base stages (check n) (3 * n + 3) (3 * n + 3) (n + 1) := by
+  refine ⟨.app (.glob (.part 0)) (natCode n), ?_, walk_runs n _ _ (numeral_runs _ _ n),
     Nat.le_refl _⟩
   have code := numeral_code n
   unfold sourceCode at code ⊢
@@ -421,23 +378,25 @@ theorem check_unfoldings {n budget steps unfoldings : Nat}
 /-! ## the unrollings -/
 
 /-- the unrolling of the constant at a depth. -/
-abbrev walkAt (k j : Nat) : Tm := unroll (uniform k caseStage) walkBlock j 1
+abbrev walkAt (k j : Nat) : Tm := unroll (uniform k []) walkBlock j 0
 
-/-- the target of the interpretation, which has the structural block. -/
+/-- the target of the interpretation, -/
 abbrev walkTarget (k : Nat) : Signature := (uniformTarget base k stages).sig
 
 /-- the target has the two families. -/
 theorem target_naturals (k : Nat) : Naturals (walkTarget k) := ⟨rfl, rfl⟩
 
-/-- the target has the structural block. -/
-theorem target_defined (k : Nat) :
-    (walkTarget k).definitions 0 = some (descendType, descendBody) := rfl
-
 /-- the unrolling at depth zero is the witness. -/
 theorem walk_zero (k : Nat) : walkAt k 0 = walkWitness := rfl
 
-/-- the unrolling at a successor depth is the body over the previous one. -/
-theorem walk_succ (k j : Nat) : walkAt k (j + 1) = walkBody (walkAt k j) := rfl
+/-- the unrolling at a successor depth is the body over the previous one, which is closed. -/
+theorem walk_succ (k j : Nat) (closed : (walkAt k j).Scoped 0) :
+    walkAt k (j + 1) = walkBody (walkAt k j) := by
+  have same : (walkAt k j).shift = walkAt k j := closed_rename closed _
+  change Tm.lam true natType (.split 1 0 .nil (.cons motive .nil) (.cons truth (.cons
+    (.lam true natType (.lam true boolType (.app true (walkAt k j) (.var 1)))) .nil)) .nil
+      (.var 0)) = _
+  simp only [walkBody, caseOf, clause, same]
 
 /-- a closed typed term is typed in every context. -/
 theorem closed_typed {t A : Tm} (d : Judg S [] (.typed t A)) (Γ : Ctx) :
@@ -445,21 +404,10 @@ theorem closed_typed {t A : Tm} (d : Judg S [] (.typed t A)) (Γ : Ctx) :
   have moved := d.rename (Δ := Γ) (r := fun n => n) (fun _ _ found => by cases found)
   simpa only [Form.rename, Tm.rename_id] using moved
 
-/-- a call of a closed test, as a test. -/
-theorem call_typed (nat : Naturals S) {c : Tm} (dc : Judg S [] (.typed c testType)) (Γ : Ctx) :
-    Judg S Γ (.typed (.lam true natType (.app true c (.var 0))) testType) :=
-  .lam (nat.type _) (nat.bool _) (.app (B := boolType) (closed_typed dc _) (.var .here))
-
 /-- the body of the constant under its binder, over a closed test. -/
-theorem body_typed (nat : Naturals S)
-    (found : S.definitions 0 = some (descendType, descendBody)) {c : Tm}
-    (dc : Judg S [] (.typed c testType)) :
-    Judg S [natType] (.typed (.app true (.app true (.const 0)
-      (.lam true natType (.app true c (.var 0)))) (.var 0)) boolType) := by
-  have head : Judg S [natType] (.typed (.const 0) descendType) :=
-    .const found (by simp [Tm.Scoped]) (nat.descend []).scoped
-      (.pi (i := 0) (j := 0) (nat.test _) (nat.test _)) (nat.descend [])
-  exact .app (B := boolType) (.app (B := testType) head (call_typed nat dc _)) (.var .here)
+theorem body_typed (nat : Naturals S) {c : Tm} (dc : Judg S [] (.typed c testType)) :
+    Judg S [natType] (.typed (caseOf c (.var 0)) boolType) :=
+  nat.case_typed (closed_typed dc _) (.var .here)
 
 /-- every unrolling is a test. -/
 theorem walk_typed (k j : Nat) : Judg (walkTarget k) [] (.typed (walkAt k j) testType) := by
@@ -469,8 +417,8 @@ theorem walk_typed (k j : Nat) : Judg (walkTarget k) [] (.typed (walkAt k j) tes
     rw [walk_zero]
     exact .lam (nat.type _) (nat.bool _) (boolRules nat.booleans _).2.2
   | succ j ih =>
-    rw [walk_succ]
-    exact .lam (nat.type _) (nat.bool _) (body_typed nat (target_defined k) ih)
+    rw [walk_succ k j ih.scoped]
+    exact .lam (nat.type _) (nat.bool _) (body_typed nat ih)
 
 /-- **the unrolling at depth `j` is `True` at `n` exactly when `j` is at least `n + 1`**, and is
 `False` otherwise. -/
@@ -486,28 +434,25 @@ theorem walk_value (k j : Nat) : ∀ n, Judg (walkTarget k) []
   | succ j ih =>
     intro n
     have prev := walk_typed k j
-    have call := call_typed nat prev []
     have num := nat.numeral [] n
-    rw [walk_succ]
     have one : Judg (walkTarget k) [] (.equal (.app true (walkBody (walkAt k j)) (numeral n))
-        (.app true (.app true (.const 0) (.lam true natType (.app true (walkAt k j) (.var 0))))
-          (numeral n)) boolType) := by
+        (caseOf (walkAt k j) (numeral n)) boolType) := by
       have out := Judg.beta (k := true) (B := boolType) (nat.type []) (nat.bool _)
-        (body_typed nat (target_defined k) prev) num
-      simpa [Tm.inst, Tm.subst, Sub.up, Sub.cons, closed_subst prev.scoped] using out
-    refine .trans one (.trans (nat.descend_unfold (target_defined k) call num) ?_)
+        (body_typed nat prev) num
+      have closed : (walkAt k j).shift = walkAt k j := closed_rename prev.scoped _
+      have one : (Tm.var 0).shift = .var 1 := rfl
+      have inst : (caseOf (walkAt k j) (.var 0)).inst (numeral n) =
+          caseOf (walkAt k j) (numeral n) := by
+        simp [Tm.inst, Tm.subst, Sub.up, Sub.cons, closed, one, closed_subst prev.scoped]
+      rwa [inst] at out
+    rw [walk_succ k j prev.scoped]
+    refine .trans one ?_
     cases n with
     | zero =>
       rw [ite_eq_left (by omega)]
-      exact nat.branch_zero call
+      exact nat.case_zero prev
     | succ n =>
-      have step : Judg (walkTarget k) [] (.equal
-          (.app true (.lam true natType (.app true (walkAt k j) (.var 0))) (numeral n))
-          (.app true (walkAt k j) (numeral n)) boolType) := by
-        have out := Judg.beta (k := true) (B := boolType) (nat.type []) (nat.bool _)
-          (.app (B := boolType) (closed_typed prev _) (.var .here)) (nat.numeral [] n)
-        simpa [Tm.inst, Tm.subst, Sub.cons, closed_subst prev.scoped] using out
-      refine .trans (nat.branch_succ call n) (.trans step ?_)
+      refine .trans (nat.case_succ prev n) ?_
       have out := ih n
       by_cases small : n < j
       · rw [ite_eq_left small] at out
@@ -547,20 +492,18 @@ theorem depth_is_tight (u : Nat) (pos : 1 ≤ u) :
     rw [check_close]
     have out := walk_value n n n
     rwa [ite_eq_right (Nat.lt_irrefl n)] at out
-  refine ⟨stages, check n, 7 * n + 6, tight_formed n, ?_, ⟨_, check_runs n⟩, check_unfoldings,
+  refine ⟨stages, check n, 3 * n + 3, tight_formed n, ?_, ⟨_, check_runs n⟩, check_unfoldings,
     value, ?_⟩
   · intro _ _ _ _ f
     cases f with
-    | there f => cases f with
-      | there f => cases f
+    | there f => cases f
   · intro proof
     have nat := target_naturals n
     have un : Unrolled strictRun base (fun _ => n) stages :=
       WellFormed.unrolled (run := strictRun) stages_formed (NoFacts.justified (by
         intro _ _ _ _ f
         cases f with
-        | there f => cases f with
-          | there f => cases f))
+        | there f => cases f))
     have wrong : Judg (walkTarget n) [] (.typed (.app true refute reflTrue) .void) :=
       .app (B := .void) (refute_typed nat.booleans) (.conv proof
         (.idCong (.reflexive (nat.bool _)) value (.reflexive (boolRules nat.booleans _).2.1)))

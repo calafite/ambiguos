@@ -115,6 +115,7 @@ rule and side condition of the paper to its Lean clause. No rule of `Full/` is c
 | thm:conservativity | `conservativity`, `conservative`, `consistent` | `Conservativity.lean` |
 | cor:iff | `conservativity_iff` | `Equivalence.lean` |
 | prop:tight | `depth_is_tight` | `Tight.lean` |
+| A source case has no recursive result (lines 600 to 602) | `case_accepted`, `rec_refused` | `SourceCase.lean` |
 | prop:cycle | `cyclic_inconsistent`, `not_stratified`, `kept_rejected` | `Cyclic.lean` |
 
 No theorem of the table has a hypothesis on the base besides that it is formed (`Base.Formed`), in
