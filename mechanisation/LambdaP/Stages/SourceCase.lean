@@ -9,10 +9,10 @@ import LambdaP.Stages.Tight
 /-!
 # a source case and the recursor accept other run facts
 
-the block `q Zero = q Zero`, `q (Succ m) = True` loops at zero only. with a source case the call at a
-successor returns `True`, so the fact is accepted. the same block written with the recursor computes
-the method for zero and the recursive result first, so no call returns and no fact is accepted. the
-two bodies are equal in the kernel.
+the block `q Zero = q Zero`, `q (Succ m) = True` loops at zero only. with a source case the call at
+a successor returns `True`, so the fact is accepted. the same block written with the recursor
+computes the method for zero and the recursive result first, so no call returns and no fact is
+accepted. the two bodies are equal in the kernel.
 -/
 
 set_option autoImplicit false
@@ -31,7 +31,8 @@ abbrev clauses : Tm :=
   .cons (.app true q zero) (.cons (.lam true natType (.lam true boolType truth)) .nil)
 
 /-- the body as a source case. -/
-abbrev caseBody : Tm := .lam true natType (.split 1 0 .nil (.cons motive .nil) clauses .nil (.var 0))
+abbrev caseBody : Tm := .lam true natType
+    (.split 1 0 .nil (.cons motive .nil) clauses .nil (.var 0))
 
 /-- the body with the recursor. -/
 abbrev recBody : Tm := .lam true natType (.elim 1 0 .nil (.cons motive .nil) clauses .nil (.var 0))
@@ -55,8 +56,10 @@ theorem clauses_typed (body : Tm) (Γ : Ctx) : Judge strict base (block body) Γ
     fun Δ => (nat.bool Δ).source rfl
   have first : Judge strict base (block body) Γ (.typed (.app true q zero) boolType) :=
     Judge.app (call body _) ((nat.zero _).source rfl)
-  have step : Judge strict base (block body) Γ (.typed (.lam true natType (.lam true boolType truth))
-      (.pi true natType (.pi true (.app true motive (.var 0)) (.app true motive (succ (.var 1)))))) :=
+  have step : Judge strict base (block body) Γ
+      (.typed (.lam true natType (.lam true boolType truth))
+      (.pi true natType (.pi true (.app true motive (.var 0)) (.app true motive (succ (.var 1))))))
+          :=
     .conv (.lam (type _) (.pi (i := 0) (j := 0) (bool _) (bool _)) (.lam (bool _) (bool _)
       ((boolRules nat.booleans _).2.1.source rfl))) (.piCong (.reflexive (type _)) (.piCong
         (.symm ((nat.at_motive (.var .here)).source rfl))

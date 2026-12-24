@@ -116,7 +116,9 @@ rule and side condition of the paper to its Lean clause. No rule of `Full/` is c
 | cor:iff | `conservativity_iff` | `Equivalence.lean` |
 | prop:tight | `depth_is_tight` | `Tight.lean` |
 | A source case has no recursive result (lines 600 to 602) | `case_accepted`, `rec_refused` | `SourceCase.lean` |
-| prop:cycle | `cyclic_inconsistent`, `not_stratified`, `kept_rejected` | `Cyclic.lean` |
+| prop:cycle | `cyclic_inconsistent`, `not_stratified`, `only_the_body`, `kept_not_formed` | `Cyclic.lean` |
+| Remarks after thm:conservativity: depth max N_i, any typed interpretation | `budgets_suffice`, `any_interpretation` | `Remarks.lean` |
+| The equation of the unrolling, at every well-formed prefix | `unroll_succ_holds` | `Remarks.lean` |
 
 No theorem of the table has a hypothesis on the base besides that it is formed (`Base.Formed`), in
 any order of families, tables and definitions. `ExampleSound.lean` applies them to a signature with

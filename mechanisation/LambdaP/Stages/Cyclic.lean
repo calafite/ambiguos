@@ -608,4 +608,77 @@ theorem kept_rejected (inner : Nat → Option (Tm × Nat)) (budget steps unfoldi
   cases run with
   | app _ ranArgument _ => exact kept_diverges _ _ _ _ ranArgument
 
+/-- **only the check of the body uses the relaxation.** every other check of the example is made in
+the calculus of the paper, so a relaxation for bodies alone is already inconsistent. -/
+theorem only_the_body :
+    WellFormed strict base projections ∧
+    Checked strict base projections pairType witness ∧
+    Runnable base projections witness ∧ Runnable base loop body ∧
+    Judge (relaxed inner) base loop [] (.typed body pairType) ∧
+    Judge strict base loop [] (.typed probe boolType) ∧
+    (∃ steps, Succeeds strict base loop probe budget steps 1) ∧
+    Judge strict base stages [] (.typed contradiction .void) := by
+  have known := records_in projections
+  obtain ⟨bool, _, no⟩ := boolRules known.booleans []
+  have runs : ∃ steps, Succeeds strict base loop probe budget steps 1 := probe_runs inner
+  refine ⟨projections_formed _, ⟨⟨0, (known.type []).source rfl⟩,
+    (known.record no (.refl bool no)).source rfl⟩, ⟨by simp [Erasable], rfl⟩,
+    ⟨by simp [Erasable], rfl⟩, body_typed loop_after (inner_fact _), probe_typed loop_after _,
+    runs, contradiction_typed stages_after ?_⟩
+  obtain ⟨_, e, code, run, small⟩ := runs
+  exact .byRun .here (probe_typed loop_after _) probe_scoped code run small
+
+/-- the scope of the relaxed calculus is wider than the sentence of the paper: a total definition right
+after the block may use the inner fact too. the example does not use this. -/
+theorem wider : WellFormed (relaxed inner) base
+    (.total 9 (.id boolType probe truth) (.byRun innerNumber) :: loop) := by
+  have bool := fun Γ => (boolRules (records_in loop).booleans Γ).1.source (K := relaxed inner)
+    (B := base) (r := loop) rfl
+  have yes := fun Γ => (boolRules (records_in loop).booleans Γ).2.1.source (K := relaxed inner)
+    (B := base) (r := loop) rfl
+  exact .total loop_formed ⟨rfl, rfl⟩ ⟨⟨0, .id (bool _) (probe_typed loop_after _) (yes _)⟩,
+    inner_fact _⟩ ⟨by simp [Erasable], rfl⟩
+
+/-- in the calculus of the paper the body is not typed, whatever number the inner fact has. -/
+theorem body_not_strict (i : Nat) (T : Tm) :
+    ¬ Judge strict base loop [] (.typed (pair truth (joined probe (.byRun i) proofField)) T) := by
+  intro d
+  have u := d.uses
+  simp only [Tm.Uses] at u
+  have : InScope strict loop i := by grind
+  obtain ⟨_, _, _, s⟩ := this
+  cases s with | there s => cases s with | there s => cases s with | there s => cases s
+
+/-- a run proof with a recorded successful run. -/
+def Ran (K : Calculus) (B : Base) (r : Stages) (i : Nat) : Prop :=
+  ∃ earlier b n e s u, K.scope r i earlier b n ∧ sourceCode B earlier b = some e ∧
+    K.run (machine B earlier) e s u trueValue ∧ s ≤ n
+
+/-- every run proof of a typed term has a recorded successful run. -/
+theorem ran {K : Calculus} {B : Base} {r : Stages} {Γ : Ctx} {J : Form} (d : Judge K B r Γ J) :
+    Named (Known B r) (Ran K B r) J := by
+  induction d <;> simp only [Named, Tm.Uses, Tm.IsSpine] at *
+  case const found _ _ _ _ _ _ => exact .inl (by rw [found]; rfl)
+  case partialConst found => exact .inr (by rw [found]; rfl)
+  case byRun scope _ _ code run small _ => exact ⟨_, _, _, _, _, _, scope, code, run, small⟩
+  case litCase branches _ _ _ _ p bs d s =>
+    obtain ⟨n, hn⟩ := Tm.fresh _
+    exact ⟨p, branches.uses bs, d n (hn n (Nat.le_refl _)), s⟩
+  all_goals grind
+
+/-- **the relaxed calculus rejects the block with the other orientation.** -/
+theorem kept_not_formed : ¬ WellFormed (relaxed inner) base keptLoop := by
+  intro wf
+  cases wf with
+  | partials _ _ _ _ bodies _ =>
+    have u : keptBody.Uses (Known base keptLoop) (Ran (relaxed inner) base keptLoop) :=
+      ran (bodies _ (List.mem_singleton.mpr rfl))
+    simp only [Tm.Uses] at u
+    have : Ran (relaxed inner) base keptLoop innerNumber := by grind
+    obtain ⟨earlier, b, n, e, s, v, scope, code, run, small⟩ := this
+    rcases scope with h | ⟨_, rfl, _, h⟩
+    · cases h with | there h => cases h with | there h => cases h with | there h => cases h
+    · cases h
+      exact kept_rejected inner budget s v ⟨e, code, run, small⟩
+
 end LambdaP.Full.Stages.Cyclic

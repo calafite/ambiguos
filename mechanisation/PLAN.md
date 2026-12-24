@@ -984,7 +984,16 @@ not at the translated signature, because the definitions of the target are elimi
   well-formed in the relaxed calculus, the run of `π₁ p` takes 11 steps and one unfolding, and a
   closed term has the empty type), `not_stratified` (the same signature is not well-formed in the
   calculus of the paper), `kept_diverges` and `kept_rejected` (the other orientation has no run).
-  The relaxed rule is `cyclicScope`: only the scope of T-ByRun changes.
+  The relaxed rule is `cyclicScope`: only the scope of T-ByRun changes. `only_the_body`: every check of
+  the example but the one of the body holds in the calculus of the paper. `kept_not_formed`: the block
+  with the other orientation is not well-formed in the relaxed calculus.
+- Stages/Remarks: `base_exact` (with no stage the source judgement is the pure judgement),
+  `budgets_suffice` (the theorem at depth max N_i), `any_interpretation` (every typed interpretation
+  which keeps the base gives conservativity), `unroll_succ_holds` (the equation of the unrolling at every
+  well-formed prefix), `no_void_partial`.
+- A method of a structural block, and of a source case, must be written as abstractions: the clause is
+  read under them. `Method.short_refused` and `Method.long_formed` show that a method given as a variable
+  is refused and that its expansion is accepted, so no function is lost.
 - Stages/ExampleSound: the example with nested run facts meets every hypothesis of `conservativity` at
   depth two (`depth_two`), is conservative and consistent, and `depth_zero` shows that the
   interpretation with witnesses does not justify its facts.
