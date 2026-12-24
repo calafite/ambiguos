@@ -11,3 +11,4 @@ import LeanTheory.Unrolling
 import LeanTheory.Booleans
 import LeanTheory.Dependency
 import LeanTheory.Explicit
+import LeanTheory.Consistency
