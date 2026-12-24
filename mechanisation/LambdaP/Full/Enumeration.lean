@@ -1,7 +1,7 @@
 /-
 author: Walter Linhares
 created: 2026-12-23
-modified: 2026-12-23
+modified: 2026-12-24
 -/
 
 import LambdaP.Full.Iota
@@ -21,7 +21,7 @@ variable {S : Signature} {R : Runtime} {F : Family} {f j l c : Nat} {M : Member}
 
 /-- a nullary method already has the instantiated motive as its type. -/
 theorem CasesAt.nullary (h : CasesAt S R f F l p ms hs q mt ht)
-    (mem : F.members[j]? = some M) (ctor : M.ctors[c]? = some C)
+    (mem : F.members[j]? = some M) (_ctor : M.ctors[c]? = some C)
     (empty : C.args = []) (shape : C.result.IsSpine) :
     (methodType f F j c C).subst (ms.spineSub (p.spineSub blank)) =
       resultAt ms j (resultIndices f F C p .nil) (.con f j c p .nil) := by
