@@ -15,3 +15,4 @@ import LeanTheory.Consistency
 import LeanTheory.Abstraction
 import LeanTheory.Choice
 import LeanTheory.Necessity
+import LeanTheory.ChoiceExample

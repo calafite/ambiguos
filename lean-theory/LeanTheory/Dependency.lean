@@ -61,6 +61,16 @@ structure Fresh (E : VEnv) (c r q : Name) : Prop where
   /-- the last two names differ. -/
   ne₃ : r ≠ q
 
+/-- every fact of the signature is accepted with at most one unfolding. -/
+theorem counts {c r q : Name} {k : Nat} (le : 1 ≤ k) :
+    ∀ h n b, .fact h n b ∈ signature c r q → ∃ u, accepts c r b u ∧ u ≤ k := by
+  intro name n b mem
+  simp only [signature, early, List.mem_cons, Stage.fact.injEq, reduceCtorEq,
+    List.not_mem_nil, or_false] at mem
+  rcases mem with ⟨_, _, rfl⟩ | ⟨_, _, rfl⟩
+  · exact ⟨0, .inr ⟨rfl, rfl⟩, by omega⟩
+  · exact ⟨1, .inl ⟨rfl, rfl⟩, le⟩
+
 /-- a new name can be declared. -/
 theorem addConst_new {B : VEnv} {n : Name} (new : B.constants n = none) (ci : VConstant) :
     ∃ B', B.addConst n ci = some B' := by
@@ -203,12 +213,23 @@ theorem depth_covers_dependencies (new : Fresh E c r q)
       | zero => exact (no_early h new consistent ⟨_, before⟩).elim
       | succ k => omega
   · obtain ⟨_, formed⟩ := staged h new
-    refine (unrolling base formed (adequate h new) fun name n b mem => ?_).1
-    simp only [signature, early, List.mem_cons, Stage.fact.injEq, reduceCtorEq,
-      List.not_mem_nil, or_false] at mem
-    rcases mem with ⟨_, _, rfl⟩ | ⟨_, _, rfl⟩
-    · exact ⟨0, .inr ⟨rfl, rfl⟩, by omega⟩
-    · exact ⟨1, .inl ⟨rfl, rfl⟩, le⟩
+    exact (unrolling base formed (adequate h new) (counts le)).1
+
+/-- the remark on adequacy after the example: let an opaque boolean belong to the base instead of the
+signature. then the base does not prove that it is true, whatever its compiled value is, because
+reading it as `false` would prove `false = true`. so an evaluator which accepts this fact is not
+adequate, and such a constant belongs to the signature. -/
+theorem opaque_unprovable (base : E.Ordered) {B : VEnv}
+    (add : E.addConst c ⟨0, .const `Bool []⟩ = some B)
+    (consistent : ¬ ∃ p, E.HasType 0 [] p (isTrue (.const `Bool.false []))) :
+    ¬ ∃ p, B.HasType 0 [] p (isTrue (.const c [])) := by
+  rintro ⟨p, proof⟩
+  have ext : Extends E [⟨⟨0, .const `Bool []⟩, c⟩] B := .cons .nil ⟨_, h.bool_typed⟩ add
+  have reading : Interpretation E [⟨⟨0, .const `Bool []⟩, c⟩]
+      (Assignment.empty.set c (.const `Bool.false [])) := .cons .nil h.no_typed
+  have out := (reading.translation ext base).isDefEq base proof
+  rw [h.interp_isTrue (reading.keep ext), interp_some (Assignment.set_same ..)] at out
+  exact consistent ⟨_, out⟩
 
 end
 

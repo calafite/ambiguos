@@ -30,16 +30,18 @@ def introType : VExpr :=
     (.forallE (.app (.bvar 1) (.bvar 0))
       (.app (.app (.const `Exists [.param 0]) (.bvar 3)) (.bvar 2)))))
 
-/-- the type of `Classical.choose`. -/
+/-- the type of `Classical.choose`. in Lean the property under the quantifier is written as an
+abstraction, so it is equal to the variable by eta and not literally. -/
 def chooseType : VExpr :=
   .forallE (.sort (.param 0)) (.forallE (.forallE (.bvar 0) (.sort .zero))
-    (.forallE (.app (.app (.const `Exists [.param 0]) (.bvar 1)) (.bvar 0)) (.bvar 2)))
+    (.forallE (.app (.app (.const `Exists [.param 0]) (.bvar 1))
+      (.lam (.bvar 1) (.app (.bvar 1) (.bvar 0)))) (.bvar 2)))
 
 /-- the type of `Classical.choose_spec`. -/
 def specType : VExpr :=
   .forallE (.sort (.param 0)) (.forallE (.forallE (.bvar 0) (.sort .zero))
-    (.forallE (.app (.app (.const `Exists [.param 0]) (.bvar 1)) (.bvar 0))
-      (.app (.bvar 1)
+    (.forallE (.app (.app (.const `Exists [.param 0]) (.bvar 1))
+      (.lam (.bvar 1) (.app (.bvar 1) (.bvar 0)))) (.app (.bvar 1)
         (.app (.app (.app (.const `Classical.choose [.param 0]) (.bvar 2)) (.bvar 1)) (.bvar 0)))))
 
 /-- the environment declares truth, existence and choice at the types which they have in Lean. -/
@@ -92,6 +94,20 @@ theorem HasChoice.ex_open : E.HasType U (propertyCtx u) (exist u (.bvar 1) (.bva
     HasType.app const (HasType.bvar (.succ .zero))
   HasType.app type (HasType.bvar .zero)
 
+/-- a proof of existence is also a proof of existence for the property written as an abstraction. -/
+theorem HasChoice.expanded_open :
+    E.HasType U (exist u (.bvar 1) (.bvar 0) :: propertyCtx u) (.bvar 0)
+      (exist u (.bvar 2) (.lam (.bvar 2) (.app (.bvar 2) (.bvar 0)))) :=
+  let Γ : List VExpr := exist u (.bvar 1) (.bvar 0) :: propertyCtx u
+  have const : E.HasType U Γ (.const `Exists [u]) (existsType.instL [u]) :=
+    HasType.const h.ex (single_level wf) rfl
+  have type : E.HasType U Γ (.app (.const `Exists [u]) (.bvar 2))
+      (.forallE (.forallE (.bvar 2) (.sort .zero)) (.sort .zero)) :=
+    HasType.app const (HasType.bvar (.succ (.succ .zero)))
+  have property : E.HasType U Γ (.bvar 1) (.forallE (.bvar 2) (.sort .zero)) :=
+    HasType.bvar (.succ .zero)
+  .defeqDF (.appDF (B := .sort .zero) type (IsDefEq.eta property).symm) (HasType.bvar .zero)
+
 /-- a proof of existence from a witness and a proof of its property. -/
 theorem HasChoice.intro_open :
     E.HasType U (.app (.bvar 1) (.bvar 0) :: .bvar 1 :: propertyCtx u)
@@ -122,12 +138,12 @@ theorem HasChoice.choose_open :
     HasType.const h.choose (single_level wf) rfl
   have type : E.HasType U Γ (.app (.const `Classical.choose [u]) (.bvar 2))
       (.forallE (.forallE (.bvar 2) (.sort .zero))
-        (.forallE (exist u (.bvar 3) (.bvar 0)) (.bvar 4))) :=
+        (.forallE (exist u (.bvar 3) (.lam (.bvar 3) (.app (.bvar 1) (.bvar 0)))) (.bvar 4))) :=
     HasType.app const (HasType.bvar (.succ (.succ .zero)))
   have property : E.HasType U Γ (.app (.app (.const `Classical.choose [u]) (.bvar 2)) (.bvar 1))
-      (.forallE (exist u (.bvar 2) (.bvar 1)) (.bvar 3)) :=
+      (.forallE (exist u (.bvar 2) (.lam (.bvar 2) (.app (.bvar 2) (.bvar 0)))) (.bvar 3)) :=
     HasType.app type (HasType.bvar (.succ .zero))
-  HasType.app property (HasType.bvar .zero)
+  HasType.app property (h.expanded_open wf)
 
 /-- the chosen element has the property. -/
 theorem HasChoice.spec_open :
@@ -138,15 +154,16 @@ theorem HasChoice.spec_open :
   have const : E.HasType U Γ (.const `Classical.choose_spec [u]) (specType.instL [u]) :=
     HasType.const h.spec (single_level wf) rfl
   have type : E.HasType U Γ (.app (.const `Classical.choose_spec [u]) (.bvar 2))
-      (.forallE (.forallE (.bvar 2) (.sort .zero)) (.forallE (exist u (.bvar 3) (.bvar 0))
-        (.app (.bvar 1) (chosen u (.bvar 4) (.bvar 1) (.bvar 0))))) :=
+      (.forallE (.forallE (.bvar 2) (.sort .zero))
+        (.forallE (exist u (.bvar 3) (.lam (.bvar 3) (.app (.bvar 1) (.bvar 0))))
+          (.app (.bvar 1) (chosen u (.bvar 4) (.bvar 1) (.bvar 0))))) :=
     HasType.app const (HasType.bvar (.succ (.succ .zero)))
   have property : E.HasType U Γ
       (.app (.app (.const `Classical.choose_spec [u]) (.bvar 2)) (.bvar 1))
-      (.forallE (exist u (.bvar 2) (.bvar 1))
+      (.forallE (exist u (.bvar 2) (.lam (.bvar 2) (.app (.bvar 2) (.bvar 0))))
         (.app (.bvar 2) (chosen u (.bvar 3) (.bvar 2) (.bvar 0)))) :=
     HasType.app type (HasType.bvar (.succ .zero))
-  HasType.app property (HasType.bvar .zero)
+  HasType.app property (h.expanded_open wf)
 
 /-! ## the constants applied to closed terms -/
 

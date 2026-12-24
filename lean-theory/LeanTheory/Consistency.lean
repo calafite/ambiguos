@@ -149,8 +149,6 @@ theorem Dependency.explicit (consistent : ¬ ∃ q, (∅ : VEnv).HasType 0 [] q 
       accepts `answer `first (discarding `answer `first) 0 ∧
       ∀ k, (∃ s, Unrolled (ofList booleanConstants) k (signature `answer `first `second) s) ↔
         1 ≤ k :=
-  depth_covers_dependencies booleans_has
-    (by constructor <;> simp [ofList, booleanConstants]) booleans_ordered
-    (booleans_consistent consistent)
+  depth_covers_dependencies booleans_has names booleans_ordered (booleans_consistent consistent)
 
 end LeanTheory

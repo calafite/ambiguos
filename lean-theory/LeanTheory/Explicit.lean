@@ -96,4 +96,37 @@ theorem booleans_extend : Extends ∅ booleanConstants (ofList booleanConstants)
 /-- the environment is well formed. -/
 theorem booleans_ordered : (ofList booleanConstants).Ordered := booleans_extend.ordered .empty
 
+/-! ## the hypotheses of theorem 3 hold together -/
+
+/-- three names which the explicit base does not use. -/
+theorem Dependency.names : Fresh (ofList booleanConstants) `answer `first `second := by
+  constructor <;> simp [ofList, booleanConstants]
+
+/-- the signature of the example over the explicit base satisfies all the hypotheses of theorem 3 at
+depth one, and so it is conservative. nothing is assumed. -/
+theorem Dependency.conservative :
+    ∃ B, Staged (ofList booleanConstants) (signature `answer `first `second) B ∧
+      ∀ U, Conservative (ofList booleanConstants) B U := by
+  obtain ⟨B, formed⟩ := staged booleans_has names
+  exact ⟨B, formed, unrolling_conservative booleans_ordered formed (adequate booleans_has names)
+    (counts (Nat.le_refl 1))⟩
+
+/-! ## the order of the variables in a mutual block -/
+
+/-- two booleans, each with the other as its body. the first has the inhabitant `false` and the
+second has `true`. -/
+def exchange : Member × Member :=
+  ({ name := `left, type := .const `Bool [], witness := .const `Bool.false [], body := .bvar 1 },
+    { name := `right, type := .const `Bool [], witness := .const `Bool.true [], body := .bvar 0 })
+
+/-- each iteration exchanges the values, so the variables of a body are the members in the order of
+the block. -/
+theorem exchange_iterates :
+    let block := [exchange.1, exchange.2]
+    iterate .empty block 1 exchange.1 = .const `Bool.true [] ∧
+      iterate .empty block 1 exchange.2 = .const `Bool.false [] ∧
+      iterate .empty block 2 exchange.1 = .const `Bool.false [] ∧
+      iterate .empty block 2 exchange.2 = .const `Bool.true [] :=
+  ⟨rfl, rfl, rfl, rfl⟩
+
 end LeanTheory
