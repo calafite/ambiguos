@@ -15,6 +15,8 @@ module Core.Validate (
     ValidationError (..),
     validateGlobalEnv,
     validateClosedGlobalEnv,
+    collectGlobalEnvErrors,
+    collectClosedGlobalEnvErrors,
 ) where
 
 import AST (Identifier (..), Literal (..), PrimOp (..), Visibility (..), typeRank)
@@ -27,6 +29,7 @@ import Core.Error (CoreError (ByRunNotClosed, ConversionFuelExhausted, ExpectedS
 import Core.Syntax (CaseAlt (..), DataDecl (..), GlobalEnv (..), GlobalRef (..), Term (..), alternativeBody)
 import Core.Term (applicationSpine, isClosedCore, substituteTop)
 import Data.Graph (SCC (..), stronglyConnComp)
+import Data.Either (lefts)
 import Data.List (sort)
 import Data.Map.Strict (Map)
 import qualified Data.Map.Strict as Map
@@ -66,20 +69,35 @@ data ValidationError
     deriving (Eq, Show)
 
 {- | validate a global environment in dependency-safe order. the environment is
-immutable; each phase preserves its first error, and no positivity decision
-runs before termination has been established.
+immutable; the first error of the collected list is returned, and no positivity
+decision runs before termination has been established.
 -}
 validateGlobalEnv :: GlobalEnv -> Either ValidationError ()
-validateGlobalEnv env = do
-    validateNamespaces env
-    mapM_ validateType (Map.toAscList (globalTypes env))
-    mapM_ (validateData env) (Map.toAscList (globalDataDeclarations env))
-    mapM_ validateDefinition (Map.toAscList (globalDefinitions env))
-    validateTermination env
-    validatePositivity env
-    validatePartialWitnesses env
-    validateRunFacts env
+validateGlobalEnv env = case collectGlobalEnvErrors env of
+    [] -> Right ()
+    firstError : _ -> Left firstError
+
+{- | collect every error of the open-environment checks. the namespace, type,
+data and definition phases each report every failing item, in that order.
+termination, then positivity, partial witnesses and run facts run only when
+nothing failed before them, because they assume a well typed environment, and
+each of those reports its first error.
+-}
+collectGlobalEnvErrors :: GlobalEnv -> [ValidationError]
+collectGlobalEnvErrors env
+    | not (null earlier) = earlier
+    | otherwise = either pure (const []) laterPhases
   where
+    earlier =
+        namespaceErrors env
+            ++ lefts (map validateType (Map.toAscList (globalTypes env)))
+            ++ lefts (map (validateData env) (Map.toAscList (globalDataDeclarations env)))
+            ++ lefts (map validateDefinition (Map.toAscList (globalDefinitions env)))
+    laterPhases = do
+        validateTermination env
+        validatePositivity env
+        validatePartialWitnesses env
+        validateRunFacts env
     validateType (name, ty) =
         either (Left . InvalidGlobalType name) (const (Right ())) (inferSort env [] ty)
     validateDefinition (name, body) = case Map.lookup name (globalTypes env) of
@@ -90,18 +108,25 @@ validateGlobalEnv env = do
 open-environment checks run first; the first missing inhabitant is returned.
 -}
 validateClosedGlobalEnv :: GlobalEnv -> Either ValidationError ()
-validateClosedGlobalEnv env = do
-    validateGlobalEnv env
-    case [name | name <- Map.keys (globalTypes env), Map.notMember name (globalDefinitions env), Map.notMember name (globalPartialWitnesses env)] of
-        axiom : _ -> Left (UnjustifiedGlobalAxiom axiom)
-        [] -> Right ()
+validateClosedGlobalEnv env = case collectClosedGlobalEnvErrors Set.empty env of
+    [] -> Right ()
+    firstError : _ -> Left firstError
 
-validateNamespaces :: GlobalEnv -> Either ValidationError ()
-validateNamespaces env = do
-    mapM_
-        (\(constructor, owners) -> Left (ConstructorInMultipleData constructor (sort owners)))
-        (take 1 [(constructor, owners) | (constructor, owners) <- Map.toAscList ownersOf, length owners > 1])
-    mapM_ checkName (Set.toAscList names)
+{- | collect every error of the open checks and, when they all pass, every type
+that has neither a definition nor a partial witness. the names given are left
+out of that last list, because their body could not be lowered and that failure
+is already reported where it happened.
+-}
+collectClosedGlobalEnvErrors :: Set Identifier -> GlobalEnv -> [ValidationError]
+collectClosedGlobalEnvErrors skipped env = case collectGlobalEnvErrors env of
+    [] -> [UnjustifiedGlobalAxiom name | name <- Map.keys (globalTypes env), Map.notMember name (globalDefinitions env), Map.notMember name (globalPartialWitnesses env), Set.notMember name skipped]
+    errors -> errors
+
+-- | every namespace error, one per offending name, constructors first.
+namespaceErrors :: GlobalEnv -> [ValidationError]
+namespaceErrors env =
+    [ConstructorInMultipleData constructor (sort owners) | (constructor, owners) <- Map.toAscList ownersOf, length owners > 1]
+        ++ lefts (map checkName (Set.toAscList names))
   where
     ownersOf = Map.fromListWith (++) [(constructor, [owner]) | (owner, declaration) <- Map.toList (globalDataDeclarations env), constructor <- Map.keys (coreDataConstructors declaration)]
     constructorNames = Map.keysSet ownersOf
@@ -125,6 +150,7 @@ validateNamespaces env = do
                                     if Map.member name (globalPartialWitnesses env) && Map.notMember name (globalTypes env)
                                         then Left (PartialWitnessWithoutType name)
                                         else Right ()
+
 
 {- | normalize leading products without reducing under a binder. the returned
 telescope is ordered from outermost to innermost, and evaluator errors pass

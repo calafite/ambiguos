@@ -17,6 +17,7 @@ module Core.Lower (
     lowerCheckedTermWithType,
     lowerCaseEnvironment,
     lowerCheckedContext,
+    lowerCheckedContextCollecting,
     lowerGlobalEnv,
     lowerDataDeclarations,
     coreToSurface,
@@ -275,57 +276,83 @@ dataDefinitionBodies context =
     lowerBody name = maybe (Left (MissingLetType name)) (lowerContextTerm context []) (Map.lookup name (contextValues context))
 
 lowerCheckedContext :: Context -> Either LowerError GlobalEnv
-lowerCheckedContext context = do
-    declarations <- lowerDataDeclarations context
-    let declaredData = Map.difference (contextData context) (contextData emptyContext)
-        constructorNames = Set.fromList [con | info <- Map.elems declaredData, (con, _) <- dataConstructors info]
-        primitiveNames = Map.keysSet (contextTypes emptyContext)
-        aliasNames = Map.keysSet (contextAliases context)
-        dataNames = Map.keysSet (contextData context)
-        ordinaryNames =
-            [ name
-            | name <- Map.keys (contextTypes context)
-            , Set.notMember name primitiveNames
-            , Set.notMember name dataNames
-            , Set.notMember name constructorNames
-            , Set.notMember name aliasNames
-            ]
-        ordinarySet = Set.fromList ordinaryNames
-        conToData = Map.fromList [(con, owner) | (owner, info) <- Map.toList declaredData, (con, _) <- dataConstructors info]
-        dataOrdinaryDeps =
-            Map.fromList
-                [ ( owner
-                  , Set.intersection
-                        ordinarySet
-                        (Set.unions (coreDefRefs (Core.coreDataType decl) : map coreDefRefs (Map.elems (Core.coreDataConstructors decl))))
-                  )
-                | (owner, decl) <- Map.toList declarations
-                ]
-        itemDeps name =
-            let typeVars = maybe Set.empty freeVariables (Map.lookup name (contextTypes context))
-                valVars = case Map.lookup name (contextPartialWitnesses context) of
-                    Just witness -> freeVariables witness
-                    Nothing -> maybe Set.empty freeVariables (Map.lookup name (contextValues context))
-                rawVars = Set.map (resolveAlias context) (Set.union typeVars valVars)
-                directOrdinary = Set.intersection ordinarySet rawVars
-                viaData =
-                    Set.unions
-                        [ Map.findWithDefault Set.empty owner dataOrdinaryDeps
-                        | v <- Set.toList rawVars
-                        , owner <- maybeToList (if Map.member v dataOrdinaryDeps then Just v else Map.lookup v conToData)
-                        ]
-             in Set.toAscList (Set.union directOrdinary viaData)
-        itemSccs = stronglyConnComp [(name, name, itemDeps name) | name <- ordinaryNames]
-        baseEnv = Core.emptyGlobalEnv{Core.globalDataDeclarations = declarations}
-    envWithItems <- foldM_lowerItems baseEnv itemSccs
-    foldM_lowerRunFacts envWithItems (contextRunFacts context)
+lowerCheckedContext context = case lowerCheckedContextCollecting context of
+    ([], environment) -> Right environment
+    ((_, failure) : _, _) -> Left failure
+
+{- | lowers a checked context and keeps going after a failure. a failure of the
+data declarations leaves an empty environment. a definition whose type does not
+lower is left out, and one whose body does not lower keeps its type and loses
+its body, so the rest of the context can still be checked. every failure is
+returned with the name of the definition it belongs to, in lowering order.
+-}
+lowerCheckedContextCollecting :: Context -> ([(Maybe Identifier, LowerError)], GlobalEnv)
+lowerCheckedContextCollecting context = case lowerDataDeclarations context of
+    Left failure -> ([(Nothing, failure)], Core.emptyGlobalEnv)
+    Right declarations -> lowerItemsCollecting context declarations
+
+-- | lowers every ordinary item and run fact over lowered data declarations.
+lowerItemsCollecting :: Context -> Map Identifier DataDecl -> ([(Maybe Identifier, LowerError)], GlobalEnv)
+lowerItemsCollecting context declarations = (itemFailures ++ factFailures, finalEnvironment)
   where
-    foldM_lowerItems env [] = Right env
-    foldM_lowerItems env (scc : rest) = do
+    declaredData = Map.difference (contextData context) (contextData emptyContext)
+    constructorNames = Set.fromList [con | info <- Map.elems declaredData, (con, _) <- dataConstructors info]
+    primitiveNames = Map.keysSet (contextTypes emptyContext)
+    aliasNames = Map.keysSet (contextAliases context)
+    dataNames = Map.keysSet (contextData context)
+    ordinaryNames =
+        [ name
+        | name <- Map.keys (contextTypes context)
+        , Set.notMember name primitiveNames
+        , Set.notMember name dataNames
+        , Set.notMember name constructorNames
+        , Set.notMember name aliasNames
+        ]
+    ordinarySet = Set.fromList ordinaryNames
+    conToData = Map.fromList [(con, owner) | (owner, info) <- Map.toList declaredData, (con, _) <- dataConstructors info]
+    dataOrdinaryDeps =
+        Map.fromList
+            [ ( owner
+              , Set.intersection
+                    ordinarySet
+                    (Set.unions (coreDefRefs (Core.coreDataType decl) : map coreDefRefs (Map.elems (Core.coreDataConstructors decl))))
+              )
+            | (owner, decl) <- Map.toList declarations
+            ]
+    itemDeps name =
+        let typeVars = maybe Set.empty freeVariables (Map.lookup name (contextTypes context))
+            valVars = case Map.lookup name (contextPartialWitnesses context) of
+                Just witness -> freeVariables witness
+                Nothing -> maybe Set.empty freeVariables (Map.lookup name (contextValues context))
+            rawVars = Set.map (resolveAlias context) (Set.union typeVars valVars)
+            directOrdinary = Set.intersection ordinarySet rawVars
+            viaData =
+                Set.unions
+                    [ Map.findWithDefault Set.empty owner dataOrdinaryDeps
+                    | v <- Set.toList rawVars
+                    , owner <- maybeToList (if Map.member v dataOrdinaryDeps then Just v else Map.lookup v conToData)
+                    ]
+         in Set.toAscList (Set.union directOrdinary viaData)
+    itemSccs = stronglyConnComp [(name, name, itemDeps name) | name <- ordinaryNames]
+    baseEnv = Core.emptyGlobalEnv{Core.globalDataDeclarations = declarations}
+
+    (itemFailures, envWithItems) = foldl lowerGroup ([], baseEnv) itemSccs
+    (factFailures, finalEnvironment) = foldl lowerFact ([], envWithItems) (contextRunFacts context)
+
+    lowerGroup (failures, env) scc =
         let names = sccNames scc
-        envWithTypes <- foldM lowerTypeEntry env names
-        envWithBodies <- foldM lowerBodyEntry envWithTypes names
-        foldM_lowerItems envWithBodies rest
+            (typeFailures, envWithTypes) = foldl (attempt lowerTypeEntry) (failures, env) names
+            typed = [name | name <- names, Map.member name (Core.globalTypes envWithTypes)]
+         in foldl (attempt lowerBodyEntry) (typeFailures, envWithTypes) typed
+
+    attempt entry (failures, env) name = case entry env name of
+        Left failure -> (failures ++ [(Just name, failure)], env)
+        Right env' -> (failures, env')
+
+    lowerFact (failures, env) (factName, boolExpr, _) =
+        case lowerCheckedTermWith True env ValueMode context [] [] (Just (Core.Global (Core.DataRef (Identifier "Bool")))) boolExpr of
+            Left failure -> (failures ++ [(Just factName, failure)], env)
+            Right coreBool -> (failures, env{Core.globalRunFacts = Map.insert factName coreBool (Core.globalRunFacts env)})
 
     lowerTypeEntry env name = do
         ty <- maybe (Left (MissingLetType name)) Right (Map.lookup name (contextTypes context))
@@ -358,12 +385,6 @@ lowerCheckedContext context = do
     lowerPartialBody env name = do
         body <- maybe (Left (MissingLetType name)) Right (Map.lookup name (contextValues context))
         lowerCheckedTermWith True env ValueMode context [] [] (Map.lookup name (Core.globalTypes env)) body
-
-    foldM_lowerRunFacts env [] = Right env
-    foldM_lowerRunFacts env ((factName, boolExpr, _) : rest) = do
-        coreBool <- lowerCheckedTermWith True env ValueMode context [] [] (Just (Core.Global (Core.DataRef (Identifier "Bool")))) boolExpr
-        let env' = env{Core.globalRunFacts = Map.insert factName coreBool (Core.globalRunFacts env)}
-        foldM_lowerRunFacts env' rest
 
     sccNames (AcyclicSCC n) = [n]
     sccNames (CyclicSCC ns) = ns

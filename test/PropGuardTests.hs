@@ -7,7 +7,7 @@
 module PropGuardTests (testPropGuard) where
 
 import AST (Expression (..), Identifier (..), Statement, Visibility (..))
-import Core.Gate (verifyCoreContext, verifyPropContext, verifyPropExpression)
+import Core.Gate (verifyCoreContext, verifyExpression, verifyModuleContext)
 import Data.Either (isLeft)
 import qualified Data.Map.Strict as Map
 import Data.Text (Text)
@@ -157,12 +157,12 @@ testApplicationProbes choiceContext = do
     accepted <- orFail "proof case parse" (parseExpression "case LeftChoice of { LeftChoice -> RightChoice; RightChoice -> LeftChoice }")
     case synthesize choiceContext accepted of
         Right (elaborated, expressionType, _) ->
-            assert (verifyPropExpression choiceContext elaborated expressionType == Right ()) "the core gate accepts a case that returns proofs"
+            assert (verifyExpression [] choiceContext elaborated expressionType == Right ()) "the core gate accepts a case that returns proofs"
         Left diagnostic -> assert False ("a case that returns proofs checks: " ++ show diagnostic)
     unverifiable <- orFail "applied proof lambda parse" (parseExpression "(\\c -> case c of { LeftChoice -> RightChoice; RightChoice -> LeftChoice }) LeftChoice")
     case synthesize choiceContext unverifiable of
         Right (elaborated, expressionType, _) ->
-            assert (isLeft (verifyPropExpression choiceContext elaborated expressionType)) "the core gate fails closed on a case it cannot lower"
+            assert (isLeft (verifyExpression [] choiceContext elaborated expressionType)) "the core gate fails closed on a case it cannot lower"
         Left diagnostic -> assert False ("a lambda that returns proofs checks: " ++ show diagnostic)
 
 -- | expressions without a case that the repl must reject as readably as a declaration.
@@ -186,7 +186,7 @@ testGateBodies choiceContext = do
     let tamperedPartial = withValue "total" (Variable (Identifier "LeftChoice")) partialContext
         tamperedImplicit = withValue "total" illKindedBody partialContext
     assert (isLeft (verifyCoreContext tamperedPartial)) "the core verifies the body of a partial definition, not only its witness"
-    assert (isLeft (verifyPropContext tamperedPartial)) "the proposition gate verifies the body of a partial definition"
+    assert (isLeft (verifyModuleContext [] tamperedPartial)) "the proposition gate verifies the body of a partial definition"
     assert (isLeft (verifyCoreContext tamperedImplicit)) "the core rejects a proposition passed for an implicit type argument"
   where
     partialSource = "idT :: {A :: Type} -> A -> A\nidT x = x\n\npartial total :: Nat -> Nat\npartial total n = Zero\n"
@@ -203,18 +203,18 @@ testGateExpressions :: Context -> Context -> IO ()
 testGateExpressions preludeContext choiceContext = do
     let natType = Variable (Identifier "Nat")
         listOfProofs = Application Explicit (Application Implicit (Variable (Identifier "Just")) (Variable (Identifier "Choice"))) (Variable (Identifier "LeftChoice"))
-    assert (isLeft (verifyPropExpression choiceContext listOfProofs (Application Explicit (Variable (Identifier "Maybe")) (Variable (Identifier "Choice"))))) "the gate checks an expression that has no case"
-    assert (verifyPropExpression preludeContext (Variable (Identifier "Zero")) natType == Right ()) "the gate skips an expression without propositions"
+    assert (isLeft (verifyExpression [] choiceContext listOfProofs (Application Explicit (Variable (Identifier "Maybe")) (Variable (Identifier "Choice"))))) "the gate checks an expression that has no case"
+    assert (verifyExpression [] preludeContext (Variable (Identifier "Zero")) natType == Right ()) "the gate accepts a well typed expression without propositions"
 
 -- | the core gate must reject what the elaborator is not asked to see.
 testGate :: Context -> Context -> IO ()
 testGate preludeContext choiceContext = do
-    assert (verifyPropContext preludeContext == Right ()) "a context without propositions skips the gate"
-    assert (verifyPropContext choiceContext == Right ()) "a valid proposition context passes the gate"
+    assert (verifyModuleContext [] preludeContext == Right ()) "a context without propositions passes the gate"
+    assert (verifyModuleContext [] choiceContext == Right ()) "a valid proposition context passes the gate"
     singleContext <- checkSource "Single declaration" preludeContext singleSource
-    assert (verifyPropContext singleContext == Right ()) "a single constructor proposition may eliminate into Type"
+    assert (verifyModuleContext [] singleContext == Right ()) "a single constructor proposition may eliminate into Type"
     let tampered = addConstructor singleContext
-    case verifyPropContext tampered of
+    case verifyModuleContext [] tampered of
         Left message ->
             assert ("cannot eliminate proposition 'Single' into Type" `Text.isInfixOf` message && not ("PropEliminationForbidden" `Text.isInfixOf` message)) ("the gate names the forbidden elimination: " ++ Text.unpack message)
         Right () -> assert False "the gate rejects a tampered context that eliminates a two constructor proposition into Type"
@@ -253,7 +253,7 @@ assertElaboratorRejects context (label, source, expected) = do
 assertAccepted :: Context -> (String, Text) -> IO ()
 assertAccepted context (label, source) = do
     updated <- checkSource label context source
-    assert (verifyPropContext updated == Right ()) (label ++ ": the core gate rejected the program")
+    assert (verifyModuleContext [] updated == Right ()) (label ++ ": the core gate rejected the program")
 
 {- | module loading reports local and imported eliminations as readable type
 diagnostics, so the user never sees a raw core failure for them.

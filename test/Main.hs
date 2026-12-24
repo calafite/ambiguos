@@ -51,6 +51,7 @@ import IrrelevanceTests (testIrrelevance)
 import ModuleMergeTests (testModuleMerge)
 import PreludeTrustTests (testPreludeTrust)
 import UnsolvedImplicitTests (testUnsolvedImplicit)
+import CoreGateTests (testCoreGate)
 import PropGuardTests (testPropGuard)
 import PropextTests (testPropext)
 import QuotientTests (testQuotients)
@@ -120,6 +121,7 @@ main = do
     testEvaluation
     testParser
     testPropGuard preludeContext
+    testCoreGate preludeContext
     testIrrelevance preludeContext
     testIdentity preludeContext
     testInjectivity preludeContext

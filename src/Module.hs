@@ -14,7 +14,7 @@ module Module (
 
 import AST (Expression (..), Identifier (..), ImportSpec (..), RecordField (..), RecordInfo (..), Statement (..), Visibility (..))
 import Control.Monad (filterM, foldM)
-import Core.Gate (verifyPropContext)
+import Core.Gate (verifyModuleContext)
 import qualified Data.List as List
 import qualified Data.Map.Strict as Map
 import qualified Data.Set as Set
@@ -113,7 +113,7 @@ loadFile initialCtx searchPaths stack cache requested = do
                             Right (ctx, declaredNames, localGoals) ->
                                 let assigned = assignModuleBindings path base ctx declaredNames
                                     loaded = trustStandardPrelude path assigned
-                                 in case verifyPropContext (scopeContext assigned) of
+                                 in case verifyModuleContext localGoals (scopeContext assigned) of
                                         Left message -> pure (Left (ModuleCoreValidationError path message), c)
                                         Right () -> pure (Right (loaded, importGoals ++ localGoals), Map.insert path loaded c)
 

@@ -67,6 +67,7 @@ library
                     , Core.Check
                     , Core.Check.Case
                     , Core.Check.Primitive
+                    , Core.Finding
                     , Core.Gate
                     , Core.Explain
                     , Core.Dictionary
@@ -206,6 +207,7 @@ test-suite ambiguos-test
                     , FunctionFieldTests
                     , ProbeSupport
                     , PropGuardTests
+                    , CoreGateTests
                     , PropextTests
                     , CoreCaseTests
                     , CoreSpecialCaseTests

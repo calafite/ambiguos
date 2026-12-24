@@ -12,7 +12,7 @@ import qualified Compiler.Driver as Compiler
 import Compiler.LIR.Erase (EraseError, describeProgramLimit)
 import qualified Control.Exception as Exception
 import Control.Monad (forM_, unless, void)
-import Core.Gate (axiomUses, verifyCoreContext)
+import Core.Gate (axiomUses, coreLimits, verifyCoreContext)
 import Data.IORef (IORef, newIORef)
 import qualified Data.List as List
 import qualified Data.Map.Strict as Map
@@ -286,6 +286,10 @@ printTrustFootprint ctx = do
                         )
                 )
                 facts
+    let limits = coreLimits ctx
+    unless (null limits) $ do
+        TextIO.putStrLn ("  core limits (" <> Text.pack (show (length limits)) <> ", accepted by check, refused by check --core):")
+        mapM_ (\limit -> TextIO.putStrLn ("    - " <> limit)) limits
 
 printUnsolvedGoals :: Bool -> FilePath -> [Goal] -> IO ()
 printUnsolvedGoals terminal filePath goals =

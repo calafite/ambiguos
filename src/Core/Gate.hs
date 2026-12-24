@@ -4,19 +4,26 @@
 -- created: 2026-12-23
 -- modified: 2026-12-23
 
-{- | the trust gate between the elaborator and the independent core checker for
-proposition-using code.
+{- | the trust gate between the elaborator and the independent core checker.
 
-the elaborator guard for large elimination is a convenience that gives readable
-diagnostics. this gate is the backstop: any context or expression that mentions
-the proposition sort is lowered and verified by the core, and every failure of
-the lowering adapter is reported instead of skipped. every entry point that can
-add definitions or run code (module loading and the repl) goes through it.
+the elaborator is the first check of every rule: levels, arities, constructor
+fields, solved metavariables and the large elimination guard. this gate is the
+backstop for all of them. every module and every repl expression is lowered and
+verified by the core, and every failure of the lowering adapter is collected
+instead of skipped. a module that mentions propositions, quotients or axioms is
+refused for every failure. any other module is refused only for the failures
+that disagree with the elaborator (an unsolved metavariable, a mismatch of
+universe levels, a constructor field above its datatype, a datatype that is not
+strictly positive, a name clash), because the core cannot yet read some
+programs the elaborator accepts; those limits are listed by the trust
+footprint. every entry point that can add definitions or run code (module
+loading and the repl) goes through it.
 -}
 module Core.Gate (
     verifyCoreContext,
-    verifyPropContext,
-    verifyPropExpression,
+    verifyModuleContext,
+    verifyExpression,
+    coreLimits,
     axiomUses,
     contextUsesProp,
     expressionUsesProp,
@@ -24,26 +31,62 @@ module Core.Gate (
 
 import AST (AxiomConstant (..), CaseBranch (..), Clause (..), Expression (..), Guard (..), GuardedRhs (..), Identifier, QuotientConstant (..), RecordField (..), RecordInfo (..), Statement (..), UniverseLevel (..), axiomName, quotientName)
 import qualified Core.Check as Core
-import Core.Explain (explainCoreError, explainLowerError, explainValidationError)
-import Core.Lower (LowerError, lowerCheckedContext, lowerCheckedTermWithType)
-import Core.Validate (validateClosedGlobalEnv)
+import Core.Explain (explainLowerError, explainValidationError)
+import Core.Finding (CoreFinding (..), coreErrorFinding, lowerFinding, renderFinding, validationFinding)
+import Core.Lower (LowerError, lowerCheckedContext, lowerCheckedContextCollecting, lowerCheckedTermWithType)
+import Core.Validate (collectClosedGlobalEnvErrors, validateClosedGlobalEnv)
 import Data.Bifunctor (first)
 import qualified Data.Map.Strict as Map
+import Data.Set (Set)
 import qualified Data.Set as Set
 import Data.Text (Text)
 import Substitution (freeVariables)
-import TypeChecker.Types (Context (..), DataInfo (..))
+import TypeChecker.Types (Context (..), DataInfo (..), Goal (..))
 
-{- | verify a whole context with the core when it mentions the proposition sort.
+{- | verify a whole context with the core, as every module and every repl
+declaration must be.
 
-contexts without propositions are skipped, because only propositions add rules
-the elaborator could get wrong. failure to lower the context is an error, never
-a pass. returns the rendered core failure.
+the core runs on every context. when the context mentions propositions,
+quotients or axioms every failure is an error. otherwise only the failures that
+disagree with the elaborator are, and the limits of the core are left to the
+trust footprint. failure to lower a definition never counts as a pass for a
+context that mentions propositions. returns the first rendered failure.
 -}
-verifyPropContext :: Context -> Either Text ()
-verifyPropContext context
-    | not (contextUsesProp context) = Right ()
-    | otherwise = verifyCoreContext context
+verifyModuleContext :: [Goal] -> Context -> Either Text ()
+verifyModuleContext goals context = case reported (contextUsesProp context) (collectContextFindings (goalIdentifiers goals) context) of
+    [] -> Right ()
+    finding : _ -> Left (renderFinding finding)
+
+{- | the failures of the core that a module without propositions, quotients and
+axioms is allowed to have, rendered for the trust footprint.
+-}
+coreLimits :: Context -> [Text]
+coreLimits context
+    | contextUsesProp context = []
+    | otherwise = map renderFinding (filter (not . findingIsDisagreement) (collectContextFindings Set.empty context))
+
+{- | every failure the core finds in a context: the definitions it cannot
+lower, then the errors of validating what it could lower. a definition that
+failed to lower is not reported again as a missing body.
+-}
+collectContextFindings :: Set Int -> Context -> [CoreFinding]
+collectContextFindings goalIds context =
+    map (\(subject, failure) -> lowerFinding goalIds subject failure) lowerFailures
+        ++ map validationFinding (collectClosedGlobalEnvErrors skipped coreEnvironment)
+  where
+    (lowerFailures, coreEnvironment) = lowerCheckedContextCollecting context
+    skipped = Set.fromList [name | (Just name, _) <- lowerFailures]
+
+-- | the metavariable numbers of the goals that were reported to the user.
+goalIdentifiers :: [Goal] -> Set Int
+goalIdentifiers goals = Set.fromList (map goalId goals)
+
+-- | the findings that stop a program: all of them when the program uses
+-- propositions, quotients or axioms, the disagreements otherwise.
+reported :: Bool -> [CoreFinding] -> [CoreFinding]
+reported usesProtectedFeatures findings
+    | usesProtectedFeatures = findings
+    | otherwise = filter findingIsDisagreement findings
 
 {- | verify a whole context with the core, whether or not it mentions propositions.
 
@@ -57,19 +100,21 @@ verifyCoreContext context = do
 
 {- | verify one elaborated expression, given its inferred type, in a context.
 
-the check runs whenever the context or the expression mentions propositions,
-because an ill kinded application is as unsafe as a bad elimination. lowering
-and type inference failures are reported, so an expression the adapter cannot
-handle is rejected rather than evaluated unchecked.
+the core runs on every expression. the failures of the definitions of the
+context were reported when they were added, so only the expression is judged.
+an expression that mentions propositions, or one in a context that does, is
+refused for every failure; any other is refused for the disagreements only.
 -}
-verifyPropExpression :: Context -> Expression -> Expression -> Either Text ()
-verifyPropExpression context expression expressionType
-    | not (contextUsesProp context || expressionUsesProp expression) = Right ()
-    | otherwise = do
-        coreEnvironment <- renderLowering (lowerCheckedContext context)
-        coreTerm <- renderLowering (lowerCheckedTermWithType context [] (Just expressionType) expression)
-        _ <- first explainCoreError (Core.infer coreEnvironment [] coreTerm)
-        Right ()
+verifyExpression :: [Goal] -> Context -> Expression -> Expression -> Either Text ()
+verifyExpression goals context expression expressionType = case reported protected findings of
+    [] -> Right ()
+    finding : _ -> Left (renderFinding finding)
+  where
+    protected = contextUsesProp context || expressionUsesProp expression
+    (_, coreEnvironment) = lowerCheckedContextCollecting context
+    findings = case lowerCheckedTermWithType context [] (Just expressionType) expression of
+        Left failure -> [lowerFinding (goalIdentifiers goals) Nothing failure]
+        Right coreTerm -> either (pure . coreErrorFinding) (const []) (Core.infer coreEnvironment [] coreTerm)
 
 -- | render a failure from the lowering adapter as a sentence.
 renderLowering :: Either LowerError result -> Either Text result
