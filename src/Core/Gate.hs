@@ -173,7 +173,7 @@ ownedExpressions context =
 expressionUsesProp :: Expression -> Bool
 expressionUsesProp = anyExpression isProp
   where
-    isProp (Universe (UFixed (-2))) = True
+    isProp (Universe PropLevel) = True
     isProp (Quotient _) = True
     isProp (Axiom _) = True
     isProp _ = False

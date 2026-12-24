@@ -9,7 +9,7 @@ module SyntaxTests (
     testParser
   ) where
 
-import AST (Associativity (..), CaseBranch (..), Clause (..), Expression (..), Fixity (..), Guard (..), GuardedRhs (..), Identifier (..), ImportSpec (..), Literal (..), Pattern (..), PrimOp (..), PrimType (..), Statement (..), UniverseLevel (..), Visibility (..), recordUpdateBinder)
+import AST (Associativity (..), CaseBranch (..), Clause (..), Expression (..), Fixity (..), Guard (..), GuardedRhs (..), Identifier (..), ImportSpec (..), Literal (..), Pattern (..), PrimOp (..), PrimType (..), Statement (..), UniverseLevel (..), Visibility (..), recordUpdateBinder, typeLevelAt)
 import Automata.DFA (compileNFAToDFA, matchPrefixDFA)
 import Automata.NFA (compileRegexToNFA)
 import Automata.Types (Regex (Star), matchAny)
@@ -35,8 +35,10 @@ import Support (assert, orFail, parseOrDie, stripExpressionLocations, stripState
 testSyntax :: IO ()
 testSyntax = do
     propExpr <- parseOrDie "Prop"
-    assert (stripExpressionLocations propExpr == Universe (UFixed (-2))) "Prop parses as a proposition sort"
+    assert (stripExpressionLocations propExpr == Universe PropLevel) "Prop parses as a proposition sort"
     assert (prettyExpression propExpr == "Prop") "Prop pretty-prints as its surface keyword"
+    assert (prettyExpression (Universe TypeLevel) == "Type") "the lowest type universe prints with no numeral"
+    assert (prettyExpression (Universe (typeLevelAt 1)) == "Type 1") "the next type universe prints with the numeral one"
     formattedProp <- orFail "Prop formatter round trip" (parseProgram "identity :: Prop -> Prop\nidentity x = x")
     assert (formatProgram defaultFixityEnv formattedProp == "identity :: Prop -> Prop\nidentity x = x") "Prop survives formatter round trips"
     toks <- either (const exitFailure) pure (tokenize "x :: Int; xs@(x : rest)")
@@ -173,7 +175,9 @@ testUntypedImplicitBinders = do
     expressionParsesAs "\\{a b} x -> x" (lam Implicit "a" (lam Implicit "b" (lam Explicit "x" (var "x"))))
     expressionParsesAs "\\{{d}} -> x" (lam Instance "d" (var "x"))
     expressionParsesAs "\\{{d e}} {a} -> x" (lam Instance "d" (lam Instance "e" (lam Implicit "a" (var "x"))))
-    expressionParsesAs "\\{a :: Type} -> x" (Lambda Implicit (Identifier "a") (Just (Universe (UFixed (-1)))) (var "x"))
+    expressionParsesAs "Type 0" (Universe TypeLevel)
+    expressionParsesAs "Type 1" (Universe (typeLevelAt 1))
+    expressionParsesAs "\\{a :: Type} -> x" (Lambda Implicit (Identifier "a") (Just (Universe TypeLevel)) (var "x"))
     expressionParsesAs "\\{_} -> x" (lam Implicit "_" (var "x"))
     assert (prettyExpression (lam Implicit "a" (var "x")) == "\\{a} -> x") "an untyped implicit binder prints without a type"
     assert (prettyExpression (lam Instance "d" (var "x")) == "\\{{d}} -> x") "an untyped instance binder prints without a type"

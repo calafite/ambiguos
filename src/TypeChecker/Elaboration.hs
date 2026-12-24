@@ -190,7 +190,7 @@ synthesizeElab context expression = case expression of
     Quotient _ -> synthesizeUnappliedConstant expression
     Axiom constant -> pure (expression, axiomSignature constant)
     Abort -> synthesizeUnappliedConstant expression
-    VoidType -> pure (VoidType, Universe (UFixed (-1)))
+    VoidType -> pure (VoidType, Universe TypeLevel)
     ByRun rawBool -> synthesizeByRun context rawBool
     Literal (LitInt n) -> pure (Literal (LitInt n), PrimType PTInt)
     Literal (LitFloat _) -> pure (expression, PrimType PTFloat)
@@ -200,7 +200,7 @@ synthesizeElab context expression = case expression of
     Tuple elements -> synthesizeTuple context elements
     PrimType PTIO -> pure (PrimType PTIO, primitiveTypeArity)
     PrimType PTArray -> pure (PrimType PTArray, primitiveTypeArity)
-    PrimType primitiveType -> pure (PrimType primitiveType, Universe (UFixed (-1)))
+    PrimType primitiveType -> pure (PrimType primitiveType, Universe TypeLevel)
     PrimOp operation -> pure (expression, primitiveOpType operation)
     MetaVar i -> synthesizeMetaVariable context i
     Hole mName -> synthesizeHole context mName
@@ -282,11 +282,11 @@ synthesizeMetaVariable context i = do
             case Map.lookup i reg of
                 Just info -> pure (MetaVar i, metaInfoExpected info)
                 Nothing -> do
-                    tMeta <- freshMeta context (Universe (UFixed (-1)))
+                    tMeta <- freshMeta context (Universe TypeLevel)
                     pure (MetaVar i, tMeta)
 synthesizeHole :: Context -> Maybe Identifier -> Elab (Expression, Expression)
 synthesizeHole context mName = do
-    tMeta <- freshMeta context (Universe (UFixed (-1)))
+    tMeta <- freshMeta context (Universe TypeLevel)
     mId <- freshMetaId
     recordMeta True mId mName context tMeta
     pure (MetaVar mId, tMeta)
@@ -461,7 +461,7 @@ synthesizeLet context param maybeDeclaredType defExpr body = do
     pure (Let param (Just zonkedDefType) zonkedDef zonkedBody, finalType)
 synthesizeCase :: Context -> Expression -> Maybe (Identifier, Expression) -> [CaseBranch] -> Elab (Expression, Expression)
 synthesizeCase context target mMotive branches = do
-    retMeta <- freshMeta context (Universe (UFixed (-1)))
+    retMeta <- freshMeta context (Universe TypeLevel)
     elabCase <- checkElab context (Case target mMotive branches) retMeta
     zonkedRet <- zonk retMeta
     pure (elabCase, zonkedRet)
@@ -612,7 +612,7 @@ synthesizePi context vis parameter domain codomain = do
     let extendedContext = extendContextType parameter elabDomain context
     (elabCodomain, codomainUniverse) <- checkIsType extendedContext codomain
     levelJ <- extractUniverse extendedContext codomainUniverse
-    let productLevel = if levelJ == UFixed (-2) then UFixed (-2) else simplifyUMax levelI levelJ
+    let productLevel = if levelJ == PropLevel then PropLevel else simplifyUMax levelI levelJ
     pure (Pi vis parameter elabDomain elabCodomain, Universe productLevel)
 synthesizeApplication :: Context -> Expression -> Expression -> Elab (Expression, Expression)
 synthesizeApplication context function argument
@@ -699,8 +699,8 @@ applyExplicitArgument context (fnExpr, functionType) argument = do
             zonkedArg <- zonk elabArg
             pure (Application Explicit instantiatedFn zonkedArg, substitute parameter zonkedArg codomain)
         MetaVar i -> do
-            paramDomain <- freshMeta context (Universe (UFixed (-1)))
-            codomainMeta <- freshMeta context (Universe (UFixed (-1)))
+            paramDomain <- freshMeta context (Universe TypeLevel)
+            codomainMeta <- freshMeta context (Universe TypeLevel)
             let placeholder =
                     freshLocalIdentifier
                         (Identifier "_")
@@ -962,7 +962,7 @@ propositionName context targetType = case unfoldApp targetType of
     (Variable typeName, _) -> case Map.lookup (resolveAlias context typeName) (contextData context) of
         Just info -> do
             universe <- extractUniverse context (dataUniverse info)
-            pure (if universe == UFixed (-2) then Just (resolveAlias context typeName) else Nothing)
+            pure (if universe == PropLevel then Just (resolveAlias context typeName) else Nothing)
         Nothing -> pure Nothing
     _ -> pure Nothing
 
@@ -979,7 +979,7 @@ checkPropCase context targetType expected caseExpression = do
         Just dataName -> do
             (_, resultSort) <- checkIsType context expected
             resultUniverse <- extractUniverse context resultSort
-            when (resultUniverse /= UFixed (-2) && inspectsConstructors context caseExpression) (guardPropElimination context dataName)
+            when (resultUniverse /= PropLevel && inspectsConstructors context caseExpression) (guardPropElimination context dataName)
             verifyPropCase context expected caseExpression
 
 checkLet :: Context -> Identifier -> Maybe Expression -> Expression -> Expression -> Expression -> Elab Expression
@@ -1037,7 +1037,7 @@ checkLambdaAgainstMeta context visibility parameter maybeDeclaredType body metaI
         Just declaredType -> do
             (elaboratedType, _) <- checkIsType context declaredType
             zonk elaboratedType
-        Nothing -> freshMeta context (Universe (UFixed (-1)))
+        Nothing -> freshMeta context (Universe TypeLevel)
     let avoid =
             Set.unions
                 [ Map.keysSet (contextTypes context)
@@ -1052,7 +1052,7 @@ checkLambdaAgainstMeta context visibility parameter maybeDeclaredType body metaI
             if targetParameter == parameter
                 then body
                 else substitute parameter (Variable targetParameter) body
-    codomain <- freshMeta (extendContextType targetParameter domain context) (Universe (UFixed (-1)))
+    codomain <- freshMeta (extendContextType targetParameter domain context) (Universe TypeLevel)
     solvePattern context metaId [] (Pi visibility targetParameter domain codomain)
     checkElab context (Lambda visibility targetParameter maybeDeclaredType body') (Pi visibility targetParameter domain codomain)
 

@@ -57,6 +57,7 @@ import AST (
     RecordInfo (..),
     Statement (..),
     UniverseLevel (..),
+    typeRank,
     Visibility (..),
     isInternalName,
  )
@@ -227,7 +228,7 @@ builtinData =
             , DataInfo
                 { dataParams = []
                 , dataIndices = []
-                , dataUniverse = Universe (UFixed (-1))
+                , dataUniverse = Universe TypeLevel
                 , dataConstructors = []
                 }
             )
@@ -727,7 +728,7 @@ zonkUnivInExpr uSubst expr = case expr of
   where
     substUnivLevel lvl = case lvl of
         UFixed n -> UFixed n
-        UVar u -> UFixed (Map.findWithDefault (-1) u uSubst)
+        UVar u -> UFixed (Map.findWithDefault typeRank u uSubst)
         UMax l1 l2 -> case (substUnivLevel l1, substUnivLevel l2) of
             (UFixed a, UFixed b) -> UFixed (max a b)
             (s1, s2) -> UMax s1 s2

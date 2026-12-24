@@ -107,7 +107,7 @@ buildGoalContext baseCtx goal =
      in foldl
             ( \ctx (key, val) ->
                 let v = identifierForBindingKey key
-                    vTy = Map.findWithDefault (Universe (UFixed (-1))) v (contextTypes ctx)
+                    vTy = Map.findWithDefault (Universe TypeLevel) v (contextTypes ctx)
                  in extendContextDefinition v vTy val ctx
             )
             withLocals

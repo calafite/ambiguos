@@ -16,13 +16,13 @@ module Core.Check (
     substituteTop,
 ) where
 
-import AST (AxiomConstant (..), Identifier (..), Literal (..), PrimOp (..), PrimType (..), QuotientConstant (..), Visibility (..))
+import AST (AxiomConstant (..), Identifier (..), Literal (..), PrimOp (..), PrimType (..), QuotientConstant (..), Visibility (..), propRank, typeRank)
 import Control.Monad (when)
 import Control.Monad.State.Strict (StateT (..), evalStateT, get, put)
 import Core.Check.Case (CaseOps (..), inferCase, reduceCase, termToStringLiteral)
 import Core.Check.Primitive (PrimitiveValue (..), integerArity, integerOperation)
 import Core.Error (CoreError (..))
-import Core.Syntax (CaseAlt (..), DataDecl (coreDataConstructors, coreDataType), GlobalEnv (..), GlobalRef (..), Term (..), alternativeBody, globalTypeOf)
+import Core.Syntax (CaseAlt (..), DataDecl (coreDataConstructors, coreDataType), GlobalEnv (..), GlobalRef (..), Term (..), alternativeBody, globalTypeOf, typeSort)
 import Core.Term (applicationSpine, applyMany, isClosedCore, shift, substituteTop)
 import qualified Data.Map.Strict as Map
 import Data.Maybe (fromMaybe)
@@ -463,7 +463,7 @@ infer env locals term = case term of
         | otherwise -> Left (UnboundBound i)
     Global name -> maybe (Left (UnboundGlobal name)) Right (globalTypeOf env name)
     Sort level
-        | level >= -1 -> Right (Sort (level + 1))
+        | level >= typeRank -> Right (Sort (level + 1))
         | otherwise -> Left (ExpectedSort term)
     Prop -> Right typeSort
     Pi _ domain codomain -> do
@@ -600,7 +600,7 @@ checkMotive env locals motive expected = do
 motiveResultSort :: GlobalEnv -> [Term] -> Term -> Maybe Term
 motiveResultSort env locals motiveType = case whnfIn env locals motiveType of
     Right Prop -> Just Prop
-    Right (Sort level) | level >= -1 -> Just (Sort level)
+    Right (Sort level) | level >= typeRank -> Just (Sort level)
     Right (Pi _ domain codomain) -> motiveResultSort env (domain : locals) codomain
     _ -> Nothing
 
@@ -609,7 +609,7 @@ motiveResultSort env locals motiveType = case whnfIn env locals motiveType of
 withResultSort :: Term -> Term -> Maybe Term
 withResultSort resultSort motiveType = case motiveType of
     Pi visibility domain codomain -> Pi visibility domain <$> withResultSort resultSort codomain
-    Sort level | level == -1 -> Just resultSort
+    Sort level | level == typeRank -> Just resultSort
     _ -> Nothing
 
 -- | infer the sort of a well-typed expression without identifying proposition
@@ -619,7 +619,7 @@ inferSort env locals term = do
     ty <- infer env locals term >>= whnfIn env locals
     case ty of
         Prop -> Right Prop
-        Sort level | level >= -1 -> Right (Sort level)
+        Sort level | level >= typeRank -> Right (Sort level)
         _ -> Left (ExpectedSort ty)
 
 -- | form a product sort, using proposition as the lowest domain level.
@@ -633,8 +633,8 @@ productSort domainSort codomainSort = do
 
 -- | extract a numeric universe level without conflating it with proposition sort.
 sortLevel :: Term -> Either CoreError Int
-sortLevel Prop = Right minBound
-sortLevel (Sort level) | level >= -1 = Right level
+sortLevel Prop = Right propRank
+sortLevel (Sort level) | level >= typeRank = Right level
 sortLevel term = Left (ExpectedSort term)
 
 -- | check a term against a type using type-universe cumulativity only.
@@ -680,9 +680,6 @@ termDataRefs term = case term of
     Case s m alts -> termDataRefs s ++ termDataRefs m ++ concatMap (termDataRefs . alternativeBody) alts
     ByRun b -> termDataRefs b
     _ -> []
-
-typeSort :: Term
-typeSort = Sort (-1)
 
 charList :: Term
 charList = Application Explicit (Global (DataRef (Identifier "List"))) (PrimitiveType PTChar)

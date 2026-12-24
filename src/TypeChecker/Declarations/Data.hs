@@ -3,7 +3,7 @@
 {-
 author: Walter Linhares
 created: 2026-11-29
-modified: 2026-12-18
+modified: 2026-12-23
 -}
 
 module TypeChecker.Declarations.Data (
@@ -100,7 +100,7 @@ checkMutualDataDeclarationsElab context decls = do
     _ <- liftEither (either (Left . diagError) Right (claimGlobalNames introducedNames context))
     case resolveDataDeclarations decls of
         Just resolvedDeclarations -> checkMutualDataDeclarationsResolved context resolvedDeclarations
-        Nothing -> throwError (CannotSynthesizeType (Universe (UFixed 0)))
+        Nothing -> throwError (CannotSynthesizeType (Universe (typeLevelAt 1)))
 
 checkMutualDataDeclarationsResolved :: Context -> [DataDeclSpec] -> Elab Context
 checkMutualDataDeclarationsResolved context decls = do

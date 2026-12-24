@@ -106,8 +106,8 @@ Type.
 generalizedKind :: Expression -> Elab Expression
 generalizedKind kind = case kind of
     Universe level@(UVar _) -> do
-        modify (\state -> state{univConstraints = ULeq level (UFixed (-1)) : univConstraints state})
-        pure (Universe (UFixed (-1)))
+        modify (\state -> state{univConstraints = ULeq level TypeLevel : univConstraints state})
+        pure (Universe TypeLevel)
     _ -> pure kind
 
 generalizeInference :: Context -> Expression -> Expression -> Elab (Expression, Expression)
@@ -196,7 +196,7 @@ generalizeWith recursiveName context body0 expressionType0 = do
         traverse
             ( \mId -> case Map.lookup mId registry of
                 Just info -> replaceMetas replacements <$> (zonk (metaInfoExpected info) >>= generalizedKind)
-                Nothing -> pure (Universe (UFixed (-1)))
+                Nothing -> pure (Universe TypeLevel)
             )
             candidates
     let (constrainedType, constrainedBody) =
@@ -338,7 +338,7 @@ collectUnsolvedGoals = do
         Text.isPrefixOf "_instance" name || Text.isPrefixOf "_dict" name
 
     zonkLocal ctx ident = do
-        let rawType = Map.findWithDefault (Universe (UFixed (-1))) ident (contextTypes ctx)
+        let rawType = Map.findWithDefault (Universe TypeLevel) ident (contextTypes ctx)
         zonkedType <- zonk rawType
         let normType = weakHeadNormalType ctx zonkedType
         pure (ident, normType)

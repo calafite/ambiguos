@@ -8,7 +8,7 @@ module CoreIdentityTests (testCoreIdentity) where
 import AST (Identifier (..), Visibility (..))
 import Core.Check (check, convertibleIn, infer, shift, weakHeadNormalize)
 import Core.Error (CoreError (..))
-import Core.Syntax (CaseAlt (..), DataDecl (..), GlobalEnv (..), GlobalRef (..), Term (..), emptyGlobalEnv)
+import Core.Syntax (CaseAlt (..), DataDecl (..), GlobalEnv (..), GlobalRef (..), Term (..), emptyGlobalEnv, typeAt, typeSort)
 import Core.Validate (validateGlobalEnv)
 import Data.Either (isLeft, isRight)
 import qualified Data.Map.Strict as Map
@@ -32,7 +32,7 @@ testIdentityIsProposition :: IO ()
 testIdentityIsProposition = do
     assert (infer env [] (identityOf natType zero zero) == Right Prop) "identity over numbers is a proposition"
     assert (infer env [] (identityOf typeSort natType natType) == Right Prop) "identity over a type universe is a proposition"
-    assert (infer env [] (identityOf (Sort 0) typeSort typeSort) == Right Prop) "identity over a higher universe is a proposition"
+    assert (infer env [] (identityOf (typeAt 1) typeSort typeSort) == Right Prop) "identity over a higher universe is a proposition"
     assert (infer env [Bound 1, Bound 0, Prop] (identityOf (Bound 2) (Bound 1) (Bound 0)) == Right Prop) "identity over a proposition is a proposition"
     assert (infer env [] (Pi Explicit natType (identityOf natType (Bound 0) (Bound 0))) == Right Prop) "a product into an identity type is a proposition"
     assert (isLeft (check env [] (identityOf natType zero zero) typeSort)) "an identity type is not a type"
@@ -61,17 +61,17 @@ testEliminationUniverses = do
         intoType = pathJ natType zero (motiveOver natType zero natType) zero zero proof
         intoProposition = pathJ natType zero (motiveOver natType zero (identityOf natType zero (Bound 1))) (reflOf natType zero) zero proof
         intoHigher = pathJ natType zero (motiveOver natType zero typeSort) natType zero proof
-        intoHighest = pathJ natType zero (motiveOver natType zero (Sort 0)) typeSort zero proof
+        intoHighest = pathJ natType zero (motiveOver natType zero (typeAt 1)) typeSort zero proof
     assert (isRight (infer env locals intoType)) "the eliminator returns a type"
     assert (isRight (infer env locals intoProposition)) "the eliminator returns a proposition"
-    assert (check env locals intoHigher (Sort 0) == Right ()) "the eliminator returns a type of types"
-    assert (check env locals intoHighest (Sort 1) == Right ()) "the eliminator returns a type of a higher universe"
+    assert (check env locals intoHigher (typeAt 1) == Right ()) "the eliminator returns a type of types"
+    assert (check env locals intoHighest (typeAt 2) == Right ()) "the eliminator returns a type of a higher universe"
     assert (isLeft (infer env locals (pathJ natType zero (motiveOver natType zero natType) natType zero proof))) "the eliminator still checks its base case"
     assert (weakHeadNormalize env (pathJ natType zero (motiveOver natType zero typeSort) natType zero (reflOf natType zero)) == Right natType) "the eliminator reduces on reflexivity"
     let overUniverse = pathJ typeSort natType (Lambda Explicit typeSort (Lambda Explicit (identityOf typeSort natType (Bound 0)) (Bound 1))) zero unitType (Bound 0)
     assert (check env [identityOf typeSort natType unitType] overUniverse unitType == Right ()) "the eliminator moves a value along an identity between types"
-    let matchOnProof = Case (Bound 0) (Lambda Explicit natType (Lambda Explicit (identityOf natType zero (Bound 0)) (Sort 0))) [ReflAlt typeSort]
-    assert (check env locals matchOnProof (Sort 0) == Right ()) "a match on reflexivity returns a higher universe"
+    let matchOnProof = Case (Bound 0) (Lambda Explicit natType (Lambda Explicit (identityOf natType zero (Bound 0)) (typeAt 1))) [ReflAlt typeSort]
+    assert (check env locals matchOnProof (typeAt 1) == Right ()) "a match on reflexivity returns a higher universe"
 
 -- | a proof that is not reflexivity still reduces the eliminator and the match when its two ends agree.
 testKLikeReduction :: IO ()
@@ -142,9 +142,6 @@ ident = Identifier . Text.pack
 apply :: Term -> Term -> Term
 apply = Application Explicit
 
--- | the lowest numeric type universe.
-typeSort :: Term
-typeSort = Sort (-1)
 
 -- | the natural number type.
 natType :: Term

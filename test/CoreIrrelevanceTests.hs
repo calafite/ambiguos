@@ -7,7 +7,7 @@ module CoreIrrelevanceTests (testCoreIrrelevance) where
 
 import AST (Identifier (..), Visibility (..))
 import Core.Check (check, convertible, convertibleIn)
-import Core.Syntax (CaseAlt (..), DataDecl (..), GlobalEnv (..), GlobalRef (..), Term (..), emptyGlobalEnv)
+import Core.Syntax (CaseAlt (..), DataDecl (..), GlobalEnv (..), GlobalRef (..), Term (..), emptyGlobalEnv, typeSort)
 import Core.Validate (validateGlobalEnv)
 import Data.Either (isLeft)
 import qualified Data.Map.Strict as Map
@@ -216,9 +216,6 @@ constructor owner name = Global (constructorRef owner name)
 apply :: Term -> Term -> Term
 apply = Application Explicit
 
--- | the lowest numeric type universe.
-typeSort :: Term
-typeSort = Sort (-1)
 
 -- | the natural number type.
 natType :: Term

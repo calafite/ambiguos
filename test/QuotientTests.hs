@@ -127,7 +127,7 @@ acceptedProbes :: [(String, Text)]
 acceptedProbes =
     [ ("a quotient is a type", "quotientIsType :: Type\nquotientIsType = Quot Nat SameParity\n")
     , ("a quotient of functions", "ofFunctions :: Type\nofFunctions = Quot (Nat -> Nat) (\\f g -> Id Nat (f Zero) (g Zero))\n")
-    , ("a quotient over a higher universe stays in that universe", "highQuotient :: Type 0\nhighQuotient = Quot Type (\\a b -> Id Type a b)\n")
+    , ("a quotient over a higher universe stays in that universe", "highQuotient :: Type 1\nhighQuotient = Quot Type (\\a b -> Id Type a b)\n")
     , ("the class of a number", "classProbe :: ParityClass\nclassProbe = classOf (Succ Zero)\n")
     , ("lift computes on a class", "liftComputes :: Id Bool (parityOf (classOf (Succ Zero))) False\nliftComputes = Refl Bool False\n")
     , ("lift computes under a class built by a definition", "liftUnder :: (n :: Nat) -> Id Bool (parityOf (classOf (Succ (Succ n)))) (parity n)\nliftUnder n = Refl Bool (parity n)\n")

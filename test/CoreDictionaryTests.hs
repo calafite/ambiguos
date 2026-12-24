@@ -6,7 +6,7 @@
 module CoreDictionaryTests (testCoreDictionaries) where
 
 import AST (Identifier (..), Literal (..), PrimType (..), Visibility (..))
-import Core.Syntax (CaseAlt (..), DataDecl (..), GlobalEnv (..), GlobalRef (..), Term (..), emptyGlobalEnv)
+import Core.Syntax (CaseAlt (..), DataDecl (..), GlobalEnv (..), GlobalRef (..), Term (..), emptyGlobalEnv, typeSort)
 import Core.Validate (ValidationError (..), validateGlobalEnv)
 import qualified Data.Map.Strict as Map
 import Data.Text (Text)
@@ -19,9 +19,6 @@ import TypeChecker (Context)
 ident :: String -> Identifier
 ident = Identifier . Text.pack
 
--- | the lowest type universe.
-typeSort :: Term
-typeSort = Sort (-1)
 
 -- | the machine integer type.
 int :: Term

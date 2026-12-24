@@ -5,7 +5,7 @@
 -- modified: 2026-12-23
 module ProofErasureTests (testProofErasure) where
 
-import AST (CaseBranch (..), Clause (..), Expression (..), GuardedRhs (..), Identifier (..), Literal (..), Pattern (..), Statement (..), UniverseLevel (..), Visibility (..), unIdentifier)
+import AST (CaseBranch (..), Clause (..), Expression (..), GuardedRhs (..), Identifier (..), Literal (..), Pattern (..), Statement (..), UniverseLevel (..), Visibility (..), typeLevelAt, unIdentifier)
 import Compiler.Driver (CompileError (..), CompileOptions (..), EmitTarget (..), compileFile)
 import Compiler.LIR (LConTag (..), LModule (..))
 import Compiler.LIR.Erase (EraseError (..), ErasureClass (..), GhostOrigin (..), buildConstructorTable, classifyType, describeProgramLimit, eraseSelectedDefinitions, reachableDefinitions)
@@ -322,7 +322,7 @@ testErasureTables base = do
     assert (isMarked (Application Explicit (variable "Holds") (variable "Zero"))) "a family of propositions is a proof type"
     assert (not (isMarked (variable "Nat"))) "data is not a proof type"
     assert (not (isMarked (variable "Sig"))) "data holding a proof is not a proof type"
-    assert (not (isMarked (Universe (UFixed (-2))))) "the sort of propositions is not a proof type"
+    assert (not (isMarked (Universe PropLevel))) "the sort of propositions is not a proof type"
     assert (isMarked (Application Explicit (Application Explicit (Application Explicit Identity (variable "Bool")) (variable "True")) (variable "True"))) "an identity type is a proof type, since it lives in the proposition sort"
     assert (isMarked (Pi Explicit (name "n") (variable "Nat") (Application Explicit (Application Explicit (Application Explicit Identity (variable "Nat")) (variable "n")) (variable "n")))) "a function into an identity type is a proof type"
     assert (not (isMarked (Pi Explicit (name "c") (variable "Choice") (variable "Nat")))) "a function into data is not a proof type"
@@ -368,7 +368,7 @@ testEvaluatorSkips base = do
     let ignoresImplicit = Application Implicit (Lambda Implicit (name "x") Nothing (variable "True")) (variable "k")
     assert (evaluates (caseOn holdsOfZero [holdsBranch (PatVar (name "k")) ignoresImplicit]) == Right trueValue) "a data field of a proof given as an implicit argument is not read"
     assert (isFailure (evaluates (caseOn (variable "MkOnly") [branch (PatLit (LitInt 0)) (variable "True")]))) "a literal never matches a proof"
-    assert (isFailure (evaluates (caseOn (Universe (UFixed 0)) [branch PatWild (variable "True")]))) "a type is not matched even by a wildcard"
+    assert (isFailure (evaluates (caseOn (Universe (typeLevelAt 1)) [branch PatWild (variable "True")]))) "a type is not matched even by a wildcard"
   where
     isFailure outcome = either (const True) (const False) outcome
     noErasure =
@@ -396,8 +396,8 @@ testMarking base = do
         innerDomain lambda = case lambda of
             Lambda _ _ _ inner -> domainOf inner
             _ -> Nothing
-        proposition = Lambda Implicit (name "Q") (Just (Universe (UFixed (-2)))) (Lambda Explicit (name "q") (Just (variable "Q")) (variable "q"))
-        dataKind = Lambda Implicit (name "T") (Just (Universe (UFixed (-1)))) (Lambda Explicit (name "t") (Just (variable "T")) (variable "t"))
+        proposition = Lambda Implicit (name "Q") (Just (Universe PropLevel)) (Lambda Explicit (name "q") (Just (variable "Q")) (variable "q"))
+        dataKind = Lambda Implicit (name "T") (Just (Universe TypeLevel)) (Lambda Explicit (name "t") (Just (variable "T")) (variable "t"))
         patternBound = Case (variable "Zero") Nothing [CaseBranch (PatVar (name "Choice")) [GuardedRhs [] (Lambda Explicit (name "q") (Just (variable "Choice")) (variable "q"))] []]
         branchDomain expression = case expression of
             Case _ _ [CaseBranch _ [GuardedRhs [] lambda] _] -> domainOf lambda
@@ -416,7 +416,7 @@ testMarking base = do
             Case _ _ [CaseBranch _ _ [Definition _ _ _ lambda]] -> domainOf lambda
             _ -> Nothing
     assert (innerDomain (mark proposition) == Just proofBinderMarker) "a variable of the proposition sort marks the parameter it types"
-    assert (domainOf (mark proposition) == Just (Universe (UFixed (-2)))) "the proposition sort itself is not marked"
+    assert (domainOf (mark proposition) == Just (Universe PropLevel)) "the proposition sort itself is not marked"
     assert (innerDomain (mark dataKind) == Just (variable "T")) "a variable of a data sort marks nothing"
     assert (branchDomain (mark patternBound) == Just (variable "Choice")) "a name bound by a pattern is never read as a proposition"
     assert (case mark letting of Let _ written _ _ -> written == Just proofBinderMarker; _ -> False) "a let that names a proposition is marked"
@@ -428,9 +428,9 @@ testClassification base = do
     let name = Identifier
         variable = Variable . name
         classify = classifyType base
-        propositionSort = Universe (UFixed (-2))
+        propositionSort = Universe PropLevel
         scoped = extendContextType (name "P") propositionSort base
-        dataScoped = extendContextType (name "a") (Universe (UFixed (-1))) base
+        dataScoped = extendContextType (name "a") (Universe TypeLevel) base
     assert (classify (variable "Choice") == ErasedProof) "a proposition is an erased proof"
     assert (classify (variable "Only") == ErasedProof) "a proposition with one constructor is an erased proof"
     assert (classify (Application Explicit (variable "Holds") (variable "Zero")) == ErasedProof) "a family of propositions is an erased proof"

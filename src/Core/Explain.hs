@@ -101,7 +101,7 @@ validationSentence validationError = case validationError of
     ConstructorResultVisibility owner name position expected found -> "the constructor " <> quotedName name <> " of " <> quotedName owner <> " gives argument number " <> number position <> " of its result " <> visibilityWord found <> " visibility, but the datatype declares " <> visibilityWord expected
     NonUniformDataParameter owner name position expected found -> "the constructor " <> quotedName name <> " of " <> quotedName owner <> " changes parameter number " <> number position <> " from " <> termText expected <> " to " <> termText found
     ConstructorParameterDomainMismatch owner name position expected found -> "the constructor " <> quotedName name <> " of " <> quotedName owner <> " declares parameter number " <> number position <> " as " <> termText found <> ", but the datatype declares " <> termText expected
-    ConstructorFieldUniverseTooLarge owner name fieldLevel dataLevel -> "a field of the constructor " <> quotedName name <> " of " <> quotedName owner <> " lives in universe " <> number fieldLevel <> ", which is larger than universe " <> number dataLevel <> " of the datatype"
+    ConstructorFieldUniverseTooLarge owner name fieldLevel dataLevel -> "a field of the constructor " <> quotedName name <> " of " <> quotedName owner <> " lives in " <> prettySort fieldLevel <> ", which is larger than " <> prettySort dataLevel <> ", the sort of the datatype"
     NonStrictlyPositive owner name offender -> "the datatype " <> quotedName owner <> " is not strictly positive in its constructor " <> quotedName name <> ": " <> quotedName offender <> " occurs in a negative position"
     PartialWitnessWithoutType name -> "the witness of " <> quotedName name <> " has no declared type"
     PartialAlsoDefined name -> "the name " <> quotedName name <> " is both partial and defined"
@@ -143,6 +143,11 @@ branchText branch = prettyPattern (branchPattern branch) <> " -> ..."
 -- | a term in surface syntax.
 termText :: Term -> Text
 termText term = Text.replace "?Prop" "Prop" (prettyExpression (coreToSurface Set.empty [] term))
+
+-- | a sort rank as the user writes the universe, so the lowest type universe
+-- is shown with no numeral.
+prettySort :: Int -> Text
+prettySort = prettyExpression . AST.Universe . AST.UFixed
 
 -- | a number as text.
 number :: Int -> Text

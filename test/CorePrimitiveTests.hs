@@ -7,7 +7,7 @@ module CorePrimitiveTests (testCorePrimitives) where
 
 import AST (Identifier (..), Literal (..), PrimOp (..), PrimType (..), Visibility (..))
 import Core.Check (check, convertibleIn)
-import Core.Syntax (CaseAlt (..), DataDecl (..), GlobalEnv (..), GlobalRef (..), Term (..), emptyGlobalEnv)
+import Core.Syntax (CaseAlt (..), DataDecl (..), GlobalEnv (..), GlobalRef (..), Term (..), emptyGlobalEnv, typeSort)
 import Evaluation.Primitive (applyPrimOp)
 import Evaluation.Value (Value (..))
 import qualified Data.Map.Strict as Map
@@ -159,5 +159,5 @@ environment =
         { globalDataDeclarations =
             Map.singleton
                 (Identifier "Bool")
-                (DataDecl (Sort (-1)) 0 (Map.fromList [(Identifier "False", booleanType), (Identifier "True", booleanType)]))
+                (DataDecl typeSort 0 (Map.fromList [(Identifier "False", booleanType), (Identifier "True", booleanType)]))
         }

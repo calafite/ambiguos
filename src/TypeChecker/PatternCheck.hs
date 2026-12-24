@@ -447,7 +447,7 @@ applyRefinementsToContext refinements initialCtx =
     foldl applyOne initialCtx refinements
   where
     applyOne ctx (var, term) =
-        let varTy = Map.findWithDefault (Universe (UFixed (-1))) var (contextTypes ctx)
+        let varTy = Map.findWithDefault (Universe TypeLevel) var (contextTypes ctx)
             ctxWithDef = extendContextDefinition var varTy term ctx
             updatedTypes =
                 Map.mapWithKey
@@ -778,7 +778,7 @@ checkIdentityCaseBranches synthesizeElab' checkElab' checkWheres' context elabTa
                         let unifiedA = applyRefinements refinements typeA
                             unifiedX = applyRefinements refinements lhs
                             conApp = Application Explicit (Application Explicit Reflexivity unifiedA) unifiedX
-                        kindA <- catchElab (snd <$> synthesizeElab' context unifiedA) (const (pure (Universe (UFixed (-1)))))
+                        kindA <- catchElab (snd <$> synthesizeElab' context unifiedA) (const (pure (Universe TypeLevel)))
                         extCtx <- case argPatterns of
                             [pA, pX] -> do
                                 ctx1 <- case pA of
@@ -1069,8 +1069,8 @@ bindNestedPattern context pattern ty = case normalizePattern pattern of
                             (ctx1, refs1) <- case children of
                                 [pA, pX] -> do
                                     (c1, r1) <- case pA of
-                                        PatVar vA -> pure (extendContextDefinition vA (Universe (UFixed (-1))) unifiedA context, [])
-                                        _ -> bindNestedPattern context pA (Universe (UFixed (-1)))
+                                        PatVar vA -> pure (extendContextDefinition vA (Universe TypeLevel) unifiedA context, [])
+                                        _ -> bindNestedPattern context pA (Universe TypeLevel)
                                     (c2, r2) <- case pX of
                                         PatVar vX -> pure (extendContextDefinition vX unifiedA unifiedX c1, [])
                                         _ -> bindNestedPattern c1 pX unifiedA

@@ -302,7 +302,7 @@ Top-level declarations cannot replace a name already declared or imported, inclu
 | Construct | Meaning |
 | :--- | :--- |
 | `Type` | Floating universe (constraint-solved *typical ambiguity*) |
-| `Type 0`, `Type 1`, … | Stratified explicit predicative universe levels |
+| `Type 0`, `Type 1`, … | Stratified explicit predicative universe levels, numbered as in Lean: `Type 0` is `Type`, and `Type 1` is the universe that contains `Type` |
 | `Prop` | Impredicative sort of propositions, `Prop : Type`; a product into `Prop` is in `Prop` whatever its domain, and `Prop` is not cumulative with `Type` |
 | `Id A x y` | Propositional identity type (`x = y` at type `A`), a proposition for `A` in any universe; all its proofs are definitionally equal |
 | `Refl A x` / `Refl` / `refl` | Reflexivity constructor (`Refl` / `refl` can also appear in patterns) |

@@ -8,7 +8,7 @@ module CorePropTests (testCoreProp) where
 import AST (Identifier (..), Visibility (..))
 import Core.Check (check, infer, weakHeadNormalize)
 import Core.Error (CoreError (..))
-import Core.Syntax (CaseAlt (..), DataDecl (..), GlobalEnv (..), GlobalRef (..), Term (..), emptyGlobalEnv)
+import Core.Syntax (CaseAlt (..), DataDecl (..), GlobalEnv (..), GlobalRef (..), Term (..), emptyGlobalEnv, typeAt, typeSort)
 import Core.Validate (validateGlobalEnv)
 import Data.Either (isLeft)
 import qualified Data.Map.Strict as Map
@@ -92,9 +92,6 @@ constructor owner name = Global (constructorRef owner name)
 apply :: Term -> Term -> Term
 apply = Application Explicit
 
--- | identify the lowest numeric type universe.
-typeSort :: Term
-typeSort = Sort (-1)
 
 -- | define a natural type used by the data fixtures.
 natDecl :: DataDecl
@@ -182,7 +179,7 @@ hiddenEnv =
     (envWith "Two" twoDecl)
         { globalTypes =
             Map.fromList
-                [ (hiddenResult, Sort 0)
+                [ (hiddenResult, typeAt 1)
                 , (hiddenMotive, Pi Explicit (dataRef "Two") (Global (DefinitionRef hiddenResult)))
                 ]
         , globalDefinitions =
@@ -197,7 +194,7 @@ highFieldEnv :: GlobalEnv
 highFieldEnv =
     envWith
         "HighField"
-        (DataDecl (Sort 0) 0 (Map.singleton (ident "MkHighField") (Pi Explicit (Sort 0) (dataRef "HighField"))))
+        (DataDecl (typeAt 1) 0 (Map.singleton (ident "MkHighField") (Pi Explicit (typeAt 1) (dataRef "HighField"))))
 
 -- | define an environment with a negative recursive occurrence.
 nonPositiveEnv :: GlobalEnv

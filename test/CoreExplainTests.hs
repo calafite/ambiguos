@@ -11,7 +11,7 @@ import Core.Error (CoreError (..))
 import Core.Explain (explainCoreError, explainLowerError, explainValidationError)
 import Core.Lower (LowerError (..))
 import Core.Gate (verifyCoreContext)
-import Core.Syntax (Term (..))
+import Core.Syntax (Term (..), typeAt)
 import Core.Validate (ValidationError (..))
 import Data.Text (Text)
 import qualified Data.Text as Text
@@ -31,7 +31,7 @@ testCoreExplain preludeContext = do
 testSentences :: IO ()
 testSentences = do
     let name = Identifier "idw"
-        mismatch = TypeMismatch Prop (Sort 0)
+        mismatch = TypeMismatch Prop (typeAt 1)
         explained = explainCoreError ConversionFuelExhausted
     assert ("conversion step budget" `Text.isInfixOf` explained) "an exhausted budget is explained"
     assert (not ("ConversionFuelExhausted" `Text.isInfixOf` explained)) "the explanation hides the constructor name"

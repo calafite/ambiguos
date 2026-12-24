@@ -2,18 +2,17 @@
 
 -- author: Walter Linhares
 -- created: 2026-12-08
--- modified: 2026-12-18
+-- modified: 2026-12-23
 module CoreSpecialCaseTests (testCoreSpecialCase) where
 
 import AST (Identifier (..), Literal (..), PrimType (..), Visibility (..))
 import Core.Check (CoreError (..), convertible, infer, shift, substituteTop, weakHeadNormalize)
-import Core.Syntax (CaseAlt (..), DataDecl (..), GlobalEnv (..), GlobalRef (..), Term (..), emptyGlobalEnv)
+import Core.Syntax (CaseAlt (..), DataDecl (..), GlobalEnv (..), GlobalRef (..), Term (..), emptyGlobalEnv, typeAt, typeSort)
 import qualified Data.Map.Strict as Map
 import GHC.Float (castWord64ToDouble)
 import Support (assert)
 
-typeSort, int, float, char, stringType :: Term
-typeSort = Sort (-1)
+int, float, char, stringType :: Term
 int = PrimitiveType PTInt
 float = PrimitiveType PTFloat
 char = PrimitiveType PTChar
@@ -52,7 +51,7 @@ testCoreSpecialCase = do
                 { globalDataDeclarations =
                     Map.insert
                         boxName
-                        (DataDecl (Sort 0) 0 (Map.singleton boxConstructor boxType))
+                        (DataDecl (typeAt 1) 0 (Map.singleton boxConstructor boxType))
                         (globalDataDeclarations environment)
                 }
         boxMotive = Lambda Explicit boxType int

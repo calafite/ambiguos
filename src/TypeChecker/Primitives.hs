@@ -106,7 +106,7 @@ primitiveTypes =
 the binder identity is fixed before any context stores this reusable signature.
 -}
 primitiveTypeArity :: Expression
-primitiveTypeArity = resolveExpression (Pi Explicit (Identifier "_") (Universe (UFixed (-1))) (Universe (UFixed (-1))))
+primitiveTypeArity = resolveExpression (Pi Explicit (Identifier "_") (Universe TypeLevel) (Universe TypeLevel))
 
 primitiveValues :: Map Identifier Expression
 primitiveValues =
@@ -171,26 +171,26 @@ primitiveOpTypeRaw operation = case operation of
     FloatLog -> unary (PrimType PTFloat) (PrimType PTFloat)
     StringIndex -> binary charList (PrimType PTInt) (Application Explicit (Variable (Identifier "Maybe")) (PrimType PTChar))
     StringSlice -> binary charList (PrimType PTInt) charList
-    ArrayNew -> Pi Implicit (Identifier "a") (Universe (UFixed (-1))) (Pi Explicit (Identifier "_") (PrimType PTInt) (Pi Explicit (Identifier "_") (Variable (Identifier "a")) (arrayOf (Variable (Identifier "a")))))
-    ArrayLength -> Pi Implicit (Identifier "a") (Universe (UFixed (-1))) (unary (arrayOf (Variable (Identifier "a"))) (PrimType PTInt))
-    ArrayGet -> Pi Implicit (Identifier "a") (Universe (UFixed (-1))) (binary (arrayOf (Variable (Identifier "a"))) (PrimType PTInt) (Variable (Identifier "a")))
-    ArraySet -> Pi Implicit (Identifier "a") (Universe (UFixed (-1))) (Pi Explicit (Identifier "_") (arrayOf (Variable (Identifier "a"))) (Pi Explicit (Identifier "_") (PrimType PTInt) (Pi Explicit (Identifier "_") (Variable (Identifier "a")) (arrayOf (Variable (Identifier "a"))))))
-    IntFold -> Pi Implicit (Identifier "A") (Universe (UFixed (-1))) (Pi Explicit (Identifier "n") (PrimType PTInt) (Pi Explicit (Identifier "z") (Variable (Identifier "A")) (Pi Explicit (Identifier "step") (Pi Explicit (Identifier "_") (PrimType PTInt) (Pi Explicit (Identifier "_") (Variable (Identifier "A")) (Variable (Identifier "A")))) (Variable (Identifier "A")))))
+    ArrayNew -> Pi Implicit (Identifier "a") (Universe TypeLevel) (Pi Explicit (Identifier "_") (PrimType PTInt) (Pi Explicit (Identifier "_") (Variable (Identifier "a")) (arrayOf (Variable (Identifier "a")))))
+    ArrayLength -> Pi Implicit (Identifier "a") (Universe TypeLevel) (unary (arrayOf (Variable (Identifier "a"))) (PrimType PTInt))
+    ArrayGet -> Pi Implicit (Identifier "a") (Universe TypeLevel) (binary (arrayOf (Variable (Identifier "a"))) (PrimType PTInt) (Variable (Identifier "a")))
+    ArraySet -> Pi Implicit (Identifier "a") (Universe TypeLevel) (Pi Explicit (Identifier "_") (arrayOf (Variable (Identifier "a"))) (Pi Explicit (Identifier "_") (PrimType PTInt) (Pi Explicit (Identifier "_") (Variable (Identifier "a")) (arrayOf (Variable (Identifier "a"))))))
+    IntFold -> Pi Implicit (Identifier "A") (Universe TypeLevel) (Pi Explicit (Identifier "n") (PrimType PTInt) (Pi Explicit (Identifier "z") (Variable (Identifier "A")) (Pi Explicit (Identifier "step") (Pi Explicit (Identifier "_") (PrimType PTInt) (Pi Explicit (Identifier "_") (Variable (Identifier "A")) (Variable (Identifier "A")))) (Variable (Identifier "A")))))
     IOPure ->
         Pi
             Implicit
             (Identifier "a")
-            (Universe (UFixed (-1)))
+            (Universe TypeLevel)
             (Pi Explicit (Identifier "_") (Variable (Identifier "a")) (ioOf (Variable (Identifier "a"))))
     IOBind ->
         Pi
             Implicit
             (Identifier "a")
-            (Universe (UFixed (-1)))
+            (Universe TypeLevel)
             ( Pi
                 Implicit
                 (Identifier "b")
-                (Universe (UFixed (-1)))
+                (Universe TypeLevel)
                 ( Pi
                     Explicit
                     (Identifier "_")
@@ -218,11 +218,11 @@ primitiveOpTypeRaw operation = case operation of
 
 -- | the lowest type universe, which a type written without a level lives in.
 lowestTypeSort :: UniverseLevel
-lowestTypeSort = UFixed (-1)
+lowestTypeSort = TypeLevel
 
 -- | the sort of propositions, which no type universe contains.
 propositionSort :: UniverseLevel
-propositionSort = UFixed (-2)
+propositionSort = PropLevel
 
 {- | tell whether an expression is one of the constants that take the type they
 range over first: the identity type, reflexivity, the path eliminator and the

@@ -3,12 +3,12 @@
 {-
 author: Walter Linhares
 created: 2026-12-18
-modified: 2026-12-18
+modified: 2026-12-23
 -}
 
 module Main (main) where
 
-import AST (CaseBranch (..), Clause (..), Expression (..), Guard (..), GuardedRhs (..), Identifier (..), Literal (..), LocalId (..), Pattern (..), PrimOp (..), PrimType (..), RecordField (..), RecordInfo (..), Statement (..), UniverseLevel (..), Visibility (..), identifierForBindingKey, identifierLocalId, localIdentifier, unIdentifier)
+import AST (CaseBranch (..), Clause (..), Expression (..), Guard (..), GuardedRhs (..), Identifier (..), Literal (..), LocalId (..), Pattern (..), PrimOp (..), PrimType (..), RecordField (..), RecordInfo (..), Statement (..), UniverseLevel (..), Visibility (..), typeLevelAt, identifierForBindingKey, identifierLocalId, localIdentifier, unIdentifier)
 import Core.Lower (lowerTerm)
 import qualified Core.Syntax as Core
 import qualified Data.Map.Strict as Map
@@ -170,8 +170,8 @@ verifyImplicitSignatureInClause = do
             Pi
                 Implicit
                 typeBinder
-                (Universe (UFixed 0))
-                (Pi Explicit argument (Variable typeBinder) (Universe (UFixed 0)))
+                (Universe (typeLevelAt 1))
+                (Pi Explicit argument (Variable typeBinder) (Universe (typeLevelAt 1)))
         clause = Clause functionName [PatVar argument] [GuardedRhs [] (Variable typeBinder)] []
     case checkMutualDefinitions emptyContext [(False, functionName, Just signature, Right [clause])] of
         Left diagnostic -> fail (show diagnostic)
@@ -234,9 +234,9 @@ verifyDependentMeta = do
         innerType = Identifier "a"
         innerValue = Identifier "y"
         source =
-            Lambda Explicit outerType (Just (Universe (UFixed 0)))
+            Lambda Explicit outerType (Just (Universe (typeLevelAt 1)))
                 $ Lambda Explicit outerValue (Just (Variable outerType))
-                $ Lambda Explicit innerType (Just (Universe (UFixed 0)))
+                $ Lambda Explicit innerType (Just (Universe (typeLevelAt 1)))
                 $ Lambda Explicit innerValue (Just (Variable innerType))
                 $ Annotation (Hole Nothing) (Variable innerType)
     (_, _, goals) <- case synthesize emptyContext source of
@@ -351,7 +351,7 @@ verifyGeneratedBindersAvoidSignatureIds = do
             Pi
                 Implicit
                 signatureBinder
-                (Universe (UFixed 0))
+                (Universe (typeLevelAt 1))
                 (Pi Explicit (Identifier "input") (PrimType PTInt) (PrimType PTInt))
         pattern = PatCon (Identifier "Pair") [PatWild, PatWild]
         clause = Clause (Identifier "inspect") [pattern] [GuardedRhs [] (Literal (LitInt 1))] []
@@ -392,9 +392,9 @@ verifyOuterAccess = do
         outerValue = Identifier "outer"
         innerValue = Identifier "inner"
         source =
-            Lambda Explicit typeBinder (Just (Universe (UFixed 0)))
+            Lambda Explicit typeBinder (Just (Universe (typeLevelAt 1)))
                 $ Lambda Explicit outerValue (Just (Variable typeBinder))
-                $ Lambda Explicit typeBinder (Just (Universe (UFixed 0)))
+                $ Lambda Explicit typeBinder (Just (Universe (typeLevelAt 1)))
                 $ Lambda Explicit innerValue (Just (Variable typeBinder)) (Variable outerValue)
     (elaborated, _, goals) <- case synthesize emptyContext source of
         Left diagnostic -> fail (show diagnostic)

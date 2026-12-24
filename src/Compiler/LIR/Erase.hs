@@ -325,31 +325,31 @@ typeOfStructural context expression = case unlocated expression of
         LitChar _ -> PrimType PTChar
         LitString _ -> Application Explicit (Variable (Identifier "List")) (PrimType PTChar)
     PrimType primitiveType -> pure $ case primitiveType of
-        PTIO -> Pi Explicit (Identifier "_") (Universe (UFixed (-1))) (Universe (UFixed (-1)))
-        PTArray -> Pi Explicit (Identifier "_") (Universe (UFixed (-1))) (Universe (UFixed (-1)))
-        _ -> Universe (UFixed (-1))
+        PTIO -> Pi Explicit (Identifier "_") (Universe TypeLevel) (Universe TypeLevel)
+        PTArray -> Pi Explicit (Identifier "_") (Universe TypeLevel) (Universe TypeLevel)
+        _ -> Universe TypeLevel
     Universe level -> pure $ case level of
         UFixed n -> Universe (UFixed (n + 1))
         _ -> Universe (USucc level)
-    VoidType -> pure (Universe (UFixed (-1)))
+    VoidType -> pure (Universe TypeLevel)
     Identity ->
         pure $
             Pi
                 Explicit
                 (Identifier "A")
-                (Universe (UFixed (-1)))
+                (Universe TypeLevel)
                 ( Pi
                     Explicit
                     (Identifier "_")
                     (Variable (Identifier "A"))
-                    (Pi Explicit (Identifier "_") (Variable (Identifier "A")) (Universe (UFixed (-1))))
+                    (Pi Explicit (Identifier "_") (Variable (Identifier "A")) (Universe TypeLevel))
                 )
     Reflexivity ->
         pure $
             Pi
                 Explicit
                 (Identifier "A")
-                (Universe (UFixed (-1)))
+                (Universe TypeLevel)
                 ( Pi
                     Explicit
                     (Identifier "x")
@@ -358,7 +358,7 @@ typeOfStructural context expression = case unlocated expression of
                 )
     J ->
         pure
-            $ Pi Explicit (Identifier "A") (Universe (UFixed (-1)))
+            $ Pi Explicit (Identifier "A") (Universe TypeLevel)
             $ Pi Explicit (Identifier "x") (Variable (Identifier "A"))
             $ Pi
                 Explicit
@@ -367,7 +367,7 @@ typeOfStructural context expression = case unlocated expression of
                     Explicit
                     (Identifier "y")
                     (Variable (Identifier "A"))
-                    (Pi Explicit (Identifier "_") (Application Explicit (Application Explicit (Application Explicit Identity (Variable (Identifier "A"))) (Variable (Identifier "x"))) (Variable (Identifier "y"))) (Universe (UFixed (-1))))
+                    (Pi Explicit (Identifier "_") (Application Explicit (Application Explicit (Application Explicit Identity (Variable (Identifier "A"))) (Variable (Identifier "x"))) (Variable (Identifier "y"))) (Universe TypeLevel))
                 )
             $ Pi
                 Explicit
@@ -388,7 +388,7 @@ typeOfStructural context expression = case unlocated expression of
             Pi
                 Explicit
                 (Identifier "A")
-                (Universe (UFixed (-1)))
+                (Universe TypeLevel)
                 (Pi Explicit (Identifier "_") VoidType (Variable (Identifier "A")))
     Annotation _ annotation -> pure annotation
     Lambda visibility name (Just domain) body -> do
@@ -399,7 +399,7 @@ typeOfStructural context expression = case unlocated expression of
         codomainType <- typeOf (extendContextType binder domain context) codomain
         pure $ case (unlocated (weakHeadNormalType context domainType), unlocated (weakHeadNormalType context codomainType)) of
             (Universe l1, Universe l2) -> Universe (simplifyUMax l1 l2)
-            _ -> Universe (UFixed (-1))
+            _ -> Universe TypeLevel
     Let name maybeAnnotation val body -> do
         valType <- maybe (typeOf context val) pure maybeAnnotation
         substitute name val <$> typeOf (extendContextLet name valType val context) body
@@ -1201,7 +1201,7 @@ eraseIdentityCase context locals expected targetType branches = case branches of
             Just (a, l, _) -> pure (a, l)
             Nothing -> failWith (UnsupportedErasurePattern (PatCon (Identifier "Refl") [typeChild, valueChild]))
         (context1, locals1) <- case typeChild of
-            PatVar name -> pure (extendContextDefinition name (Universe (UFixed (-1))) typeArgument context, Map.insert name ErasedLocal locals)
+            PatVar name -> pure (extendContextDefinition name (Universe TypeLevel) typeArgument context, Map.insert name ErasedLocal locals)
             PatWild -> pure (context, locals)
             other -> failWith (UnsupportedErasurePattern other)
         case valueChild of

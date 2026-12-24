@@ -479,10 +479,12 @@ testRegressions prelude = do
                 , RejectsWith "data Wrap (a :: Type) :: Type where\n  MkWrap :: Wrap" "InvalidConstructorReturnType"
                 , RejectsWith "record BadRec :: Type where\n  constructor MkBadRec\n  run :: BadRec -> Void" "NonStrictlyPositive"
                 , Accepts "type ImpEndo {a :: Type} = a -> a\nuseImpEndo :: ImpEndo {Int}\nuseImpEndo x = x"
-                , Rejects "cast :: (Type -> Type) -> (Type 0 -> Type)\ncast f = f"
-                , Rejects "data Contra (a :: Type 1) :: Type 1 where\n  MkContra :: (a -> Void) -> Contra a\ncoerceContra :: Contra Type -> Contra (Type 0)\ncoerceContra x = x"
-                , Accepts "up :: Type 0\nup = Nat"
-                , Accepts "id0 :: (a :: Type 0) -> a -> a\nid0 _ x = x\nokCum :: Nat\nokCum = id0 Nat Zero"
+                , Rejects "cast :: (Type -> Type) -> (Type 1 -> Type)\ncast f = f"
+                , Rejects "data Contra (a :: Type 2) :: Type 2 where\n  MkContra :: (a -> Void) -> Contra a\ncoerceContra :: Contra Type -> Contra (Type 1)\ncoerceContra x = x"
+                , Rejects "lowest :: Type 0\nlowest = Type"
+                , Accepts "above :: Type 1\nabove = Type"
+                , Accepts "up :: Type 1\nup = Nat"
+                , Accepts "id0 :: (a :: Type 1) -> a -> a\nid0 _ x = x\nokCum :: Nat\nokCum = id0 Nat Zero"
                 , Evaluates "(\\a a x -> x) Int Bool 1" "1"
                 , Evaluates "let captureCheck :: (a :: Type) -> (b :: Type) -> a -> b -> a = \\a a x y -> x in captureCheck Int Bool 1 True" "1"
                 , Evaluates "(\\a (x :: a) a (y :: a) -> x) Int 1 Bool True" "1"
@@ -1270,13 +1272,13 @@ testRegressions prelude = do
                 ++ ["JSON export escapes backslashes" | not (either (const False) (Text.isInfixOf "\\\\") slashJson)]
                 ++ ["cyclic strict universe constraints are rejected" | isRight (checkConstraints [ULt (UVar 0) (UVar 1), ULt (UVar 1) (UVar 0)])]
                 ++ ["cyclic non-strict universe constraints are accepted" | isLeft (checkConstraints [ULeq (UVar 0) (UVar 1), ULeq (UVar 1) (UVar 0)])]
-                ++ ["satisfiable universe chains are accepted" | isLeft (checkConstraints [ULt (UFixed 0) (UVar 0), ULt (UVar 0) (UVar 1)])]
-                ++ ["universe variables bounded above and below inconsistently are rejected" | isRight (checkConstraints [ULt (UFixed 3) (UVar 0), ULeq (UVar 0) (UFixed 2)])]
-                ++ ["universe variable strictly below base Type is rejected" | isRight (checkConstraints [ULt (UVar 0) (UFixed (-1))])]
-                ++ ["fixed level above RHS UMax is rejected" | isRight (checkConstraints [ULeq (UFixed 1) (UMax (UFixed 0) (UFixed (-1)))])]
-                ++ ["fixed level within RHS UMax is accepted" | isLeft (checkConstraints [ULeq (UFixed 0) (UMax (UFixed (-1)) (UFixed 0))])]
+                ++ ["satisfiable universe chains are accepted" | isLeft (checkConstraints [ULt (UFixed 2) (UVar 0), ULt (UVar 0) (UVar 1)])]
+                ++ ["universe variables bounded above and below inconsistently are rejected" | isRight (checkConstraints [ULt (UFixed 5) (UVar 0), ULeq (UVar 0) (UFixed 4)])]
+                ++ ["universe variable strictly below base Type is rejected" | isRight (checkConstraints [ULt (UVar 0) TypeLevel])]
+                ++ ["fixed level above RHS UMax is rejected" | isRight (checkConstraints [ULeq (UFixed 3) (UMax (UFixed 2) TypeLevel)])]
+                ++ ["fixed level within RHS UMax is accepted" | isLeft (checkConstraints [ULeq (UFixed 2) (UMax TypeLevel (UFixed 2))])]
                 ++ [ "declaring data Void is rejected with ReservedDataTypeName"
-                   | case checkDataDeclaration emptyContext (Identifier "Void") [] (Universe (UFixed (-1))) [(Identifier "FakeVoid", VoidType)] of
+                   | case checkDataDeclaration emptyContext (Identifier "Void") [] (Universe TypeLevel) [(Identifier "FakeVoid", VoidType)] of
                         Left diag -> diagError diag /= ReservedDataTypeName (Identifier "Void")
                         Right _ -> True
                    ]

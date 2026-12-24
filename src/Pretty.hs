@@ -36,6 +36,7 @@ import AST
     , RecordField (..)
     , Statement (..)
     , UniverseLevel (..)
+    , typeRank
     , Visibility (..)
     , fieldOfFieldFunction
     , quotientName
@@ -204,7 +205,7 @@ parametersText config = Text.concat . map ((" " <>) . prettyParameter config)
 
 prettyParameter :: PrettyConfig -> (Visibility, Identifier, Expression) -> Text
 prettyParameter config (visibility, name, ty)
-    | visibility == Explicit && stripLoc ty == Universe (UFixed (-1)) = prettyIdentifier name
+    | visibility == Explicit && stripLoc ty == Universe TypeLevel = prettyIdentifier name
     | visibility == Explicit = "(" <> prettyIdentifier name <> " :: " <> prettyExpressionWith config ty <> ")"
     | visibility == Implicit = "{" <> prettyIdentifier name <> " :: " <> prettyExpressionWith config ty <> "}"
     | otherwise = "{{" <> prettyIdentifier name <> " :: " <> prettyExpressionWith config ty <> "}}"
@@ -588,17 +589,20 @@ prettyPrimType PTChar = "Char"
 prettyPrimType PTIO = "IO"
 prettyPrimType PTArray = "Array"
 
--- | print a universe level; the proposition sort prints as its keyword.
+-- | print a universe level as the user writes it: the proposition sort as its
+-- keyword and a type universe as the numeral of its level, so the lowest one
+-- prints with no numeral.
 prettyUniverseLevel :: UniverseLevel -> Text
-prettyUniverseLevel (UFixed (-2)) = "Prop"
-prettyUniverseLevel (UFixed (-1)) = "Type"
-prettyUniverseLevel (UFixed n) = "Type " <> Text.pack (show n)
+prettyUniverseLevel PropLevel = "Prop"
+prettyUniverseLevel TypeLevel = "Type"
+prettyUniverseLevel (UFixed n) = "Type " <> Text.pack (show (n - typeRank))
 prettyUniverseLevel (UVar n) = "Type ?" <> Text.pack (show n)
 prettyUniverseLevel (UMax a b) = "Type (max " <> prettyUniverseArgument a <> " " <> prettyUniverseArgument b <> ")"
 prettyUniverseLevel (USucc a) = "Type (succ " <> prettyUniverseArgument a <> ")"
 
 prettyUniverseArgument :: UniverseLevel -> Text
-prettyUniverseArgument (UFixed n) = Text.pack (show n)
+prettyUniverseArgument PropLevel = "Prop"
+prettyUniverseArgument (UFixed n) = Text.pack (show (n - typeRank))
 prettyUniverseArgument (UVar n) = "?" <> Text.pack (show n)
 prettyUniverseArgument (UMax a b) = "(max " <> prettyUniverseArgument a <> " " <> prettyUniverseArgument b <> ")"
 prettyUniverseArgument (USucc a) = "(succ " <> prettyUniverseArgument a <> ")"

@@ -25,7 +25,7 @@ import AST
     , Pattern (..)
     , PrimOp (..)
     , Statement (..)
-    , UniverseLevel (..)
+    , typeLevelAt
     , Visibility (..)
     )
 import Control.Monad (forM_, unless)
@@ -91,12 +91,12 @@ checkPositiveGroup context groupNames dataName = checkFields context groupNames
             checkNoOccurrence (extendContextType p dom ctx) (shadow p names) codom
         Lambda _ p mTy body -> do
             maybe (pure ()) (checkNoOccurrence ctx names) mTy
-            let bodyCtx = extendContextType p (fromMaybe (Universe (UFixed 0)) mTy) ctx
+            let bodyCtx = extendContextType p (fromMaybe (Universe (typeLevelAt 1)) mTy) ctx
             checkNoOccurrence bodyCtx (shadow p names) body
         Let p mTy d body -> do
             maybe (pure ()) (checkNoOccurrence ctx names) mTy
             checkNoOccurrence ctx names d
-            let bodyCtx = extendContextType p (fromMaybe (Universe (UFixed 0)) mTy) ctx
+            let bodyCtx = extendContextType p (fromMaybe (Universe (typeLevelAt 1)) mTy) ctx
             checkNoOccurrence bodyCtx (shadow p names) body
         stuck@(Case{}) -> checkStuckOccurrence names stuck
         Annotation term ty -> checkNoOccurrence ctx names term >> checkNoOccurrence ctx names ty

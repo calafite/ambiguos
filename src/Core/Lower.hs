@@ -22,7 +22,7 @@ module Core.Lower (
     coreToSurface,
 ) where
 
-import AST (CaseBranch (..), Expression, GuardedRhs (..), Identifier (..), Pattern (..), PrimType (..), Statement (..), UniverseLevel (..), Visibility (..))
+import AST (CaseBranch (..), Expression, GuardedRhs (..), Identifier (..), Pattern (..), PrimType (..), Statement (..), UniverseLevel (..), Visibility (..), typeRank)
 import qualified AST
 import Control.Monad (foldM, unless, zipWithM)
 import qualified Core.Check as Core
@@ -117,8 +117,8 @@ lowerWith resolve = go
         AST.Variable name -> case elemIndex name locals of
             Just index -> Right (Core.Bound index)
             Nothing -> either Core.Global id <$> resolve name
-        AST.Universe (UFixed (-2)) -> Right Core.Prop
-        AST.Universe (UFixed level) -> Right (Core.Sort level)
+        AST.Universe PropLevel -> Right Core.Prop
+        AST.Universe (UFixed level) | level >= typeRank -> Right (Core.Sort level)
         AST.Universe level -> Left (UnsupportedUniverse level)
         AST.Lambda visibility name (Just domain) body ->
             Core.Lambda visibility <$> go locals domain <*> go (name : locals) body
@@ -180,7 +180,7 @@ lowerDataDeclarations context = do
                 pure env{Core.globalDataDeclarations = Map.insert name decl (Core.globalDataDeclarations env)}
     baseDataEnv <- foldM (\env scc -> foldM lowerSignature env (sccNames scc)) Core.emptyGlobalEnv dataSccs
     let lowerConstructors (name, info) = do
-            let baseDecl = fromMaybe (DataDecl (Core.Sort (-1)) 0 Map.empty) (Map.lookup name (Core.globalDataDeclarations baseDataEnv))
+            let baseDecl = fromMaybe (DataDecl Core.typeSort 0 Map.empty) (Map.lookup name (Core.globalDataDeclarations baseDataEnv))
             constructors <-
                 traverse
                     ( \(constructor, _) ->
@@ -492,8 +492,8 @@ lowerCheckedTermWith allowAmbiguous coreEnv mode0 context0 locals0 coreLocals0 e
                     AST.Variable name -> case elemIndex name locals of
                         Just index -> Right (Core.Bound index)
                         Nothing -> resolveGlobal effMode name
-                    AST.Universe (UFixed (-2)) -> Right Core.Prop
-                    AST.Universe (UFixed level) -> Right (Core.Sort level)
+                    AST.Universe PropLevel -> Right Core.Prop
+                    AST.Universe (UFixed level) | level >= typeRank -> Right (Core.Sort level)
                     AST.Universe level -> Left (UnsupportedUniverse level)
                     AST.Tuple []
                         | allowAmbiguous ->
@@ -813,7 +813,7 @@ lowerCheckedTermWith allowAmbiguous coreEnv mode0 context0 locals0 coreLocals0 e
             loweredBody <-
                 if null depVars
                     then lowerBranchBodyWithWheres singleBranch refinedWheres refined context locals coreLocals branchExpected
-                    else case peelConvoy (length depVars) (fromMaybe (Core.Sort (-1)) branchExpected) of
+                    else case peelConvoy (length depVars) (fromMaybe Core.typeSort branchExpected) of
                         Just (convoyDomains, finalExpected) -> do
                             let extendConvoy (bCtx, bLocals, bCoreLocals) ((_, depName, _), dom) =
                                     let taken = Set.union (Set.fromList (contextLocals bCtx ++ bLocals)) (Map.keysSet (contextTypes bCtx))
@@ -954,7 +954,7 @@ lowerCheckedTermWith allowAmbiguous coreEnv mode0 context0 locals0 coreLocals0 e
             loweredBody <-
                 if null depVars
                     then lowerBranchBodyWithWheres branch wheres body bodyContext bodyLocals bodyCoreLocals branchExpected
-                    else case peelConvoy (length depVars) (fromMaybe (Core.Sort (-1)) branchExpected) of
+                    else case peelConvoy (length depVars) (fromMaybe Core.typeSort branchExpected) of
                         Just (convoyDomains, finalExpected) -> do
                             let extendConvoy (bCtx, bLocals, bCoreLocals) ((_, depName, _), dom) =
                                     let taken = Set.union (Set.fromList (contextLocals bCtx ++ bLocals)) (Map.keysSet (contextTypes bCtx))

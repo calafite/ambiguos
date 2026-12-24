@@ -7,7 +7,7 @@ module CorePropextTests (testCorePropext) where
 
 import AST (AxiomConstant (..), Identifier (..), Visibility (..))
 import Core.Check (check, convertibleIn, infer)
-import Core.Syntax (DataDecl (..), GlobalEnv (..), GlobalRef (..), Term (..), emptyGlobalEnv)
+import Core.Syntax (DataDecl (..), GlobalEnv (..), GlobalRef (..), Term (..), emptyGlobalEnv, typeSort)
 import Data.Either (isLeft, isRight)
 import qualified Data.Map.Strict as Map
 import qualified Data.Text as Text
@@ -74,7 +74,7 @@ env =
 natDecl :: DataDecl
 natDecl =
     DataDecl
-        (Sort (-1))
+        typeSort
         0
         ( Map.fromList
             [ (ident "Zero", natType)

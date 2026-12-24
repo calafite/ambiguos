@@ -15,7 +15,7 @@ module Parser.Expr (
     parseGuards,
 ) where
 
-import AST (Associativity (..), CaseBranch (..), Expression (..), Fixity (..), Guard (..), GuardedRhs (..), Identifier (..), Literal (..), Pattern (..), PrimOp (..), PrimType (..), UniverseLevel (..), Visibility (..), recordUpdateBinder)
+import AST (Associativity (..), CaseBranch (..), Expression (..), Fixity (..), Guard (..), GuardedRhs (..), Identifier (..), Literal (..), Pattern (..), PrimOp (..), PrimType (..), UniverseLevel (..), Visibility (..), recordUpdateBinder, typeLevelAt)
 import Control.Applicative (Alternative (..), many, optional)
 import Data.Char (isAlpha, isUpper)
 import qualified Data.Set as Set
@@ -96,9 +96,9 @@ parseAtom env = do
             case nextTok of
                 Just (TokenNatural n) -> do
                     _ <- consumeToken
-                    pure (Universe (UFixed (fromInteger n)))
-                _ -> pure (Universe (UFixed (-1)))
-        Just (PosToken _ TokenKeywordProp) -> Universe (UFixed (-2)) <$ consumeToken
+                    pure (Universe (typeLevelAt (fromInteger n)))
+                _ -> pure (Universe TypeLevel)
+        Just (PosToken _ TokenKeywordProp) -> Universe PropLevel <$ consumeToken
         Just (PosToken _ TokenKeywordId) -> Identity <$ consumeToken
         Just (PosToken _ TokenKeywordRefl) -> Reflexivity <$ consumeToken
         Just (PosToken _ TokenKeywordJ) -> J <$ consumeToken

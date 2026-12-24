@@ -7,16 +7,16 @@ module CoreTests (testCore) where
 
 import AST (Identifier (..), Literal (..), PrimOp (..), PrimType (..), Visibility (..))
 import Core.Check (CoreError (..), check, convertible, infer)
-import Core.Syntax (CaseAlt (..), DataDecl (..), GlobalEnv (..), GlobalRef (..), Term (..), emptyGlobalEnv)
+import Core.Syntax (CaseAlt (..), DataDecl (..), GlobalEnv (..), GlobalRef (..), Term (..), emptyGlobalEnv, typeAt, typeSort)
 import qualified Data.Map.Strict as Map
 import GHC.Float (castWord64ToDouble)
 import Support (assert)
 
 identityLambda :: Term
-identityLambda = Lambda Explicit (Sort (-1)) (Lambda Explicit (Bound 0) (Bound 0))
+identityLambda = Lambda Explicit typeSort (Lambda Explicit (Bound 0) (Bound 0))
 
 identityPi :: Term
-identityPi = Pi Explicit (Sort (-1)) (Pi Explicit (Bound 0) (Bound 1))
+identityPi = Pi Explicit typeSort (Pi Explicit (Bound 0) (Bound 1))
 
 int :: Term
 int = PrimitiveType PTInt
@@ -49,11 +49,11 @@ signatureEnv =
     emptyGlobalEnv
         { globalDataDeclarations =
             Map.fromList
-                [ (Identifier "Nat", DataDecl (Sort (-1)) 0 Map.empty)
-                , (Identifier "Bool", DataDecl (Sort (-1)) 0 Map.empty)
-                , (Identifier "Unit", DataDecl (Sort (-1)) 0 Map.empty)
-                , (Identifier "List", DataDecl (Pi Explicit (Sort (-1)) (Sort (-1))) 1 Map.empty)
-                , (Identifier "Maybe", DataDecl (Pi Explicit (Sort (-1)) (Sort (-1))) 1 Map.empty)
+                [ (Identifier "Nat", DataDecl typeSort 0 Map.empty)
+                , (Identifier "Bool", DataDecl typeSort 0 Map.empty)
+                , (Identifier "Unit", DataDecl typeSort 0 Map.empty)
+                , (Identifier "List", DataDecl (Pi Explicit typeSort typeSort) 1 Map.empty)
+                , (Identifier "Maybe", DataDecl (Pi Explicit typeSort typeSort) 1 Map.empty)
                 ]
         }
 
@@ -71,9 +71,9 @@ testCore = do
         idName = Identifier "id"
         withId = env{globalTypes = Map.singleton idName identityPi, globalDefinitions = Map.singleton idName identityLambda}
 
-    assert (infers (Sort (-1)) == Right (Sort 0)) "Type : Type 0"
-    assert (check env [] (Sort (-1)) (Sort 0) == Right ()) "Type checks against Type 0"
-    assert (check env [] (Sort (-1)) (Sort (-1)) == Left (TypeMismatch (Sort (-1)) (Sort 0))) "Type : Type must fail"
+    assert (infers typeSort == Right (typeAt 1)) "Type : Type 0"
+    assert (check env [] typeSort (typeAt 1) == Right ()) "Type checks against Type 0"
+    assert (check env [] typeSort typeSort == Left (TypeMismatch typeSort (typeAt 1))) "Type : Type must fail"
 
     assert (infers identityLambda == Right identityPi) "identity lambda infers its dependent Pi"
     assert (check env [] identityLambda identityPi == Right ()) "identity lambda checks against its type"
@@ -82,13 +82,13 @@ testCore = do
         "identity applied to Int has type Int -> Int"
     assert (infers (Application Explicit (Application Explicit identityLambda int) (Literal (LitInt 3))) == Right int)
         "fully applied identity returns Int"
-    assert (infers (Application Explicit (Lambda Explicit (Sort (-1)) (Bound 0)) int) == Right (Sort (-1)))
+    assert (infers (Application Explicit (Lambda Explicit typeSort (Bound 0)) int) == Right typeSort)
         "type-level identity applied to Int has sort Type"
 
     assert (infers (Application Implicit identityLambda int) == Left (VisibilityMismatch Explicit Implicit))
         "visibility mismatch is rejected"
 
-    assert (infers (Let (Sort (-1)) int (Bound 0)) == Right (Sort (-1))) "let infers through substitution"
+    assert (infers (Let typeSort int (Bound 0)) == Right typeSort) "let infers through substitution"
 
     assert (convertible withId (Global (DefinitionRef idName)) identityLambda == Right True) "delta unfolds a global definition"
     assert (convertible withId (Application Explicit (Application Explicit (Global (DefinitionRef idName)) int) (Literal (LitInt 1))) (Literal (LitInt 1)) == Right True)
@@ -112,14 +112,14 @@ testCore = do
 
     assert (all (wellFormedSignature signatureEnv . PrimitiveOp) allPrimOps) "every primitive operation has a well-formed type"
     assert (all (wellFormedSignature signatureEnv) [Identity, Reflexivity, J, Abort]) "built-in constants have well-formed types"
-    assert (infers Void == Right (Sort (-1))) "Void is a type"
+    assert (infers Void == Right typeSort) "Void is a type"
 
     let arrayOf = Application Explicit (PrimitiveType PTArray)
         applyAll = foldl (\function (visibility, argument) -> Application visibility function argument)
         newInts = applyAll (PrimitiveOp ArrayNew) [(Implicit, int), (Explicit, Literal (LitInt 3)), (Explicit, Literal (LitInt 7))]
         setWith replacement = applyAll (PrimitiveOp ArraySet) [(Implicit, int), (Explicit, newInts), (Explicit, Literal (LitInt 0)), (Explicit, replacement)]
-    assert (infers (PrimitiveType PTArray) == Right (Pi Explicit (Sort (-1)) (Sort (-1)))) "Array has the kind Type -> Type"
-    assert (infers (PrimitiveOp ArrayNew) == Right (Pi Implicit (Sort (-1)) (Pi Explicit int (Pi Explicit (Bound 1) (arrayOf (Bound 2)))))) "ArrayNew has its exact type"
+    assert (infers (PrimitiveType PTArray) == Right (Pi Explicit typeSort typeSort)) "Array has the kind Type -> Type"
+    assert (infers (PrimitiveOp ArrayNew) == Right (Pi Implicit typeSort (Pi Explicit int (Pi Explicit (Bound 1) (arrayOf (Bound 2)))))) "ArrayNew has its exact type"
     assert (infers newInts == Right (arrayOf int)) "a new array has the array type"
     assert (infers (applyAll (PrimitiveOp ArrayLength) [(Implicit, int), (Explicit, newInts)]) == Right int) "the length is an Int"
     assert (infers (applyAll (PrimitiveOp ArrayGet) [(Implicit, int), (Explicit, newInts), (Explicit, Literal (LitInt 1))]) == Right int) "an element has the element type"
@@ -134,7 +134,7 @@ testCore = do
         succTerm arg = Application Explicit (Global succRef) arg
         natDecl =
             DataDecl
-                (Sort (-1))
+                typeSort
                 0
                 (Map.fromList [(Identifier "Zero", natType), (Identifier "Succ", Pi Explicit natType natType)])
         addName = Identifier "addition"
@@ -186,7 +186,7 @@ testCore = do
 
     -- built-in DataRef kind checks
     assert (infer env [] (Literal (LitString "hi")) == Left (UnboundGlobal (DataRef (Identifier "List")))) "LitString requires List in env"
-    let badListEnv = env{globalDataDeclarations = Map.singleton (Identifier "List") (DataDecl (Sort (-1)) 0 Map.empty)}
+    let badListEnv = env{globalDataDeclarations = Map.singleton (Identifier "List") (DataDecl typeSort 0 Map.empty)}
     assert
         ( case infer badListEnv [] (Literal (LitString "hi")) of
             Left (TypeMismatch _ _) -> True
@@ -197,10 +197,10 @@ testCore = do
     assert (infer env [] (PrimitiveOp NatToInt) == Left (UnboundGlobal (DataRef (Identifier "Nat")))) "NatToInt requires Nat in env"
     assert (infer env [] (PrimitiveOp IntEq) == Left (UnboundGlobal (DataRef (Identifier "Bool")))) "IntEq requires Bool in env"
     assert (infer env [] (PrimitiveOp StringIndex) == Left (UnboundGlobal (DataRef (Identifier "List")))) "StringIndex requires List and Maybe in env"
-    let listOnlyEnv = env{globalDataDeclarations = Map.singleton (Identifier "List") (DataDecl (Pi Explicit (Sort (-1)) (Sort (-1))) 1 Map.empty)}
+    let listOnlyEnv = env{globalDataDeclarations = Map.singleton (Identifier "List") (DataDecl (Pi Explicit typeSort typeSort) 1 Map.empty)}
     assert (infer listOnlyEnv [] (PrimitiveOp StringIndex) == Left (UnboundGlobal (DataRef (Identifier "Maybe")))) "StringIndex rejects missing Maybe"
     assert (infer env [] (ByRun (Literal (LitInt 1))) == Left (UnboundGlobal (DataRef (Identifier "Bool")))) "ByRun requires Bool in env"
-    let boolNoTrueEnv = env{globalDataDeclarations = Map.singleton (Identifier "Bool") (DataDecl (Sort (-1)) 0 Map.empty)}
+    let boolNoTrueEnv = env{globalDataDeclarations = Map.singleton (Identifier "Bool") (DataDecl typeSort 0 Map.empty)}
     assert
         (infer boolNoTrueEnv [] (ByRun (Literal (LitInt 1))) == Left (UnboundGlobal (ConstructorRef (Identifier "Bool") (Identifier "True"))))
         "ByRun requires Bool.True in env"
@@ -208,11 +208,11 @@ testCore = do
     -- List constructor reduction in literal case and index checking in constructor case
     let listDecl =
             DataDecl
-                (Pi Explicit (Sort (-1)) (Sort (-1)))
+                (Pi Explicit typeSort typeSort)
                 1
                 ( Map.fromList
-                    [ (Identifier "[]", Pi Implicit (Sort (-1)) (Application Explicit (Global (DataRef (Identifier "List"))) (Bound 0)))
-                    , (Identifier ":", Pi Implicit (Sort (-1)) (Pi Explicit (Bound 0) (Pi Explicit (Application Explicit (Global (DataRef (Identifier "List"))) (Bound 1)) (Application Explicit (Global (DataRef (Identifier "List"))) (Bound 2)))))
+                    [ (Identifier "[]", Pi Implicit typeSort (Application Explicit (Global (DataRef (Identifier "List"))) (Bound 0)))
+                    , (Identifier ":", Pi Implicit typeSort (Pi Explicit (Bound 0) (Pi Explicit (Application Explicit (Global (DataRef (Identifier "List"))) (Bound 1)) (Application Explicit (Global (DataRef (Identifier "List"))) (Bound 2)))))
                     ]
                 )
         nilChar = Application Implicit (Global (ConstructorRef (Identifier "List") (Identifier "[]"))) (PrimitiveType PTChar)
@@ -230,8 +230,8 @@ testCore = do
                 { globalDataDeclarations =
                     Map.fromList
                         [ (Identifier "Nat", natDecl)
-                        , (Identifier "Bool", DataDecl (Sort (-1)) 0 (Map.singleton (Identifier "True") (Global boolRef)))
-                        , (Identifier "Vec", DataDecl (Pi Explicit (Sort (-1)) (Pi Explicit natType (Sort (-1)))) 1 (Map.singleton (Identifier "VNil") (Pi Explicit (Sort (-1)) (Application Explicit (Application Explicit (Global vecRef) (Bound 0)) zeroTerm))))
+                        , (Identifier "Bool", DataDecl typeSort 0 (Map.singleton (Identifier "True") (Global boolRef)))
+                        , (Identifier "Vec", DataDecl (Pi Explicit typeSort (Pi Explicit natType typeSort)) 1 (Map.singleton (Identifier "VNil") (Pi Explicit typeSort (Application Explicit (Application Explicit (Global vecRef) (Bound 0)) zeroTerm))))
                         ]
                 , globalTypes = Map.singleton (Identifier "badVec") (Application Explicit (Application Explicit (Global vecRef) int) (Global (ConstructorRef (Identifier "Bool") (Identifier "True"))))
                 }

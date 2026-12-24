@@ -36,7 +36,7 @@ import TypeChecker.Meta (rewriteSelfReferences)
 import TypeChecker.Types (extendContextType)
 
 typeUniverse :: Expression
-typeUniverse = Universe (UFixed (-1))
+typeUniverse = Universe TypeLevel
 
 var :: Identifier -> Expression
 var = Variable

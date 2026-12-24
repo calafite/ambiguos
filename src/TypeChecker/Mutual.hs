@@ -30,6 +30,7 @@ import AST (
     Identifier (..),
     Statement (..),
     UniverseLevel (..),
+    typeLevelAt,
     Visibility (..),
  )
 import Control.Monad (foldM, forM_, unless, void, when)
@@ -657,7 +658,7 @@ generalizeGroup isTopLevel excludedMetas context defs = do
                                 traverse
                                     ( \mId -> case Map.lookup mId registry of
                                         Just info -> replaceMetas replacements <$> (zonk (metaInfoExpected info) >>= generalizedKind)
-                                        Nothing -> pure (Universe (UFixed (-1)))
+                                        Nothing -> pure (Universe TypeLevel)
                                     )
                                     cands
                             let (constrainedType, constrainedBody) =
@@ -835,7 +836,7 @@ elaborateDeclaredTypeWith ops context declaredType = do
     (wrappedPairs, _) <-
         foldM
             ( \(acc, ctx) ident -> do
-                kMeta <- freshMeta ctx (Universe (UFixed 0))
+                kMeta <- freshMeta ctx (Universe (typeLevelAt 1))
                 pure (acc ++ [(ident, kMeta)], extendContextType ident kMeta ctx)
             )
             ([], context)
@@ -853,13 +854,13 @@ elaborateDeclaredTypeWith ops context declaredType = do
             subst <- gets metaSubst
             case Map.lookup mId subst of
                 Nothing ->
-                    solvePattern context mId [] (Universe (UFixed (-1)))
+                    solvePattern context mId [] (Universe TypeLevel)
                 Just _ -> do
                     zKind <- zonk (MetaVar mId)
                     case zKind of
                         Universe level@(UVar _) -> do
-                            addUnivConstraint (ULeq level (UFixed (-1)))
-                            modify (\s -> s{metaSubst = Map.insert mId (Universe (UFixed (-1))) (metaSubst s)})
+                            addUnivConstraint (ULeq level TypeLevel)
+                            modify (\s -> s{metaSubst = Map.insert mId (Universe TypeLevel) (metaSubst s)})
                         _ -> pure ()
         _ -> pure ()
     zonk elabType
@@ -867,7 +868,7 @@ elaborateDeclaredTypeWith ops context declaredType = do
 generalizeType :: Context -> Expression -> Expression
 generalizeType context signature =
     foldr
-        (\ident body -> Pi Implicit ident (Universe (UFixed (-1))) body)
+        (\ident body -> Pi Implicit ident (Universe TypeLevel) body)
         signature
         (freeTypeVariables context signature)
 

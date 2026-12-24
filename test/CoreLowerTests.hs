@@ -1,5 +1,9 @@
 {-# LANGUAGE OverloadedStrings #-}
 
+-- author: Walter Linhares
+-- created: 2026-12-07
+-- modified: 2026-12-23
+
 module CoreLowerTests (testCoreLowering) where
 
 import AST (Identifier (..), Literal (..), PrimType (..), UniverseLevel (..), Visibility (..))
@@ -18,7 +22,7 @@ var :: Identifier -> AST.Expression
 var = AST.Variable
 
 typeUniverse :: AST.Expression
-typeUniverse = AST.Universe (UFixed (-1))
+typeUniverse = AST.Universe TypeLevel
 
 testCoreLowering :: Context -> IO ()
 testCoreLowering prelude = do
@@ -27,7 +31,7 @@ testCoreLowering prelude = do
         lower = lowerTerm []
         surfaceIdentity =
             AST.Lambda Explicit a (Just typeUniverse) (AST.Lambda Explicit x (Just (var a)) (var x))
-        coreIdentity = Core.Lambda Explicit (Core.Sort (-1)) (Core.Lambda Explicit (Core.Bound 0) (Core.Bound 0))
+        coreIdentity = Core.Lambda Explicit Core.typeSort (Core.Lambda Explicit (Core.Bound 0) (Core.Bound 0))
         span' = SourceSpan (SourcePos 1 1) (SourcePos 1 2)
         unsupported =
             [ AST.Case (var x) Nothing []
@@ -42,7 +46,7 @@ testCoreLowering prelude = do
 
     assert
         ( lower (AST.Lambda Explicit x (Just typeUniverse) (AST.Lambda Explicit x (Just (var x)) (var x)))
-            == Right (Core.Lambda Explicit (Core.Sort (-1)) (Core.Lambda Explicit (Core.Bound 0) (Core.Bound 0)))
+            == Right (Core.Lambda Explicit Core.typeSort (Core.Lambda Explicit (Core.Bound 0) (Core.Bound 0)))
         )
         "the nearest binder wins under shadowing"
     assert
@@ -59,14 +63,14 @@ testCoreLowering prelude = do
         "typed let lowers"
     assert
         ( lower (AST.Pi Implicit x typeUniverse (var x))
-            == Right (Core.Pi Implicit (Core.Sort (-1)) (Core.Bound 0))
+            == Right (Core.Pi Implicit Core.typeSort (Core.Bound 0))
         )
         "pi binds its codomain"
 
     assert (lower (AST.Universe (UFixed 2)) == Right (Core.Sort 2)) "fixed universe lowers"
     mapM_
         (\level -> assert (lower (AST.Universe level) == Left (UnsupportedUniverse level)) ("rejects universe " ++ show level))
-        [UVar 0, UMax (UFixed 0) (UFixed 1), USucc (UFixed 0)]
+        [UVar 0, UMax (UFixed 2) (UFixed 3), USucc (UFixed 2)]
 
     assert (lower (AST.Lambda Explicit x Nothing (var x)) == Left (MissingLambdaDomain x)) "untyped lambda rejected"
     assert (lower (AST.Let x Nothing (AST.Literal (LitInt 1)) (var x)) == Left (MissingLetType x)) "untyped let rejected"
@@ -136,9 +140,9 @@ testCoreLowering prelude = do
                         }
             assert (validateGlobalEnv environment == Right ()) "every prelude data declaration validates with the String alias"
             let reconstructed name = Core.coreDataType <$> Map.lookup (Identifier name) declarations
-            assert (reconstructed "Unit" == Just (Core.Sort (-1))) "Unit is a datatype, not its constructor's type"
+            assert (reconstructed "Unit" == Just Core.typeSort) "Unit is a datatype, not its constructor's type"
             assert
-                (reconstructed "Pair" == Just (Core.Pi Explicit (Core.Sort (-1)) (Core.Pi Explicit (Core.Sort (-1)) (Core.Sort (-1)))))
+                (reconstructed "Pair" == Just (Core.Pi Explicit Core.typeSort (Core.Pi Explicit Core.typeSort Core.typeSort)))
                 "Pair is a datatype telescope"
             assert
                 ( fmap (Map.member (Identifier "Pair") . Core.coreDataConstructors) (Map.lookup (Identifier "Pair") declarations) == Just True
@@ -409,7 +413,7 @@ testCoreLowering prelude = do
         )
         "a motive binder named like an index shadows it in the motive result"
     let twoName = Identifier "Two"
-        twoType = AST.Pi Explicit (Identifier "i") (AST.Variable natName) (AST.Pi Explicit (Identifier "j") (AST.Variable natName) (AST.Universe (UFixed (-1))))
+        twoType = AST.Pi Explicit (Identifier "i") (AST.Variable natName) (AST.Pi Explicit (Identifier "j") (AST.Variable natName) (AST.Universe TypeLevel))
         twoIndices = [(Explicit, Identifier "i", AST.Variable natName), (Explicit, Identifier "j", AST.Variable natName)]
         twoBase = extendContextType xsName (AST.Application Explicit (AST.Application Explicit (AST.Variable twoName) (AST.Variable (Identifier "n"))) (AST.Variable (Identifier "n"))) (extendContextType (Identifier "n") (AST.Variable natName) prelude)
         twoContext = twoBase{contextData = Map.insert twoName (DataInfo [] twoIndices twoType []) (contextData prelude), contextTypes = Map.insert twoName twoType (contextTypes twoBase)}
@@ -440,7 +444,7 @@ testCoreLowering prelude = do
     let listOfNat = withTarget (AST.Application Explicit (AST.Variable (Identifier "List")) (AST.Variable natName))
     assert (lowerIn listOfNat (caseOf (explicitMotive natResult) [zeroBranch]) == Left (CaseConstructorMismatch (Identifier "List") (Identifier "Zero"))) "a constructor of another datatype is rejected under a parameterized target"
     let indexed = Identifier "Indexed"
-        indexedType = AST.Pi Explicit (Identifier "i") (AST.Variable natName) (AST.Universe (UFixed (-1)))
+        indexedType = AST.Pi Explicit (Identifier "i") (AST.Variable natName) (AST.Universe TypeLevel)
         indexedContext =
             (withTarget (AST.Variable indexed))
                 { contextData = Map.insert indexed (DataInfo [] [(Explicit, Identifier "i", AST.Variable natName)] indexedType []) (contextData prelude)
@@ -449,11 +453,11 @@ testCoreLowering prelude = do
     assert (lowerIn indexedContext (caseOf (explicitMotive natResult) []) == Left (UnsupportedDependentCase (caseOf (explicitMotive natResult) []))) "a partially applied indexed datatype is rejected"
     let hidden = Identifier "Hidden"
         hiddenConstructor = Identifier "MkHidden"
-        hiddenType = AST.Pi Implicit (Identifier "t") (AST.Universe (UFixed (-1))) (AST.Variable hidden)
+        hiddenType = AST.Pi Implicit (Identifier "t") (AST.Universe TypeLevel) (AST.Variable hidden)
         hiddenContext =
             (withTarget (AST.Variable hidden))
-                { contextData = Map.insert hidden (DataInfo [] [] (AST.Universe (UFixed (-1))) [(hiddenConstructor, hiddenType)]) (contextData prelude)
-                , contextTypes = Map.insert hiddenConstructor hiddenType (Map.insert hidden (AST.Universe (UFixed (-1))) (contextTypes (withTarget (AST.Variable hidden))))
+                { contextData = Map.insert hidden (DataInfo [] [] (AST.Universe TypeLevel) [(hiddenConstructor, hiddenType)]) (contextData prelude)
+                , contextTypes = Map.insert hiddenConstructor hiddenType (Map.insert hidden (AST.Universe TypeLevel) (contextTypes (withTarget (AST.Variable hidden))))
                 }
         hiddenBranch = branch (AST.PatCon hiddenConstructor []) (AST.Variable (Identifier "Zero"))
     assert
@@ -712,7 +716,7 @@ testCoreLowering prelude = do
     idxFunChecked <-
         defineOrDie
             prelude
-            ( "idxFun :: Type -> Type 0\n"
+            ( "idxFun :: Type -> Type 1\n"
                 <> "idxFun a = Nat -> Type\n"
                 <> "data MyVec (a :: Type) :: idxFun a where\n"
                 <> "    MVNil :: MyVec a Zero\n"

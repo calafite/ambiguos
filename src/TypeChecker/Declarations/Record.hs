@@ -59,7 +59,7 @@ checkPropRecordFields typeName context (field : remaining) = do
     (fieldType, fieldSort) <- checkIsType context (recordFieldType field)
     sortLevel <- extractUniverse context fieldSort
     when
-        (sortLevel /= UFixed (-2))
+        (sortLevel /= PropLevel)
         ( throwError
             ( UniverseInconsistency
                 ( "proposition-valued record '"
@@ -131,7 +131,7 @@ checkRecordDeclarationResolved context dictVisibility recName params univ fields
                                 (\(_, p, ty) ctx -> extendContextType p ty ctx)
                                 contextWithType
                                 elabAllArgs
-                    when (lvl == UFixed (-2)) (checkPropRecordFields recName paramContext fields)
+                    when (lvl == PropLevel) (checkPropRecordFields recName paramContext fields)
                     let conAppArgs = map (\(_, p, _) -> Variable p) elabAllArgs
                         conApp = foldl (\acc x -> Application Explicit acc x) (Variable recName) conAppArgs
                         conRawType =
@@ -284,7 +284,7 @@ references in superclasses and methods share identities with the class telescope
 checkClassDeclaration context name superclasses rawParams rawFields = do
     let conName = Identifier ("mk" <> unIdentifier name)
     _ <- claimGlobalNames (name : conName : map recordFieldName rawFields) context
-    case resolveStatement (ClassDeclaration name superclasses rawParams (Universe (UFixed (-1))) rawFields []) of
+    case resolveStatement (ClassDeclaration name superclasses rawParams (Universe TypeLevel) rawFields []) of
         ClassDeclaration resolvedName resolvedSupers resolvedParams _ resolvedFields _ ->
             checkClassDeclarationResolved context resolvedName resolvedSupers resolvedParams resolvedFields
         _ -> Left (plainDiagnostic (CannotSynthesizeType (Variable name)))
@@ -304,7 +304,7 @@ checkClassDeclarationResolved context name superclasses rawParams rawFields = do
         runElab $
             localTrace ("while checking class declaration '" <> prettyIdentifier name <> "'") $ do
                 (paramBinders, paramCtx) <- elaborateClassParams context rawParams
-                let placeholderType = foldr (\(vis, p, ty) codom -> Pi vis p ty codom) (Universe (UFixed (-1))) paramBinders
+                let placeholderType = foldr (\(vis, p, ty) codom -> Pi vis p ty codom) (Universe TypeLevel) paramBinders
                     ctxWithClass = extendContextType name placeholderType paramCtx
                 elabSups <- traverse (fmap fst . checkIsType ctxWithClass) superclasses
                 elabFlds <- traverse (\(RecordField mName mType) -> RecordField mName <$> elaborateDeclaredType paramCtx mType) rawFields
@@ -318,7 +318,7 @@ checkClassDeclarationResolved context name superclasses rawParams rawFields = do
             [ RecordField (superFieldName idx supType) supType
             | (idx, supType) <- zip [0 :: Int ..] elabSupers
             ]
-    updated <- checkRecordDeclaration context Instance name elabParams (Universe (UFixed (-1))) (superFields ++ elabMethods) Nothing
+    updated <- checkRecordDeclaration context Instance name elabParams (Universe TypeLevel) (superFields ++ elabMethods) Nothing
     pure
         updated
             { contextClassSuperclasses = Map.insert name (map recordFieldName superFields) (contextClassSuperclasses updated)
@@ -328,7 +328,7 @@ checkClassDeclarationResolved context name superclasses rawParams rawFields = do
     elaborateClassParams ctx ((vis, p, mKind) : rest) = do
         kindExpr <- case mKind of
             Just k -> fst <$> checkIsType ctx k
-            Nothing -> freshMeta ctx (Universe (UFixed 0))
+            Nothing -> freshMeta ctx (Universe (typeLevelAt 1))
         (restBinders, finalCtx) <- elaborateClassParams (extendContextType p kindExpr ctx) rest
         pure ((vis, p, kindExpr) : restBinders, finalCtx)
 
@@ -340,11 +340,11 @@ checkClassDeclarationResolved context name superclasses rawParams rawFields = do
         z <- zonk expr
         case z of
             MetaVar mId -> do
-                solvePattern ctx mId [] (Universe (UFixed (-1)))
-                pure (Universe (UFixed (-1)))
+                solvePattern ctx mId [] (Universe TypeLevel)
+                pure (Universe TypeLevel)
             Universe level@(UVar _) -> do
-                addUnivConstraint (ULeq level (UFixed (-1)))
-                pure (Universe (UFixed (-1)))
+                addUnivConstraint (ULeq level TypeLevel)
+                pure (Universe TypeLevel)
             Pi vis p dom cod ->
                 Pi vis p <$> defaultKindMetas ctx dom <*> defaultKindMetas (extendContextType p dom ctx) cod
             Application vis f a ->

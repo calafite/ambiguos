@@ -26,6 +26,7 @@ import AST
     ( Expression (..)
     , Identifier (..)
     , UniverseLevel (..)
+    , typeRank
     , Visibility (..)
     )
 import Control.Monad (foldM, void)
@@ -95,8 +96,8 @@ extractUniverseLevel context expr = universeLevelToInt <$> extractUniverse conte
 -- | combine two levels into their maximum, dropping redundant operands.
 simplifyUMax :: UniverseLevel -> UniverseLevel -> UniverseLevel
 simplifyUMax (UFixed a) (UFixed b) = UFixed (max a b)
-simplifyUMax (UFixed (-1)) l = l
-simplifyUMax l (UFixed (-1)) = l
+simplifyUMax TypeLevel l = l
+simplifyUMax l TypeLevel = l
 simplifyUMax l1 l2
     | l1 == l2 = l1
     | l1 == USucc l2 = l1
@@ -114,7 +115,7 @@ levelValue (USucc l) = (+ 1) <$> levelValue l
 universeLevelToInt :: UniverseLevel -> Int
 universeLevelToInt level = case level of
     UFixed n -> n
-    UVar _ -> -1
+    UVar _ -> typeRank
     UMax l1 l2 -> max (universeLevelToInt l1) (universeLevelToInt l2)
     USucc l -> universeLevelToInt l + 1
 
@@ -122,7 +123,7 @@ universeLevelToInt level = case level of
 universes rather than below or above them.
 -}
 isPropLevel :: UniverseLevel -> Bool
-isPropLevel level = level == UFixed (-2)
+isPropLevel level = level == PropLevel
 
 {- | tell whether two sorts may be related by cumulativity. the proposition sort
 is only comparable with itself, so mixing it with a type universe is never
@@ -156,8 +157,9 @@ checkConstructorUniverse context typeName constructorName declaredLevel construc
                     )
         _ -> pure ()
   where
-    levelName (-1) = "Type"
-    levelName n = "Type " <> Text.pack (show n)
+    levelName rank
+        | rank == typeRank = "Type"
+        | otherwise = "Type " <> Text.pack (show (rank - typeRank))
 
 {- | peel function binders from the declared universe of a datatype until a
 sort is reached, returning the index binders and the universe level.
@@ -196,7 +198,7 @@ solveConstraints :: [UnivConstraint] -> Either Text (Map.Map Int Int)
 solveConstraints rawConstraints = do
     let normalized = map normalizeConstraint rawConstraints
         vars = collectVars normalized
-        constraints = [ULeq (UFixed (-1)) (UVar u) | u <- vars] ++ normalized
+        constraints = [ULeq TypeLevel (UVar u) | u <- vars] ++ normalized
     branches <- foldM addConstraint [[]] constraints
     checkAnyBranch vars branches
   where

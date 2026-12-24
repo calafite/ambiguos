@@ -1,10 +1,14 @@
 {-# LANGUAGE OverloadedStrings #-}
 
+-- author: Walter Linhares
+-- created: 2026-12-08
+-- modified: 2026-12-23
+
 module CoreCaseTests (testCoreCase) where
 
 import AST (Identifier (..), Literal (..), PrimType (..), Visibility (..))
 import Core.Check (CoreError (..), convertible, infer, shift, substituteTop, weakHeadNormalize)
-import Core.Syntax (CaseAlt (..), DataDecl (..), GlobalEnv (..), GlobalRef (..), Term (..), emptyGlobalEnv)
+import Core.Syntax (CaseAlt (..), DataDecl (..), GlobalEnv (..), GlobalRef (..), Term (..), emptyGlobalEnv, typeSort)
 import Core.Validate (validateGlobalEnv)
 import qualified Data.Map.Strict as Map
 import qualified Data.Text as Text
@@ -13,8 +17,6 @@ import Support (assert)
 ident :: String -> Identifier
 ident = Identifier . Text.pack
 
-typeSort :: Term
-typeSort = Sort (-1)
 
 int :: Term
 int = PrimitiveType PTInt

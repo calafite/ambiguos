@@ -17,7 +17,10 @@ module AST (
     Visibility (..),
     Associativity (..),
     Fixity (..),
-    UniverseLevel (..),
+    UniverseLevel (.., PropLevel, TypeLevel),
+    typeLevelAt,
+    propRank,
+    typeRank,
     Literal (..),
     PrimType (..),
     PrimOp (..),
@@ -137,12 +140,37 @@ data Fixity = Fixity
     }
     deriving (Eq, Ord, Show)
 
+-- | a universe level as a number, counted as Lean does: the sort of
+-- propositions is level zero, the lowest type universe is level one, and the
+-- universe written with the numeral n is level n plus one. use the named
+-- patterns and helpers below rather than a bare number.
 data UniverseLevel
     = UFixed !Int
     | UVar !Int
     | UMax !UniverseLevel !UniverseLevel
     | USucc !UniverseLevel
     deriving (Eq, Ord, Show)
+
+-- | the sort of propositions, below every type universe.
+pattern PropLevel :: UniverseLevel
+pattern PropLevel = UFixed 0
+
+-- | the lowest type universe, written with no numeral or with the numeral zero.
+pattern TypeLevel :: UniverseLevel
+pattern TypeLevel = UFixed 1
+
+-- | the level of the universe a user writes with the numeral n, so that the
+-- numeral zero names the lowest type universe.
+typeLevelAt :: Int -> UniverseLevel
+typeLevelAt numeral = UFixed (typeRank + numeral)
+
+-- | the numeric rank of the sort of propositions.
+propRank :: Int
+propRank = 0
+
+-- | the numeric rank of the lowest type universe.
+typeRank :: Int
+typeRank = 1
 
 data Literal
     = LitInt !Integer

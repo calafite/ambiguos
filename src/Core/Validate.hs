@@ -17,7 +17,7 @@ module Core.Validate (
     validateClosedGlobalEnv,
 ) where
 
-import AST (Identifier (..), Literal (..), PrimOp (..), Visibility (..))
+import AST (Identifier (..), Literal (..), PrimOp (..), Visibility (..), typeRank)
 import Control.Monad (forM_, unless, when)
 import Control.Monad.State.Strict (StateT (..), evalStateT, get, put)
 import Core.Check (CoreError, check, convertible, inferSort, weakHeadNormalize)
@@ -149,7 +149,7 @@ validateData env (name, declaration) = do
     (dataBinders, dataResult) <- either (Left . InvalidDataType name) Right (peelNormalized env (coreDataType declaration))
     dataSort <- case dataResult of
         Prop -> Right Prop
-        Sort level | level >= -1 -> Right (Sort level)
+        Sort level | level >= typeRank -> Right (Sort level)
         _ -> Left (DataResultNotSort name dataResult)
     let total = length dataBinders
         parameters = coreDataParameterCount declaration

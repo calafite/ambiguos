@@ -16,7 +16,7 @@ module Core.Check.Case (
     validatePropElimination,
 ) where
 
-import AST (Identifier (..), Literal (..), PrimType (PTChar), Visibility (..))
+import AST (Identifier (..), Literal (..), PrimType (PTChar), Visibility (..), typeRank)
 import Control.Monad (foldM_, unless, when)
 import Core.Error (CoreError (..))
 import Core.Syntax (CaseAlt (..), DataDecl (..), GlobalEnv (..), GlobalRef (..), Term (..), alternativeBody, globalTypeOf)
@@ -234,12 +234,12 @@ checkMotiveResult ops locals result = do
     normalized <- caseWhnf ops result
     case normalized of
         Prop -> Right ()
-        Sort level | level >= -1 -> Right ()
+        Sort level | level >= typeRank -> Right ()
         Pi _ _ _ -> do
             resultSort <- caseInfer ops locals normalized >>= caseWhnf ops
             case resultSort of
                 Prop -> Right ()
-                Sort level | level >= -1 -> Right ()
+                Sort level | level >= typeRank -> Right ()
                 _ -> Left (CaseMotiveResultNotType (ExpectedSort normalized))
         _ -> Left (CaseMotiveResultNotType (ExpectedSort normalized))
 

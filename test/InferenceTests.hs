@@ -8,7 +8,7 @@ module InferenceTests (
     testInference,
 ) where
 
-import AST (Expression (..), Identifier (..), Literal (..), PrimType (..), UniverseLevel (..), Visibility (..), identifierLocalId)
+import AST (Expression (..), Identifier (..), Literal (..), PrimType (..), UniverseLevel (..), Visibility (..), identifierLocalId, propRank)
 import Core.Lower (lowerCheckedContext)
 import Core.Validate (validateClosedGlobalEnv)
 import qualified Data.Map.Strict as Map
@@ -28,10 +28,10 @@ testInference :: IO Context
 testInference = do
     propExpression <- parseOrDie "Prop"
     (_, propType, propGoals) <- orFail "Prop inhabits Type" (synthesize emptyContext propExpression)
-    assert (propType == Universe (UFixed (-1)) && null propGoals) "Prop inhabits Type"
+    assert (propType == Universe TypeLevel && null propGoals) "Prop inhabits Type"
     ambiguousLevels <- orFail "universe solver defaults to Type, not Prop" (solveConstraints [ULeq (UVar 91) (UVar 91)])
-    assert (Map.lookup 91 ambiguousLevels /= Just (-2)) "ambiguous universe levels never solve to Prop"
-    case runElab (unify emptyContext (Universe (UFixed (-2))) (Universe (UFixed (-1)))) of
+    assert (Map.lookup 91 ambiguousLevels /= Just propRank) "ambiguous universe levels never solve to Prop"
+    case runElab (unify emptyContext (Universe PropLevel) (Universe TypeLevel)) of
         Left _ -> pure ()
         Right _ -> assert False "Prop and Type do not unify"
     invalidPropSort <- parseOrDie "Prop :: Prop"
