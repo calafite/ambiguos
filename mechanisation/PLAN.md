@@ -37,7 +37,7 @@ is not. Earlier sections record the order of work.
 10. prop:tight, prop:cycle, thm:omega (all with the real judgements).
 11. thm:interp, thm:converse, thm:unroll. These speak of Lean's theory
     (Carneiro). Mechanise over an explicit formalisation and say which rules it
-    covers.
+    covers. Not started here. See "Lean's own theory" at the end.
 
 Not mechanisable: adequacy for Lean's compiler (the paper does not claim it).
 
@@ -1030,6 +1030,16 @@ not at the translated signature, because the definitions of the target are elimi
 
 No statement was found false and no premise was added to a rule.
 
+- thm:omega, "Any particular derivation mentions only finitely many facts": the rule for a default branch
+  on literals has one premise for each remaining literal, so a derivation can be infinite and can use a
+  different fact in each premise. The mechanised union asks that a finite part has the derivation. The
+  paper should define the union so, or say why such a derivation can be made finite.
+- The run of the test at m has m + 2 partial unfoldings, as the paper says. Its cost here is 11 (m + 1)
+  steps for the terms of `LazyNat`; the 7 (m + 1) of the paper is for the Ambiguos program.
+- The remark after prop:tight asks for independent tests. One constant at different arguments is enough.
+- The section on the mechanisation describes an older state: lem:witness, lem:typing, thm:pure in full,
+  thm:adequacy, thm:conservativity, cor:iff, prop:tight, prop:cycle and thm:omega on the typed calculus are
+  now mechanised.
 - thm:adequacy uses one decoding in the base, in Σ'_k and in the interpretation. Two facts are used
   without being said: a decoding of the base is a decoding of every pure extension
   (`Decoding.define`), and the decoded value is a term of the base (`quote_in_base`). Both hold.
@@ -1149,3 +1159,13 @@ retained position has no erasure, and such a term must be written with the recur
    `case_accepted` (with a source case the fact at every successor is accepted, in 3 steps and one
    unfolding), `rec_refused` (with the recursor no fact is accepted), `bodies_equal` (the kernel proves
    the two bodies equal). **Done**.
+
+# Lean's own theory
+
+A feasibility study (2026-12-23) of thm:interp, thm:converse and thm:unroll. Nothing in this package proves
+them, and no dependency was added. The judgement of Lean4Lean leaves the constants and equations of the
+environment free, so thm:interp can be stated over it without a definition of inductive declarations,
+which Lean4Lean does not have on its main branch. A trial outside this package proves thm:interp and
+conservativity over that judgement with standard axioms only. thm:unroll and thm:converse look feasible and
+were not tried. Adequacy of Lean's compiler and the agreement of the kernel with the declarative theory
+would stay outside. A separate package which requires Lean4Lean is the smallest way to include them.
