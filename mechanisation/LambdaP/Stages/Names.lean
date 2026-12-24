@@ -32,7 +32,7 @@ def Tm.Uses (N K : Nat → Prop) : Tm → Prop
   | .byRun i => K i
   | .data _ _ p ix => p.IsSpine ∧ p.Uses N K ∧ ix.IsSpine ∧ ix.Uses N K
   | .con _ _ _ p a => p.IsSpine ∧ p.Uses N K ∧ a.IsSpine ∧ a.Uses N K
-  | .elim _ _ p ms hs ix s =>
+  | .elim _ _ p ms hs ix s | .split _ _ p ms hs ix s =>
       (p.IsSpine ∧ p.Uses N K) ∧ (ms.IsSpine ∧ ms.Uses N K) ∧ (hs.IsSpine ∧ hs.Uses N K) ∧
         (ix.IsSpine ∧ ix.Uses N K) ∧ s.Uses N K
   | .cons a b | .branch _ a b => a.Uses N K ∧ b.Uses N K
@@ -87,6 +87,7 @@ theorem eraseWith_congr {S S' : Signature} (fam : S.families = S'.families)
   case prim ih => simp only [eraseWith, ih h.2]
   case con iha => simp only [eraseWith, iha h.2.2.2, fam]
   case elim ihh _ ihs => simp only [eraseWith, ihh h.2.2.1.2, ihs h.2.2.2.2]
+  case split => simp only [eraseWith]
   case nil => cases m <;> simp only [eraseWith]
   case cons iha iht =>
     rcases m with _ | (_ | ⟨k, ks⟩) | _ | _
@@ -171,6 +172,7 @@ theorem _root_.LambdaP.Full.Judg.source {S : Signature} (d : Judg S Γ J)
       exact .data f m p ix valid pars small types uses
   | con f m c _ _ _ p a t => exact .con f m c p a t
   | elim f m g _ _ _ _ _ p ms hs ix s => exact .elim f m g p ms hs ix s
+  | split f m g _ _ _ _ _ p ms hs ix s => exact .split f m g p ms hs ix s
   | conv _ _ a b => exact .conv a b
   | reflexive _ a => exact .reflexive a
   | symm _ a => exact .symm a
@@ -188,9 +190,11 @@ theorem _root_.LambdaP.Full.Judg.source {S : Signature} (d : Judg S Γ J)
   | dataCong f m _ _ _ p ix t => exact .dataCong f m p ix t
   | conCong f m c _ _ _ p a t => exact .conCong f m c p a t
   | elimCong f m g _ _ _ _ _ p ms hs ix s => exact .elimCong f m g p ms hs ix s
+  | splitCong f m g _ _ _ _ _ p ms hs ix s => exact .splitCong f m g p ms hs ix s
   | beta _ _ _ _ a b c d => exact .beta a b c d
   | zeta _ _ _ a b c => exact .zeta a b c
   | jRefl _ _ a b => exact .jRefl a b
+  | splitElim _ _ a b => exact .splitElim a b
   | litCaseBranch bs _ e _ a b => exact .litCaseBranch bs a e b
   | litCaseFallback bs _ e _ a b => exact .litCaseFallback bs a e b
   | primCompute o e c d s _ _ _ a t b => exact .primCompute o e c d s a t b

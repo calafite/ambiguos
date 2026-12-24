@@ -31,7 +31,7 @@ def Tm.In (U : Signature) : Tm → Prop
   | .const g => ∃ d, U.definitions g = some d
   | .data f _ p ix => (∃ F, U.families f = some F) ∧ p.In U ∧ ix.In U
   | .con f _ _ p a => (∃ F, U.families f = some F) ∧ p.In U ∧ a.In U
-  | .elim f _ p ms hs ix s =>
+  | .elim f _ p ms hs ix s | .split f _ p ms hs ix s =>
       (∃ F, U.families f = some F) ∧ p.In U ∧ ms.In U ∧ hs.In U ∧ ix.In U ∧ s.In U
   | _ => True
 
@@ -43,6 +43,9 @@ theorem Tm.In.extend {t : Tm} (h : t.In U) (ext : Extends U S) : t.In S := by
   case data iha ihb => exact ⟨⟨_, ext.families h.1.choose_spec⟩, iha h.2.1, ihb h.2.2⟩
   case con iha ihb => exact ⟨⟨_, ext.families h.1.choose_spec⟩, iha h.2.1, ihb h.2.2⟩
   case elim ihp ihm ihh ihi ih =>
+    obtain ⟨f, a, b, c, d, e⟩ := h
+    exact ⟨⟨_, ext.families f.choose_spec⟩, ihp a, ihm b, ihh c, ihi d, ih e⟩
+  case split ihp ihm ihh ihi ih =>
     obtain ⟨f, a, b, c, d, e⟩ := h
     exact ⟨⟨_, ext.families f.choose_spec⟩, ihp a, ihm b, ihh c, ihi d, ih e⟩
 
@@ -302,6 +305,14 @@ theorem Par.restrict {t u : Tm} (named : U.Named) (ext : Extends U S) (h : Par S
   case elim ihp ihms ihhs ihix ih =>
     obtain ⟨f, kp, km, kh, ki, k⟩ := known
     exact ⟨.elim (ihp kp).1 (ihms km).1 (ihhs kh).1 (ihix ki).1 (ih k).1,
+      f, (ihp kp).2, (ihms km).2, (ihhs kh).2, (ihix ki).2, (ih k).2⟩
+  case split ihp ihms ihhs ihix ih =>
+    obtain ⟨f, kp, km, kh, ki, k⟩ := known
+    exact ⟨.split (ihp kp).1 (ihms km).1 (ihhs kh).1 (ihix ki).1 (ih k).1,
+      f, (ihp kp).2, (ihms km).2, (ihhs kh).2, (ihix ki).2, (ih k).2⟩
+  case splitElim ihp ihms ihhs ihix ih =>
+    obtain ⟨f, kp, km, kh, ki, k⟩ := known
+    exact ⟨.splitElim (ihp kp).1 (ihms km).1 (ihhs kh).1 (ihix ki).1 (ih k).1,
       f, (ihp kp).2, (ihms km).2, (ihhs kh).2, (ihix ki).2, (ih k).2⟩
   case data iha ihb =>
     exact ⟨.data (iha known.2.1).1 (ihb known.2.2).1, known.1, (iha known.2.1).2, (ihb known.2.2).2⟩

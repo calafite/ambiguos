@@ -250,6 +250,8 @@ theorem _root_.LambdaP.Full.Judg.reading {Γ : Ctx} {J : Form} (d : Judg V Γ J)
     exact ⟨l.convert change, r⟩
   case litCase bs m b d s _ _ _ _ =>
     exact ⟨model.closedTerm (.litCase bs m b d s), fun _ e => by cases e⟩
+  case split f m g p ms hs ix s _ _ _ _ _ =>
+    exact ⟨model.closedTerm (.split f m g p ms hs ix s), fun _ e => by cases e⟩
   all_goals
     refine ⟨model.closedTerm (by constructor! <;> assumption), fun key e => ?_⟩
     cases e

@@ -257,5 +257,26 @@ inductive Judg : Ctx → Form → Prop where
       (∀ v, bs.find v = none → Judg Γ (.equal d d' (.app true P (.lit v)))) →
       Judg Γ (.equal s s' .litTy) →
       Judg Γ (.equal (.litCase P bs d s) (.litCase P' bs' d' s') (.app true P s))
+  -- a source case is typed as the recursor with the same arguments, and is equal to it
+  | split {Γ f F j M p ms hs ix s l motive} : Sg.families f = some F →
+      F.members[j]? = some M → ms.get j = some motive →
+      Judg Γ (.fields p (bound F.params) blank) →
+      Judg Γ (.fields ms (motiveTele f F l 0 F.members) (p.spineSub blank)) →
+      Judg Γ (.fields hs (methodTele f F) (ms.spineSub (p.spineSub blank))) →
+      Judg Γ (.fields ix (bound M.indices) (p.spineSub blank)) →
+      Judg Γ (.typed s (.data f j p ix)) →
+      Judg Γ (.typed (.split f j p ms hs ix s) (.app true (apps motive [] ix) s))
+  | splitCong {Γ f F j M p p' ms ms' hs hs' ix ix' s s' l motive} : Sg.families f = some F →
+      F.members[j]? = some M → ms.get j = some motive →
+      Judg Γ (.fieldsEqual p p' (bound F.params) blank) →
+      Judg Γ (.fieldsEqual ms ms' (motiveTele f F l 0 F.members) (p.spineSub blank)) →
+      Judg Γ (.fieldsEqual hs hs' (methodTele f F) (ms.spineSub (p.spineSub blank))) →
+      Judg Γ (.fieldsEqual ix ix' (bound M.indices) (p.spineSub blank)) →
+      Judg Γ (.equal s s' (.data f j p ix)) →
+      Judg Γ (.equal (.split f j p ms hs ix s) (.split f j p' ms' hs' ix' s')
+        (.app true (apps motive [] ix) s))
+  | splitElim {Γ f j p ms hs ix s T} : Judg Γ (.typed (.split f j p ms hs ix s) T) →
+      Judg Γ (.typed (.elim f j p ms hs ix s) T) →
+      Judg Γ (.equal (.split f j p ms hs ix s) (.elim f j p ms hs ix s) T)
 
 end LambdaP.Full

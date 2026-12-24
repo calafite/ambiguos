@@ -47,6 +47,7 @@ inductive Red : Mode → Tm → Tm → Prop where
       Red .step (.elim f j p ms hs ix (.con f j c p' a)) (elimReduct f F C p ms hs a method)
   | major {f j p ms hs ix s s'} : Red .step s s' →
       Red .step (.elim f j p ms hs ix s) (.elim f j p ms hs ix s')
+  | split {f j p ms hs ix s} : Red .step (.split f j p ms hs ix s) (.elim f j p ms hs ix s)
   -- canonical trees
   | deepStep {t u v} : Red .step t u → Red .deep u v → Red .deep t v
   | deepLit {v} : Red .deep (.lit v) (.lit v)
@@ -122,6 +123,7 @@ theorem Red.deterministic {m t u} (first : Red Sg m t u) :
         rw [method] at method'; cases method'
         rfl
     | major h => exact absurd trivial (Red.value Sg h rfl)
+  case split => cases second; rfl
   case major h ih =>
     cases second with
     | iota _ _ _ _ => exact absurd trivial (Red.value Sg h rfl)

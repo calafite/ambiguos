@@ -278,6 +278,16 @@ theorem Tm.develops (t : Tm) : (∃ d, Develops S t d) ∧
   case elim ihp ihms ihhs ihix ih =>
     exact ⟨ihp.1.choose_spec.elim ihms.1.choose_spec ihhs.1.choose_spec ihix.1.choose_spec
       ih.1.choose_spec, fun _ _ e => by cases e⟩
+  case split f j _ _ _ _ _ ihp ihms ihhs ihix ih =>
+    refine ⟨⟨.elim f j ihp.1.choose ihms.1.choose ihhs.1.choose ihix.1.choose ih.1.choose,
+      fun u step => ?_⟩, fun _ _ e => by cases e⟩
+    cases step with
+    | split a b c d e =>
+      exact .splitElim (ihp.1.choose_spec _ a) (ihms.1.choose_spec _ b) (ihhs.1.choose_spec _ c)
+        (ihix.1.choose_spec _ d) (ih.1.choose_spec _ e)
+    | splitElim a b c d e =>
+      exact .elim (ihp.1.choose_spec _ a) (ihms.1.choose_spec _ b) (ihhs.1.choose_spec _ c)
+        (ihix.1.choose_spec _ d) (ih.1.choose_spec _ e)
   case branch w b rest ihb ihr =>
     obtain ⟨⟨db, hb⟩, _⟩ := ihb
     obtain ⟨⟨dr, hr⟩, each⟩ := ihr

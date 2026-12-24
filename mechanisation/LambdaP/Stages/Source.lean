@@ -353,6 +353,27 @@ inductive Judge : Stages → Ctx → Form → Prop where
       (∀ v, bs.find v = none → Judge r Γ (.equal d d' (.app true P (.lit v)))) →
       Judge r Γ (.equal s s' .litTy) →
       Judge r Γ (.equal (.litCase P bs d s) (.litCase P' bs' d' s') (.app true P s))
+  -- a source case is typed as the recursor with the same arguments, and is equal to it
+  | split {r Γ f F j M p ms hs ix s l motive} : (load B r).sig.families f = some F →
+      F.members[j]? = some M → ms.get j = some motive →
+      Judge r Γ (.fields p (bound F.params) blank) →
+      Judge r Γ (.fields ms (motiveTele f F l 0 F.members) (p.spineSub blank)) →
+      Judge r Γ (.fields hs (methodTele f F) (ms.spineSub (p.spineSub blank))) →
+      Judge r Γ (.fields ix (bound M.indices) (p.spineSub blank)) →
+      Judge r Γ (.typed s (.data f j p ix)) →
+      Judge r Γ (.typed (.split f j p ms hs ix s) (.app true (apps motive [] ix) s))
+  | splitCong {r Γ f F j M p p' ms ms' hs hs' ix ix' s s' l motive} : (load B r).sig.families f = some F →
+      F.members[j]? = some M → ms.get j = some motive →
+      Judge r Γ (.fieldsEqual p p' (bound F.params) blank) →
+      Judge r Γ (.fieldsEqual ms ms' (motiveTele f F l 0 F.members) (p.spineSub blank)) →
+      Judge r Γ (.fieldsEqual hs hs' (methodTele f F) (ms.spineSub (p.spineSub blank))) →
+      Judge r Γ (.fieldsEqual ix ix' (bound M.indices) (p.spineSub blank)) →
+      Judge r Γ (.equal s s' (.data f j p ix)) →
+      Judge r Γ (.equal (.split f j p ms hs ix s) (.split f j p' ms' hs' ix' s')
+        (.app true (apps motive [] ix) s))
+  | splitElim {r Γ f j p ms hs ix s T} : Judge r Γ (.typed (.split f j p ms hs ix s) T) →
+      Judge r Γ (.typed (.elim f j p ms hs ix s) T) →
+      Judge r Γ (.equal (.split f j p ms hs ix s) (.elim f j p ms hs ix s) T)
 
 /-- the source code of a boolean run returns true within the budget. -/
 def Succeeds (r : Stages) (b : Tm) (budget steps unfoldings : Nat) : Prop :=

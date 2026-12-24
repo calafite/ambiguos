@@ -70,6 +70,7 @@ def eraseWith (S : Signature) (names : Nat → Name) (ρ : Layout) (mode : Outpu
   | .elim f j _ _ hs _ s =>
       .app <$> eraseWith S names ρ (.methods (.glob (recName f j))) hs <*>
         eraseWith S names ρ .term s
+  | .split .. => none
   | .nil =>
       match mode with
       | .term | .fields [] => some .nil
@@ -110,7 +111,7 @@ def Erasable (S : Signature) : Tm → Prop
       Erasable S a ∧ Erasable S x ∧ Erasable S p ∧ Erasable S d ∧ Erasable S y ∧ Erasable S q
   | .litCase p bs d s => Erasable S p ∧ Erasable S bs ∧ Erasable S d ∧ Erasable S s
   | .prim _ a => Erasable S a
-  | .elim _ _ p ms hs ix s =>
+  | .elim _ _ p ms hs ix s | .split _ _ p ms hs ix s =>
       Erasable S p ∧ Erasable S ms ∧ Erasable S hs ∧ Erasable S ix ∧ Erasable S s
   | _ => True
 

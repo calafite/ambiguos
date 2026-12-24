@@ -91,6 +91,9 @@ theorem Judg.erased (d : Judg U Γ J) (world : RealWorld P R) (runs : P.Runs R)
     exact RealTerm.con world.toModelWorld ext found mem ctor params args
   case elim f m g p ms hs ix s _ _ methods _ major =>
     exact recs f m g p ms hs ix s methods major
+  case split =>
+    intro _ _ _ _ _ _ er
+    cases er
   case conv _ eq term _ =>
     intro σ ρ env e sub supply er n u v run
     exact (term sub supply er n u v run).convert world.model ((eq.extend ext).subst sub)

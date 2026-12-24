@@ -218,6 +218,8 @@ theorem Unfolds.judg {Γ : Ctx} {J : Form} (h : Unfolds T κ) (d : Judg T Γ J) 
   case con found mem ctor _ _ type p a _ => exact .conCong found mem ctor p a type
   case elim found mem motive _ _ _ _ _ p ms hs ix s =>
     exact .elimCong found mem motive p ms hs ix s
+  case split found mem motive _ _ _ _ _ p ms hs ix s =>
+    exact .splitCong found mem motive p ms hs ix s
   case conv eq t _ => exact .convEq t eq
   case litCase branches _ _ _ _ p b d s =>
     refine .litCaseCong branches (branches.close κ) p (fun v => ?_) (fun v x x' f f' => ?_) d s

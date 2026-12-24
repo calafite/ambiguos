@@ -53,6 +53,8 @@ def Tm.close (κ : Closing) : Tm → Tm
   | .con f m c p a => .con f m c (p.close κ) (a.close κ)
   | .elim f m p ms hs i s =>
       .elim f m (p.close κ) (ms.close κ) (hs.close κ) (i.close κ) (s.close κ)
+  | .split f m p ms hs i s =>
+      .split f m (p.close κ) (ms.close κ) (hs.close κ) (i.close κ) (s.close κ)
   | .nil => .nil
   | .cons h t => .cons (h.close κ) (t.close κ)
   | .branch v b rest => .branch v (b.close κ) (rest.close κ)

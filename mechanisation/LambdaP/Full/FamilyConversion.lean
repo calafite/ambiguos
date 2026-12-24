@@ -128,7 +128,8 @@ theorem Family.Checked.elim_right (check : Family.Checked S F)
     (methods : Sides S Γ hs hs' (methodTele f F) (ms.spineSub (p.spineSub blank)))
     (indices : Sides S Γ ix ix' (bound M.indices) (p.spineSub blank))
     (major : Judg S Γ (.typed s' (.data f j p ix))) :
-    Judg S Γ (.typed (.elim f j p' ms' hs' ix' s') (.app true (apps m [] ix) s)) := by
+    Judg S Γ (.typed (.elim f j p' ms' hs' ix' s') (.app true (apps m [] ix) s)) ∧
+      Judg S Γ (.typed (.split f j p' ms' hs' ix' s') (.app true (apps m [] ix) s)) := by
   have dp := params.2 (τ := blank) check.params .empty .empty
   have dm := motives.2 (check.motives found l) params.1.arguments ep.argumentsEq
   have dh := methods.2 (check.methods found l) (motives.1.motive_sub params.1.arguments rfl)
@@ -138,7 +139,7 @@ theorem Family.Checked.elim_right (check : Family.Checked S F)
   obtain ⟨m', get', eq⟩ := em.select_motive mem get
   have atIndex := eq.indices_congr ei
   rw [motive_major params.1 indices.1] at atIndex
-  exact .conv (.elim found mem get' dp dm dh di ds)
-    (.symm (.appCong (B := .sort l) atIndex es))
+  have e := Judg.symm (.appCong (B := .sort l) atIndex es)
+  exact ⟨.conv (.elim found mem get' dp dm dh di ds) e, .conv (.split found mem get' dp dm dh di ds) e⟩
 
 end LambdaP.Full

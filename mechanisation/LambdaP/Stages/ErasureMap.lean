@@ -163,6 +163,7 @@ theorem eraseWith_names (same : ∀ g, names' g = ν (names g))
     simp only [eraseWith, hh, hs]
     cases eraseWith S names ρ (.methods (.glob (recName f j))) _ <;>
       cases eraseWith S names ρ .term _ <;> rfl
+  case split => rfl
   case nil => rcases m with _ | (_ | _) | _ | _ <;> rfl
   case cons iha iht =>
     have ha := iha ρ .term

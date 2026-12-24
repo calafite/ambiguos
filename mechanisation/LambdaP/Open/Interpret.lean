@@ -64,6 +64,12 @@ theorem _root_.LambdaP.Full.Judg.meaning (d : Judg U Γ J) (sig : Ground S)
   case elim f m g p ms hs ix s params motives methods indices major =>
     exact (ops.family f).eliminate m g (.reflexive ((Judg.elim f m g p ms hs ix s).extend ext))
       params motives methods indices major l r
+  case split f m g p ms hs ix s params motives methods indices major =>
+    have d := Judg.elim f m g p ms hs ix s
+    have c := Judg.split f m g p ms hs ix s
+    exact Linked.stepBoth sig (.reflexive (c.extend ext)) ((Judg.splitElim c d).extend ext)
+      ((ops.family f).eliminate m g (.reflexive (d.extend ext)) params motives methods indices major)
+      (fun _ => .split) (fun _ => .split) l r
   case conv _ _ a b => exact a.convert b l r
   case reflexive _ a => exact a l r
   case symm _ a => exact a.symm l r
@@ -97,6 +103,14 @@ theorem _root_.LambdaP.Full.Judg.meaning (d : Judg U Γ J) (sig : Ground S)
   case elimCong f m g p ms hs ix s params motives methods indices major =>
     exact (ops.family f).eliminate m g ((Judg.elimCong f m g p ms hs ix s).extend ext)
       params motives methods indices major l r
+  case splitCong f m g p ms hs ix s params motives methods indices major =>
+    have d := (Judg.elimCong f m g p ms hs ix s).extend ext
+    have c := (Judg.splitCong f m g p ms hs ix s).extend ext
+    exact Linked.stepBoth sig c (.splitElim (c.ends sig.tables l.formed).1 (d.ends sig.tables l.formed).1)
+      ((ops.family f).eliminate m g d params motives methods indices major)
+      (fun _ => .split) (fun _ => .split) l r
+  case splitElim a b _ body =>
+    exact Linked.compute sig ((Judg.splitElim a b).extend ext) body (fun _ => .split) l r
   case beta A B b a ty _ body arg =>
     exact Linked.beta sig (A.extend ext) (B.extend ext) (b.extend ext) (a.extend ext)
       ty arg body l r

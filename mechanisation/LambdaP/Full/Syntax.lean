@@ -37,6 +37,8 @@ inductive Tm where
   | data (family member : Nat) (params indices : Tm)
   | con (family member ctor : Nat) (params fields : Tm)
   | elim (family member : Nat) (params motives methods indices major : Tm)
+  /-- a source case: the recursor of the kernel with another runtime code. -/
+  | split (family member : Nat) (params motives methods indices major : Tm)
   | nil
   | cons (head tail : Tm)
   | branch (value : Nat) (body rest : Tm)
@@ -77,6 +79,8 @@ def Tm.rename (r : Ren) : Tm → Tm
   | .con f m c p a => .con f m c (p.rename r) (a.rename r)
   | .elim f m p ms hs i s =>
       .elim f m (p.rename r) (ms.rename r) (hs.rename r) (i.rename r) (s.rename r)
+  | .split f m p ms hs i s =>
+      .split f m (p.rename r) (ms.rename r) (hs.rename r) (i.rename r) (s.rename r)
   | .nil => .nil
   | .cons h t => .cons (h.rename r) (t.rename r)
   | .branch v b rest => .branch v (b.rename r) (rest.rename r)
@@ -116,6 +120,8 @@ def Tm.subst (σ : Sub) : Tm → Tm
   | .con f m c p a => .con f m c (p.subst σ) (a.subst σ)
   | .elim f m p ms hs i s =>
       .elim f m (p.subst σ) (ms.subst σ) (hs.subst σ) (i.subst σ) (s.subst σ)
+  | .split f m p ms hs i s =>
+      .split f m (p.subst σ) (ms.subst σ) (hs.subst σ) (i.subst σ) (s.subst σ)
   | .nil => .nil
   | .cons h t => .cons (h.subst σ) (t.subst σ)
   | .branch v b rest => .branch v (b.subst σ) (rest.subst σ)
@@ -251,7 +257,7 @@ def Tm.Scoped : Nat → Tm → Prop
   | _, .byRun _ => True
   | n, .data _ _ p i => p.Scoped n ∧ i.Scoped n
   | n, .con _ _ _ p a => p.Scoped n ∧ a.Scoped n
-  | n, .elim _ _ p ms hs i s =>
+  | n, .elim _ _ p ms hs i s | n, .split _ _ p ms hs i s =>
       p.Scoped n ∧ ms.Scoped n ∧ hs.Scoped n ∧ i.Scoped n ∧ s.Scoped n
   | _, .nil => True
   | n, .cons h t => h.Scoped n ∧ t.Scoped n
@@ -304,6 +310,11 @@ theorem Tm.subst_scoped (t : Tm) : ∀ (n : Nat) (σ τ : Sub), t.Scoped n →
       intro n σ τ bound agree
       simp only [Tm.subst, ih n σ τ bound agree]
   | elim f m p ms hs i s ih₁ ih₂ ih₃ ih₄ ih₅ =>
+      intro n σ τ bound agree
+      obtain ⟨h₁, h₂, h₃, h₄, h₅⟩ := bound
+      simp only [Tm.subst, ih₁ n σ τ h₁ agree, ih₂ n σ τ h₂ agree, ih₃ n σ τ h₃ agree,
+        ih₄ n σ τ h₄ agree, ih₅ n σ τ h₅ agree]
+  | split f m p ms hs i s ih₁ ih₂ ih₃ ih₄ ih₅ =>
       intro n σ τ bound agree
       obtain ⟨h₁, h₂, h₃, h₄, h₅⟩ := bound
       simp only [Tm.subst, ih₁ n σ τ h₁ agree, ih₂ n σ τ h₂ agree, ih₃ n σ τ h₃ agree,

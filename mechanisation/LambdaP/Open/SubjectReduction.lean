@@ -122,6 +122,17 @@ theorem _root_.LambdaP.Full.Judg.stable {J : Form} (d : Judg U Γ J) (sig : Orde
       exact (Judg.elimCong found mem get (ihp wf _ a) (ihms wf _ b) (ihhs wf _ c)
         (ihix wf _ (.rfl' _)) (ihs wf _ (.con (.rfl' _) e))).andThen sig wf
           (Judg.iotaStep sig wf here mem' ctor get')
+  case split found mem get dp dms dhs dix ds ihp ihms ihhs ihix ihs =>
+    intro u r
+    cases r with
+    | split a b c d e =>
+      exact .splitCong found mem get (ihp wf _ a) (ihms wf _ b) (ihhs wf _ c) (ihix wf _ d)
+        (ihs wf _ e)
+    | splitElim a b c d e =>
+      exact .trans (.splitElim (.split found mem get dp dms dhs dix ds)
+        (.elim found mem get dp dms dhs dix ds))
+        (.elimCong found mem get (ihp wf _ a) (ihms wf _ b) (ihhs wf _ c) (ihix wf _ d)
+          (ihs wf _ e))
   case conv e ih _ => exact fun u r => .convEq (ih wf u r) e
   case litCase table _ _ _ _ ihp ihb ihd ihs =>
     intro u r

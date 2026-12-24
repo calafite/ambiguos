@@ -56,6 +56,8 @@ theorem Judg.presupposition {J} (d : Judg S Γ J) (tables : CheckedTables S) :
   case con _ _ _ _ _ ty _ _ _ => exact ⟨_, ty⟩
   case elim _ mem get p ms _ ix s _ _ _ _ _ =>
     exact ⟨_, Judg.motive_result mem get p ms ix s⟩
+  case split _ mem get p ms _ ix s _ _ _ _ _ =>
+    exact ⟨_, Judg.motive_result mem get p ms ix s⟩
   case conv _ _ _ eq => exact ⟨_, (eq wf).2.1⟩
   case reflexive t ih => exact ⟨t, t, ih wf⟩
   case symm _ ih => exact ⟨(ih wf).2.1, (ih wf).1, (ih wf).2.2⟩
@@ -129,13 +131,23 @@ theorem Judg.presupposition {J} (d : Judg S Γ J) (tables : CheckedTables S) :
     have ix := indices wf
     obtain ⟨s, s', _⟩ := major wf
     exact ⟨.elim found mem get p.1 ms.1 hs.1 ix.1 s,
-      (tables.family found).elim_right found mem get ep em ei es p ms hs ix s',
+      ((tables.family found).elim_right found mem get ep em ei es p ms hs ix s').1,
+      ⟨_, Judg.motive_result mem get p.1 ms.1 ix.1 s⟩⟩
+  case splitCong found mem get ep em _ ei es params motives methods indices major =>
+    have p := params wf
+    have ms := motives wf
+    have hs := methods wf
+    have ix := indices wf
+    obtain ⟨s, s', _⟩ := major wf
+    exact ⟨.split found mem get p.1 ms.1 hs.1 ix.1 s,
+      ((tables.family found).elim_right found mem get ep em ei es p ms hs ix s').2,
       ⟨_, Judg.motive_result mem get p.1 ms.1 ix.1 s⟩⟩
   case beta A B b a _ _ _ _ =>
     exact ⟨.app (.lam A B b) a, b.subst a.single, IsType.inst ⟨_, B⟩ a⟩
   case zeta A a b _ _ body =>
     exact ⟨.letE A a b, b.subst a.single, (body (.cons wf A)).inst a⟩
   case jRefl a b ty _ => exact ⟨a, b, ty wf⟩
+  case splitElim a b ty _ => exact ⟨a, b, ty wf⟩
   case litCaseBranch _ a _ b ty _ => exact ⟨a, b, ty wf⟩
   case litCaseFallback _ a _ b ty _ => exact ⟨a, b, ty wf⟩
   case primCompute found _ _ _ _ a result out _ _ ty =>

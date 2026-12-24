@@ -109,6 +109,15 @@ theorem Judg.rename {Γ J} (d : Judg Sg Γ J) :
     have indices := ihix h
     rw [spineSub_rename] at indices
     exact .elim found member (get_rename r _ _ _ motive) (ihp h) motives methods indices (ihs h)
+  case split found member motive _ _ _ _ _ ihp ihms ihhs ihix ihs =>
+    rw [apps_rename]
+    have motives := ihms h
+    rw [spineSub_rename] at motives
+    have methods := ihhs h
+    rw [spineSub_rename, spineSub_rename] at methods
+    have indices := ihix h
+    rw [spineSub_rename] at indices
+    exact .split found member (get_rename r _ _ _ motive) (ihp h) motives methods indices (ihs h)
   case conv _ _ iht ihAB => exact .conv (iht h) (ihAB h)
   case reflexive _ ih => exact .reflexive (ih h)
   case symm _ ih => exact .symm (ih h)
@@ -147,12 +156,22 @@ theorem Judg.rename {Γ J} (d : Judg Sg Γ J) :
     have indices := ihix h
     rw [spineSub_rename] at indices
     exact .elimCong found member (get_rename r _ _ _ motive) (ihp h) motives methods indices (ihs h)
+  case splitCong found member motive _ _ _ _ _ ihp ihms ihhs ihix ihs =>
+    rw [apps_rename]
+    have motives := ihms h
+    rw [spineSub_rename] at motives
+    have methods := ihhs h
+    rw [spineSub_rename, spineSub_rename] at methods
+    have indices := ihix h
+    rw [spineSub_rename] at indices
+    exact .splitCong found member (get_rename r _ _ _ motive) (ihp h) motives methods indices (ihs h)
   case beta _ _ _ _ ihA ihB ihb iha =>
     rw [Tm.rename_inst, Tm.rename_inst]
     exact .beta (ihA h) (ihB (h.up _)) (ihb (h.up _)) (iha h)
   case zeta _ _ _ ihA iha ihb =>
     rw [Tm.rename_inst, Tm.rename_inst]; exact .zeta (ihA h) (iha h) (ihb (h.up _))
   case jRefl _ _ ih₁ ih₂ => exact .jRefl (ih₁ h) (ih₂ h)
+  case splitElim _ _ ih₁ ih₂ => exact .splitElim (ih₁ h) (ih₂ h)
   case litCaseBranch branches _ found _ ih₁ ih₂ =>
     refine .litCaseBranch (branches.rename r) (ih₁ h) ?_ (ih₂ h)
     rw [find_rename r _ branches, found]; rfl
@@ -298,6 +317,15 @@ theorem Judg.subst {Γ J} (d : Judg Sg Γ J) :
     have indices := ihix h
     rw [spineSub_subst' _ _ dp.isSpine] at indices
     exact .elim found member (get_subst σ _ _ _ motive) (ihp h) motives methods indices (ihs h)
+  case split found member motive dp dms _ dix _ ihp ihms ihhs ihix ihs =>
+    rw [apps_subst σ _ dix.isSpine]
+    have motives := ihms h
+    rw [spineSub_subst' _ _ dp.isSpine] at motives
+    have methods := ihhs h
+    rw [spineSub_subst' _ _ dms.isSpine, spineSub_subst' _ _ dp.isSpine] at methods
+    have indices := ihix h
+    rw [spineSub_subst' _ _ dp.isSpine] at indices
+    exact .split found member (get_subst σ _ _ _ motive) (ihp h) motives methods indices (ihs h)
   case conv _ _ iht ihAB => exact .conv (iht h) (ihAB h)
   case reflexive _ ih => exact .reflexive (ih h)
   case symm _ ih => exact .symm (ih h)
@@ -342,12 +370,25 @@ theorem Judg.subst {Γ J} (d : Judg Sg Γ J) :
     rw [spineSub_subst' _ _ ps] at indices
     exact .elimCong found member (get_subst σ _ _ _ motive) (ihp h) motives methods indices
       (ihs h)
+  case splitCong found member motive dp dms _ dix _ ihp ihms ihhs ihix ihs =>
+    have ps := ((Judg.spine dp).2 _ _ _ _ rfl).1
+    have mss := ((Judg.spine dms).2 _ _ _ _ rfl).1
+    rw [apps_subst σ _ ((Judg.spine dix).2 _ _ _ _ rfl).1]
+    have motives := ihms h
+    rw [spineSub_subst' _ _ ps] at motives
+    have methods := ihhs h
+    rw [spineSub_subst' _ _ mss, spineSub_subst' _ _ ps] at methods
+    have indices := ihix h
+    rw [spineSub_subst' _ _ ps] at indices
+    exact .splitCong found member (get_subst σ _ _ _ motive) (ihp h) motives methods indices
+      (ihs h)
   case beta _ _ _ _ ihA ihB ihb iha =>
     rw [Tm.subst_inst, Tm.subst_inst]
     exact .beta (ihA h) (ihB (h.up _)) (ihb (h.up _)) (iha h)
   case zeta _ _ _ ihA iha ihb =>
     rw [Tm.subst_inst, Tm.subst_inst]; exact .zeta (ihA h) (iha h) (ihb (h.up _))
   case jRefl _ _ ih₁ ih₂ => exact .jRefl (ih₁ h) (ih₂ h)
+  case splitElim _ _ ih₁ ih₂ => exact .splitElim (ih₁ h) (ih₂ h)
   case litCaseBranch branches _ found _ ih₁ ih₂ =>
     refine .litCaseBranch (branches.subst σ) (ih₁ h) ?_ (ih₂ h)
     rw [find_subst σ _ branches, found]; rfl
@@ -465,6 +506,16 @@ theorem Judg.functional {Γ J} (d : Judg Sg Γ J) :
     have indices := ihix hs he
     rw [spineSub_subst' _ _ dp.isSpine] at indices
     exact .elimCong found member (get_subst σ _ _ _ motive) (ihp hs he) motives methods indices
+      (ihs hs he)
+  case split found member motive dp dms _ dix _ ihp ihms ihhs ihix ihs =>
+    rw [apps_subst σ _ dix.isSpine]
+    have motives := ihms hs he
+    rw [spineSub_subst' _ _ dp.isSpine] at motives
+    have methods := ihhs hs he
+    rw [spineSub_subst' _ _ dms.isSpine, spineSub_subst' _ _ dp.isSpine] at methods
+    have indices := ihix hs he
+    rw [spineSub_subst' _ _ dp.isSpine] at indices
+    exact .splitCong found member (get_subst σ _ _ _ motive) (ihp hs he) motives methods indices
       (ihs hs he)
   case conv _ dAB iht _ => exact .convEq (iht hs he) (dAB.subst hs)
   case litCase P bs fallback s i branches dP db dd ds ihP ihb ihd ihs =>

@@ -1088,3 +1088,23 @@ terms.
 For the paper: thm:pure is stated for every base and holds for every base. Its proof in the appendix
 should say how a table reads its arguments when an indexed family comes first: the index equalities
 of the whole signature reflect into the prefix of the table.
+
+# Source cases (finding F1 of the audit)
+
+The paper lowers a source case without recursive calls to a runtime case, not to the recursor, so it
+computes no recursive result. In the kernel there is only the recursor. The Lean form is `Tm.split`,
+with the arguments of the recursor and three new rules. No old rule changes.
+
+- `split`: a source case has the typing premises and the type of the recursor.
+- `splitCong`: its congruence, with the premises of `elimCong`.
+- `splitElim`: a source case is equal to the recursor with the same arguments. So conversion sees only
+  the recursor, and one weak head step (`Red.split`) turns the case into it.
+
+The runtime code of a source case is a case on the scrutinee. The branch for a constructor binds its
+retained fields only. A recursive result has no runtime code, so a method which needs one in a
+retained position has no erasure, and such a term must be written with the recursor.
+
+1. The form, its rules and all kernel theorems (`Full/`, `Raw/`, `Open/`, `Stages/`). **Done**. The
+   form has no erasure yet, so no run fact can mention it.
+2. The erasure and its realisation, so thm:pure, simulation, adequacy and conservativity hold with it.
+3. prop:tight with the body of the paper and its count of n + 1 unfoldings.

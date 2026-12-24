@@ -52,6 +52,13 @@ inductive Par (S : Signature) : Tm → Tm → Prop where
       Par S (.con f j c p a) (.con f j c p' a')
   | elim {f j p p' ms ms' hs hs' ix ix' s s'} : Par S p p' → Par S ms ms' → Par S hs hs' →
       Par S ix ix' → Par S s s' → Par S (.elim f j p ms hs ix s) (.elim f j p' ms' hs' ix' s')
+  | split {f j p p' ms ms' hs hs' ix ix' s s'} : Par S p p' → Par S ms ms' → Par S hs hs' →
+      Par S ix ix' → Par S s s' →
+      Par S (.split f j p ms hs ix s) (.split f j p' ms' hs' ix' s')
+  /-- a source case is the recursor. -/
+  | splitElim {f j p p' ms ms' hs hs' ix ix' s s'} : Par S p p' → Par S ms ms' → Par S hs hs' →
+      Par S ix ix' → Par S s s' →
+      Par S (.split f j p ms hs ix s) (.elim f j p' ms' hs' ix' s')
   | nil : Par S .nil .nil
   | cons {h h' t t'} : Par S h h' → Par S t t' → Par S (.cons h t) (.cons h' t')
   | branch {v b b' rest rest'} : Par S b b' → Par S rest rest' →

@@ -123,6 +123,15 @@ theorem Linked.compute (sig : Ordered S) (eq : Judg S Γ (.equal t u A))
   intro ρ σ τ l r
   exact (h l r).prepend sig (eq.instances sig l l).equal (.step (step σ) (.refl _))
 
+/-- a comparison of two terms which both take one step to related terms. -/
+theorem Linked.stepBoth {t' u' : Tm} (sig : Ordered S) (eq : Judg S Γ (.equal t u A))
+    (left : Judg S Γ (.equal t t' A)) (h : Linked S R Γ A t' u')
+    (one : ∀ σ, Red S .step (t.subst σ) (t'.subst σ))
+    (two : ∀ σ, Red S .step (u.subst σ) (u'.subst σ)) : Linked S R Γ A t u := by
+  intro ρ σ τ l r
+  exact (h l r).contracts (eq.instances sig l r) (left.instances sig l l).equal
+    (.step (one σ) (.refl _)) (.step (two τ) (.refl _))
+
 /-- at the empty context a closed expression is unchanged by substitution. -/
 theorem Linked.closed (h : Linked S R [] A t u) : Related S R A t u := by
   have d := h (ρ := Tm.var) (σ := Tm.var) (τ := Tm.var) .nil .nil

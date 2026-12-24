@@ -128,9 +128,16 @@ theorem Judg.converts {Γ : Ctx} {J : Form} (d : Judg S Γ J) : J.Converts S := 
       (fun i j k => .elim i j k (.rfl' _) (.rfl' _)) hp hms hhs).trans
       (Conv.two (f := fun a b => .elim f j p' ms' hs' a b)
         (fun i j => .elim (.rfl' _) (.rfl' _) (.rfl' _) i j) hi h)
+  case splitCong f F j M p p' ms ms' hs hs' ix ix' s s' _ _ _ _ _ _ _ _ _ _ hp hms hhs hi h =>
+    exact (Conv.three (f := fun a b c => .split f j a b c ix s)
+      (fun i j k => .split i j k (.rfl' _) (.rfl' _)) hp hms hhs).trans
+      (Conv.two (f := fun a b => .split f j p' ms' hs' a b)
+        (fun i j => .split (.rfl' _) (.rfl' _) (.rfl' _) i j) hi h)
   case beta => exact Par.conv (.beta (.rfl' _) (.rfl' _))
   case zeta => exact Par.conv (.zeta (.rfl' _) (.rfl' _))
   case jRefl => exact Par.conv (.jRefl (.rfl' _))
+  case splitElim =>
+    exact Par.conv (.splitElim (.rfl' _) (.rfl' _) (.rfl' _) (.rfl' _) (.rfl' _))
   case litCaseBranch table _ found _ _ _ => exact Par.conv (.litBranch table found (.rfl' _))
   case litCaseFallback table _ found _ _ _ => exact Par.conv (.litFallback table found (.rfl' _))
   case primCompute found entry _ closed _ _ _ _ _ _ _ => exact Par.conv (.compute found entry closed)

@@ -234,6 +234,20 @@ theorem Translates.judg {Γ : Ctx} {J : Form} (h : Translates K B r T κ)
     rw [bound_close fm.indices, spineSub_close _ dp.named.1, blank_close] at indices
     rw [apps_close _ dix.named.1]
     exact .elim found' mem (get_close _ _ _ motive) params motives methods indices (ihs h)
+  case split found mem motive dp dms _ dix _ ihp ihms ihhs ihix ihs =>
+    obtain ⟨found', fixed⟩ := h.families found
+    have fm := fixed.members _ (List.mem_of_getElem? mem)
+    have params := ihp h
+    have motives := ihms h
+    have methods := ihhs h
+    have indices := ihix h
+    rw [bound_close fixed.params, blank_close] at params
+    rw [motiveTele_close c 0 fixed.members, spineSub_close _ dp.named.1, blank_close] at motives
+    rw [methodTele_close c fixed, spineSub_close _ dms.named.1, spineSub_close _ dp.named.1,
+      blank_close] at methods
+    rw [bound_close fm.indices, spineSub_close _ dp.named.1, blank_close] at indices
+    rw [apps_close _ dix.named.1]
+    exact .split found' mem (get_close _ _ _ motive) params motives methods indices (ihs h)
   case conv _ _ iht ihAB => exact .conv (iht h) (ihAB h)
   case reflexive _ ih => exact .reflexive (ih h)
   case symm _ ih => exact .symm (ih h)
@@ -290,12 +304,27 @@ theorem Translates.judg {Γ : Ctx} {J : Form} (h : Translates K B r T κ)
     rw [bound_close fm.indices, spineSub_close _ dp.named.1, blank_close] at indices
     rw [apps_close _ dix.named.1]
     exact .elimCong found' mem (get_close _ _ _ motive) params motives methods indices (ihs h)
+  case splitCong found mem motive dp dms _ dix _ ihp ihms ihhs ihix ihs =>
+    obtain ⟨found', fixed⟩ := h.families found
+    have fm := fixed.members _ (List.mem_of_getElem? mem)
+    have params := ihp h
+    have motives := ihms h
+    have methods := ihhs h
+    have indices := ihix h
+    rw [bound_close fixed.params, blank_close] at params
+    rw [motiveTele_close c 0 fixed.members, spineSub_close _ dp.named.1, blank_close] at motives
+    rw [methodTele_close c fixed, spineSub_close _ dms.named.1, spineSub_close _ dp.named.1,
+      blank_close] at methods
+    rw [bound_close fm.indices, spineSub_close _ dp.named.1, blank_close] at indices
+    rw [apps_close _ dix.named.1]
+    exact .splitCong found' mem (get_close _ _ _ motive) params motives methods indices (ihs h)
   case beta _ _ _ _ ihA ihB ihb iha =>
     rw [Tm.close_inst c, Tm.close_inst c]
     exact .beta (ihA h) (ihB h) (ihb h) (iha h)
   case zeta _ _ _ ihA iha ihb =>
     rw [Tm.close_inst c, Tm.close_inst c]; exact .zeta (ihA h) (iha h) (ihb h)
   case jRefl _ _ ih₁ ih₂ => exact .jRefl (ih₁ h) (ih₂ h)
+  case splitElim _ _ ih₁ ih₂ => exact .splitElim (ih₁ h) (ih₂ h)
   case litCaseBranch branches _ found _ ih₁ ih₂ =>
     refine .litCaseBranch (branches.close κ) (ih₁ h) ?_ (ih₂ h)
     rw [find_close _ branches, found]; rfl
