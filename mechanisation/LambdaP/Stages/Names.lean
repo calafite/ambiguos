@@ -78,7 +78,7 @@ theorem eraseWith_congr {S S' : Signature} (fam : S.families = S'.families)
     (ρ : Layout) (m : Output) :
     eraseWith S names ρ m t = eraseWith S' names' ρ m t := by
   induction t generalizing ρ m <;> simp only [Tm.Uses] at h
-  case lam k _ _ _ ih => cases k <;> simp only [eraseWith, ih h.2]
+  case lam k _ _ _ ih => cases k <;> cases m <;> simp only [eraseWith, ih h.2]
   case app k _ _ ihf iha => cases k <;> simp only [eraseWith, ihf h.1, iha h.2]
   case letE k _ _ _ _ iha ihb => cases k <;> simp only [eraseWith, iha h.2.1, ihb h.2.2]
   case const g => simp only [eraseWith, hn g h]
@@ -87,10 +87,10 @@ theorem eraseWith_congr {S S' : Signature} (fam : S.families = S'.families)
   case prim ih => simp only [eraseWith, ih h.2]
   case con iha => simp only [eraseWith, iha h.2.2.2, fam]
   case elim ihh _ ihs => simp only [eraseWith, ihh h.2.2.1.2, ihs h.2.2.2.2]
-  case split => simp only [eraseWith]
+  case split ihh _ ihs => simp only [eraseWith, ihh h.2.2.1.2, ihs h.2.2.2.2, fam]
   case nil => cases m <;> simp only [eraseWith]
   case cons iha iht =>
-    rcases m with _ | (_ | ⟨k, ks⟩) | _ | _
+    rcases m with _ | (_ | ⟨k, ks⟩) | _ | _ | (_ | ⟨_ | _, _⟩) | _
     all_goals first
       | (cases k <;> simp only [eraseWith, iha h.1, iht h.2])
       | simp only [eraseWith, iha h.1, iht h.2]

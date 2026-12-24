@@ -112,16 +112,21 @@ theorem ModelWorld.conEqual {p₁ ix : Tm} (world : ModelWorld S R) (found : S.f
   have same := Judg.conCong found mem ctor pe args.fields_refl ty
   exact .trans red.2.2 (.convEq (.symm same) eT)
 
-/-- the node agrees with the scrutinee and the method with the elimination. the indices of the
-constructed value are related to those of the scrutinee by the data relation. -/
-theorem Prepared.node (world : ModelWorld S R) (found : S.families f = some F)
+/-- the reduct at a node agrees with the elimination of the scrutinee: a realiser of the first
+realises the second. the indices of the constructed value are related to those of the scrutinee by
+the data relation. -/
+theorem Prepared.back (world : ModelWorld S R) (found : S.families f = some F)
     (h : CasesAt S R f F l p ms hs p ms hs)
     (mem : F.members[j]? = some M) (ctor : M.ctors[c]? = some C)
     (red : Equal S s (.con f j c p a) (.data f j p ix))
     (sp : Spines S (meaningOf S R) M.indices (p.spineSub blank) (resultIndices f F C p a) ix)
-    (ready : Prepared S R f ms hs names fixed p (p.spineSub blank) C.args a xs)
-    (branches : Branches S R f F p ms hs names fixed) :
-    Works S R f ms hs names fixed p j ix s (.con (tag f j c) (pack xs)) := by
+    (ready : Prepared S R f ms hs names fixed p (p.spineSub blank) C.args a xs) :
+    ∃ t, hs.get (F.methodIndex j c) = some t ∧
+      Typed S t ((methodType f F j c C).subst (ms.spineSub (p.spineSub blank))) ∧
+      Typed S (.elim f j p ms hs ix s) (resultAt ms j ix s) ∧
+      ∀ {v}, Real S R (resultAt ms j (resultIndices f F C p a) (.con f j c p a))
+        (elimReduct f F C p ms hs a t) v →
+        Real S R (resultAt ms j ix s) (.elim f j p ms hs ix s) v := by
   have dp := h.params.first.1
   have args := ready.typed (Δ := []) rfl (Parameters.above h.params)
   obtain ⟨t, _, get, _, method⟩ := h.methods.method mem ctor
@@ -142,9 +147,25 @@ theorem Prepared.node (world : ModelWorld S R) (found : S.families f = some F)
   have step := Judg.iota found mem ctor get h.params.first.1.isSpine args.isSpine right'
     (.conv (feed.typed method.checked.left)
       (.symm (.trans change.checked.equal (.symm change2.checked.equal))))
-  refine ⟨left', ?_⟩
+  refine ⟨t, get, method.checked.left, left', ?_⟩
+  intro v real
+  exact ((real.cast change2).cast change.symm).equal world.model (.symm (.trans eq step))
+
+/-- the node agrees with the scrutinee and the method with the elimination. the indices of the
+constructed value are related to those of the scrutinee by the data relation. -/
+theorem Prepared.node (world : ModelWorld S R) (found : S.families f = some F)
+    (h : CasesAt S R f F l p ms hs p ms hs)
+    (mem : F.members[j]? = some M) (ctor : M.ctors[c]? = some C)
+    (red : Equal S s (.con f j c p a) (.data f j p ix))
+    (sp : Spines S (meaningOf S R) M.indices (p.spineSub blank) (resultIndices f F C p a) ix)
+    (ready : Prepared S R f ms hs names fixed p (p.spineSub blank) C.args a xs)
+    (branches : Branches S R f F p ms hs names fixed) :
+    Works S R f ms hs names fixed p j ix s (.con (tag f j c) (pack xs)) := by
+  obtain ⟨t, get, _, typed, back⟩ := ready.back world found h mem ctor red sp
+  refine ⟨typed, ?_⟩
   intro env v call
-  exact (((branches mem ctor ready.lengths.1 get feed call).cast change2).cast change.symm).equal
-    world.model (.symm (.trans eq step))
+  have args := ready.typed (Δ := []) rfl (Parameters.above h.params)
+  exact back (branches mem ctor ready.lengths.1 get
+    (ready.method world found h mem ctor args t) call)
 
 end LambdaP.Full

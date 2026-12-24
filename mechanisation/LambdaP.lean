@@ -99,6 +99,8 @@ import LambdaP.Full.RealChildren
 import LambdaP.Full.RealNodes
 import LambdaP.Full.RealTrees
 import LambdaP.Full.RealPrimitive
+import LambdaP.Full.RealConversion
+import LambdaP.Full.RealClauses
 import LambdaP.Full.RealInduction
 import LambdaP.Full.RuntimeCalls
 import LambdaP.Full.RuntimeBranches
@@ -107,7 +109,7 @@ import LambdaP.Full.RealFeed
 import LambdaP.Full.RealArguments
 import LambdaP.Full.RealMethod
 import LambdaP.Full.RealRecursors
-import LambdaP.Full.RealConversion
+import LambdaP.Full.RealSplit
 import LambdaP.Full.RealStrip
 import LambdaP.Full.RealRenaming
 import LambdaP.Full.RealBlockBranch

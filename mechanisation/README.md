@@ -118,11 +118,14 @@ rule and side condition of the paper to its Lean clause. No rule of `Full/` is c
 | prop:cycle | `cyclic_inconsistent`, `not_stratified`, `kept_rejected` | `Cyclic.lean` |
 
 No theorem of the table has a hypothesis on the base besides that it is formed (`Base.Formed`), in
-any order of families, tables and definitions. `ExampleSound.lean` applies them to a signature with nested run facts.
+any order of families, tables and definitions. `ExampleSound.lean` applies them to a signature with
+nested run facts.
 
 Differences from the paper's text. A run proof is named by the number of its stage. A stage records
-that the erased code of its terms exists. Higher-order primitives with their own cost are absent,
-and a source case is a recursor or a structural clause.
+that the erased code of its terms exists. Higher-order primitives with their own cost are absent.
+A source case with no recursive call is the former `Tm.split`: in the kernel it is typed as the
+recursor and equal to it, and its runtime code is a case on the scrutinee. A method which needs a
+recursive result at runtime has no code there, and is written with the recursor or a structural block.
 
 ## What is not proved
 

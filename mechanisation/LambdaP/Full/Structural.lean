@@ -37,12 +37,6 @@ def Block.kernel (B : Block) (j : Nat) (M : Member) : Tm :=
     (.elim B.family j (move B.params) (move B.motives) (move B.methods)
       (varSpine n 1) (.var 0))))
 
-/-- strips exactly the binders of the method telescope, checking the marks. -/
-def methodBody : List Bool → Tm → Option Tm
-  | [], body => some body
-  | k :: ks, .lam k' _ b => if k = k' then methodBody ks b else none
-  | _, _ => none
-
 /-- a field has its runtime position in the tuple, independent of later
 fields. discarded fields have no position. -/
 def fieldSlots (args : List Arg) : List (Nat → Option Expr) :=

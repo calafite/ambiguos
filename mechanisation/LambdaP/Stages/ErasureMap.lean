@@ -54,6 +54,8 @@ def Output.mapNames (ν : Name → Name) : Output → Output
   | .fields ks => .fields ks
   | .methods h => .methods (h.mapNames ν)
   | .branches d => .branches (d.mapNames ν)
+  | .clauses cs => .clauses cs
+  | .clause b bs => .clause b bs
 
 /-- a layout under a binder. -/
 theorem Layout.mapNames_push (ρ : Layout) (k : Bool) :
@@ -63,16 +65,32 @@ theorem Layout.mapNames_push (ρ : Layout) (k : Bool) :
   | zero => cases k <;> rfl
   | succ i => rfl
 
+/-- a layout with a position for its newest variable. -/
+theorem Layout.mapNames_place (ρ : Layout) (position : Option Nat) :
+    (ρ.place position).mapNames ν = (ρ.mapNames ν).place position := by
+  funext i n
+  cases i with
+  | zero => cases position <;> rfl
+  | succ i => rfl
+
+/-- a layout under new entries of the environment. -/
+theorem Layout.mapNames_under (ρ : Layout) (count : Nat) :
+    (ρ.under count).mapNames ν = (ρ.mapNames ν).under count := rfl
+
+/-- the mode of the body of a clause has no names. -/
+theorem Output.mapNames_body (bs : List Binder) : (Output.body bs).mapNames ν = .body bs := by
+  cases bs <;> rfl
+
 /-- a spine stops at anything other than a member, so erasure depends on the families only. -/
 theorem eraseWith_families (fam : T.families = S.families) (ρ : Layout) (m : Output) (t : Tm) :
     eraseWith T names ρ m t = eraseWith S names ρ m t := by
   induction t generalizing ρ m
-  case lam k _ _ _ ih => cases k <;> simp only [eraseWith, ih]
+  case lam k _ _ _ ih => cases k <;> cases m <;> simp only [eraseWith, ih]
   case app k _ _ ihf iha => cases k <;> simp only [eraseWith, ihf, iha]
   case letE k _ _ _ _ iha ihb => cases k <;> simp only [eraseWith, iha, ihb]
   case nil => cases m <;> simp only [eraseWith]
   case cons iha iht =>
-    rcases m with _ | (_ | ⟨k, ks⟩) | _ | _
+    rcases m with _ | (_ | ⟨k, ks⟩) | _ | _ | (_ | ⟨_ | _, _⟩) | _
     all_goals first
       | (cases k <;> simp only [eraseWith, iha, iht])
       | simp only [eraseWith, iha, iht]
@@ -87,16 +105,23 @@ theorem eraseWith_names (same : ∀ g, names' g = ν (names g))
   induction t generalizing ρ m
   case var i => simp only [eraseWith, Layout.mapNames]
   case const g => simp only [eraseWith, same, Option.map_some, Expr.mapNames]
-  case lam k _ _ _ ih =>
-    cases k
-    · simp only [eraseWith]
-      rw [← Layout.mapNames_push]
-      exact ih _ .term
-    · have hb := ih (ρ.push true) .term
-      rw [Layout.mapNames_push] at hb
-      simp only [Output.mapNames] at hb
-      simp only [eraseWith, hb]
-      cases eraseWith S names (ρ.push true) .term _ <;> rfl
+  case lam k _ body _ ih =>
+    have clause : ∀ (b : Binder) (bs : List Binder),
+        eraseWith S names' ((ρ.mapNames ν).place b.2) (.body bs) body =
+          (eraseWith S names (ρ.place b.2) (.body bs) body).map (Expr.mapNames ν) := by
+      intro b bs
+      have h := ih (ρ.place b.2) (.body bs)
+      rwa [Layout.mapNames_place, Output.mapNames_body] at h
+    have hb := ih (ρ.push k) .term
+    rw [Layout.mapNames_push] at hb
+    simp only [Output.mapNames] at hb
+    cases m
+    case clause b bs => cases k <;> simp only [eraseWith, Output.mapNames, clause]
+    all_goals
+      cases k
+      · simp only [eraseWith, Output.mapNames, hb]
+      · simp only [eraseWith, Output.mapNames, hb]
+        cases eraseWith S names (ρ.push true) .term _ <;> rfl
   case app k _ _ ihf iha =>
     have hf := ihf ρ .term
     have ha := iha ρ .term
@@ -163,12 +188,22 @@ theorem eraseWith_names (same : ∀ g, names' g = ν (names g))
     simp only [eraseWith, hh, hs]
     cases eraseWith S names ρ (.methods (.glob (recName f j))) _ <;>
       cases eraseWith S names ρ .term _ <;> rfl
-  case split => rfl
-  case nil => rcases m with _ | (_ | _) | _ | _ <;> rfl
+  case split f j _ _ _ _ _ _ _ ihh _ ihs =>
+    simp only [eraseWith]
+    cases S.families f with
+    | none => rfl
+    | some F =>
+      have hh := ihh ρ (.clauses (F.clauses f j))
+      have hs := ihs ρ .term
+      simp only [Output.mapNames] at hh hs
+      simp only [Option.bind_eq_bind, Option.bind_some, hh, hs]
+      cases eraseWith S names ρ .term _ <;>
+        cases eraseWith S names ρ (.clauses (F.clauses f j)) _ <;> rfl
+  case nil => rcases m with _ | (_ | _) | _ | _ | (_ | _) | _ <;> rfl
   case cons iha iht =>
     have ha := iha ρ .term
     simp only [Output.mapNames] at ha
-    rcases m with _ | (_ | ⟨k, ks⟩) | h | d
+    rcases m with _ | (_ | ⟨k, ks⟩) | h | d | (_ | ⟨_ | ⟨t, n, bs⟩, cs⟩) | _
     · have ht := iht ρ .term
       simp only [Output.mapNames] at ht ⊢
       simp only [eraseWith, ha, ht]
@@ -188,10 +223,22 @@ theorem eraseWith_names (same : ∀ g, names' g = ν (names g))
         simp only [Output.mapNames, Expr.mapNames] at ht
         simpa only [Option.map_some, Option.bind_eq_bind, Option.bind_some] using ht
     · rfl
+    · rfl
+    · exact iht ρ (.clauses cs)
+    · have hc := iha (ρ.under n) (.body bs)
+      have ht := iht ρ (.clauses cs)
+      rw [Layout.mapNames_under, Output.mapNames_body] at hc
+      simp only [Output.mapNames] at ht ⊢
+      simp only [eraseWith, hc, ht]
+      split
+      · cases eraseWith S names (ρ.under n) (.body bs) _ <;>
+          cases eraseWith S names ρ (.clauses cs) _ <;> rfl
+      · rfl
+    · rfl
   case branch iha iht =>
     have ha := iha ρ .term
     simp only [Output.mapNames] at ha
-    rcases m with _ | (_ | _) | _ | d
+    rcases m with _ | (_ | _) | _ | d | _ | _
     all_goals try rfl
     have ht := iht ρ (.branches d)
     simp only [Output.mapNames] at ht ⊢
@@ -214,6 +261,24 @@ theorem Closing.identity_renames : Closing.identity.Renames id := ⟨fun _ => rf
 theorem Tm.close_identity (t : Tm) : t.close .identity = t := by
   induction t <;> simp only [Tm.close, *] <;> rfl
 
+/-- the clause under the binders of a method, after a renaming of constants. -/
+theorem methodBody_renames {f : Nat → Nat} (h : κ.Renames f) (marks : List Bool) (t : Tm) :
+    methodBody marks (t.close κ) = (methodBody marks t).map (Tm.close κ) := by
+  induction marks generalizing t with
+  | nil => simp only [methodBody, Option.map_some]
+  | cons k ks ih =>
+    cases t
+    case lam k' a b =>
+      simp only [Tm.close, methodBody]
+      split
+      · exact ih b
+      · rfl
+    case const g => simp only [Tm.close, h.name, methodBody, Option.map_none]
+    case byRun i =>
+      rcases h.fact i with ⟨a, x, e⟩ | e <;>
+        simp only [Tm.close, e, methodBody, Option.map_none]
+    all_goals simp only [Tm.close, methodBody, Option.map_none]
+
 /-- **erasure after a renaming of constants.** -/
 theorem eraseWith_close {f : Nat → Nat} (h : κ.Renames f) (ρ : Layout) (m : Output) (t : Tm) :
     eraseWith S names ρ m (t.close κ) = eraseWith S (fun g => names (f g)) ρ m t := by
@@ -221,15 +286,15 @@ theorem eraseWith_close {f : Nat → Nat} (h : κ.Renames f) (ρ : Layout) (m : 
   case const g => simp only [Tm.close, h.name, eraseWith]
   case byRun i =>
     rcases h.fact i with ⟨a, x, e⟩ | e <;> simp only [Tm.close, e, eraseWith]
-  case lam k _ _ _ ih => cases k <;> simp only [Tm.close, eraseWith, ih]
+  case lam k _ _ _ ih => cases k <;> cases m <;> simp only [Tm.close, eraseWith, ih]
   case app k _ _ ihf iha => cases k <;> simp only [Tm.close, eraseWith, ihf, iha]
   case letE k _ _ _ _ iha ihb => cases k <;> simp only [Tm.close, eraseWith, iha, ihb]
   case nil => cases m <;> simp only [Tm.close, eraseWith]
   case cons iha iht =>
-    rcases m with _ | (_ | ⟨k, ks⟩) | _ | _
+    rcases m with _ | (_ | ⟨k, ks⟩) | _ | _ | (_ | ⟨_ | _, _⟩) | _
     all_goals first
       | (cases k <;> simp only [Tm.close, eraseWith, iha, iht])
-      | simp only [Tm.close, eraseWith, iha, iht]
+      | simp only [Tm.close, eraseWith, methodBody_renames h, Option.isSome_map, iha, iht]
   case branch iha iht => cases m <;> simp only [Tm.close, eraseWith, iha, iht]
   all_goals simp only [Tm.close, eraseWith, *]
 
@@ -318,24 +383,6 @@ theorem get_renames {f : Nat → Nat} (h : κ.Renames f) (s : Tm) (n : Nat) :
   case byRun i =>
     rcases h.fact i with ⟨a, x, e⟩ | e <;> simp only [Tm.close, e, Tm.get, Option.map_none]
   all_goals simp only [Tm.close, Tm.get, Option.map_none]
-
-/-- the clause under the binders of a method, after a renaming of constants. -/
-theorem methodBody_renames {f : Nat → Nat} (h : κ.Renames f) (marks : List Bool) (t : Tm) :
-    methodBody marks (t.close κ) = (methodBody marks t).map (Tm.close κ) := by
-  induction marks generalizing t with
-  | nil => simp only [methodBody, Option.map_some]
-  | cons k ks ih =>
-    cases t
-    case lam k' a b =>
-      simp only [Tm.close, methodBody]
-      split
-      · exact ih b
-      · rfl
-    case const g => simp only [Tm.close, h.name, methodBody, Option.map_none]
-    case byRun i =>
-      rcases h.fact i with ⟨a, x, e⟩ | e <;>
-        simp only [Tm.close, e, methodBody, Option.map_none]
-    all_goals simp only [Tm.close, methodBody, Option.map_none]
 
 /-- applying to variables keeps the names of the head. -/
 theorem applyVars_mapNames (e : Expr) (offset n : Nat) :

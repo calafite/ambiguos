@@ -4,7 +4,7 @@ created: 2026-12-23
 modified: 2026-12-23
 -/
 
-import LambdaP.Full.RealConversion
+import LambdaP.Full.RealSplit
 
 /-!
 # realisation after stripping method binders
@@ -50,16 +50,6 @@ theorem Supplies.put {S slot x} (h : Supplies S R Γ σ ρ env)
   | here => rw [Tm.shift_subst_cons]; exact r fresh code
   | there prev => rw [Tm.shift_subst_cons]; exact h prev fresh code
 
-/-- exposing the next abstraction in a method. -/
-theorem methodBody_step {k ks} (eq : methodBody (k :: ks) m = some b) :
-    ∃ D body, m = .lam k D body ∧ methodBody ks body = some b := by
-  cases m <;> try cases eq
-  case lam k' D body =>
-    by_cases h : k = k'
-    · subst h
-      exact ⟨D, body, rfl, by simpa [methodBody] using eq⟩
-    · simp [methodBody, h] at eq
-
 /-- the stripped body realises the application of the method to all slots.
 no evaluation is needed for a recursive call which is never demanded. -/
 theorem Feed.strip (world : RealWorld P R) (runs : P.Runs R)
@@ -74,7 +64,8 @@ theorem Feed.strip (world : RealWorld P R) (runs : P.Runs R)
   | done =>
     cases strip
     have term : RealTerm U P.sig R Γ b M :=
-      d.erased world runs ext names (world.toModelWorld.recursors runs ext)
+      (d.erased world runs ext names (world.toModelWorld.recursors runs ext)
+        (world.toModelWorld.splits runs ext)).1
     have same : ρ.assign [] = ρ := by funext i n; rfl
     rw [same] at er
     exact (path.symm.real world.model (ev.real (term sub supply er))).equal world.model (.symm eq)

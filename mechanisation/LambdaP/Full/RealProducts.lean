@@ -111,7 +111,7 @@ theorem RealTerm.lam (model : Interprets S S R)
   have ft := model.term ((Judg.lam (k := k) ty cod term).subst sub)
   cases k with
   | true =>
-    rw [eraseWith] at er
+    simp only [eraseWith] at er
     obtain ⟨body, code, rfl⟩ := unaryCode er
     cases run
     apply Real.closure ft

@@ -33,12 +33,54 @@ def Layout.push (ρ : Layout) (keep : Bool) : Layout
   | 0, n => if keep then some (.var n) else none
   | i + 1, n => ρ i (if keep then n + 1 else n)
 
-/-- the ways in which a spine contributes to erased code. -/
+/-- gives the newest source variable the code at a position of the environment, or no code. no
+runtime binder is added. -/
+def Layout.place (ρ : Layout) (position : Option Nat) : Layout
+  | 0, n => position.map fun i => .var (i + n)
+  | i + 1, n => ρ i n
+
+/-- the older variables under a number of new entries of the environment. -/
+def Layout.under (ρ : Layout) (count : Nat) : Layout := fun i n => ρ i (count + n)
+
+/-- strips exactly the binders of the method telescope, checking the marks. -/
+def methodBody : List Bool → Tm → Option Tm
+  | [], body => some body
+  | k :: ks, .lam k' _ b => if k = k' then methodBody ks b else none
+  | _, _ => none
+
+/-- the number of retained fields preceding a field, also its position in
+the runtime environment of the branch. -/
+def retained (args : List Arg) : Nat := (args.filter Arg.kept).length
+
+/-- a binder of a clause: its mark, and its position in the environment if it has code. -/
+abbrev Binder := Bool × Option Nat
+
+/-- the binders of the clause of a constructor in a source case. a retained field has its position in
+the tuple. a recursion hypothesis has no code, since a source case makes no recursive call. -/
+def clauseBinders (args : List Arg) : List Binder :=
+  (args.zipIdx.map fun (a, i) =>
+    (a.kept, if a.kept then some (retained (args.take i)) else none)) ++
+  (recursives [] 0 args).map fun r => (r.2.2.1, none)
+
+/-- the clauses of a source case on one member, in the order of the methods: the tag, the number of
+retained fields and the binders. a constructor of another member has no clause. -/
+def Family.clauses (f : Nat) (F : Family) (j : Nat) : List (Option (Nat × Nat × List Binder)) :=
+  F.constructors.map fun (m, c, C) =>
+    if m = j then some (tag f j c, retained C.args, clauseBinders C.args) else none
+
+/-- the ways in which a spine contributes to erased code. a clause has at least one binder left. -/
 inductive Output where
   | term
   | fields (marks : List Bool)
   | methods (head : Expr)
   | branches (fallback : Expr)
+  | clauses (rest : List (Option (Nat × Nat × List Binder)))
+  | clause (binder : Binder) (rest : List Binder)
+
+/-- the mode for the body of a clause under the binders which are left. -/
+def Output.body : List Binder → Output
+  | [] => .term
+  | b :: bs => .clause b bs
 
 /-- translates the retained part of a term. failure signals a reference to
 a missing variable or a malformed spine. -/
@@ -46,8 +88,14 @@ def eraseWith (S : Signature) (names : Nat → Name) (ρ : Layout) (mode : Outpu
     Tm → Option Expr
   | .var i => ρ i 0
   | .sort _ | .pi .. | .void | .id .. | .refl .. | .litTy | .byRun _ | .data .. => some .unit
-  | .lam true _ b => .lam <$> eraseWith S names (ρ.push true) .term b
-  | .lam false _ b => eraseWith S names (ρ.push false) .term b
+  | .lam true _ b =>
+      match mode with
+      | .clause x xs => eraseWith S names (ρ.place x.2) (.body xs) b
+      | _ => .lam <$> eraseWith S names (ρ.push true) .term b
+  | .lam false _ b =>
+      match mode with
+      | .clause x xs => eraseWith S names (ρ.place x.2) (.body xs) b
+      | _ => eraseWith S names (ρ.push false) .term b
   | .app true f a => .app <$> eraseWith S names ρ .term f <*> eraseWith S names ρ .term a
   | .app false f _ => eraseWith S names ρ .term f
   | .letE true _ a b =>
@@ -70,12 +118,16 @@ def eraseWith (S : Signature) (names : Nat → Name) (ρ : Layout) (mode : Outpu
   | .elim f j _ _ hs _ s =>
       .app <$> eraseWith S names ρ (.methods (.glob (recName f j))) hs <*>
         eraseWith S names ρ .term s
-  | .split .. => none
+  | .split f j _ _ hs _ s => do
+      let F ← S.families f
+      return .case (← eraseWith S names ρ .term s)
+        (← eraseWith S names ρ (.clauses (F.clauses f j)) hs)
   | .nil =>
       match mode with
       | .term | .fields [] => some .nil
       | .methods h => some h
       | .branches d => some (.dflt d)
+      | .clauses [] => some .noalt
       | _ => none
   | .cons a rest =>
       match mode with
@@ -86,6 +138,12 @@ def eraseWith (S : Signature) (names : Nat → Name) (ρ : Layout) (mode : Outpu
       | .methods h => do
           let x ← eraseWith S names ρ .term a
           eraseWith S names ρ (.methods (.app h x)) rest
+      | .clauses (none :: cs) => eraseWith S names ρ (.clauses cs) rest
+      | .clauses (some (t, n, bs) :: cs) =>
+          if (methodBody (bs.map Prod.fst) a).isSome then
+            .alt t <$> eraseWith S names (ρ.under n) (.body bs) a <*>
+              eraseWith S names ρ (.clauses cs) rest
+          else none
       | _ => none
   | .branch v b rest =>
       match mode with
@@ -124,10 +182,6 @@ def abstractions : Nat → Expr → Expr
 def applyVars (e : Expr) (offset : Nat) : Nat → Expr
   | 0 => e
   | n + 1 => applyVars (.app e (.var (offset + n))) offset n
-
-/-- the number of retained fields preceding a field, also its position in
-the runtime environment of the branch. -/
-def retained (args : List Arg) : Nat := (args.filter Arg.kept).length
 
 /-- recursive arguments are called with retained fixed arguments, then the
 child. a functional child adds one lambda per retained domain binder. -/

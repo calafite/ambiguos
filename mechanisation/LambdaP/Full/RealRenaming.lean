@@ -33,13 +33,39 @@ theorem Layout.Along.put (h : ρ.Along τ r) (slot : Slot) :
   | zero => rfl
   | succ i => exact h i n
 
+/-- a binder with a position in the environment preserves the layout correspondence. -/
+theorem Layout.Along.place (h : ρ.Along τ r) (position : Option Nat) :
+    (ρ.place position).Along (τ.place position) r.up := by
+  intro i n
+  cases i with
+  | zero => rfl
+  | succ i => exact h i n
+
+/-- new entries of the environment preserve the layout correspondence. -/
+theorem Layout.Along.under (h : ρ.Along τ r) (count : Nat) :
+    (ρ.under count).Along (τ.under count) r := fun i n => h i (count + n)
+
+/-- a renamed method has the binders of the method. -/
+theorem methodBody_rename (marks : List Bool) (t : Tm) (r : Ren) :
+    (methodBody marks (t.rename r)).isSome = (methodBody marks t).isSome := by
+  induction marks generalizing t r with
+  | nil => rfl
+  | cons k ks ih =>
+    cases t <;> try rfl
+    case lam k' _ b =>
+      simp only [Tm.rename, methodBody]
+      split
+      · exact ih b _
+      · rfl
+
 /-- erasure commutes with every renaming respected by the two layouts. -/
 theorem Layout.Along.erase (h : ρ.Along τ r) (S : Signature) (t : Tm) (mode : Output) :
     eraseWith S totalName τ mode (t.rename r) = eraseWith S totalName ρ mode t := by
   induction t generalizing r ρ τ mode <;> try rfl
   case var i => exact h i 0
   case lam k _ _ _ ih =>
-    cases k <;> simp only [Tm.rename, eraseWith, ih (h.push _)]
+    cases k <;> cases mode <;>
+      simp only [Tm.rename, eraseWith, ih (h.push _), ih (h.place _)]
   case app k _ _ fn arg =>
     cases k <;> simp only [Tm.rename, eraseWith, fn h, arg h]
   case letE k _ _ _ _ arg body =>
@@ -49,12 +75,18 @@ theorem Layout.Along.erase (h : ρ.Along τ r) (S : Signature) (t : Tm) (mode : 
   case prim _ _ args => simp only [Tm.rename, eraseWith, args h]
   case con _ _ _ _ _ _ args => simp only [Tm.rename, eraseWith, args h]
   case elim _ _ _ _ _ _ _ _ _ hs _ s => simp only [Tm.rename, eraseWith, hs h, s h]
+  case split _ _ _ _ _ _ _ _ _ hs _ s => simp only [Tm.rename, eraseWith, hs h, s h]
   case cons _ _ hd tl =>
     cases mode with
     | fields ks =>
       cases ks with
       | nil => rfl
       | cons k ks => cases k <;> simp only [Tm.rename, eraseWith, hd h, tl h]
+    | clauses cs =>
+      rcases cs with _ | ⟨_ | ⟨t, n, bs⟩, cs⟩
+      · rfl
+      · simp only [Tm.rename, eraseWith, tl h]
+      · simp only [Tm.rename, eraseWith, methodBody_rename, hd (h.under n), tl h]
     | _ => simp only [Tm.rename, eraseWith, hd h, tl h]
   case branch _ _ _ b rest =>
     cases mode <;> simp only [Tm.rename, eraseWith, b h, rest h]

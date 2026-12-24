@@ -909,9 +909,8 @@ Representation choices. A run proof is named by the number of its stage (`Tm.byR
 boolean, so two facts with one boolean have two proofs. The placeholders of a block are constants
 without an unfolding rule, not context variables. The booleans are family 0 of the base. Erasure is
 a partial function on raw syntax, so a stage also records that the code exists, as `Pure` does.
-Higher-order primitives with their own cost, and a source case without recursion lowered to a
-runtime case, are absent from `Full/` and so from here (a structural block whose hypotheses are not used
-gives the runtime case).
+Higher-order primitives with their own cost are absent from `Full/` and so from here. A source case
+without recursion is `Tm.split` since 2026-12-23, see "Source cases".
 
 ## B. Witnesses and unrolling (done, 2026-12-23)
 
@@ -994,7 +993,7 @@ not at the translated signature, because the definitions of the target are elimi
 ### What remains
 
 - The remark on a vector of counts after prop:tight, `thm:omega` on the typed calculus, higher-order
-  primitives with their own cost, and a separate source case without recursion.
+  primitives with their own cost.
 
 ### Points for the paper
 
@@ -1104,7 +1103,13 @@ The runtime code of a source case is a case on the scrutinee. The branch for a c
 retained fields only. A recursive result has no runtime code, so a method which needs one in a
 retained position has no erasure, and such a term must be written with the recursor.
 
-1. The form, its rules and all kernel theorems (`Full/`, `Raw/`, `Open/`, `Stages/`). **Done**. The
-   form has no erasure yet, so no run fact can mention it.
-2. The erasure and its realisation, so thm:pure, simulation, adequacy and conservativity hold with it.
+1. The form, its rules and all kernel theorems (`Full/`, `Raw/`, `Open/`, `Stages/`). **Done**.
+2. The erasure and its realisation. **Done**, so thm:pure, simulation, adequacy, conservativity and
+   cor:iff hold with source cases, with the same statements.
+   - Full/Erasure: the modes `clauses` (one branch for each constructor of the member) and `clause` (the
+     binders of one method). A retained field reads its position in the tuple, a hypothesis has no code.
+   - Full/RealClauses: `RealClause` (what a clause realises) and its proof for each former.
+   - Full/RealInduction: `Judg.erased` proves the code and the clauses of a term together.
+   - Full/RealSplit: `ModelWorld.splits`. The typing of the selected method at the fields and at the
+     recursion hypotheses is the chain of the recursor, taken at names with no code.
 3. prop:tight with the body of the paper and its count of n + 1 unfoldings.

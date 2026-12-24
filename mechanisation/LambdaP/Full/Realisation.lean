@@ -38,7 +38,8 @@ theorem Pure.globals (pure : Pure Q) (world : RealWorld P R) (runs : P.Runs R)
       simp only [Signature.define, insertAt, ↓reduceIte] at found body
       cases found
       have term : RealTerm Q.sig P.sig R [] b A :=
-        check.2.2.2.erased world runs earlier names (world.recursors runs earlier)
+        (check.2.2.2.erased world runs earlier names (world.recursors runs earlier)
+          (world.splits runs earlier)).1
       intro _ _ _ ev
       cases ev with
       | glob defn run =>
@@ -73,6 +74,7 @@ theorem Pure.realisation_of_world (pure : Pure P) (world : RealWorld P R) : Real
   world.closed
     (fun runs => pure.globals world runs (.refl _) (fun {g _} _ => runs.definitions g))
     (fun runs => world.toModelWorld.recursors runs (.refl _))
+    (fun runs => world.toModelWorld.splits runs (.refl _))
 
 /-- **realisation of erasure for plain programs.** a successful evaluation
 of a closed erased term realises that term at its chosen meaning. -/

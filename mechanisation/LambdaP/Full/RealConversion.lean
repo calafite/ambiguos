@@ -4,7 +4,7 @@ created: 2026-12-23
 modified: 2026-12-23
 -/
 
-import LambdaP.Full.RealRecursors
+import LambdaP.Full.RealPrimitive
 
 /-!
 # conversion at a method binder
