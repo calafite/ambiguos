@@ -1034,7 +1034,7 @@ not at the translated signature, because the definitions of the target are elimi
 
 ### What remains
 
-- Higher-order primitives with their own cost.
+- Higher-order primitives with their own cost. See the section with that name.
 
 ### Points for the paper
 
@@ -1169,6 +1169,62 @@ retained position has no erasure, and such a term must be written with the recur
    `case_accepted` (with a source case the fact at every successor is accepted, in 3 steps and one
    unfolding), `rec_refused` (with the recursor no fact is accepted), `bodies_equal` (the kernel proves
    the two bodies equal). **Done**.
+
+# Higher-order primitives
+
+The paper gives three things. An operation is applied to all its arguments, `op(e)`, and its runtime rule
+evaluates the arguments, binds them in a fixed body and charges one step, whatever the number of arguments.
+The body mentions no partial constant. In the kernel the operation abbreviates a fixed term over earlier
+pure declarations, and the runtime body is the erasure of that term. Operations belong to the pure base.
+
+## The design
+
+- An operation is a definition of the signature together with a calling convention. The signature has a new
+  table `operations`, which gives the marks of the arguments of the definitions that may be called. An entry
+  can be declared for an earlier definition whose body starts with a binder for each argument, with the same
+  marks. So the operation with arguments `x : A`, result `B` and term `t` is the definition
+  `λ x : A. t` of type `Π x : A. B`, declared as an operation.
+- The term `Tm.call g marks a` is the operation applied to a full tuple. Three rules are added and no old rule
+  is changed. `call`: it has every type of the application of `g` to the members of `a`. `callCong`: equal
+  applications give equal calls. `callApps`: a call is equal to the application. One weak head step turns the
+  call into the application.
+- The erasure of a call is `hprim g` on the retained arguments. The runtime table `higher` at `g` is the body
+  of the code of `g` under the binders of its retained arguments.
+- The erased language already has `hprim`. Its rule bound the whole tuple as one value, which no expression can
+  take apart. It now binds the members, as in the paper.
+- A stage adds no operation, so operations are those of the base and their bodies mention no partial constant.
+
+## Why it is faithful
+
+- The paper says that an operation abbreviates a term, and treats it with the defined names in the pure proof.
+  An abbreviation is a transparent definition, so its typing and conversion are those of the application.
+- The rules of the paper, on the arguments and on the term `t`, are to be proved as derived rules: the call has
+  type `B[a/x]` when `a` fits `A`, equal arguments give equal calls, and the call is equal to `t[a/x]`.
+- The call is not elaborated away. The code of the source keeps `hprim`, with the cost of the paper, in the
+  source signature, in the presentation and in the pure target. So the simulation keeps its exact step counts.
+- The definition is also a constant and can be used as a curried function, at the cost of a global and one step
+  for each argument. A signature of the paper which does not use it has the same judgements and runs.
+- An alternative was to let every total definition be called, with no table. Then the pure extensions would have
+  operations which the base does not have, and cor:iff would be about a larger calculus than that of the paper.
+
+## The argument
+
+1. Kernel. The interpretations, confluence and subject reduction see the call as a term with one step to the
+   application, as they see a source case. No new model is needed.
+2. Realisation. A run of the call gives a run of the application with the same value: the arguments have the same
+   runs, and after the global and one application for each argument the same body runs in the same environment.
+   The application is typed by the premise of the rule, so its realiser is the realiser of the call.
+3. Simulation. The bodies of the operations mention no partial name, so they are related to themselves. The
+   presentation has the same operations with the same bodies.
+4. Translation. Every translation keeps the constants of the base, so it sends a call to a call of the same
+   operation.
+
+## Order of work
+
+1. The rule of evaluation, and the three rules in the kernel (`Full/`, `Raw/`, `Open/`, `Stages/`).
+2. The erasure and its realisation, so thm:pure.
+3. The runtime of a signature, the simulation, adequacy, conservativity and cor:iff.
+4. The derived rules of the paper, and an example with a callback which unfolds a partial constant.
 
 # Lean's own theory
 
