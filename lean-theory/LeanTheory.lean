@@ -8,3 +8,6 @@ import LeanTheory.Assignment
 import LeanTheory.Interpretation
 import LeanTheory.Chain
 import LeanTheory.Unrolling
+import LeanTheory.Booleans
+import LeanTheory.Dependency
+import LeanTheory.Explicit

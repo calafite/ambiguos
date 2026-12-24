@@ -20,6 +20,8 @@ axiom besides `propext`, `Classical.choice` and `Quot.sound`.
 | Infinite chains: it is enough that every finite initial part has an interpretation | `Chain.conservative`, by `Chain.finite` | `Chain.lean` |
 | Each iterate of a block has the translated type | `iterate_typed` | `Unrolling.lean` |
 | Conservativity by unrolling, for an adequate evaluator | `unrolling`, `unrolling_conservative` | `Unrolling.lean` |
+| The example after the theorem: the depth of a fact must cover the earlier facts, over a consistent base | `Dependency.depth_covers_dependencies` | `Dependency.lean` |
+| An explicit well-formed base with booleans and equality | `booleans_ordered`, `booleans_has` | `Explicit.lean` |
 
 ## Dependencies
 
