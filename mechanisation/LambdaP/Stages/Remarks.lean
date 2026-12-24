@@ -106,6 +106,117 @@ theorem Plain.pure {S : Signature} (h : Plain K B r S) (d : Judge K B r Γ J) : 
 theorem base_exact : Judge strict B [] Γ J ↔ Judg B.program.sig Γ J :=
   ⟨Plain.pure ⟨id, id, id, fun _ => rfl, fun h => by cases h⟩, fun d => d.source rfl⟩
 
+/-! ## later stages -/
+
+/-- the second list of stages has every declaration and every fact of the first. -/
+structure Grows (K : Calculus) (B : Base) (r r' : Stages) : Prop where
+  families : ∀ {f F}, (load B r).sig.families f = some F → (load B r').sig.families f = some F
+  primitives : ∀ {f F}, (load B r).sig.primitives f = some F →
+    (load B r').sig.primitives f = some F
+  definitions : ∀ {f F}, (load B r).sig.definitions f = some F →
+    (load B r').sig.definitions f = some F
+  partials : ∀ {p d}, opaques r p = some d → opaques r' p = some d
+  facts : ∀ {i e b n}, K.scope r i e b n → K.scope r' i e b n
+
+/-- a judgement holds in every list of stages with more declarations and facts. -/
+theorem Judge.lift {r' : Stages} (h : Grows K B r r') (d : Judge K B r Γ J) : Judge K B r' Γ J := by
+  induction d with
+  | nil => exact .nil
+  | cons _ _ a s => exact .cons (a h) (s h)
+  | nilEq => exact .nilEq
+  | consEq _ _ a s => exact .consEq (a h) (s h)
+  | var v => exact .var v
+  | sort => exact .sort
+  | pi _ _ a b => exact .pi (a h) (b h)
+  | lam _ _ _ a b c => exact .lam (a h) (b h) (c h)
+  | app _ _ f a => exact .app (f h) (a h)
+  | letE _ _ _ a b c => exact .letE (a h) (b h) (c h)
+  | void => exact .void
+  | abort _ _ a e => exact .abort (a h) (e h)
+  | id _ _ _ a x y => exact .id (a h) (x h) (y h)
+  | refl _ _ a x => exact .refl (a h) (x h)
+  | jElim _ _ _ _ _ _ a x y q p d => exact .jElim (a h) (x h) (y h) (q h) (p h) (d h)
+  | litTy => exact .litTy
+  | lit => exact .lit
+  | prim o _ _ a t => exact .prim (h.primitives o) (a h) (t h)
+  | const g c b _ _ t d => exact .const (h.definitions g) c b (t h) (d h)
+  | data f m _ _ valid _ small _ _ p ix pars types uses =>
+    exact .data (h.families f) m (p h) (ix h) valid (fun x y z e => pars x y z e h) small
+      (fun x y e => types x y e h) (fun x y z e => uses x y z e h)
+  | con f m c _ _ _ p a t => exact .con (h.families f) m c (p h) (a h) (t h)
+  | elim f m g _ _ _ _ _ p ms hs ix s =>
+    exact .elim (h.families f) m g (p h) (ms h) (hs h) (ix h) (s h)
+  | split f m g _ _ _ _ _ p ms hs ix s =>
+    exact .split (h.families f) m g (p h) (ms h) (hs h) (ix h) (s h)
+  | conv _ _ a b => exact .conv (a h) (b h)
+  | reflexive _ a => exact .reflexive (a h)
+  | symm _ a => exact .symm (a h)
+  | trans _ _ a b => exact .trans (a h) (b h)
+  | convEq _ _ a b => exact .convEq (a h) (b h)
+  | piCong _ _ a b => exact .piCong (a h) (b h)
+  | lamCong _ _ _ a b c => exact .lamCong (a h) (b h) (c h)
+  | appCong _ _ f a => exact .appCong (f h) (a h)
+  | letCong _ _ _ a b c => exact .letCong (a h) (b h) (c h)
+  | abortCong _ _ a e => exact .abortCong (a h) (e h)
+  | idCong _ _ _ a x y => exact .idCong (a h) (x h) (y h)
+  | reflCong _ _ a x => exact .reflCong (a h) (x h)
+  | jCong _ _ _ _ _ _ a x y q p d => exact .jCong (a h) (x h) (y h) (q h) (p h) (d h)
+  | primCong o _ _ a t => exact .primCong (h.primitives o) (a h) (t h)
+  | dataCong f m _ _ _ p ix t => exact .dataCong (h.families f) m (p h) (ix h) (t h)
+  | conCong f m c _ _ _ p a t => exact .conCong (h.families f) m c (p h) (a h) (t h)
+  | elimCong f m g _ _ _ _ _ p ms hs ix s =>
+    exact .elimCong (h.families f) m g (p h) (ms h) (hs h) (ix h) (s h)
+  | splitCong f m g _ _ _ _ _ p ms hs ix s =>
+    exact .splitCong (h.families f) m g (p h) (ms h) (hs h) (ix h) (s h)
+  | splitElim _ _ a b => exact .splitElim (a h) (b h)
+  | beta _ _ _ _ a b c d => exact .beta (a h) (b h) (c h) (d h)
+  | zeta _ _ _ a b c => exact .zeta (a h) (b h) (c h)
+  | jRefl _ _ a b => exact .jRefl (a h) (b h)
+  | litCaseBranch bs _ e _ a b => exact .litCaseBranch bs (a h) e (b h)
+  | litCaseFallback bs _ e _ a b => exact .litCaseFallback bs (a h) e (b h)
+  | primCompute o e c d s _ _ _ a t b =>
+    exact .primCompute (h.primitives o) e c d s (a h) (t h) (b h)
+  | unfold g c b _ _ t d => exact .unfold (h.definitions g) c b (t h) (d h)
+  | iota f m c g p s _ _ a b => exact .iota (h.families f) m c g p s (a h) (b h)
+  | litCase bs _ _ _ _ p b d s =>
+    exact .litCase bs (p h) (fun v w e => b v w e h) (fun v e => d v e h) (s h)
+  | litCaseCong bs bs' _ e _ _ _ p b d s =>
+    exact .litCaseCong bs bs' (p h) e (fun v x y e e' => b v x y e e' h) (fun v e => d v e h) (s h)
+  | partialConst found => exact .partialConst (h.partials found)
+  | byRun scope typed closed code runs small _ =>
+    exact .byRun (h.facts scope) typed closed code runs small
+
+/-- a well-formed stage keeps every declaration and every fact before it. -/
+theorem WellFormed.grows {run} {st : Stage} (wf : WellFormed (stratified run) B (st :: r)) :
+    Grows (stratified run) B r (st :: r) := by
+  have tab := load_tables B r
+  have tab' := load_tables B (st :: r)
+  refine ⟨fun f => ?_, fun f => ?_, fun {g d} f => ?_, fun {p d} f => ?_, fun s => .there s⟩
+  · rw [tab'.1, ← tab.1]; exact f
+  · rw [tab'.2, ← tab.2]; exact f
+  · cases wf with
+    | total _ fresh =>
+      show insertAt _ _ _ _ = _
+      unfold insertAt
+      split
+      · rename_i e; subst e; rw [fresh.1] at f; cases f
+      · exact f
+    | @block _ Bl types F _ found check =>
+      rw [load_block found]
+      refine ((load B r).addBlock_old (B := Bl) (runtimeName r) types fun j M m e => ?_).1.trans f
+      rw [e, (check j M m).1.1] at f; cases f
+    | partials => exact f
+    | fact => exact f
+  · cases wf with
+    | partials _ _ fresh =>
+      simp only [opaques, fresh_member fresh (.inr (by rw [f]; rfl)), Option.none_or]; exact f
+    | _ => exact f
+
+/-- **a judgement holds after every later stage.** -/
+theorem Judge.later {run} {st : Stage} (wf : WellFormed (stratified run) B (st :: r))
+    (d : Judge (stratified run) B r Γ J) : Judge (stratified run) B (st :: r) Γ J :=
+  d.lift wf.grows
+
 /-! ## the depth and the interpretation -/
 
 /-- a run unfolds at most as many partial constants as its budget, so a bound on the budgets is a

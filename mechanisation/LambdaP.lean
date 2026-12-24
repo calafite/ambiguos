@@ -215,4 +215,6 @@ import LambdaP.Stages.Tight
 import LambdaP.Stages.SourceCase
 import LambdaP.Stages.Remarks
 import LambdaP.Stages.ExampleTable
+import LambdaP.Stages.LazyNat
+import LambdaP.Stages.Omega
 import LambdaP.Stages.Cyclic

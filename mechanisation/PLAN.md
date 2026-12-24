@@ -999,6 +999,15 @@ not at the translated signature, because the definitions of the target are elimi
   `own_formed`, `own_conservative`, `own_consistent`, `depth_three` (conservativity at the depth of its
   runs), `depth_zero` (the witnesses do not justify the facts), `pong_true` (adequacy). Refused:
   `small_budget`, `witness_not_run`, `self_run`.
+- Stages/Remarks: `Judge.lift`, `Judge.later` (a judgement holds after every later stage).
+- Stages/LazyNat: the signatures `omega N` of thm:omega, with the thunked numbers, the total test, the
+  partial constant and the facts below N. `test_zero`, `test_lz`, `test_ls` (the equations of the test
+  are conversions of the pure target), `check_runs` (the check at n takes 11 (n + 1) steps and n + 2
+  partial unfoldings), `omega_formed` (every finite part is well-formed), `has` (the fact at n).
+- Stages/Omega: **thm:omega** on the typed calculus. `Union` is the directed union of the finite parts.
+  `union_has`, `union_conservative`, `union_consistent`, `no_standard` (no interpretation in the standard
+  sets, with the initial algebra as an inductive type of Lean, validates the union on the fragment
+  `Term`). The union asks that one finite part has the whole derivation: see the points for the paper.
 - A method of a structural block, and of a source case, must be written as abstractions: the clause is
   read under them. `Method.short_refused` and `Method.long_formed` show that a method given as a variable
   is refused and that its expansion is accepted, so no function is lost.
@@ -1008,8 +1017,8 @@ not at the translated signature, because the definitions of the target are elimi
 
 ### What remains
 
-- The remark on a vector of counts after prop:tight, `thm:omega` on the typed calculus, higher-order
-  primitives with their own cost.
+- The remark on a vector of counts after prop:tight, higher-order primitives with their own cost.
+- The closed term of the negation of `forall n, P n` after thm:omega.
 
 ### Points for the paper
 

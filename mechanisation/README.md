@@ -118,6 +118,8 @@ rule and side condition of the paper to its Lean clause. No rule of `Full/` is c
 | A source case has no recursive result (lines 600 to 602) | `case_accepted`, `rec_refused` | `SourceCase.lean` |
 | prop:cycle | `cyclic_inconsistent`, `not_stratified`, `only_the_body`, `kept_not_formed` | `Cyclic.lean` |
 | Remarks after thm:conservativity: depth max N_i, any typed interpretation | `budgets_suffice`, `any_interpretation` | `Remarks.lean` |
+| thm:omega, for the union of the finite parts | `union_conservative`, `union_consistent`, `no_standard` | `Omega.lean` |
+| The runs of thm:omega: `n + 2` unfoldings, linear cost | `check_runs`, `omega_formed`, `has` | `LazyNat.lean` |
 | The equation of the unrolling, at every well-formed prefix | `unroll_succ_holds` | `Remarks.lean` |
 
 No theorem of the table has a hypothesis on the base besides that it is formed (`Base.Formed`), in
@@ -153,7 +155,7 @@ The pure target in `Pure/` differs from the paper's:
   or of Ambiguos into derivations.
 - The model gives the denotation of a boolean. It does not give the paper's
   adequacy theorem, which concludes definitional equality in λP.
-- The remark on a vector of counts after prop:tight, and thm:omega for the typed calculus, are not
-  mechanised.
+- The remark on a vector of counts after prop:tight, and the refutation of the uniform statement after
+  thm:omega, are not mechanised for the typed calculus.
 - Nothing is proved about Lean's compiler.
 - Nothing relates these definitions to the Haskell implementation.
