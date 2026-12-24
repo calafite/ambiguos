@@ -15,16 +15,16 @@ set_option autoImplicit false
 namespace LambdaP.Full.Open
 
 /-- all judgements of a prefix are interpreted in an ambient model. -/
-def Interprets (U S : Signature) : Prop :=
+def Interprets (U : Signature) (S : Place) : Prop :=
   ∀ {Γ J}, Judg U Γ J → Interpreted S Γ J
 
 /-- formation and interpretation of every entry over the ones before it. -/
-def Telescope (S : Signature) (Γ : Ctx) (ts : List Tm) : Prop :=
+def Telescope (S : Place) (Γ : Ctx) (ts : List Tm) : Prop :=
   ∀ before A after, ts = before ++ A :: after →
     ∃ i, Judg S (before.reverse ++ Γ) (.typed A (.sort i)) ∧
       Linked S (before.reverse ++ Γ) (.sort i) A A
 
-variable {U S : Signature} {Γ : Ctx} {A x y z : Tm} {ts : List Tm}
+variable {U : Signature} {S : Place} {Γ : Ctx} {A x y z : Tm} {ts : List Tm}
   {σ τ : Sub} {p : Primitive}
 
 /-- a head type can be read in the current context. -/

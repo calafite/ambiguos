@@ -1026,8 +1026,7 @@ equality of the final signature `S` between index tuples typed in `U` is an equa
    for terms whose weak head reduction stops at a term which is not a value (a variable, or a table
    call which waits). It makes no claim on canonical forms, so it does not use that the tables are
    total, and it exists for every ordered signature, in any order of tables and families. **Proved**
-   for closed terms in the last commit (`Layered.interprets`); the version over any formed context
-   (`Ordered.openInterprets`) compiles in the working tree and is the next commit.
+   (`Ordered.openInterprets`, `Judg.openTerm`, `Judg.openEqual`).
 3. Contexts. The first idea was to replace a context by names with empty tables, interpret the closed
    terms, and abstract the names again. The interpretation at a context makes both steps unnecessary:
    a variable is a blocked term, so the identity substitution is related to itself.
@@ -1055,14 +1054,16 @@ Files in `LambdaP/Raw/`. Standard axioms only. No definition of `Full/` changed.
   `Conv.restrict` and `Judg.reflectRaw`: **later declarations prove no new raw conversion between
   typed terms of a prefix**. This is the untyped half of the reflection.
 
-## A2. An interpretation with blocked terms (closed terms done, 2026-12-23)
+## A2. An interpretation with blocked terms (done, 2026-12-23)
 
 Files in `LambdaP/Open/`. Standard axioms only. No definition of `Full/` or `Stages/` changed. The
 files follow the closed model of `Full/` one by one, without realisers, and with a case for blocked
 terms.
 
-- Open/Model: `Interp`, `Meaning`. A semantic type records the head of the type with the classes of
+- Open/Model: `Place`, a signature with a context, `Interp`, `Meaning`. A semantic type records the head of the type with the classes of
   its parts up to typed equality.
 - Open/Tables: a table call at related arguments computes on both sides or on neither.
-- Open/Fundamental: every signature in declaration order interprets all its judgements, with no
-  hypothesis on the tables.
+- Open/Fundamental: `Ordered.openInterprets`, **an ordered signature interprets all its judgements
+  over every formed context**, with no hypothesis on the order of tables and families. `Judg.openTerm`
+  and `Judg.openEqual`: a typed term is related to itself over its own context, and typed equal terms
+  are related.

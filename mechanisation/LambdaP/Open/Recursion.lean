@@ -19,11 +19,51 @@ set_option autoImplicit false
 
 namespace LambdaP.Full.Open
 
-variable {S : Signature} {F : Family} {f j : Nat} {M : Member} {C : Ctor}
+variable {S : Place} {F : Family} {f j : Nat} {M : Member} {C : Ctor}
   {p ms hs q mt ht x y a c : Tm} {before rest : List Arg} {l lq σb β : Sub} {k : Bool}
 
+/-- the binder of a recursion hypothesis under the substitution of the method, with the motive
+moved under the binders of the field. -/
+theorem binder_subst {L : Nat} {ds : List (Bool × Tm)} {β l : Sub} {motive x ix : Tm}
+    {mot fields done pos : Nat} {flags : List Bool} {j' : Nat}
+    (tele : TeleScoped L 0 ds) (spine : ix.IsSpine) (inside : ix.Scoped (L + ds.length))
+    (atMotive : β (done + fields + (mot - 1 - j')) = motive)
+    (atField : β (done + (fields - 1 - pos)) = x)
+    (agree : ∀ i, i < L → β (skip flags mot i + (fields - pos) + done) = l i) :
+    (pis (renameTele (fun i => skip flags mot i + (fields - pos) + done) 0 ds)
+      (.app true (LambdaP.Full.apps (.var (ds.length + done + fields + (mot - 1 - j'))) []
+          (ix.rename (Ren.upN ds.length fun i => skip flags mot i + (fields - pos) + done)))
+        (LambdaP.Full.apps (.var (ds.length + done + (fields - 1 - pos))) (ds.map Prod.fst)
+          (varSpine ds.length 0)))).subst β =
+      pis (substTele l 0 ds) (.app true
+        (LambdaP.Full.apps (under ds motive) [] (ix.subst (Sub.upN ds.length l)))
+        (LambdaP.Full.apps (under ds x) (ds.map Prod.fst)
+          (varSpine ds.length 0))) := by
+  refine (pis_renameTele_subst agree _ ds 0 tele).trans ?_
+  congr 1
+  rw [Nat.zero_add]
+  have motiveAt : (Tm.var (ds.length + done + fields + (mot - 1 - j'))).subst
+      (Sub.upN ds.length β) = under ds motive := by
+    have key := weaken_subst (.var (done + fields + (mot - 1 - j'))) β ds.length
+    simp only [Tm.rename, Tm.subst] at key
+    rw [show ds.length + done + fields + (mot - 1 - j') =
+      done + fields + (mot - 1 - j') + ds.length by omega]
+    simp only [Tm.subst]
+    rw [key, atMotive]
+  have fieldAt : (Tm.var (ds.length + done + (fields - 1 - pos))).subst
+      (Sub.upN ds.length β) = x.rename (· + ds.length) := by
+    have key := weaken_subst (.var (done + (fields - 1 - pos))) β ds.length
+    simp only [Tm.rename, Tm.subst] at key
+    rw [show ds.length + done + (fields - 1 - pos) =
+      done + (fields - 1 - pos) + ds.length by omega]
+    simp only [Tm.subst]
+    rw [key, atField]
+  simp only [Tm.subst]
+  rw [apps_subst _ _ (spine.rename _), apps_subst _ _ (vars_spine _ _), motiveAt, fieldAt,
+    varSpine_subst β ds.length ds.length (Nat.le_refl _), subst_rename_upN inside agree]
+
 /-- every recursive child of the fields already satisfies the eliminator statement. -/
-def Ready (S : Signature) (f : Nat) (F : Family) (p ms hs q mt ht : Tm) :
+def Ready (S : Place) (f : Nat) (F : Family) (p ms hs q mt ht : Tm) :
     List Arg → Sub → Tm → Tm → Prop
   | [], _, _, _ => True
   | .ordinary _ _ :: rest, l, .cons x s, .cons _ s' =>
@@ -54,7 +94,7 @@ theorem Presentation.hypWalk (d : Presentation S f F) {lv fields : Nat}
     (h : CasesAt S f F lv p ms hs q mt ht) {T : Tm} {τ : Sub}
     (hget : ∀ j' N, F.members[j']? = some N → ∃ m, ms.get j' = some m)
     (hmot : ∀ j' m, ms.get j' = some m → τ (fields + (F.members.length - 1 - j')) = m)
-    (sig : CheckedTables S) (rest : List Arg) :
+    (sig : Ground S) (rest : List Arg) :
     ∀ {before : List Arg} {done : Nat} {l lq σb β : Sub} {a c W W' : Tm},
     fields = before.length + rest.length →
     Inside F before rest →
@@ -147,7 +187,6 @@ theorem Presentation.hypWalk (d : Presentation S f F) {lv fields : Nat}
           rwa [show ((before.filterMap Arg.ordinary? ++ ds.map Prod.snd).reverse ++
             F.params.reverse).length = ((before.filterMap Arg.ordinary?).reverse ++
               F.params.reverse).length + ds.length by simp; omega] at e
-        have hmotc : motive.Scoped 0 := Tm.get_scoped h.motives.first.1.fields_scoped getm
         have fn2 : Related S (.pi k ((pis (renameTele (fun i => skip (flagsOf before)
             F.members.length i + (fields - before.length) + done) 0 ds)
           (.app true (LambdaP.Full.apps (.var (ds.length + done + fields +
@@ -164,9 +203,9 @@ theorem Presentation.hypWalk (d : Presentation S f F) {lv fields : Nat}
           simp only [recursives, hypBinder_cons] at g
           exact g
         obtain ⟨i, SB, dom⟩ := Related.domain fn2
-        have binder := hypBinder_subst (β := β) (l := l) (motive := motive) (x := x)
+        have binder := binder_subst (β := β) (l := l) (motive := motive) (x := x)
           (mot := F.members.length) (fields := fields) (done := done) (pos := before.length)
-          (flags := flagsOf before) (j' := j') tsc idx.1 inside hmotc atMotive atField agree
+          (flags := flagsOf before) (j' := j') tsc idx.1 inside atMotive atField agree
         rw [binder] at dom fn2
         have rel1 := d.hypRelated sig mem ctor shape mj h getm loc hx child dom
         have applied := Related.step fn2 rel1

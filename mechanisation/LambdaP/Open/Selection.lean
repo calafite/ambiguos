@@ -14,7 +14,7 @@ set_option autoImplicit false
 
 namespace LambdaP.Full.Open
 
-variable {S : Signature} {F : Family} {f j c l : Nat} {M : Member} {C : Ctor}
+variable {S : Place} {F : Family} {f j c l : Nat} {M : Member} {C : Ctor}
   {p ms ms' hs hs' : Tm} {σ : Sub}
 
 /-- pointwise method selection. earlier methods do not extend the base. -/

@@ -14,7 +14,7 @@ set_option autoImplicit false
 
 namespace LambdaP.Full.Open
 
-variable {S : Signature} {F : Family} {f j : Nat} {M : Member}
+variable {S : Place} {F : Family} {f j : Nat} {M : Member}
   {Γ : Ctx} {p q ix iy : Tm} {σ ρ τ : Sub}
 
 /-- the parameter base after closing a spine judgement. -/
@@ -34,13 +34,13 @@ theorem Presentation.same (d : Presentation S f F) (mem : F.members[j]? = some M
   have back := pars.reverse d.params .nil
   have e := d.environment pars
   have other := (inds.reverse types e.left).change types e
-  have class_ : (fun r => Judg S [] (.fieldsEqual p r (bound F.params) blank)) =
-      fun r => Judg S [] (.fieldsEqual q r (bound F.params) blank) :=
+  have class_ : (fun r => Judg S S.ctx (.fieldsEqual p r (bound F.params) blank)) =
+      fun r => Judg S S.ctx (.fieldsEqual q r (bound F.params) blank) :=
     funext fun _ => propext ⟨pars.before d.check.params .empty, back.before d.check.params .empty⟩
   have positions : (fun r => ∀ N, F.members[j]? = some N →
-        Judg S [] (.fieldsEqual ix r (bound N.indices) (p.spineSub blank))) =
+        Judg S S.ctx (.fieldsEqual ix r (bound N.indices) (p.spineSub blank))) =
       fun r => ∀ N, F.members[j]? = some N →
-        Judg S [] (.fieldsEqual iy r (bound N.indices) (q.spineSub blank)) := by
+        Judg S S.ctx (.fieldsEqual iy r (bound N.indices) (q.spineSub blank)) := by
     funext r
     refine propext ⟨fun h N m => ?_, fun h N m => ?_⟩ <;>
       (have same := m; rw [mem] at same; cases same)
@@ -69,14 +69,14 @@ theorem Presentation.related (d : Presentation S f F) (mem : F.members[j]? = som
      d.check.form d.found mem back.first.1 other.first.1, d.dataEqual mem pars inds⟩ l r
 
 /-- the formation and congruence operation of an interpreted declaration. -/
-theorem Presentation.form (d : Presentation S f F) (sig : CheckedTables S)
+theorem Presentation.form (d : Presentation S f F) (sig : Ground S)
     (mem : F.members[j]? = some M)
     (eq : Judg S Γ (.equal (.data f j p ix) (.data f j q iy) (.sort F.level)))
     (params : LinkedFields S Γ (bound F.params) blank p q)
     (indices : LinkedFields S Γ (bound M.indices) (p.spineSub blank) ix iy) :
     Linked S Γ (.sort F.level) (.data f j p ix) (.data f j q iy) := by
   intro ρ σ τ l r
-  have ps := (eq.ends sig l.formed).1.dataShape.1
+  have ps := (eq.ends sig.tables l.formed).1.dataShape.1
   have pars := params l r
   have inds := indices.atParams ps l r
   have old := d.environment pars.swap.base

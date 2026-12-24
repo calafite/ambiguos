@@ -14,7 +14,7 @@ set_option autoImplicit false
 
 namespace LambdaP.Full.Open
 
-variable {S : Signature} {Γ : Ctx} {i j : Nat}
+variable {S : Place} {Γ : Ctx} {i j : Nat}
   {A x P d y q A' x' P' d' y' q' : Tm}
 
 /-- both applications of the motive respect the endpoint and proof witnesses. -/
@@ -28,7 +28,7 @@ theorem Related.motiveJ
   exact first.app p.left p
 
 /-- at a witnessed proof the eliminator converts to its base case. -/
-theorem Related.jEquation (sig : CheckedTables S) (ty : Typed S A (.sort i))
+theorem Related.jEquation (sig : Ground S) (ty : Typed S A (.sort i))
     (m : Related S (.pi true A (.pi true (.id A.shift x.shift (.var 0)) (.sort j))) P P)
     (a : Related S A x y) (p : Related S (.id A x y) q (.refl A x))
     (base : Typed S d (.app true (.app true P x) (.refl A x))) :
@@ -36,12 +36,12 @@ theorem Related.jEquation (sig : CheckedTables S) (ty : Typed S A (.sort i))
   have e := Judg.jCong (j := j) (.reflexive ty) (.reflexive a.checked.left)
     (.reflexive a.checked.right) p.checked.equal m.checked.equal (.reflexive base)
   have change := m.checked.equal.j_apps (.reflexive a.checked.right) p.checked.equal
-  have right := (e.ends sig .nil).2.1
+  have right := (e.ends sig.tables sig.formed).2.1
   have body := Judg.conv base (.symm (m.motiveJ a p).checked.equal)
   exact .trans e (.convEq (.jRefl (.conv right change) (.conv body change)) (.symm change))
 
 /-- lift a computation at the common substitution to two different endpoints. -/
-theorem Linked.reduce {B t u v w : Tm} {ρ σ τ : Sub} (sig : CheckedTables S)
+theorem Linked.reduce {B t u v w : Tm} {ρ σ τ : Sub} (sig : Ground S)
     (eq : Judg S Γ (.equal t u B)) (l : Env S Γ ρ σ) (r : Env S Γ ρ τ)
     (base : Equal S (t.subst ρ) w (B.subst ρ))
     (body : Related S (B.subst ρ) (v.subst σ) (d.subst τ))
@@ -54,7 +54,7 @@ theorem Linked.reduce {B t u v w : Tm} {ρ σ τ : Sub} (sig : CheckedTables S)
     (.trans e (.trans (.symm h) (.trans base left))) s s'
 
 /-- identity elimination and its congruence, with the result at the base motive. -/
-theorem Linked.jElim (sig : CheckedTables S)
+theorem Linked.jElim (sig : Ground S)
     (eq : Judg S Γ (.equal (.jElim A x P d y q) (.jElim A' x' P' d' y' q')
       (.app true (.app true P y) q)))
     (ty : Linked S Γ (.sort i) A A)

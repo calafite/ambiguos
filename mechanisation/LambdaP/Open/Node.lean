@@ -14,7 +14,7 @@ set_option autoImplicit false
 
 namespace LambdaP.Full.Open
 
-variable {S : Signature} {F : Family} {f j c : Nat} {M : Member} {C : Ctor}
+variable {S : Place} {F : Family} {f j c : Nat} {M : Member} {C : Ctor}
   {p q a b : Tm} {Γ : Ctx}
 
 /-- build a node at the result indices of the first constructor.
@@ -39,7 +39,7 @@ theorem Presentation.nodeAt (d : Presentation S f F) (mem : F.members[j]? = some
       fields ⟨_, _, inds.self.tele _⟩ back)
 
 /-- constructor formation and congruence at two arbitrary substitutions. -/
-theorem Presentation.node (d : Presentation S f F) (sig : CheckedTables S)
+theorem Presentation.node (d : Presentation S f F) (sig : Ground S)
     (mem : F.members[j]? = some M) (ctor : M.ctors[c]? = some C)
     (eq : Judg S Γ (.equal (.con f j c p a) (.con f j c q b)
       (.data f j p (resultIndices f F C p a))))
@@ -47,9 +47,9 @@ theorem Presentation.node (d : Presentation S f F) (sig : CheckedTables S)
     (args : LinkedFields S Γ (entries f F.params.length 0 C.args) (p.spineSub blank) a b) :
     Linked S Γ (.data f j p (resultIndices f F C p a)) (.con f j c p a) (.con f j c q b) := by
   intro ρ σ τ l r
-  have left := (eq.ends sig l.formed).1
+  have left := (eq.ends sig.tables l.formed).1
   have ps : p.IsSpine := by
-    obtain ⟨_, form⟩ := (eq.ends sig l.formed).2.2
+    obtain ⟨_, form⟩ := (eq.ends sig.tables l.formed).2.2
     exact form.dataShape.1
   have pars := params l r
   have fields := args.atParams ps l r

@@ -14,7 +14,7 @@ set_option autoImplicit false
 
 namespace LambdaP.Full.Open
 
-variable {S : Signature} {A A' B B' f g x y z : Tm}
+variable {S : Place} {A A' B B' f g x y z : Tm}
   {k : Bool} {i j : Nat} {T : Sem}
 
 /-- changing both parts of a product preserves its interpretation. -/
@@ -107,7 +107,7 @@ theorem Meaning.pi_head {k : Bool} {B C : Tm} (h : Meaning S i (.pi k B C) T) :
 variable {Γ : Ctx}
 
 /-- congruence of open products uses the extended environments pointwise. -/
-theorem Linked.pi (sig : CheckedTables S) (ty : IsType S Γ A)
+theorem Linked.pi (sig : Ground S) (ty : IsType S Γ A)
     (eq : Judg S Γ (.equal (.pi k A B) (.pi k A' B') (.sort (max i j))))
     (dom : Linked S Γ (.sort i) A A') (cod : Linked S (A :: Γ) (.sort j) B B') :
     Linked S Γ (.sort (max i j)) (.pi k A B) (.pi k A' B') := by

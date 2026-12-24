@@ -17,7 +17,7 @@ set_option autoImplicit false
 
 namespace LambdaP.Full.Open
 
-variable {Sg : Signature} 
+variable {Sg : Place} 
 /-- **the semantic type of an interpreted type is a partial equivalence, closed
 under typed head expansion.** -/
 theorem Interp.per {m A S} (h : Interp Sg (universeSem Sg) m A S) : Per Sg A S := by

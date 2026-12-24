@@ -14,7 +14,7 @@ set_option autoImplicit false
 
 namespace LambdaP.Full.Open
 
-variable {S : Signature} {Γ : Ctx} {T : Sem}
+variable {S : Place} {Γ : Ctx} {T : Sem}
   {A A' x y x' y' q q' : Tm} {i j : Nat}
 
 /-- changing endpoints and the carrier transports all proof witnesses. -/
@@ -67,7 +67,7 @@ theorem Related.identity (pair : CheckedPair S (.sort i) (.id A x y) (.id A' x' 
   exact .id (.refl pair.right) r ((a.right.convert ty).atMeaning r) ((b.right.convert ty).atMeaning r)
 
 /-- identity formation and congruence under any closing substitution. -/
-theorem Linked.identity (sig : CheckedTables S)
+theorem Linked.identity (sig : Ground S)
     (eq : Judg S Γ (.equal (.id A x y) (.id A' x' y') (.sort i)))
     (ty : Linked S Γ (.sort i) A A') (a : Linked S Γ A x x')
     (b : Linked S Γ A y y') :
@@ -77,7 +77,7 @@ theorem Linked.identity (sig : CheckedTables S)
     ((a l r).convert (ty.left l.left l)) ((b l r).convert (ty.left l.left l))
 
 /-- reflexivity at the base gives both comparisons by functionality. -/
-theorem Linked.refl (sig : CheckedTables S) (ty : Linked S Γ (.sort i) A A)
+theorem Linked.refl (sig : Ground S) (ty : Linked S Γ (.sort i) A A)
     (a : Linked S Γ A x x)
     (eq : Judg S Γ (.equal (.refl A x) (.refl A' x') (.id A x x))) :
     Linked S Γ (.id A x x) (.refl A x) (.refl A' x') := by
@@ -92,7 +92,7 @@ theorem Linked.refl (sig : CheckedTables S) (ty : Linked S Γ (.sort i) A A)
     ⟨_, _, .refl pair.right⟩⟩
 
 /-- identity proofs are blocked, or they relate the endpoints and validate the reflexivity case. -/
-theorem Related.proof (sig : CheckedTables S) (h : Related S (.id A x y) q q') :
+theorem Related.proof (sig : Ground S) (h : Related S (.id A x y) q q') :
     (Blocked S q ∧ Blocked S q') ∨ (Related S A x y ∧ Related S (.id A x y) q (.refl A x) ∧
     (∃ B t, Steps S q (.refl B t)) ∧ (∃ B t, Steps S q' (.refl B t))) := by
   obtain ⟨_, _, m, _, _, _, test⟩ := h

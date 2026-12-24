@@ -14,7 +14,7 @@ set_option autoImplicit false
 
 namespace LambdaP.Full.Open
 
-variable {S : Signature} {F : Family} {f : Nat} {p : Tm}
+variable {S : Place} {F : Family} {f : Nat} {p : Tm}
   {Γ Δ : Ctx} {σ τ : Sub} {M : Member} {C : Ctor} {before after : List Arg}
   {k : Bool} {ds : List (Bool × Tm)} {j : Nat} {ix : Tm}
 

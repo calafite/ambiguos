@@ -14,7 +14,7 @@ set_option autoImplicit false
 
 namespace LambdaP.Full.Open
 
-variable {S : Signature} {F : Family} {f j : Nat} {M : Member} {C : Ctor}
+variable {S : Place} {F : Family} {f j : Nat} {M : Member} {C : Ctor}
   {p a b c t u v : Tm} {before rest : List Arg} {σ τ : Sub}
 
 /-- repeated applications of related functions at a marked telescope. -/

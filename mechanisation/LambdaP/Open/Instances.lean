@@ -18,12 +18,12 @@ set_option autoImplicit false
 namespace LambdaP.Full.Open
 
 /-- two terms agree at every related pair over a common base. -/
-def Linked (S : Signature) (Γ : Ctx) (A t u : Tm) : Prop :=
+def Linked (S : Place) (Γ : Ctx) (A t u : Tm) : Prop :=
   ∀ {ρ σ τ}, Env S Γ ρ σ → Env S Γ ρ τ →
     Related S (A.subst ρ) (t.subst σ) (u.subst τ)
 
 /-- each head is compared at the type given by the preceding base entries. -/
-inductive SpineAt (S : Signature) :
+inductive SpineAt (S : Place) :
     List Entry → Sub → Tm → Tm → Tm → Prop where
   | nil {b} : SpineAt S [] b .nil .nil .nil
   | cons {e es b x a a' z s s'} :
@@ -33,19 +33,19 @@ inductive SpineAt (S : Signature) :
       SpineAt S (e :: es) b (.cons x z) (.cons a s) (.cons a' s')
 
 /-- interpretation of a spine judgement. -/
-def LinkedFields (S : Signature) (Γ : Ctx) (es : List Entry)
+def LinkedFields (S : Place) (Γ : Ctx) (es : List Entry)
     (b : Sub) (s t : Tm) : Prop :=
   ∀ {ρ σ τ}, Env S Γ ρ σ → Env S Γ ρ τ →
     SpineAt S es (fun i => (b i).subst ρ) (s.subst ρ) (s.subst σ) (t.subst τ)
 
 /-- the four forms of the induction assertion. -/
-def Interpreted (S : Signature) (Γ : Ctx) : Form → Prop
+def Interpreted (S : Place) (Γ : Ctx) : Form → Prop
   | .typed t A => Linked S Γ A t t
   | .equal t u A => Linked S Γ A t u
   | .fields s es b => LinkedFields S Γ es b s s
   | .fieldsEqual s t es b => LinkedFields S Γ es b s t
 
-variable {S : Signature} {Γ : Ctx} {A B t u v : Tm} {i : Nat}
+variable {S : Place} {Γ : Ctx} {A B t u v : Tm} {i : Nat}
   {ρ σ τ : Sub} {b : Sub} {es : List Entry}
 
 /-- the first term respects both substitutions. -/
@@ -86,14 +86,14 @@ theorem LinkedFields.cons {e : Entry} {x y : Tm}
 
 /-- the base spine is typed and the first spine is equal to it. -/
 theorem SpineAt.first (h : SpineAt S es b t u v) :
-    Judg S [] (.fields t es b) ∧ Judg S [] (.fieldsEqual t u es b) := by
+    Judg S S.ctx (.fields t es b) ∧ Judg S S.ctx (.fieldsEqual t u es b) := by
   induction h with
   | nil => exact ⟨.nil, .nilEq⟩
   | cons a _ _ ih => exact ⟨.cons a.checked.left ih.1, .consEq a.checked.equal ih.2⟩
 
 /-- the second spine is equal to the base spine. -/
 theorem SpineAt.second (h : SpineAt S es b t u v) :
-    Judg S [] (.fieldsEqual t v es b) := by
+    Judg S S.ctx (.fieldsEqual t v es b) := by
   induction h with
   | nil => exact .nilEq
   | cons _ a _ ih => exact .consEq a.checked.equal ih
@@ -108,7 +108,7 @@ theorem SpineAt.tele {ts} (h : SpineAt S (bound ts) b t t v) (b' : Sub) :
     | cons _ d rest => exact .cons d.chosen (ih rest _)
 
 /-- expansion at the first endpoint with equality supplied separately. -/
-theorem Related.prepend (sig : CheckedTables S) (h : Related S A u v)
+theorem Related.prepend (sig : Ground S) (h : Related S A u v)
     (eq : Equal S t u A) (steps : Steps S t u) : Related S A t v :=
   h.expand (CheckedPair.ofEq sig eq).left ⟨steps, h.checked.left, eq⟩
 
@@ -119,7 +119,7 @@ theorem Related.contracts {t' u'} (h : Related S A t' u') (pair : CheckedPair S 
     ⟨r, h.checked.right, .trans (.symm pair.equal) (.trans eq h.checked.equal)⟩
 
 /-- a computation equation whose right hand side already respects substitution. -/
-theorem Linked.compute (sig : CheckedTables S) (eq : Judg S Γ (.equal t u A))
+theorem Linked.compute (sig : Ground S) (eq : Judg S Γ (.equal t u A))
     (h : Linked S Γ A u u) (step : ∀ σ, Red S .step (t.subst σ) (u.subst σ)) :
     Linked S Γ A t u := by
   intro ρ σ τ l r
@@ -131,9 +131,9 @@ theorem Linked.closed (h : Linked S [] A t u) : Related S A t u := by
   simpa only [Tm.subst_var] using d
 
 /-- an interpreted closed definition validates its unfolding in every context. -/
-theorem Linked.unfold {g body} (sig : CheckedTables S) (found : S.definitions g = some (A, body))
+theorem Linked.unfold {g body} (sig : Ground S) (found : S.definitions g = some (A, body))
     (ca : A.Scoped 0) (cb : body.Scoped 0) (ty : Judg S [] (.typed A (.sort i)))
-    (d : Typed S body A) (h : Linked S [] A body body) :
+    (d : Judg S [] (.typed body A)) (h : Linked S [] A body body) :
     Linked S Γ A (.const g) body := by
   intro ρ σ τ _ _
   rw [closed_subst ca, closed_subst cb]

@@ -16,7 +16,7 @@ namespace LambdaP.Full.Open
 
 /-- the value case moves related indices. in the field case only the
 first substitution determines the types. -/
-def MoveAt (S : Signature) (f : Nat) (F : Family)
+def MoveAt (S : Place) (f : Nat) (F : Family)
     (p q : Tm) : DataMode → Prop
   | .value j ix a b => ∀ {M iy}, F.members[j]? = some M →
       SpineAt S (bound M.indices) (p.spineSub blank) ix ix iy →
@@ -25,7 +25,7 @@ def MoveAt (S : Signature) (f : Nat) (F : Family)
       Locals S F p q (before.filterMap Arg.ordinary?) l l' →
       DataRel S (meaningOf S) f F q (.fields args l' r' a b)
 
-variable {S : Signature} {F : Family} {f j : Nat}
+variable {S : Place} {F : Family} {f j : Nat}
   {p q : Tm} {M : Member} {C : Ctor} {before rest : List Arg} {k : Bool}
   {ds : List (Bool × Tm)} {ix : Tm} {l r : Sub}
 

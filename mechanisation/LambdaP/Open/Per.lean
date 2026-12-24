@@ -16,12 +16,12 @@ namespace LambdaP.Full.Open
 
 /-- the semantic relation is symmetric and transitive. it admits typed
 head expansion, and relates the same terms. -/
-structure Per (Sg : Signature) (A : Tm) (S : Sem) : Prop where
+structure Per (Sg : Place) (A : Tm) (S : Sem) : Prop where
   symm : ∀ {x y}, S.rel x y → S.rel y x
   trans : ∀ {x y z}, S.rel x y → S.rel y z → S.rel x z
   expand : ∀ {x y z}, Typed Sg x A → Reduces Sg x y A → S.rel y z → S.rel x z
 
-variable {Sg : Signature} {S T : Sem} {A B : Tm}
+variable {Sg : Place} {S T : Sem} {A B : Tm}
 
 /-- typed equality transports both terms of the relation. -/
 theorem El.convert {a b i} (h : El Sg S A a b) (eq : Equal Sg A B (.sort i)) :

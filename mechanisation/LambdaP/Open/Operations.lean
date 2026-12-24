@@ -18,7 +18,7 @@ set_option autoImplicit false
 namespace LambdaP.Full.Open
 
 /-- the semantic operations for a mutual declaration, including congruence. -/
-structure FamilyModel (S : Signature) (f : Nat) (F : Family) : Prop where
+structure FamilyModel (S : Place) (f : Nat) (F : Family) : Prop where
   form : ∀ {Γ j M p p' ix ix'}, F.members[j]? = some M →
     Judg S Γ (.equal (.data f j p ix) (.data f j p' ix') (.sort F.level)) →
     LinkedFields S Γ (bound F.params) blank p p' →
@@ -43,20 +43,20 @@ structure FamilyModel (S : Signature) (f : Nat) (F : Family) : Prop where
       (.elim f j p' ms' hs' ix' s')
 
 /-- an atomic table respects related arguments at its dependent result. -/
-def TableModel (S : Signature) (o : Nat) (p : Primitive) : Prop :=
+def TableModel (S : Place) (o : Nat) (p : Primitive) : Prop :=
   ∀ {a b c}, SpineAt S (bound p.args) blank a b c →
     CheckedPair S (p.result.instSpine a) (.prim o b) (.prim o c) →
     Related S (p.result.instSpine a) (.prim o b) (.prim o c)
 
 /-- operations for the declarations already available in a prefix. -/
-structure Operations (U S : Signature) : Prop where
+structure Operations (U : Signature) (S : Place) : Prop where
   family : ∀ {f F}, U.families f = some F → FamilyModel S f F
   primitive : ∀ {o p}, U.primitives o = some p → TableModel S o p
 
-variable {S U : Signature} {Γ : Ctx} {o : Nat} {p : Primitive} {a b out : Tm}
+variable {U : Signature} {S : Place} {Γ : Ctx} {o : Nat} {p : Primitive} {a b out : Tm}
 
 /-- interpret open calls by applying the closed operation at each instance. -/
-theorem TableModel.openCall (h : TableModel S o p) (sig : CheckedTables S) (shape : a.IsSpine)
+theorem TableModel.openCall (h : TableModel S o p) (sig : Ground S) (shape : a.IsSpine)
     (eq : Judg S Γ (.equal (.prim o a) (.prim o b) (p.result.instSpine a)))
     (args : LinkedFields S Γ (bound p.args) blank a b) :
     Linked S Γ (p.result.instSpine a) (.prim o a) (.prim o b) := by
@@ -71,7 +71,7 @@ theorem Linked.litTy : Linked S Γ (.sort 0) .litTy .litTy := by
   exact CheckedPair.types ⟨.litTy, .litTy, .reflexive .litTy⟩ (lit_meaning _) (lit_meaning _)
 
 /-- the elimination of the empty type is blocked. -/
-theorem Linked.abort {A A' e e' i} (sig : CheckedTables S)
+theorem Linked.abort {A A' e e' i} (sig : Ground S)
     (eq : Judg S Γ (.equal (.abort A e) (.abort A' e') A)) (ty : Linked S Γ (.sort i) A A) :
     Linked S Γ A (.abort A e) (.abort A' e') := by
   intro ρ σ τ l r
@@ -86,7 +86,7 @@ theorem Linked.sort {i} : Linked S Γ (.sort (i + 1)) (.sort i) (.sort i) := by
 /-- empty type formation under any substitution. -/
 theorem Linked.void : Linked S Γ (.sort 0) .void .void := by
   intro _ _ _ _ _
-  exact CheckedPair.types (T := (voidSem S)) ⟨.void, .void, .reflexive .void⟩
+  exact CheckedPair.types (T := voidSem S) ⟨.void, .void, .reflexive .void⟩
     (.void (.refl .void)) (.void (.refl .void))
 
 /-- literals supply their own witnesses. -/

@@ -17,7 +17,7 @@ set_option autoImplicit false
 
 namespace LambdaP.Full.Open
 
-variable {S : Signature} {F : Family} {f j c : Nat} {M : Member} {C : Ctor}
+variable {S : Place} {F : Family} {f j c : Nat} {M : Member} {C : Ctor}
   {p ms a hsp m : Tm}
 
 /-- passing a whole field spine keeps the method and declaration substitutions in step. -/

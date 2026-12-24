@@ -19,13 +19,13 @@ set_option autoImplicit false
 namespace LambdaP.Full.Open
 
 /-- related closing substitutions, in context order. -/
-inductive Env (S : Signature) : Ctx → Sub → Sub → Prop where
+inductive Env (S : Place) : Ctx → Sub → Sub → Prop where
   | nil {σ τ} : Env S [] σ τ
   | cons {Γ σ τ A i j T a b} : Env S Γ σ τ → IsType S Γ A →
       Meaning S i (A.subst σ) T → Meaning S j (A.subst τ) T →
       El S T (A.subst σ) a b → Env S (A :: Γ) (Sub.cons a σ) (Sub.cons b τ)
 
-variable {S : Signature} {Γ : Ctx} {σ τ ρ : Sub} {A a b : Tm}
+variable {S : Place} {Γ : Ctx} {σ τ ρ : Sub} {A a b : Tm}
 
 /-- the underlying context of a closing substitution is formed. -/
 theorem Env.formed (h : Env S Γ σ τ) : Formed S Γ := by
@@ -34,13 +34,13 @@ theorem Env.formed (h : Env S Γ σ τ) : Formed S Γ := by
   | cons _ ty _ _ _ ih => obtain ⟨_, d⟩ := ty; exact .cons ih d
 
 /-- the first substitution respects every lookup. -/
-theorem Env.typed (h : Env S Γ σ τ) : SubTyped S σ Γ [] := by
+theorem Env.typed (h : Env S Γ σ τ) : SubTyped S σ Γ S.ctx := by
   induction h with
   | nil => exact .empty
   | cons _ _ _ _ e ih => exact ih.cons e.1
 
 /-- the two substitutions are judgementally equal on variables. -/
-theorem Env.equal (h : Env S Γ σ τ) : SubEqual S σ τ Γ [] := by
+theorem Env.equal (h : Env S Γ σ τ) : SubEqual S σ τ Γ S.ctx := by
   induction h with
   | nil => exact .empty
   | cons _ _ _ _ e ih => exact ih.cons e.2.2.1
@@ -107,10 +107,10 @@ theorem Env.variable (h : Env S Γ ρ σ) (k : Env S Γ ρ τ) {n} (v : Lookup �
     Related S (A.subst ρ) (σ n) (τ n) := (h.lookup v).symm.trans (k.lookup v)
 
 /-- the syntactic part for any open equality at related environments. -/
-theorem _root_.LambdaP.Full.Judg.closings (d : Judg S Γ (.equal a b A)) (sig : CheckedTables S)
+theorem _root_.LambdaP.Full.Judg.closings (d : Judg S Γ (.equal a b A)) (sig : Ground S)
     (h : Env S Γ ρ σ) (k : Env S Γ ρ τ) :
     CheckedPair S (A.subst ρ) (a.subst σ) (b.subst τ) := by
-  obtain ⟨left, right, _⟩ := d.ends sig h.formed
+  obtain ⟨left, right, _⟩ := d.ends sig.tables h.formed
   exact .ofEq sig (.trans (.symm (left.functional h.typed h.equal))
     (.trans (d.subst h.typed) (right.functional k.typed k.equal)))
 

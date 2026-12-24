@@ -18,7 +18,7 @@ set_option autoImplicit false
 
 namespace LambdaP.Full.Open
 
-variable {V S : Signature} {F : Family} {f j o : Nat} {M : Member} {C : Ctor} {p : Primitive}
+variable {V : Signature} {S : Place} {F : Family} {f j o : Nat} {M : Member} {C : Ctor} {p : Primitive}
   {q x y t u A : Tm} {key : Skeleton} {before rest : List Arg}
 
 /-- evaluation to a tree with a literal at its root. -/
@@ -69,14 +69,14 @@ theorem key_cons {s : Tm} (e : (Tm.cons x s).skeleton = some key) :
 
 /-- a tree is related to every term which evaluates to its shape, and evaluation respects the
 relation there. no tree has the type of a function. -/
-def ReadsAt (S : Signature) (A u : Tm) : Prop :=
+def ReadsAt (S : Place) (A u : Tm) : Prop :=
   Related S A u u ∧ ∀ key, u.skeleton = some key →
     (∀ k D E, (meaningOf S A).head ≠ .pi k D E) ∧
     ∀ {x y t}, Related S A x y → Red S .deep x t → t.skeleton = some key →
       Related S A u x ∧ ∃ t', Red S .deep y t' ∧ t'.skeleton = some key
 
 /-- every member of a tuple has the reading property at its own base. -/
-inductive Reads (S : Signature) : List Entry → Sub → Tm → Prop where
+inductive Reads (S : Place) : List Entry → Sub → Tm → Prop where
   | nil {b} : Reads S [] b .nil
   | cons {e es b x s} : ReadsAt S (e.type.subst b) x →
       Reads S es (if e.binds then Sub.cons x b else b) s → Reads S (e :: es) b (.cons x s)
@@ -169,11 +169,11 @@ theorem Reads.fields (d : Presentation S f F) (params : Parameters S F q)
           exact ⟨.cons self link spine, _, .deepCons dy dt', by simp [Tm.skeleton, ky, kt']⟩
 
 /-- use the interpretation of a prefix on a closed typed term. -/
-theorem Interprets.closedTerm (model : Interprets V S) (d : Typed V x A) : Related S A x x :=
+theorem Interprets.closedTerm (model : Interprets V S) (d : Judg V [] (.typed x A)) : Related S A x x :=
   Linked.closed (model d)
 
 /-- use the interpretation of a prefix on a closed equality. -/
-theorem Interprets.closedEqual (model : Interprets V S) (d : Equal V x y A) : Related S A x y :=
+theorem Interprets.closedEqual (model : Interprets V S) (d : Judg V [] (.equal x y A)) : Related S A x y :=
   Linked.closed (model d)
 
 /-- use the interpretation of a prefix on a closed spine. -/
@@ -184,14 +184,14 @@ theorem Interprets.closedFields {es b} (model : Interprets V S)
   simpa only [Tm.subst_var] using out
 
 /-- what typing in the prefix gives for each form. -/
-def Reading (S : Signature) : Form → Prop
+def Reading (S : Place) : Form → Prop
   | .typed u A => ReadsAt S A u
   | .fields a es b => Reads S es b a
   | _ => True
 
 /-- **trees typed in the prefix have the reading property.** -/
 theorem _root_.LambdaP.Full.Judg.reading {Γ : Ctx} {J : Form} (d : Judg V Γ J)
-    (sigV : CheckedTables V) (sig : CheckedTables S) (ext : Extends V S) (model : Interprets V S)
+    (sigV : CheckedTables V) (sig : Ground S) (ext : Extends V S) (model : Interprets V S)
     (pres : ∀ {f F}, V.families f = some F → Nonempty (Presentation S f F)) :
     Γ = [] → Reading S J := by
   induction d <;> intro ctx <;> subst_vars <;> simp only [Reading] <;> try trivial
@@ -234,7 +234,8 @@ theorem _root_.LambdaP.Full.Judg.reading {Γ : Ctx} {J : Form} (d : Judg V Γ J)
       obtain ⟨spine, w', dw, kw⟩ := Reads.fields (before := []) d ps m t C.args rfl (d.locals ps)
         (fields rfl) ka fs ds ks
       have nodes := (d.fields (before := []) ps ⟨M, m, C, t, rfl⟩ (d.locals ps) spine).1
-      have eq := Judg.conCong (ext.families found) mem ctor ep spine.second (form.extend ext)
+      have eq := Judg.conCong (ext.families found) mem ctor ep spine.second
+        (model.closedTerm form).checked.left
       have pair := CheckedPair.ofEq sig (.trans eq (.symm rx.2.2))
       refine ⟨pair.related meaning (.value mem ctor ps.second ep (.refl pair.left) rx nodes
         ⟨_, _, inds.tele _⟩ one), _, ry.1.deep (.deepCon dw), ?_⟩
@@ -288,7 +289,7 @@ theorem Reads.spine (ts : List Tm) : ∀ {Γ : Ctx} {σ τ : Sub} {a b c t u : T
 
 /-- the entry of a table gives an equation at every spelling of its arguments. -/
 theorem TypedTable.entry {out a b c t : Tm} (h : TypedTable V p) (sigV : CheckedTables V)
-    (sig : CheckedTables S) (ext : Extends V S) (model : Interprets V S)
+    (sig : Ground S) (ext : Extends V S) (model : Interprets V S)
     (pres : ∀ {f F}, V.families f = some F → Nonempty (Presentation S f F))
     (found : S.primitives o = some p) (args : SpineAt S (bound p.args) blank a b c)
     (deep : Red S .deep b t) (entry : p.lookup t = some out) :
@@ -304,8 +305,8 @@ theorem TypedTable.entry {out a b c t : Tm} (h : TypedTable V p) (sigV : Checked
   have result := res.extend ext
   obtain ⟨_, change⟩ := h.results ext model spine
   have eq := Judg.primCompute found (p := p) (a := u) (out := out)
-    (Option.bind_eq_some_iff.2 ⟨key, ku, row⟩) cu co tu.isSpine (tu.extend ext) result
-    (ty.extend ext)
+    (Option.bind_eq_some_iff.2 ⟨key, ku, row⟩) cu co tu.isSpine (model.closedFields tu).first.1 result
+    (model.closedTerm ty).checked.left
   have moved : Equal S (.prim o a) out (p.result.instSpine u) :=
     .trans (.symm (.primCong found spine.second result)) eq
   refine ⟨⟨t', dc, Option.bind_eq_some_iff.2 ⟨key, kc, row⟩⟩, ?_, (model.closedTerm ty).convert change⟩
@@ -314,7 +315,7 @@ theorem TypedTable.entry {out a b c t : Tm} (h : TypedTable V p) (sigV : Checked
 /-- **a table call respects related arguments**, with no totality: both calls compute to one entry,
 or neither computes. -/
 theorem TypedTable.model (h : TypedTable V p) (sigV : CheckedTables V)
-    (sig : CheckedTables S) (ext : Extends V S) (model : Interprets V S)
+    (sig : Ground S) (ext : Extends V S) (model : Interprets V S)
     (pres : ∀ {f F}, V.families f = some F → Nonempty (Presentation S f F))
     (found : S.primitives o = some p) : TableModel S o p := by
   intro a b c args pair

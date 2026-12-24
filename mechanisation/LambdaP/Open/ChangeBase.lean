@@ -14,7 +14,7 @@ set_option autoImplicit false
 
 namespace LambdaP.Full.Open
 
-variable {S : Signature} {Γ Δ : Ctx} {σ τ b b' : Sub}
+variable {S : Place} {Γ Δ : Ctx} {σ τ b b' : Sub}
   {x y z t A : Tm} {ts : List Tm}
 
 /-- a type family gives a common semantic test at related substitutions. -/
@@ -102,8 +102,8 @@ theorem Tele.change {l r} (h : Tele S (meaningOf S) ts σ b x y l r)
 /-- typed spine equality can be prefixed by an interpreted change of base,
 and then read over an equal base. -/
 theorem SpineAt.beforeAt {es} : ∀ {x y z σ τ Γ}, SpineAt S es σ x x y →
-    Valid S Γ es → SubTyped S σ Γ [] → SubEqual S σ τ Γ [] →
-    Judg S [] (.fieldsEqual x z es σ) → Judg S [] (.fieldsEqual y z es τ) := by
+    Valid S Γ es → SubTyped S σ Γ S.ctx → SubEqual S σ τ Γ S.ctx →
+    Judg S S.ctx (.fieldsEqual x z es σ) → Judg S S.ctx (.fieldsEqual y z es τ) := by
   induction es with
   | nil => intro _ _ _ _ _ _ h _ _ _ e; cases h; cases e; exact .nilEq
   | cons entry es ih =>
@@ -125,8 +125,8 @@ theorem SpineAt.beforeAt {es} : ∀ {x y z σ τ Γ}, SpineAt S es σ x x y →
 
 /-- the same change with one base. -/
 theorem SpineAt.before {es} (h : SpineAt S es σ x x y)
-    (valid : Valid S Γ es) (sub : SubTyped S σ Γ [])
-    (eq : Judg S [] (.fieldsEqual x z es σ)) :
-    Judg S [] (.fieldsEqual y z es σ) := h.beforeAt valid sub sub.refl eq
+    (valid : Valid S Γ es) (sub : SubTyped S σ Γ S.ctx)
+    (eq : Judg S S.ctx (.fieldsEqual x z es σ)) :
+    Judg S S.ctx (.fieldsEqual y z es σ) := h.beforeAt valid sub sub.refl eq
 
 end LambdaP.Full.Open

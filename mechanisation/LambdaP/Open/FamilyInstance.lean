@@ -15,7 +15,7 @@ set_option autoImplicit false
 namespace LambdaP.Full.Open
 
 /-- a checked declaration with its judgements interpreted in the current model. -/
-structure Presentation (S : Signature) (f : Nat) (F : Family) where
+structure Presentation (S : Place) (f : Nat) (F : Family) where
   level : Ctx → Tm → Nat
   found : S.families f = some F
   check : F.Checked S
@@ -28,10 +28,10 @@ structure Presentation (S : Signature) (f : Nat) (F : Family) where
     LinkedFields S (Δ.reverse ++ F.params.reverse) (bound N.indices) (F.base Δ) ix ix
 
 /-- a closed instance of the parameters. -/
-abbrev Parameters (S : Signature) (F : Family) (p : Tm) : Prop :=
+abbrev Parameters (S : Place) (F : Family) (p : Tm) : Prop :=
   SpineAt S (bound F.params) blank p p p
 
-variable {S U : Signature} {F : Family} {f : Nat} {p p' : Tm}
+variable {U : Signature} {S : Place} {F : Family} {f : Nat} {p p' : Tm}
   {Δ Γ : Ctx} {σ τ : Sub} {x y t : Tm}
 
 /-- the earlier prefix interprets every judgement of the declaration. -/

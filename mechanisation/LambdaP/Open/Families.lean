@@ -18,9 +18,9 @@ set_option autoImplicit false
 
 namespace LambdaP.Full.Open
 
-variable {Sg : Signature} 
+variable {Sg : Place} 
 /-- what is known about the semantic types which a family reaches. -/
-structure Coherent (Sg : Signature) (Φ : Tm → Sem) (F : Family) (base : Sub) : Prop where
+structure Coherent (Sg : Place) (Φ : Tm → Sem) (F : Family) (base : Sub) : Prop where
   per : ∀ Γ t c c' s s', Declared F Γ t → Tele Sg Φ Γ base base s s' c c' →
     Per Sg (t.subst c) (Φ (t.subst c))
   equal : ∀ Γ t c c' s s', Declared F Γ t → Tele Sg Φ Γ base base s s' c c' →
@@ -31,7 +31,7 @@ structure Coherent (Sg : Signature) (Φ : Tm → Sem) (F : Family) (base : Sub) 
 variable {Φ : Tm → Sem} {F : Family} {base : Sub}
 
 /-- related substitutions for a telescope reached from the base. -/
-def At (Sg : Signature) (Φ : Tm → Sem) (base : Sub) (seen : List Tm) (l r : Sub) : Prop :=
+def At (Sg : Place) (Φ : Tm → Sem) (base : Sub) (seen : List Tm) (l r : Sub) : Prop :=
   ∃ w w', Tele Sg Φ seen base base w w' l r
 
 /-- one more related pair extends what is reached. -/

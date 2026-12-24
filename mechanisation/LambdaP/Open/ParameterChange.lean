@@ -15,13 +15,13 @@ set_option autoImplicit false
 namespace LambdaP.Full.Open
 
 /-- related parameters under a local telescope. -/
-structure Locals (S : Signature) (F : Family) (p p' : Tm)
+structure Locals (S : Place) (F : Family) (p p' : Tm)
     (Δ : Ctx) (σ τ : Sub) : Prop where
   env : Env S (Δ.reverse ++ F.params.reverse) σ τ
   left : Above F p Δ σ
   right : Above F p' Δ τ
 
-variable {S : Signature} {F : Family} {f j : Nat} {M : Member}
+variable {S : Place} {F : Family} {f j : Nat} {M : Member}
   {p q x y ix iy : Tm} {Δ Γ : Ctx} {σ τ : Sub} {before after : List Arg}
 
 /-- start at the two related parameter spines. -/

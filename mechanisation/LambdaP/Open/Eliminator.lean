@@ -15,21 +15,21 @@ set_option autoImplicit false
 namespace LambdaP.Full.Open
 
 /-- the fixed arguments in a comparison of two eliminations. -/
-structure CasesAt (S : Signature) (f : Nat) (F : Family) (l : Nat)
+structure CasesAt (S : Place) (f : Nat) (F : Family) (l : Nat)
     (p ms hs q mt ht : Tm) : Prop where
   params : SpineAt S (bound F.params) blank p p q
   motives : SpineAt S (motiveTele f F l 0 F.members) (p.spineSub blank) ms ms mt
   methods : SpineAt S (methodTele f F) (ms.spineSub (p.spineSub blank)) hs hs ht
 
 /-- the semantic test for all the eliminators of a closed family. -/
-def Eliminates (S : Signature) (f : Nat) (F : Family) : Prop :=
+def Eliminates (S : Place) (f : Nat) (F : Family) : Prop :=
   ∀ {j M l p ms hs q mt ht ix iy s t}, F.members[j]? = some M →
     CasesAt S f F l p ms hs q mt ht →
     SpineAt S (bound M.indices) (p.spineSub blank) ix ix iy →
     Related S (.data f j p ix) s t →
     Related S (resultAt ms j ix s) (.elim f j p ms hs ix s) (.elim f j q mt ht iy t)
 
-variable {S : Signature} {F : Family} {f j l : Nat} {M : Member}
+variable {S : Place} {F : Family} {f j l : Nat} {M : Member}
   {p ms hs q mt ht ix iy s t m : Tm} {Γ : Ctx}
 
 /-- related instances of a motive respect its index arguments. -/
@@ -78,13 +78,13 @@ theorem CasesAt.equal (h : CasesAt S f F l p ms hs q mt ht) (found : S.families 
 
 /-- interpretation of closed elimination gives the open operation by
 comparison through the common substitution. -/
-theorem Presentation.operations (d : Presentation S f F) (sig : CheckedTables S)
+theorem Presentation.operations (d : Presentation S f F) (sig : Ground S)
     (fold : Eliminates S f F) : FamilyModel S f F where
   form := fun mem eq pars inds => d.form sig mem eq pars inds
   node := fun mem ctor eq pars args => d.node sig mem ctor eq pars args
   eliminate := by
     intro Γ j M p q ms mt hs ht ix iy s t l m mem get eq pars motives methods inds major ρ σ τ a b
-    obtain ⟨ps, msp, shape⟩ := (eq.ends sig a.formed).1.elimShape
+    obtain ⟨ps, msp, shape⟩ := (eq.ends sig.tables a.formed).1.elimShape
     have params := pars a b
     have ms' := motives.atParams ps a b
     have hs' := methods.atMotives ps msp a b

@@ -20,6 +20,55 @@ set_option autoImplicit false
 
 namespace LambdaP.Full.Open
 
+/-- a signature with the context in which terms are interpreted. -/
+structure Place extends Signature where
+  ctx : Ctx
+
+/-- a place is read as its signature. -/
+instance : Coe Place Signature := ⟨Place.toSignature⟩
+
+/-- typing in the context of the place. -/
+abbrev Typed (S : Place) (a A : Tm) : Prop := Judg S S.ctx (.typed a A)
+
+/-- typed equality in the context of the place. -/
+abbrev Equal (S : Place) (a b A : Tm) : Prop := Judg S S.ctx (.equal a b A)
+
+/-- reduction which is also a typed equality. -/
+def Reduces (S : Place) (a w A : Tm) : Prop := Steps S a w ∧ Typed S w A ∧ Equal S a w A
+
+section
+
+variable {S : Place} {a b c u v A B : Tm}
+
+/-- reflexive typed reduction. -/
+theorem Reduces.refl (d : Typed S a A) : Reduces S a a A := ⟨.refl _, d, .reflexive d⟩
+
+/-- typed reductions compose. -/
+theorem Reduces.trans (first : Reduces S a b A) (second : Reduces S b c A) : Reduces S a c A :=
+  ⟨first.1.trans second.1, second.2.1, first.2.2.trans second.2.2⟩
+
+/-- two typed reductions to values from one term end at the same value. -/
+theorem Reduces.unique (first : Reduces S a u A) (second : Reduces S a v B)
+    (uv : u.IsValue) (vv : v.IsValue) : u = v := first.1.unique S uv vv second.1
+
+/-- typed reduction transports across conversion. -/
+theorem Reduces.convert {i : Nat} (h : Reduces S a b A) (eq : Equal S A B (.sort i)) :
+    Reduces S a b B := ⟨h.1, .conv h.2.1 eq, .convEq h.2.2 eq⟩
+
+/-- a value reduces only to itself. -/
+theorem Reduces.fixed (h : Reduces S a b A) (value : a.IsValue) : a = b := by
+  obtain ⟨r, _⟩ := h
+  cases r with
+  | refl => rfl
+  | step r _ => exact (Red.value S r rfl value).elim
+
+end
+
+/-- a chain of typed conversions of types. each link carries its own universe. -/
+inductive TypePath (S : Place) : Tm → Tm → Prop where
+  | refl {A} : TypePath S A A
+  | step {A B C i} : Equal S A B (.sort i) → TypePath S B C → TypePath S A C
+
 /-- the head of a type, with the classes of its parts up to typed equality. -/
 inductive Head where
   | universe (level : Nat)
@@ -35,7 +84,7 @@ structure Sem where
   rel : Tm → Tm → Prop
   head : Head
 
-variable (Sg : Signature)
+variable (Sg : Place)
 
 /-- semantically related terms of a type. -/
 def El (S : Sem) (A a b : Tm) : Prop :=
@@ -77,8 +126,8 @@ inductive DataRel (Φ : Tm → Sem) (f : Nat) (F : Family) (p : Tm) : DataMode �
   | blocked {j ix a b} : Blocked Sg a → Blocked Sg b → DataRel Φ f F p (.value j ix a b)
   | value {j ix a b c C M p₁ a₁ p₂ a₂} : F.members[j]? = some M →
       M.ctors[c]? = some C →
-      Judg Sg [] (.fieldsEqual p p₁ (bound F.params) blank) →
-      Judg Sg [] (.fieldsEqual p p₂ (bound F.params) blank) →
+      Judg Sg Sg.ctx (.fieldsEqual p p₁ (bound F.params) blank) →
+      Judg Sg Sg.ctx (.fieldsEqual p p₂ (bound F.params) blank) →
       Reduces Sg a (.con f j c p₁ a₁) (.data f j p ix) →
       Reduces Sg b (.con f j c p₂ a₂) (.data f j p ix) →
       DataRel Φ f F p (.fields C.args (p.spineSub blank) (p.spineSub blank) a₁ a₂) →
@@ -132,9 +181,9 @@ def piSem (kept : Bool) (B C : Tm) (SB : Sem) (F : Tm → Sem) : Sem where
 /-- a member of a family at parameters and indices. -/
 def dataSem (Φ : Tm → Sem) (f : Nat) (F : Family) (p : Tm) (j : Nat) (ix : Tm) : Sem where
   rel a b := DataRel Sg Φ f F p (.value j ix a b)
-  head := .data f j (fun q => Judg Sg [] (.fieldsEqual p q (bound F.params) blank))
+  head := .data f j (fun q => Judg Sg Sg.ctx (.fieldsEqual p q (bound F.params) blank))
     fun iy => ∀ M, F.members[j]? = some M →
-      Judg Sg [] (.fieldsEqual ix iy (bound M.indices) (p.spineSub blank))
+      Judg Sg Sg.ctx (.fieldsEqual ix iy (bound M.indices) (p.spineSub blank))
 
 /-! ## the interpretation of types -/
 

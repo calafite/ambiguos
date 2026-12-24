@@ -9,8 +9,8 @@ import LambdaP.Full.Interpretation
 /-!
 # blocked terms
 
-a table may lack an entry, and a name whose table is empty behaves as a variable. weak head
-reduction then stops at a term which is not a value. such terms are called neutral, and a term
+weak head reduction of an open term can stop at a term which waits for a variable, or at the call
+of a table which waits for its arguments. such terms are called neutral, and a term
 which reduces to one is called blocked. a blocked term never reaches a value, and every
 elimination of a blocked term is blocked.
 -/
@@ -106,5 +106,8 @@ theorem Blocked.elim {s : Tm} (h : Blocked S s) (f j : Nat) (p ms hs ix : Tm) :
 /-- the elimination of the empty type never computes. -/
 theorem abort_blocked (A e : Tm) : Blocked S (.abort A e) :=
   Neutral.blocked ⟨id, fun _ r => by cases r⟩
+
+/-- a variable is neutral. -/
+theorem var_neutral (n : Nat) : Neutral S (.var n) := ⟨id, fun _ r => by cases r⟩
 
 end LambdaP.Full.Open

@@ -9,18 +9,19 @@ import LambdaP.Open.Tables
 /-!
 # the fundamental lemma with no totality
 
-every layered signature interprets all its judgements. there is no hypothesis on the tables, so the
-interpretation exists for every ordered signature and for its extensions by partial tables.
+every ordered signature interprets all its judgements over every formed context. there is no
+hypothesis on the order of tables and families. a typed term is related to itself over its own
+context, since variables are blocked terms.
 -/
 
 set_option autoImplicit false
 
 namespace LambdaP.Full.Open
 
-variable {U S : Signature} {p : Primitive} {F : Family} {f o g : Nat} {A b : Tm}
+variable {U : Signature} {S : Place} {p : Primitive} {F : Family} {f o g : Nat} {A b : Tm}
 
 /-- the derivation induction supplies the hypotheses for the next declaration. -/
-theorem Operations.interprets (h : Operations U S) (sig : CheckedTables S) (ext : Extends U S) :
+theorem Operations.interprets (h : Operations U S) (sig : Ground S) (ext : Extends U S) :
     Interprets U S := fun d => d.meaning sig ext h
 
 /-- there are no operations to check in the empty signature. -/
@@ -53,8 +54,9 @@ theorem Operations.addPrimitive (h : Operations U S) (m : TableModel S o p) :
   · subst i; cases found; exact fun {_ _ _} args pair => m args pair
   · exact fun {_ _ _} args pair => h.primitive found args pair
 
-/-- the operations of a layered prefix, with the presentations of its families. -/
-theorem Layered.operations (d : Layered U) (sig : CheckedTables S) (ext : Extends U S) :
+/-- the operations of an ordered prefix, with the presentations of its families. -/
+theorem _root_.LambdaP.Full.Ordered.openOperations (d : Ordered U) (sig : Ground S)
+    (ext : Extends U S) :
     Operations U S ∧ ∀ {f F}, U.families f = some F → Nonempty (Presentation S f F) := by
   induction d with
   | empty => exact ⟨.empty, fun e => by cases e⟩
@@ -78,14 +80,62 @@ theorem Layered.operations (d : Layered U) (sig : CheckedTables S) (ext : Extend
     have old := ih e
     have found : S.primitives o = some p := ext.primitives (by simp [Signature.operation, insertAt])
     have sem : Interprets V S := old.1.interprets sig e
-    exact ⟨old.1.addPrimitive (check.model prev.checked sig e sem old.2 found), old.2⟩
+    exact ⟨old.1.addPrimitive ((TypedTable.of check).model prev.checked sig e sem old.2 found),
+      old.2⟩
 
-/-- **the fundamental lemma**: a layered signature interprets all its judgements. -/
-theorem Layered.interprets (sig : Layered S) : Interprets S S :=
-  (sig.operations sig.checked (.refl S)).1.interprets sig.checked (.refl S)
+/-- an ordered signature with a formed context. -/
+theorem Ground.of {U : Signature} {Γ : Ctx} (sig : Ordered U) (wf : Formed U Γ) :
+    Ground ⟨U, Γ⟩ := ⟨sig.checked, wf⟩
 
-/-- every family of a layered signature is presented in its interpretation. -/
-theorem Layered.presentation (sig : Layered S) (found : S.families f = some F) :
-    Nonempty (Presentation S f F) := (sig.operations sig.checked (.refl S)).2 found
+/-- **the fundamental lemma**: an ordered signature interprets all its judgements over every
+formed context, with no condition on its tables. -/
+theorem _root_.LambdaP.Full.Ordered.openInterprets {U : Signature} {Γ : Ctx} (sig : Ordered U)
+    (wf : Formed U Γ) : Interprets U ⟨U, Γ⟩ :=
+  (sig.openOperations (S := ⟨U, Γ⟩) (.of sig wf) (.refl U)).1.interprets (.of sig wf) (.refl U)
+
+/-- the variables of the context are related to themselves. -/
+theorem Env.identity {U : Signature} {Γ : Ctx} (sig : Ordered U) (wf : Formed U Γ) :
+    Env ⟨U, Γ⟩ Γ Tm.var Tm.var := by
+  suffices ∀ {Δ : Ctx}, Formed U Δ → ∀ (r : Ren), RenTyped r Δ Γ →
+      Env ⟨U, Γ⟩ Δ (fun i => .var (r i)) fun i => .var (r i) from
+    this wf (fun i => i) fun _ _ v => by rw [Tm.rename_id]; exact v
+  intro Δ formed
+  induction formed with
+  | nil => intro _ _; exact .nil
+  | @cons Δ A i prev ty ih =>
+    intro r move
+    have base := ih (fun n => r (n + 1)) fun n B v => by
+      have h := move _ _ (.there (B := A) v)
+      rw [Tm.shift, Tm.rename_rename] at h
+      exact h
+    have sem : Linked ⟨U, Γ⟩ Δ (.sort i) A A := sig.openInterprets wf ty
+    have types := sem base base
+    have here : Judg U Γ (.typed (.var (r 0)) (A.subst fun n => .var (r (n + 1)))) := by
+      have h := move _ _ (.here (Γ := Δ) (A := A))
+      rw [Tm.shift, Tm.rename_rename, rename_eq_subst] at h
+      exact .var h
+    have pair : CheckedPair ⟨U, Γ⟩ (A.subst fun n => .var (r (n + 1))) (.var (r 0)) (.var (r 0)) :=
+      ⟨here, here, .reflexive here⟩
+    have arg := pair.blocked types.meanings.1 (var_neutral _).blocked (var_neutral _).blocked
+    have out := base.push ⟨i, ty⟩ types arg
+    have same : (fun i => Tm.var (r i)) = Sub.cons (.var (r 0)) fun n => .var (r (n + 1)) := by
+      funext n; cases n <;> rfl
+    rw [same]
+    exact out
+
+/-- a typed term is related to itself over its own context. -/
+theorem _root_.LambdaP.Full.Judg.openTerm {U : Signature} {Γ : Ctx} {t A : Tm}
+    (d : Judg U Γ (.typed t A)) (sig : Ordered U) (wf : Formed U Γ) : Related ⟨U, Γ⟩ A t t := by
+  have h : Linked ⟨U, Γ⟩ Γ A t t := sig.openInterprets wf d
+  have out := h (.identity sig wf) (.identity sig wf)
+  simpa only [Tm.subst_var] using out
+
+/-- typed equal terms are related over their own context. -/
+theorem _root_.LambdaP.Full.Judg.openEqual {U : Signature} {Γ : Ctx} {t u A : Tm}
+    (d : Judg U Γ (.equal t u A)) (sig : Ordered U) (wf : Formed U Γ) :
+    Related ⟨U, Γ⟩ A t u := by
+  have h : Linked ⟨U, Γ⟩ Γ A t u := sig.openInterprets wf d
+  have out := h (.identity sig wf) (.identity sig wf)
+  simpa only [Tm.subst_var] using out
 
 end LambdaP.Full.Open

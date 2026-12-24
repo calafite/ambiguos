@@ -19,17 +19,17 @@ set_option autoImplicit false
 
 namespace LambdaP.Full.Open
 
-variable {S : Signature} {F : Family} {f j lv : Nat} {M : Member} {C : Ctor}
+variable {S : Place} {F : Family} {f j lv : Nat} {M : Member} {C : Ctor}
   {p ms hs q mt ht : Tm}
 
 /-- what the induction proves for each mode of the relation. -/
-def Claim (S : Signature) (f : Nat) (F : Family) (p ms hs q mt ht : Tm) :
+def Claim (S : Place) (f : Nat) (F : Family) (p ms hs q mt ht : Tm) :
     DataMode → Prop
   | .value j ix s t => ElimAt S f F p ms hs q mt ht j ix s t
   | .fields args l _ a c => Ready S f F p ms hs q mt ht args l a c
 
 /-- **the eliminator statement holds at every related pair of values.** -/
-theorem Presentation.claim (d : Presentation S f F) (sig : CheckedTables S) (h : CasesAt S f F lv p ms hs q mt ht) {m : DataMode}
+theorem Presentation.claim (d : Presentation S f F) (sig : Ground S) (h : CasesAt S f F lv p ms hs q mt ht) {m : DataMode}
     (rel : DataRel S (meaningOf S) f F p m) : Claim S f F p ms hs q mt ht m := by
   induction rel with
   | @blocked j ix s t bs bt =>
@@ -118,7 +118,7 @@ theorem Presentation.claim (d : Presentation S f F) (sig : CheckedTables S) (h :
     exact ⟨fun r z z' c c' w => ihchild z z' c _ (w.rebase _), ihtail⟩
 
 /-- **elimination for every inductive family.** -/
-theorem Presentation.eliminates (d : Presentation S f F) (sig : CheckedTables S) :
+theorem Presentation.eliminates (d : Presentation S f F) (sig : Ground S) :
     Eliminates S f F := by
   intro j M l p ms hs q mt ht ix iy s t mem h inds major
   have ty := d.meaning mem h.params.self inds.self
@@ -127,7 +127,7 @@ theorem Presentation.eliminates (d : Presentation S f F) (sig : CheckedTables S)
   exact d.claim sig h rel mem inds major.checked.equal
 
 /-- **every checked family has a model** in any interpretation of its prefix. -/
-theorem _root_.LambdaP.Full.Family.Checked.openModel {U : Signature} (h : F.Checked U) (sig : CheckedTables S)
+theorem _root_.LambdaP.Full.Family.Checked.openModel {U : Signature} (h : F.Checked U) (sig : Ground S)
     (ext : Extends U S) (ih : Interprets U S) (found : S.families f = some F) :
     FamilyModel S f F := by
   obtain ⟨d⟩ := h.presented ext ih found

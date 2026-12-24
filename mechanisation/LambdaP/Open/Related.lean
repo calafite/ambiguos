@@ -4,7 +4,7 @@ created: 2026-12-23
 modified: 2026-12-23
 -/
 
-import LambdaP.Open.Layered
+import LambdaP.Open.Ground
 
 /-!
 # related closed terms
@@ -18,20 +18,20 @@ set_option autoImplicit false
 namespace LambdaP.Full.Open
 
 /-- two closed terms related at an interpreted type. -/
-def Related (S : Signature) (A x y : Tm) : Prop :=
+def Related (S : Place) (A x y : Tm) : Prop :=
   ∃ i T, Meaning S i A T ∧ El S T A x y
 
 /-- the syntactic part of the relation. -/
-structure CheckedPair (S : Signature) (A x y : Tm) : Prop where
+structure CheckedPair (S : Place) (A x y : Tm) : Prop where
   left : Typed S x A
   right : Typed S y A
   equal : Equal S x y A
 
-variable {S : Signature} {A B x y z : Tm} {i j : Nat} {T : Sem}
+variable {S : Place} {A B x y z : Tm} {i j : Nat} {T : Sem}
 
 /-- a typed equality is enough for the syntactic part. -/
-theorem CheckedPair.ofEq (sig : CheckedTables S) (eq : Equal S x y A) : CheckedPair S A x y :=
-  ⟨(eq.ends sig .nil).1, (eq.ends sig .nil).2.1, eq⟩
+theorem CheckedPair.ofEq (sig : Ground S) (eq : Equal S x y A) : CheckedPair S A x y :=
+  ⟨(eq.ends sig.tables sig.formed).1, (eq.ends sig.tables sig.formed).2.1, eq⟩
 
 /-- a related pair has both typings and their equality. -/
 theorem Related.checked (h : Related S A x y) : CheckedPair S A x y := by
@@ -77,12 +77,12 @@ theorem Related.expandBoth {x' y'} (h : Related S A x' y') (pair : CheckedPair S
   ((h.expand pair.left a).symm.expand pair.right b).symm
 
 /-- the universe at the indicated level always has an interpretation. -/
-theorem sort_meaning (S : Signature) (i : Nat) :
+theorem sort_meaning (S : Place) (i : Nat) :
     Meaning S (i + 1) (.sort i) (universeSem S i) :=
   .sort (.refl .sort)
 
 /-- the literal type is interpreted independently of the signature. -/
-theorem lit_meaning (S : Signature) :
+theorem lit_meaning (S : Place) :
     Meaning S 0 .litTy (litSem S) := .litTy (.refl .litTy)
 
 /-- decoding at a universe yields one interpretation at the specified level. -/
@@ -133,9 +133,9 @@ theorem CheckedPair.blocked (h : CheckedPair S A x y) (m : Meaning S i A T) (a :
     (b : Blocked S y) : Related S A x y := h.related m (m.reflect h a b)
 
 /-- choose a meaning for each type that has one. -/
-noncomputable def meaningOf (S : Signature) (A : Tm) : Sem := by
+noncomputable def meaningOf (S : Place) (A : Tm) : Sem := by
   classical
-  exact if h : ∃ T, ∃ i, Meaning S i A T then h.choose else (voidSem S)
+  exact if h : ∃ T, ∃ i, Meaning S i A T then h.choose else voidSem S
 
 /-- the choice agrees with every interpretation at every level. -/
 theorem Interp.chosen (m : Meaning S i A T) : meaningOf S A = T := by

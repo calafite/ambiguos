@@ -19,16 +19,16 @@ set_option autoImplicit false
 
 namespace LambdaP.Full.Open
 
-variable {S : Signature} {A B x y : Tm} {i : Nat} {T : Sem}
+variable {S : Place} {A B x y : Tm} {i : Nat} {T : Sem}
 
 /-- an interpreted type is typed at its level. -/
-theorem Meaning.typed (sig : CheckedTables S) (m : Meaning S i A T) : Typed S A (.sort i) := by
+theorem Meaning.typed (sig : Ground S) (m : Meaning S i A T) : Typed S A (.sort i) := by
   cases m with
   | neutral t _ => exact t
   | sort r | void r | litTy r | id r | pi r | data r => exact (CheckedPair.ofEq sig r.2.2).left
 
 /-- an interpreted type is related to itself at its universe. -/
-theorem Meaning.selfRelated (sig : CheckedTables S) (m : Meaning S i A T) :
+theorem Meaning.selfRelated (sig : Ground S) (m : Meaning S i A T) :
     Related S (.sort i) A A :=
   CheckedPair.types ⟨m.typed sig, m.typed sig, .reflexive (m.typed sig)⟩ m m
 
@@ -36,7 +36,7 @@ theorem Meaning.selfRelated (sig : CheckedTables S) (m : Meaning S i A T) :
 the test also receives the typed equality of the two applications.
 the tuples are checked against the first closing substitution; the second
 only records the right hand accumulation. -/
-theorem Related.tuples (sig : CheckedTables S) {ds : List (Bool × Tm)} {B0 : Tm} {σ τ : Sub}
+theorem Related.tuples (sig : Ground S) {ds : List (Bool × Tm)} {B0 : Tm} {σ τ : Sub}
     {u v : Tm}
     (m : Meaning S i ((pis ds B0).subst σ) T)
     (pair : CheckedPair S ((pis ds B0).subst σ) u v)

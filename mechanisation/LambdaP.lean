@@ -152,7 +152,7 @@ import LambdaP.Open.Per
 import LambdaP.Open.Families
 import LambdaP.Open.DataLaws
 import LambdaP.Open.InterpLaws
-import LambdaP.Open.Layered
+import LambdaP.Open.Ground
 import LambdaP.Open.Related
 import LambdaP.Open.Environment
 import LambdaP.Open.Instances

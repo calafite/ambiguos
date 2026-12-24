@@ -14,7 +14,7 @@ set_option autoImplicit false
 
 namespace LambdaP.Full.Open
 
-variable {S : Signature} {Γ : Ctx} {A A' B a a' b b' f g : Tm}
+variable {S : Place} {Γ : Ctx} {A A' B a a' b b' f g : Tm}
   {k : Bool} {i j : Nat} {ρ σ : Sub}
 
 /-- introduce the product test one application at a time. -/
@@ -47,7 +47,7 @@ theorem Env.beta (h : Env S Γ ρ σ) (dA : Judg S Γ (.typed A (.sort i)))
   exact .convEq beta (.symm (dB.functional (h.typed.cons da) (h.equal.cons (.reflexive da))))
 
 /-- related bodies give related abstractions even with a changed annotation. -/
-theorem Linked.lam (sig : CheckedTables S) (dA : Judg S Γ (.typed A (.sort i)))
+theorem Linked.lam (sig : Ground S) (dA : Judg S Γ (.typed A (.sort i)))
     (dB : Judg S (A :: Γ) (.typed B (.sort j))) (db : Judg S (A :: Γ) (.typed b B))
     (eq : Judg S Γ (.equal (.lam k A b) (.lam k A' b') (.pi k A B)))
     (dom : Linked S Γ (.sort i) A A) (cod : Linked S (A :: Γ) (.sort j) B B)
@@ -78,7 +78,7 @@ theorem Linked.inst (ty : IsType S Γ A) (dom : Linked S Γ (.sort i) A A)
     (r.push ty (dom l.left r) (arg l.left r))
 
 /-- both applications contract to the substituted body with the same mark. -/
-theorem Linked.beta (sig : CheckedTables S) (dA : Judg S Γ (.typed A (.sort i)))
+theorem Linked.beta (sig : Ground S) (dA : Judg S Γ (.typed A (.sort i)))
     (dB : Judg S (A :: Γ) (.typed B (.sort j))) (db : Judg S (A :: Γ) (.typed b B))
     (da : Judg S Γ (.typed a A)) (dom : Linked S Γ (.sort i) A A)
     (arg : Linked S Γ A a a) (body : Linked S (A :: Γ) B b b) :
@@ -89,7 +89,7 @@ theorem Linked.beta (sig : CheckedTables S) (dA : Judg S Γ (.typed A (.sort i))
   exact .beta
 
 /-- interpretation of the local definition equation. -/
-theorem Linked.zeta (sig : CheckedTables S) (dA : Judg S Γ (.typed A (.sort i)))
+theorem Linked.zeta (sig : Ground S) (dA : Judg S Γ (.typed A (.sort i)))
     (da : Judg S Γ (.typed a A)) (db : Judg S (A :: Γ) (.typed b B))
     (dom : Linked S Γ (.sort i) A A) (arg : Linked S Γ A a a)
     (body : Linked S (A :: Γ) B b b) :
@@ -100,7 +100,7 @@ theorem Linked.zeta (sig : CheckedTables S) (dA : Judg S Γ (.typed A (.sort i))
   exact .zeta
 
 /-- congruence of local definitions uses the same extension as substitution. -/
-theorem Linked.letE (sig : CheckedTables S) (dA : Judg S Γ (.typed A (.sort i)))
+theorem Linked.letE (sig : Ground S) (dA : Judg S Γ (.typed A (.sort i)))
     (da : Judg S Γ (.typed a A)) (db : Judg S (A :: Γ) (.typed b B))
     (eq : Judg S Γ (.equal (.letE k A a b) (.letE k A' a' b') (B.inst a)))
     (dom : Linked S Γ (.sort i) A A) (arg : Linked S Γ A a a')

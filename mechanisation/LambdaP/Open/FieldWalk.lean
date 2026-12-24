@@ -19,7 +19,7 @@ set_option autoImplicit false
 
 namespace LambdaP.Full.Open
 
-variable {S : Signature} {F : Family} {f j : Nat} {M : Member} {C : Ctor}
+variable {S : Place} {F : Family} {f j : Nat} {M : Member} {C : Ctor}
   {p ms w w' x y a c : Tm} {before rest : List Arg} {σb l r : Sub} {k : Bool}
 
 /-- every argument type in a declaration is scoped over its context. -/
@@ -42,7 +42,7 @@ theorem Related.domain {k : Bool} {A B u v : Tm} (fn : Related S (.pi k A B) u v
 
 /-- **one recursive field is related at the type of its binder**, by the
 related functions at every related domain tuple. -/
-theorem Presentation.child {k ds ix} (d : Presentation S f F) (sig : CheckedTables S)
+theorem Presentation.child {k ds ix} (d : Presentation S f F) (sig : Ground S)
     (params : Parameters S F p) (inside : Inside F before (.recursive k ds j ix :: rest))
     (loc : Locals S F p p (before.filterMap Arg.ordinary?) l r) {i T}
     (m : Meaning S i ((Arg.recursive k ds j ix).type f F.params.length (ordinals before)
@@ -89,7 +89,7 @@ theorem Related.step {A B u v : Tm} (fn : Related S (.pi k A B) u v)
 /-- **applying the method of a constructor to related fields.** the fields
 are read through the declaration as they are applied, and the result is
 related at the remaining type. -/
-theorem Presentation.walk (d : Presentation S f F) (sig : CheckedTables S)
+theorem Presentation.walk (d : Presentation S f F) (sig : Ground S)
     (params : Parameters S F p) {T : Tm} (rest : List Arg) {before : List Arg}
     {l r σb : Sub} {a c w w' : Tm} :
     Inside F before rest →

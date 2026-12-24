@@ -14,10 +14,10 @@ set_option autoImplicit false
 
 namespace LambdaP.Full.Open
 
-variable {S : Signature} {Γ : Ctx} {P P' bs bs' d d' s s' : Tm} {i n : Nat}
+variable {S : Place} {Γ : Ctx} {P P' bs bs' d d' s s' : Tm} {i n : Nat}
 
 /-- conversion of a case after reducing only its scrutinee. -/
-theorem case_equal (sig : CheckedTables S) (labels : bs.IsBranches)
+theorem case_equal (sig : Ground S) (labels : bs.IsBranches)
     (m : Typed S P (.pi true .litTy (.sort i)))
     (branches : ∀ v body, bs.find v = some body → Typed S body (.app true P (.lit v)))
     (fallback : ∀ v, bs.find v = none → Typed S d (.app true P (.lit v)))
@@ -31,7 +31,7 @@ theorem case_equal (sig : CheckedTables S) (labels : bs.IsBranches)
     exact .reflexive (branches _ _ ea)
   have change := Judg.litCaseCong labels labels (.reflexive m) (fun _ => rfl) same
     (fun v h => .reflexive (fallback v h)) e
-  have ty := (change.ends sig .nil).2.1
+  have ty := (change.ends sig.tables sig.formed).2.1
   apply Judg.trans change
   have eq := Judg.appCong (B := .sort i) (.reflexive m) e
   unfold Tm.atLiteral
@@ -48,7 +48,7 @@ theorem Related.literal (h : Related S .litTy s s') : (Blocked S s ∧ Blocked S
     .inr ⟨v, a, .refl .lit⟩⟩, a.1, b.1⟩
 
 /-- related branches at every literal suffice for both case rules. -/
-theorem Linked.litCase (sig : CheckedTables S) (labels : bs.IsBranches) (labels' : bs'.IsBranches)
+theorem Linked.litCase (sig : Ground S) (labels : bs.IsBranches) (labels' : bs'.IsBranches)
     (eq : Judg S Γ (.equal (.litCase P bs d s) (.litCase P' bs' d' s') (.app true P s)))
     (m : Linked S Γ (.pi true .litTy (.sort i)) P P)
     (branches : ∀ v, Linked S Γ (.app true P (.lit v)) (bs.atLiteral d v) (bs'.atLiteral d' v))

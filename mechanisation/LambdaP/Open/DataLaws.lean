@@ -17,7 +17,7 @@ set_option autoImplicit false
 
 namespace LambdaP.Full.Open
 
-variable {Sg : Signature} {Φ : Tm → Sem} {f : Nat} {F : Family} {p : Tm}
+variable {Sg : Place} {Φ : Tm → Sem} {f : Nat} {F : Family} {p : Tm}
 
 /-- related spines compose. -/
 theorem Spines.chain {base Γ a b c} (co : Coherent Sg Φ F base) (covered : Covered F Γ)
@@ -58,14 +58,14 @@ theorem Tele.through {base} (co : Coherent Sg Φ F base) :
           exact ⟨dm, .cons self one, .cons other two⟩
 
 /-- the invariant of symmetry. -/
-def FlipAt (Sg : Signature) (Φ : Tm → Sem) (f : Nat) (F : Family) (p : Tm) :
+def FlipAt (Sg : Place) (Φ : Tm → Sem) (f : Nat) (F : Family) (p : Tm) :
     DataMode → Prop
   | .value j ix a b => DataRel Sg Φ f F p (.value j ix b a)
   | .fields args l r s s' => Reached Sg Φ F (p.spineSub blank) args l r →
       DataRel Sg Φ f F p (.fields args r l s' s)
 
 /-- what is known about a family in order to prove the laws of its relation. -/
-structure Lawful (Sg : Signature) (Φ : Tm → Sem) (f : Nat) (F : Family) (p : Tm) : Prop where
+structure Lawful (Sg : Place) (Φ : Tm → Sem) (f : Nat) (F : Family) (p : Tm) : Prop where
   coherent : Coherent Sg Φ F (p.spineSub blank)
   children : Children Sg Φ f F p
 
@@ -172,7 +172,7 @@ theorem At.recursive {base : Sub} {before k tele j ix l r}
 
 /-- the invariant of transitivity. both lists sit at one point of one
 constructor. -/
-def ChainAt (Sg : Signature) (Φ : Tm → Sem) (f : Nat) (F : Family) (p : Tm) :
+def ChainAt (Sg : Place) (Φ : Tm → Sem) (f : Nat) (F : Family) (p : Tm) :
     DataMode → Prop
   | .value j ix a b => ∀ d, DataRel Sg Φ f F p (.value j ix b d) →
       DataRel Sg Φ f F p (.value j ix a d)

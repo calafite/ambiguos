@@ -17,7 +17,7 @@ set_option autoImplicit false
 
 namespace LambdaP.Full.Open
 
-variable {Sg : Signature} 
+variable {Sg : Place} 
 /-- **a type which reduces to an interpreted type is interpreted alike.** -/
 theorem Interp.expand {univ m A S A'} (h : Interp Sg univ m A S)
     (typed : Typed Sg A' (.sort m)) (red : Reduces Sg A' A (.sort m)) :
@@ -177,13 +177,13 @@ theorem Tele.swap {F : Family} {Φ Ψ : Tm → Sem} {base : Sub}
 
 /-- what is known about the substitutions of a field list in the middle of a
 constructor. -/
-def Reached (Sg : Signature) (Φ : Tm → Sem) (F : Family) (base : Sub) (args : List Arg)
+def Reached (Sg : Place) (Φ : Tm → Sem) (F : Family) (base : Sub) (args : List Arg)
     (l r : Sub) : Prop :=
   ∃ M ∈ F.members, ∃ C ∈ M.ctors, ∃ before, C.args = before ++ args ∧
     ∃ w w', Tele Sg Φ (before.filterMap Arg.ordinary?) base base w w' l r
 
 /-- the invariant of the two induction proofs about families. -/
-def Invariant (Sg : Signature) (Φ : Tm → Sem) (F : Family) (p : Tm) :
+def Invariant (Sg : Place) (Φ : Tm → Sem) (F : Family) (p : Tm) :
     DataMode → Prop
   | .value _ _ _ _ => True
   | .fields args l r _ _ => Reached Sg Φ F (p.spineSub blank) args l r

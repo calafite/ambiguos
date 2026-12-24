@@ -19,10 +19,10 @@ set_option autoImplicit false
 
 namespace LambdaP.Full.Open
 
-variable {S : Signature} {F : Family} {f : Nat}
+variable {S : Place} {F : Family} {f : Nat}
 
 /-- the eliminator statement at one major premise, for fixed arguments. -/
-def ElimAt (S : Signature) (f : Nat) (F : Family) (p ms hs q mt ht : Tm)
+def ElimAt (S : Place) (f : Nat) (F : Family) (p ms hs q mt ht : Tm)
     (j : Nat) (ix s t : Tm) : Prop :=
   ∀ {N iy}, F.members[j]? = some N →
     SpineAt S (bound N.indices) (p.spineSub blank) ix ix iy →
@@ -31,7 +31,7 @@ def ElimAt (S : Signature) (f : Nat) (F : Family) (p ms hs q mt ht : Tm)
 
 /-- a related telescope of arguments is a typed spine. -/
 theorem Tele.fields {Φ : Tm → Sem} {ts : List Tm} {b b' z z' c c'}
-    (h : Tele S Φ ts b b' z z' c c') : Judg S [] (.fields z (LambdaP.Full.bound ts) b) := by
+    (h : Tele S Φ ts b b' z z' c c') : Judg S S.ctx (.fields z (LambdaP.Full.bound ts) b) := by
   induction h with
   | nil => exact .nil
   | cons e _ ih => exact .cons e.1 ih
@@ -39,7 +39,7 @@ theorem Tele.fields {Φ : Tm → Sem} {ts : List Tm} {b b' z z' c c'}
 /-- a related telescope of arguments is a pair of equal spines. -/
 theorem Tele.fieldsEqual {Φ : Tm → Sem} {ts : List Tm} {b b' z z' c c'}
     (h : Tele S Φ ts b b' z z' c c') :
-    Judg S [] (.fieldsEqual z z' (LambdaP.Full.bound ts) b) := by
+    Judg S S.ctx (.fieldsEqual z z' (LambdaP.Full.bound ts) b) := by
   induction h with
   | nil => exact .nilEq
   | cons e _ ih => exact .consEq e.2.2.1 ih
@@ -76,16 +76,31 @@ theorem Tele.ofInstance {Φ : Tm → Sem} (l : Sub) (ds : List (Bool × Tm)) :
         (b₂' := Sub.cons y b₂') (subst_up_cons x hb) rest
       exact ⟨c₂, c₂', .cons e w'⟩
 
-/-- the right hand spine of a related spine is closed. -/
-theorem SpineAt.right_scoped {es : List Entry} {b : Sub} {x a a' : Tm}
-    (h : SpineAt S es b x a a') : a'.Scoped 0 := by
-  induction h with
-  | nil => trivial
-  | cons _ c _ ih => exact ⟨c.checked.right.scoped, ih⟩
+/-- a weakened term is found again after its binders are instantiated. -/
+theorem under_subst (ds : List (Bool × Tm)) (t : Tm) {z : Tm} (zsp : z.IsSpine)
+    (zlen : z.length = ds.length) : (under ds t).subst (z.spineSub Tm.var) = t := by
+  unfold under
+  rw [Tm.subst_rename, ← zlen]
+  exact (congrArg (fun σ => t.subst σ) (funext (Tm.spine_tail zsp Tm.var))).trans (Tm.subst_var t)
+
+/-- the body of a recursion hypothesis at a spine of arguments. -/
+theorem hypBody_subst (f j : Nat) (P MS HS ix field : Tm) (σ : Sub) (ds : List (Bool × Tm))
+    {z : Tm} (zsp : z.IsSpine) (zlen : z.length = ds.length) :
+    (Tm.elim f j (under ds P) (under ds MS) (under ds HS) (ix.subst (Sub.upN ds.length σ))
+      (apps (under ds field) (ds.map Prod.fst) (varSpine ds.length 0))).subst
+        (z.spineSub Tm.var) =
+      Tm.elim f j P MS HS (ix.subst (z.spineSub σ)) (apps field (ds.map Prod.fst) z) := by
+  have vs : (varSpine ds.length 0).subst (z.spineSub Tm.var) = z := by
+    rw [← zlen]; exact Tm.spine_vars zsp _
+  have chain := subst_chain σ z 0 (b := Tm.var) (b₂ := σ) (fun A => Tm.subst_var _) zsp ix
+  rw [Nat.zero_add, zlen] at chain
+  simp only [Tm.subst]
+  rw [apps_subst _ _ (vars_spine _ _), under_subst ds P zsp zlen, under_subst ds MS zsp zlen,
+    under_subst ds HS zsp zlen, under_subst ds field zsp zlen, vs, chain]
 
 /-- **the recursion hypotheses of related fields are related** at the product over
 the domains, given the eliminator statement at every related tuple of arguments. -/
-theorem Presentation.hypRelated (d : Presentation S f F) (sig : CheckedTables S)
+theorem Presentation.hypRelated (d : Presentation S f F) (sig : Ground S)
     {M : Member} {C : Ctor} {before after : List Arg} {k : Bool} {ds : List (Bool × Tm)}
     {j' : Nat} {ix : Tm} {N : Member} {lv : Nat} {p ms hs q mt ht motive x y : Tm}
     {l lq : Sub} {i : Nat} {SB : Sem}
@@ -105,48 +120,25 @@ theorem Presentation.hypRelated (d : Presentation S f F) (sig : CheckedTables S)
   have hp := h.params.first.1
   have hm := h.motives.first.1
   have hh := h.methods.first.1
-  have cp : p.Scoped 0 := hp.fields_scoped
-  have cm : ms.Scoped 0 := hm.fields_scoped
-  have ch : hs.Scoped 0 := hh.fields_scoped
-  have cq : q.Scoped 0 := h.params.right_scoped
-  have cmt : mt.Scoped 0 := h.motives.right_scoped
-  have cht : ht.Scoped 0 := h.methods.right_scoped
-  have hmot : motive.Scoped 0 := Tm.get_scoped cm get
-  have cx : x.Scoped 0 := hx.checked.left.scoped
-  have cy : y.Scoped 0 := hx.checked.right.scoped
-  have eq := d.hypEqual inM inC shape mj hp h.params.second hm h.motives.second hh
-    h.methods.second cq cmt cht get loc hx.checked.left hx.checked.equal
+  have eq := d.hypEqual inM inC shape mj hp h.params.second hm h.motives.second
+    h.methods.second get loc hx.checked.left hx.checked.equal
   obtain ⟨valid, ty, body⟩ := d.hypBody inM inC shape mj hp hm hh get loc hx.checked.left
-  rw [hypLam_eq f p ms hs l ds j' ix x cp cm ch, hypLam_eq f q mt ht lq ds j' ix y cq cmt cht]
-  rw [hypLam_eq f p ms hs l ds j' ix x cp cm ch, hypLam_eq f q mt ht lq ds j' ix y cq cmt cht]
-    at eq
   have pair := CheckedPair.ofEq sig eq
   have m' : Meaning S i ((hypType motive x ix l ds).subst Tm.var) SB := by
     rw [Tm.subst_var]; exact m
   have pair' : CheckedPair S ((hypType motive x ix l ds).subst Tm.var)
-      (lams (substTele l 0 ds) (.elim f j' p ms hs (ix.subst (Sub.upN ds.length l))
-        (apps (x.rename (· + ds.length)) (ds.map Prod.fst) (varSpine ds.length 0))))
-      (lams (substTele lq 0 ds) (.elim f j' q mt ht (ix.subst (Sub.upN ds.length lq))
-        (apps (y.rename (· + ds.length)) (ds.map Prod.fst) (varSpine ds.length 0)))) := by
+      (hypLam f p ms hs l ds j' ix x) (hypLam f q mt ht lq ds j' ix y) := by
     rw [Tm.subst_var]; exact pair
   have base : ∀ z z' c c', Tele S (meaningOf S) ((substTele l 0 ds).map Prod.snd)
       Tm.var Tm.var z z' c c' → ∀ {ν U},
-      Meaning S ν ((Tm.app true (apps motive [] (ix.subst (Sub.upN ds.length l)))
-        (apps (x.rename (· + ds.length)) (ds.map Prod.fst) (varSpine ds.length 0))).subst c) U →
-      CheckedPair S ((Tm.app true (apps motive [] (ix.subst (Sub.upN ds.length l)))
-        (apps (x.rename (· + ds.length)) (ds.map Prod.fst) (varSpine ds.length 0))).subst c)
-        (apps (lams (substTele l 0 ds) (.elim f j' p ms hs (ix.subst (Sub.upN ds.length l))
-          (apps (x.rename (· + ds.length)) (ds.map Prod.fst) (varSpine ds.length 0))))
-          ((substTele l 0 ds).map Prod.fst) z)
-        (apps (lams (substTele lq 0 ds) (.elim f j' q mt ht (ix.subst (Sub.upN ds.length lq))
-          (apps (y.rename (· + ds.length)) (ds.map Prod.fst) (varSpine ds.length 0))))
-          ((substTele l 0 ds).map Prod.fst) z') →
-      U.rel (apps (lams (substTele l 0 ds) (.elim f j' p ms hs (ix.subst (Sub.upN ds.length l))
-          (apps (x.rename (· + ds.length)) (ds.map Prod.fst) (varSpine ds.length 0))))
-          ((substTele l 0 ds).map Prod.fst) z)
-        (apps (lams (substTele lq 0 ds) (.elim f j' q mt ht (ix.subst (Sub.upN ds.length lq))
-          (apps (y.rename (· + ds.length)) (ds.map Prod.fst) (varSpine ds.length 0))))
-          ((substTele l 0 ds).map Prod.fst) z') := by
+      Meaning S ν ((Tm.app true (apps (under ds motive) [] (ix.subst (Sub.upN ds.length l)))
+        (apps (under ds x) (ds.map Prod.fst) (varSpine ds.length 0))).subst c) U →
+      CheckedPair S ((Tm.app true (apps (under ds motive) [] (ix.subst (Sub.upN ds.length l)))
+        (apps (under ds x) (ds.map Prod.fst) (varSpine ds.length 0))).subst c)
+        (apps (hypLam f p ms hs l ds j' ix x) ((substTele l 0 ds).map Prod.fst) z)
+        (apps (hypLam f q mt ht lq ds j' ix y) ((substTele l 0 ds).map Prod.fst) z') →
+      U.rel (apps (hypLam f p ms hs l ds j' ix x) ((substTele l 0 ds).map Prod.fst) z)
+        (apps (hypLam f q mt ht lq ds j' ix y) ((substTele l 0 ds).map Prod.fst) z') := by
     intro z z' c c' w ν U mU pr
     obtain ⟨hc, hc'⟩ := w.extends_
     subst hc hc'
@@ -163,26 +155,23 @@ theorem Presentation.hypRelated (d : Presentation S f F) (sig : CheckedTables S)
     have chain := subst_chain l z 0 (b := Tm.var) (b₂ := l) (fun A => Tm.subst_var _) zsp
     have major : Equal S (apps x (ds.map Prod.fst) z) (apps y (ds.map Prod.fst) z')
         (.data f j' p (ix.subst (z.spineSub l))) := by
-      have fn : Judg S [] (.equal x y ((pis (substTele l 0 ds)
-          (.data f j' p (ix.subst (Sub.upN ds.length l)))).subst Tm.var)) := by
-        have e := hx.checked.equal
-        unfold childType at e
-        rw [closed_rename cp] at e
-        rw [Tm.subst_var]; exact e
+      have fn : Judg S S.ctx (.equal x y ((pis (substTele l 0 ds)
+          (.data f j' (under ds p) (ix.subst (Sub.upN ds.length l)))).subst Tm.var)) := by
+        rw [Tm.subst_var]; exact hx.checked.equal
       have app := Judg.apps_equal (σ := Tm.var) fn w.fieldsEqual
       rw [substTele_fst] at app
-      have tyEq : (Tm.data f j' p (ix.subst (Sub.upN ds.length l))).subst
+      have tyEq : (Tm.data f j' (under ds p) (ix.subst (Sub.upN ds.length l))).subst
           (z.spineSub Tm.var) = Tm.data f j' p (ix.subst (z.spineSub l)) := by
         have c := chain ix
         rw [Nat.zero_add, zlen] at c
         simp only [Tm.subst]
-        rw [closed_subst cp, c]
+        rw [under_subst ds p zsp zlen, c]
       rw [tyEq] at app
       exact app
     have rel0 := ready lq z z' _ _ w₂ mj inds major
     have hix : ix.IsSpine := (d.check.indexShape (IndexUse.child inM inC shape mj)).1
-    have hA : (Tm.app true (apps motive [] (ix.subst (Sub.upN ds.length l)))
-        (apps (x.rename (· + ds.length)) (ds.map Prod.fst) (varSpine ds.length 0))).subst
+    have hA : (Tm.app true (apps (under ds motive) [] (ix.subst (Sub.upN ds.length l)))
+        (apps (under ds x) (ds.map Prod.fst) (varSpine ds.length 0))).subst
           (z.spineSub Tm.var) =
         resultAt ms j' (ix.subst (z.spineSub l)) (apps x (ds.map Prod.fst) z) := by
       have vs : (varSpine ds.length 0).subst (z.spineSub Tm.var) = z := by
@@ -190,28 +179,30 @@ theorem Presentation.hypRelated (d : Presentation S f F) (sig : CheckedTables S)
       have c := chain ix
       rw [Nat.zero_add, zlen] at c
       simp only [Tm.subst]
-      rw [apps_subst _ _ (hix.subst _), apps_subst _ _ (vars_spine _ _), closed_subst hmot, c,
-        closed_rename cx, closed_subst cx, vs]
+      rw [apps_subst _ _ (hix.subst _), apps_subst _ _ (vars_spine _ _),
+        under_subst ds motive zsp zlen, c, under_subst ds x zsp zlen, vs]
       unfold resultAt
       rw [get]
       rfl
-    have rel1 : Related S ((Tm.app true (apps motive [] (ix.subst (Sub.upN ds.length l)))
-        (apps (x.rename (· + ds.length)) (ds.map Prod.fst) (varSpine ds.length 0))).subst
-          (z.spineSub Tm.var))
+    have rel1 : Related S ((Tm.app true (apps (under ds motive) []
+        (ix.subst (Sub.upN ds.length l)))
+        (apps (under ds x) (ds.map Prod.fst) (varSpine ds.length 0))).subst (z.spineSub Tm.var))
         (Tm.elim f j' p ms hs (ix.subst (z.spineSub l)) (apps x (ds.map Prod.fst) z))
         (Tm.elim f j' q mt ht (ix.subst (z'.spineSub lq)) (apps y (ds.map Prod.fst) z')) := by
       rw [hA]; exact rel0
     have eL := Judg.lams_apps_equal (σ := Tm.var) valid ty body
-      (SubTyped.empty (σ := Tm.var) (Γ := [])) w.fields
-    have stepsL := Steps.lams_apps (S := S) (.elim f j' p ms hs (ix.subst (Sub.upN ds.length l))
-      (apps (x.rename (· + ds.length)) (ds.map Prod.fst) (varSpine ds.length 0)))
+      (fun _ _ v => by rw [Tm.subst_var]; exact .var v) w.fields
+    have stepsL := Steps.lams_apps (S := S) (.elim f j' (under ds p) (under ds ms) (under ds hs)
+      (ix.subst (Sub.upN ds.length l))
+      (apps (under ds x) (ds.map Prod.fst) (varSpine ds.length 0)))
       (substTele l 0 ds) Tm.var z zsp (by rw [substTele_length]; exact zlen)
-    have stepsR := Steps.lams_apps (S := S) (.elim f j' q mt ht (ix.subst (Sub.upN ds.length lq))
-      (apps (y.rename (· + ds.length)) (ds.map Prod.fst) (varSpine ds.length 0)))
+    have stepsR := Steps.lams_apps (S := S) (.elim f j' (under ds q) (under ds mt) (under ds ht)
+      (ix.subst (Sub.upN ds.length lq))
+      (apps (under ds y) (ds.map Prod.fst) (varSpine ds.length 0)))
       (substTele lq 0 ds) Tm.var z' zsp' (by rw [substTele_length]; exact zlen')
-    simp only [Tm.subst_var, substTele_fst] at eL stepsL stepsR pr ⊢
-    rw [hypReduct f j' p ms hs ix x l ds zsp zlen cp cm ch cx] at eL stepsL
-    rw [hypReduct f j' q mt ht ix y lq ds zsp' zlen' cq cmt cht cy] at stepsR
+    rw [hypBody_subst f j' p ms hs ix x l ds zsp zlen, Tm.subst_var, substTele_fst] at eL stepsL
+    rw [hypBody_subst f j' q mt ht ix y lq ds zsp' zlen', Tm.subst_var, substTele_fst] at stepsR
+    rw [substTele_fst] at pr ⊢
     have fin := Related.contracts rel1 pr eL stepsL stepsR
     exact (fin.atMeaning mU).2.2.2
   have out := Related.tuples (τ := Tm.var) sig m' pair' base

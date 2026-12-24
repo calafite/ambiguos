@@ -17,10 +17,10 @@ set_option autoImplicit false
 
 namespace LambdaP.Full.Open
 
-variable {U S : Signature} {Γ : Ctx} {J : Form}
+variable {U : Signature} {S : Place} {Γ : Ctx} {J : Form}
 
 /-- interpret all four judgements using the operations of the prefix. -/
-theorem _root_.LambdaP.Full.Judg.meaning (d : Judg U Γ J) (sig : CheckedTables S)
+theorem _root_.LambdaP.Full.Judg.meaning (d : Judg U Γ J) (sig : Ground S)
     (ext : Extends U S) (ops : Operations U S) : Interpreted S Γ J := by
   induction d <;> simp only [Interpreted] at * <;> intro ρ σ τ l r
   case nil => exact .nil
@@ -70,17 +70,17 @@ theorem _root_.LambdaP.Full.Judg.meaning (d : Judg U Γ J) (sig : CheckedTables 
   case trans _ _ a b => exact a.trans b l r
   case convEq _ _ a b => exact a.convert b l r
   case piCong A B a b =>
-    exact Linked.pi sig ⟨_, ((A.extend ext).ends sig l.formed).1⟩
+    exact Linked.pi sig ⟨_, ((A.extend ext).ends sig.tables l.formed).1⟩
       ((Judg.piCong A B).extend ext) a b l r
   case lamCong A B d a b body =>
-    have ty := ((A.extend ext).ends sig l.formed).1
-    exact Linked.lam sig ty (B.extend ext) ((d.extend ext).ends sig (.cons l.formed ty)).1
+    have ty := ((A.extend ext).ends sig.tables l.formed).1
+    exact Linked.lam sig ty (B.extend ext) ((d.extend ext).ends sig.tables (.cons l.formed ty)).1
       ((Judg.lamCong A B d).extend ext) a.left b body l r
   case appCong _ _ f a => exact f.app a l r
   case letCong A a b ty arg body =>
-    have d := ((A.extend ext).ends sig l.formed).1
-    exact Linked.letE sig d ((a.extend ext).ends sig l.formed).1
-      ((b.extend ext).ends sig (.cons l.formed d)).1
+    have d := ((A.extend ext).ends sig.tables l.formed).1
+    exact Linked.letE sig d ((a.extend ext).ends sig.tables l.formed).1
+      ((b.extend ext).ends sig.tables (.cons l.formed d)).1
       ((Judg.letCong A a b).extend ext) ty.left arg body l r
   case abortCong a e ty _ => exact Linked.abort sig ((Judg.abortCong a e).extend ext) ty.left l r
   case idCong A x y a p q => exact Linked.identity sig ((Judg.idCong A x y).extend ext) a p q l r
