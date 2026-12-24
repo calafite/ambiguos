@@ -177,19 +177,19 @@ nudge r = r { origin.px = r.origin.px + 1 } -- nested: r { origin = r.origin { p
 
 ### 2. Indexed Families & Equational Proofs
 
-GADT-style indexed families refine type indices during pattern matching. Impossible constructors (like `VNil` for `Vec (Succ n) a`) and absurd equality proofs (`Id Nat Zero (Succ Zero)`) are automatically ruled out:
+GADT-style indexed families refine type indices during pattern matching. Impossible constructors (like `VNil` for `Vec a (Succ n)`) and absurd equality proofs (`Id Nat Zero (Succ Zero)`) are automatically ruled out:
 
 ```amb
 import prelude
 
-data Vec (n :: Nat) (a :: Type) :: Type where
-    VNil :: Vec Zero a
-    VCons :: {k :: Nat} -> a -> Vec k a -> Vec (Succ k) a
+data Vec (a :: Type) :: Nat -> Type where
+    VNil :: Vec a Zero
+    VCons :: {k :: Nat} -> a -> Vec a k -> Vec a (Succ k)
 
-vhead :: Vec (Succ n) a -> a
+vhead :: Vec a (Succ n) -> a
 vhead (VCons x _) = x
 
-vappend :: Vec n a -> Vec m a -> Vec (addition n m) a
+vappend :: Vec a n -> Vec a m -> Vec a (addition n m)
 vappend VNil ys = ys
 vappend (VCons x xs) ys = VCons x (vappend xs ys)
 
@@ -215,24 +215,24 @@ absurdZeroEqSucc prf = case prf of {}
 Named holes (`?goal`) record the expected type, local context, dependent index refinements, and active type class constraints. In the REPL, `:hole` inspects a goal and `:split` generates valid constructor patterns while pruning unreachable branches:
 
 ```text
-λ › data Vec (n :: Nat) (a :: Type) :: Type where { VNil :: Vec Zero a; VCons :: {k :: Nat} -> a -> Vec k a -> Vec (Succ k) a }
+λ › data Vec (a :: Type) :: Nat -> Type where { VNil :: Vec a Zero; VCons :: {k :: Nat} -> a -> Vec a k -> Vec a (Succ k) }
 ✓ Processed Vec
-λ › vhead :: Vec (Succ n) a -> a = \xs -> ?goal
-⚠ Defined vhead :: {n :: Nat} -> {a :: Type} -> Vec (Succ n) a -> a
+λ › vhead :: Vec a (Succ n) -> a = \xs -> ?goal
+⚠ Defined vhead :: {a :: Type} -> {n :: Nat} -> Vec a (Succ n) -> a
 Unsolved goal(s):
   [?goal]
     Expected: a
     Context:
       ...
-      n :: Nat
       a :: Type
-      xs :: Vec (Succ n) a
+      n :: Nat
+      xs :: Vec a (Succ n)
 λ › :hole goal
   [?goal]
     Expected: a
     Context:
       ...
-      xs :: Vec (Succ n) a
+      xs :: Vec a (Succ n)
 λ › :split xs
 case xs of
   VCons x xs1 -> ?

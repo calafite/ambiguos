@@ -16,6 +16,7 @@ import AST
 import Control.Monad (foldM, when)
 import qualified Data.Map.Strict as Map
 import qualified Data.Set as Set
+import Data.Text (Text)
 import Evaluation (Value (..))
 import Evaluation.Value (insertVar)
 import Pretty (prettyIdentifier)
@@ -39,6 +40,7 @@ import TypeChecker.Types (
     throwError,
     weakHeadNormalType,
  )
+import TypeChecker.UniformParameters (uniformPrefixCount)
 import TypeChecker.Universe (checkConstructorUniverse, peelIndexTelescope, solveUnivConstraints)
 
 type DataDeclSpec =
@@ -115,7 +117,11 @@ checkMutualDataDeclarationsResolved context decls = do
                 context
                 prepared
     checked <- traverse (checkDataGroup groupNames contextWithTypes) prepared
-    pure ((foldr applyChecked contextWithTypes checked){contextLocals = contextLocals context})
+    let finalContext = foldr applyChecked contextWithTypes checked
+    mapM_
+        (\((_, _, _, _, level, _, _), (dataName, dataInfo, _)) -> checkDemotedParameters finalContext dataName dataInfo level)
+        (zip prepared checked)
+    pure (finalContext{contextLocals = contextLocals context})
   where
     prepareData (dataName, params, univ, constructors) =
         localTrace ("while checking data declaration '" <> prettyIdentifier dataName <> "'") $ do
@@ -167,7 +173,7 @@ checkMutualDataDeclarationsResolved context decls = do
         checkConstructorUniverse pCtx dataName cName lvl constructorUniverse
         checkPositiveGroup pCtx groupNames dataName elabCType
         validateConstructorReturn pCtx dataName cName elabParams indices elabCType
-        let usedParams = usedParamsFor elabParams elabCType
+        let usedParams = usedParametersOf elabParams elabCType
             fullConType =
                 foldr (\(_, p, ty) codom -> Pi Implicit p ty codom) elabCType usedParams
         pure ((cName, elabCType), (cName, fullConType))
@@ -189,12 +195,6 @@ checkMutualDataDeclarationsResolved context decls = do
             Pi _ p dom codom -> peelResult (extendContextType p dom ctx) (shadowed || p == dataName) codom
             other -> (ctx, shadowed, other)
 
-    usedParamsFor ps target = snd (foldr step (freeVariables target, []) ps)
-      where
-        step param@(_, p, ty) (needed, acc)
-            | Set.member p needed = (Set.union needed (freeVariables ty), param : acc)
-            | otherwise = (needed, acc)
-
     applyChecked (dataName, dataInfo, fullConstructors) ctx =
         foldr
             addConstructor
@@ -208,6 +208,50 @@ checkMutualDataDeclarationsResolved context decls = do
             , contextEnv = insertVar cName (VCon cName []) (contextEnv ctx)
             , contextRuntimeEnv = insertVar cName (VCon cName []) (contextRuntimeEnv ctx)
             }
+
+{- | the parameters a constructor type mentions, directly or through the types
+of other mentioned parameters, in declaration order. these are the parameters
+the constructor takes as leading implicit arguments.
+-}
+usedParametersOf :: [(Visibility, Identifier, Expression)] -> Expression -> [(Visibility, Identifier, Expression)]
+usedParametersOf parameters target = snd (foldr step (freeVariables target, []) parameters)
+  where
+    step parameter@(_, name, domain) (needed, accepted)
+        | Set.member name needed = (Set.union needed (freeVariables domain), parameter : accepted)
+        | otherwise = (needed, accepted)
+
+{- | a parameter that a constructor changes in its result is an index in the
+core, and so is every parameter after it. when a constructor mentions such a
+parameter it takes it as a field, so its type must fit in the universe of the
+datatype. the elaborator reads the parameters as fixed and misses this.
+-}
+checkDemotedParameters :: Context -> Identifier -> DataInfo -> UniverseLevel -> Elab ()
+checkDemotedParameters context dataName info level =
+    mapM_ checkConstructor (dataConstructors info)
+  where
+    parameters = dataParams info
+    uniformCount = uniformPrefixCount context dataName info
+    parameterContext = foldr (\(_, name, domain) ctx -> extendContextType name domain ctx) context parameters
+    checkConstructor (constructorName, constructorType) =
+        mapM_
+            ( \(_, parameterName, domain) ->
+                localTrace (demotionHint parameterName constructorName) $ do
+                    (_, domainUniverse) <- checkIsType parameterContext domain
+                    checkConstructorUniverse parameterContext dataName constructorName level domainUniverse
+            )
+            (drop uniformCount (usedParametersOf parameters constructorType))
+
+{- | the note shown when a demoted parameter does not fit: it says why the
+parameter counts as a field and what to change, as Lean does for a mismatched
+parameter.
+-}
+demotionHint :: Identifier -> Identifier -> Text
+demotionHint parameterName constructorName =
+    "the parameter '"
+        <> prettyIdentifier parameterName
+        <> "' follows a parameter that constructor '"
+        <> prettyIdentifier constructorName
+        <> "' changes, so it is an index and a field; write the parameters that never change first and the others after the colon, as in data Vec (a :: Type) :: Nat -> Type"
 
 {- | resolves all local binders in a mutual data group.
 the statement constructor is preserved, so an unexpected shape is rejected.

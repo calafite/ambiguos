@@ -37,8 +37,8 @@ import Data.Maybe (fromMaybe, isJust, maybeToList)
 import Data.Set (Set)
 import qualified Data.Set as Set
 import qualified Data.Text as Text
-import Evaluation (areDefinitionallyEqual)
 import Substitution (freeVariables, freshLocalIdentifier, substitute)
+import TypeChecker.UniformParameters (uniformPrefixCount)
 import TypeChecker.Types (Context (..), DataInfo (..), emptyContext, extendContextDefinition, extendContextType, resolveAlias, typeConstructorContext, weakHeadNormalType)
 
 data LowerError
@@ -193,49 +193,6 @@ lowerDataDeclarations context = do
                     (dataConstructors info)
             pure baseDecl{Core.coreDataConstructors = Map.fromList constructors}
     traverse lowerConstructors (Map.mapWithKey (,) declared)
-
-uniformPrefixCount :: Context -> Identifier -> DataInfo -> Int
-uniformPrefixCount context dataName info =
-    let params = dataParams info
-        paramCount = length params
-     in if paramCount == 0
-            then 0
-            else foldl min paramCount [constructorPrefix context dataName params conType | (conName, _) <- dataConstructors info, Just conType <- [Map.lookup conName (contextTypes context)]]
-
-constructorPrefix :: Context -> Identifier -> [(Visibility, Identifier, Expression)] -> Expression -> Int
-constructorPrefix context dataName params conType =
-    let used0 =
-            Set.unions
-                ( Map.keysSet (contextTypes context)
-                    : freeVariables conType
-                    : Set.fromList [p | (_, p, _) <- params]
-                    : [freeVariables dom | (_, _, dom) <- params]
-                )
-        (resCtx, peeledBinders, returnExpr) = peelBinders context used0 [] conType
-        (headExpr, returnArgs) = applicationSpine (weakHeadNormalType (typeConstructorContext resCtx) returnExpr)
-     in if headExpr /= AST.Variable dataName || length returnArgs < length params
-            then 0
-            else matchingPrefix resCtx 0 [] params peeledBinders returnArgs
-  where
-    peelBinders ctx used acc expr = case weakHeadNormalType ctx expr of
-        AST.Pi _ binder domain codomain ->
-            let fresh = freshLocalIdentifier (if binder == AST.Identifier "_" then AST.Identifier "_p" else binder) used
-                used' = Set.insert fresh used
-                codomain' = if binder == fresh then codomain else substitute binder (AST.Variable fresh) codomain
-                ctx' = extendContextType fresh domain ctx
-             in peelBinders ctx' used' (acc ++ [(fresh, domain)]) codomain'
-        other -> (ctx, acc, other)
-
-    matchingPrefix resCtx count renamings (param : restParams) (binder : restBinders) (retArg : restArgs) =
-        let (_, paramName, paramDomain) = param
-            (binderName, binderDomain) = binder
-            expectedDomain = foldl (\e (old, new) -> substitute old (AST.Variable new) e) paramDomain renamings
-            domainOk = areDefinitionallyEqual (contextEnv (typeConstructorContext resCtx)) expectedDomain binderDomain
-            argOk = stripLocations (weakHeadNormalType (typeConstructorContext resCtx) retArg) == AST.Variable binderName
-         in if domainOk && argOk
-                then matchingPrefix resCtx (count + 1) (renamings ++ [(paramName, binderName)]) restParams restBinders restArgs
-                else count
-    matchingPrefix _ count _ _ _ _ = count
 
 {- | lowers an elaborated term and tracks local binders by identity. supported
 cases require unconditional branches with flat variable patterns or

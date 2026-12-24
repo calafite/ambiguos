@@ -256,9 +256,9 @@ testHoleContextAndCaseSplit preludeContext = do
     splitCtx <-
         defineOrDie preludeContext $
             Text.unlines
-                [ "data Vec (n :: Nat) (a :: Type) :: Type where"
-                , "  VNil :: Vec Zero a"
-                , "  VCons :: {k :: Nat} -> a -> Vec k a -> Vec (Succ k) a"
+                [ "data Vec (a :: Type) :: Nat -> Type where"
+                , "  VNil :: Vec a Zero"
+                , "  VCons :: {k :: Nat} -> a -> Vec a k -> Vec a (Succ k)"
                 , "data Fin :: Nat -> Type where"
                 , "  FZ :: {n :: Nat} -> Fin (Succ n)"
                 , "  FS :: {n :: Nat} -> Fin n -> Fin (Succ n)"
@@ -278,7 +278,7 @@ testHoleContextAndCaseSplit preludeContext = do
         length ls == 3 && "False -> ?" `Text.isInfixOf` joined && "True -> ?" `Text.isInfixOf` joined
     checkSplit "split List" "lenH :: List a -> Int\nlenH xs = ?h" "xs" $ \_ joined ->
         "[] -> ?" `Text.isInfixOf` joined && " : " `Text.isInfixOf` joined
-    checkSplit "split Vec (Succ n)" "vh :: Vec (Succ n) a -> a\nvh xs = ?h" "xs" $ \_ joined ->
+    checkSplit "split Vec (Succ n)" "vh :: Vec a (Succ n) -> a\nvh xs = ?h" "xs" $ \_ joined ->
         "VCons" `Text.isInfixOf` joined && not ("VNil" `Text.isInfixOf` joined)
     checkSplit "split Fin Zero" "fz :: Fin Zero -> Int\nfz x = ?h" "x" $ \ls _ ->
         ls == ["case x of {}"]
@@ -288,7 +288,7 @@ testHoleContextAndCaseSplit preludeContext = do
     badVecStmts <-
         orFail
             "badVec parse"
-            (parseProgram "badVec :: {a :: Type} -> (x :: Nat) -> (y :: Nat) -> Vec (addition x y) a -> Vec Zero a\nbadVec x y v = v")
+            (parseProgram "badVec :: {a :: Type} -> (x :: Nat) -> (y :: Nat) -> Vec a (addition x y) -> Vec a Zero\nbadVec x y v = v")
     case checkStatements splitCtx badVecStmts of
         Left diag ->
             let rendered = renderTypeDiagnostic Nothing Nothing diag

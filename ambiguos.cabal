@@ -104,6 +104,7 @@ library
                     , TypeChecker.Diagnostics
                     , TypeChecker.Meta
                     , TypeChecker.Universe
+                    , TypeChecker.UniformParameters
                     , TypeChecker.Unify
                     , TypeChecker.Termination
                     , TypeChecker.Mutual
