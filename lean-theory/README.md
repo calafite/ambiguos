@@ -17,6 +17,7 @@ axiom besides `propext`, `Classical.choice` and `Quot.sound`.
 | :--- | :--- | :--- |
 | Interpretation: contexts, typing and equality | `interpretation` | `Interpretation.lean` |
 | Conservativity when an interpretation exists | `Interpretation.conservative` | `Interpretation.lean` |
+| Infinite chains: it is enough that every finite initial part has an interpretation | `Chain.conservative`, by `Chain.finite` | `Chain.lean` |
 
 ## Dependencies
 
