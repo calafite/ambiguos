@@ -2,23 +2,25 @@
 
 -- author: Walter Linhares
 -- created: 2026-12-23
--- modified: 2026-12-23
+-- modified: 2026-12-24
 
 {- | the definitions that the termination analysis of the core reads.
 
 an instance of a class is a constant that builds a record of methods, and a method that calls
 itself names the instance, so the constant seems to refer to itself with no argument that gets
-smaller. the call is a projection of a field of a record that is known: reading the field of the
-constant gives the method, which is applied to the arguments of the call. the analysis therefore
-reads every field of such a constant as a definition of its own and every projection of one of its
-fields as a call of that definition, which is the same term after unfolding the constant and the
-projection. the definitions of the environment that is checked are never changed.
+smaller. an instance that needs other instances takes them as parameters and builds the record under
+them. the call is a projection of a field of a record that is known: reading the field of the
+constant at its parameters gives the method, which is applied to the arguments of the call. the
+analysis therefore reads every field of such a constant as a definition of its own, with the
+parameters of the constant before those of the method, and every projection of one of its fields as a
+call of that definition, which is the same term after unfolding the constant and the projection. the
+definitions of the environment that is checked are never changed.
 -}
 module Core.Dictionary (
     analysedDefinitions,
 ) where
 
-import AST (Identifier (..))
+import AST (Identifier (..), Visibility)
 import Core.Syntax (CaseAlt (..), DataDecl (..), GlobalEnv (..), GlobalRef (..), Term (..), alternativeBody, withAlternativeBody)
 import Core.Term (applicationSpine, applyMany)
 import Data.Map.Strict (Map)
@@ -34,9 +36,10 @@ data Projection = Projection
     , projectionField :: !Int
     }
 
--- | the terms of the fields of a constant that builds a record.
-newtype Dictionary = Dictionary
-    { dictionaryFields :: [Term]
+-- | a constant that builds a record: the kind and the type of each of its parameters, outermost first, and the terms of the fields under them.
+data Dictionary = Dictionary
+    { dictionaryParameters :: ![(Visibility, Term)]
+    , dictionaryFields :: ![Term]
     }
 
 {- | the definitions of an environment as the termination analysis reads them.
@@ -54,10 +57,14 @@ analysedDefinitions env = Map.union (Map.map rewrite definitions) liftedFields
     rewrite = rewriteProjections projections dictionaries
     liftedFields =
         Map.fromList
-            [ (fieldName name position, rewrite field)
+            [ (fieldName name position, rewrite (underParameters dictionary field))
             | (name, dictionary) <- Map.toList dictionaries
             , (position, field) <- zip [0 ..] (dictionaryFields dictionary)
             ]
+
+-- | one field of a constant as a function of the parameters of the constant.
+underParameters :: Dictionary -> Term -> Term
+underParameters dictionary field = foldr (uncurry Lambda) field (dictionaryParameters dictionary)
 
 -- | the name of the definition that holds one field of a constant that builds a record.
 fieldName :: Identifier -> Int -> Identifier
@@ -75,22 +82,25 @@ projectionOf = go 0
                 Just (Projection (count - 1) (fieldCount - 1 - position))
         _ -> Nothing
 
--- | reads a definition as a constant that builds a record with every parameter and field given.
+-- | reads a definition as a constant, or a function of some parameters, that builds a record with every argument of its constructor given.
 dictionaryOf :: GlobalEnv -> Term -> Maybe Dictionary
-dictionaryOf env body = case applicationSpine body of
-    (Global (ConstructorRef owner constructor), arguments)
-        | Just declaration <- Map.lookup owner (globalDataDeclarations env)
-        , Just constructorType <- Map.lookup constructor (coreDataConstructors declaration)
-        , length arguments == productCount constructorType ->
-            Just (Dictionary (map snd (drop (coreDataParameterCount declaration) arguments)))
-    _ -> Nothing
+dictionaryOf env = go []
   where
+    go parameters term = case applicationSpine term of
+        (Lambda visibility domain body, []) -> go ((visibility, domain) : parameters) body
+        (Global (ConstructorRef owner constructor), arguments)
+            | Just declaration <- Map.lookup owner (globalDataDeclarations env)
+            , Just constructorType <- Map.lookup constructor (coreDataConstructors declaration)
+            , length arguments == productCount constructorType ->
+                Just (Dictionary (reverse parameters) (map snd (drop (coreDataParameterCount declaration) arguments)))
+        _ -> Nothing
     productCount term = case term of
         Pi _ _ codomain -> 1 + productCount codomain
         _ -> 0 :: Int
 
 {- | replaces every projection of a field of a known record, applied to some arguments, by a call of the definition of that field.
-a projection is replaced only when the record it reads is a constant that builds the same constructor, and the arguments that follow the record are kept.
+a projection is replaced only when the record it reads is a constant with exactly as many arguments as it has parameters. those
+arguments come first in the new call, and the arguments that follow the record are kept.
 -}
 rewriteProjections :: Map Identifier Projection -> Map Identifier Dictionary -> Term -> Term
 rewriteProjections projections dictionaries = rewrite
@@ -113,8 +123,10 @@ rewriteProjections projections dictionaries = rewrite
     projectedField headTerm arguments = case headTerm of
         Global (DefinitionRef method)
             | Just projection <- Map.lookup method projections
-            , (_, (_, Global (DefinitionRef constant)) : rest) <- splitAt (projectionArguments projection) arguments
+            , (_, (_, record) : rest) <- splitAt (projectionArguments projection) arguments
+            , (Global (DefinitionRef constant), recordArguments) <- applicationSpine record
             , Just dictionary <- Map.lookup constant dictionaries
+            , map fst recordArguments == map fst (dictionaryParameters dictionary)
             , projectionField projection < length (dictionaryFields dictionary) ->
-                Just (fieldName constant (projectionField projection), rest)
+                Just (fieldName constant (projectionField projection), recordArguments ++ rest)
         _ -> Nothing

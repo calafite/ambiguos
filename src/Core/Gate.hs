@@ -2,7 +2,7 @@
 
 -- author: Walter Linhares
 -- created: 2026-12-23
--- modified: 2026-12-23
+-- modified: 2026-12-24
 
 {- | the trust gate between the elaborator and the independent core checker.
 
@@ -11,13 +11,11 @@ fields, solved metavariables and the large elimination guard. this gate is the
 backstop for all of them. every module and every repl expression is lowered and
 verified by the core, and every failure of the lowering adapter is collected
 instead of skipped. a module that mentions propositions, quotients or axioms is
-refused for every failure. any other module is refused only for the failures
-that disagree with the elaborator (an unsolved metavariable, a mismatch of
-universe levels, a constructor field above its datatype, a datatype that is not
-strictly positive, a name clash), because the core cannot yet read some
-programs the elaborator accepts; those limits are listed by the trust
-footprint. every entry point that can add definitions or run code (module
-loading and the repl) goes through it.
+refused for every failure. any other module is refused for every failure as well,
+except for two limits of the core: a construct that the lowering cannot read and
+a check that used up its step budget (see core.finding). those limits are listed
+by the trust footprint. every entry point that can add definitions or run code
+(module loading and the repl) goes through it.
 -}
 module Core.Gate (
     verifyCoreContext,
@@ -32,7 +30,7 @@ module Core.Gate (
 import AST (AxiomConstant (..), CaseBranch (..), Clause (..), Expression (..), Guard (..), GuardedRhs (..), Identifier, QuotientConstant (..), RecordField (..), RecordInfo (..), Statement (..), UniverseLevel (..), axiomName, quotientName)
 import qualified Core.Check as Core
 import Core.Explain (explainLowerError, explainValidationError)
-import Core.Finding (CoreFinding (..), coreErrorFinding, lowerFinding, renderFinding, validationFinding)
+import Core.Finding (CoreFinding (..), coreErrorFinding, explainUnread, lowerFinding, renderFinding, validationFinding)
 import Core.Lower (LowerError, lowerCheckedContext, lowerCheckedContextCollecting, lowerCheckedTermWithType)
 import Core.Validate (collectClosedGlobalEnvErrors, validateClosedGlobalEnv)
 import Data.Bifunctor (first)
@@ -47,9 +45,8 @@ import TypeChecker.Types (Context (..), DataInfo (..), Goal (..))
 declaration must be.
 
 the core runs on every context. when the context mentions propositions,
-quotients or axioms every failure is an error. otherwise only the failures that
-disagree with the elaborator are, and the limits of the core are left to the
-trust footprint. failure to lower a definition never counts as a pass for a
+quotients or axioms every failure is an error. otherwise every failure is one
+except the limits of the core, which are left to the trust footprint. failure to lower a definition never counts as a pass for a
 context that mentions propositions. returns the first rendered failure.
 -}
 verifyModuleContext :: [Goal] -> Context -> Either Text ()
@@ -72,7 +69,7 @@ failed to lower is not reported again as a missing body.
 collectContextFindings :: Set Int -> Context -> [CoreFinding]
 collectContextFindings goalIds context =
     map (\(subject, failure) -> lowerFinding goalIds subject failure) lowerFailures
-        ++ map validationFinding (collectClosedGlobalEnvErrors skipped coreEnvironment)
+        ++ [explainUnread skipped failure (validationFinding failure) | failure <- collectClosedGlobalEnvErrors skipped coreEnvironment]
   where
     (lowerFailures, coreEnvironment) = lowerCheckedContextCollecting context
     skipped = Set.fromList [name | (Just name, _) <- lowerFailures]
@@ -82,7 +79,7 @@ goalIdentifiers :: [Goal] -> Set Int
 goalIdentifiers goals = Set.fromList (map goalId goals)
 
 -- | the findings that stop a program: all of them when the program uses
--- propositions, quotients or axioms, the disagreements otherwise.
+-- propositions, quotients or axioms, all but the limits otherwise.
 reported :: Bool -> [CoreFinding] -> [CoreFinding]
 reported usesProtectedFeatures findings
     | usesProtectedFeatures = findings
@@ -103,7 +100,7 @@ verifyCoreContext context = do
 the core runs on every expression. the failures of the definitions of the
 context were reported when they were added, so only the expression is judged.
 an expression that mentions propositions, or one in a context that does, is
-refused for every failure; any other is refused for the disagreements only.
+refused for every failure; any other passes when the failure is a limit.
 -}
 verifyExpression :: [Goal] -> Context -> Expression -> Expression -> Either Text ()
 verifyExpression goals context expression expressionType = case reported protected findings of

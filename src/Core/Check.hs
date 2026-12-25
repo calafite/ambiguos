@@ -582,11 +582,12 @@ infer env locals term = case term of
             (J, [_, _]) -> checkMotive env locals argument domain
             (Quotient QuotientLift, [_, _]) -> checkLiftTarget env locals argument
             _ -> check env locals argument domain
-    Let annotation value body -> do
-        _ <- inferSort env locals annotation
-        check env locals value annotation
-        bodyType <- infer env (annotation : locals) body
-        pure (substituteTop value bodyType)
+    Let annotation value body -> case inferOpaqueLet env locals term of
+        Right found -> Right found
+        Left _ -> do
+            _ <- inferSort env locals annotation
+            check env locals value annotation
+            infer env locals (substituteTop value body)
     Literal literal -> case literal of
         LitInt _ -> Right (PrimitiveType PTInt)
         LitFloat _ -> Right (PrimitiveType PTFloat)
@@ -704,6 +705,19 @@ withResultSort resultSort motiveType = case motiveType of
     Pi visibility domain codomain -> Pi visibility domain <$> withResultSort resultSort codomain
     Sort level | level == typeRank -> Just resultSort
     _ -> Nothing
+
+{- | infer the type of a let, or of a let directly inside another, with every variable as an unknown of its type.
+this fails when a body is only well typed because of the value of a variable. the caller then puts the
+value in the place of the variable, which is the rule in full, since a let is equal to its body with the
+value put in. it is not the first choice because it checks the value again wherever the body uses it.
+-}
+inferOpaqueLet :: GlobalEnv -> [Term] -> Term -> Either CoreError Term
+inferOpaqueLet env locals term = case term of
+    Let annotation value body -> do
+        _ <- inferSort env locals annotation
+        check env locals value annotation
+        substituteTop value <$> inferOpaqueLet env (annotation : locals) body
+    _ -> infer env locals term
 
 -- | infer the sort of a well-typed expression without identifying proposition
 -- and type universes. non-sort types fail with an expected-sort error.

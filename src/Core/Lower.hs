@@ -21,12 +21,14 @@ module Core.Lower (
     lowerGlobalEnv,
     lowerDataDeclarations,
     coreToSurface,
+    coreDefRefs,
 ) where
 
 import AST (CaseBranch (..), Expression, GuardedRhs (..), Identifier (..), Pattern (..), PrimType (..), Statement (..), UniverseLevel (..), Visibility (..), typeRank)
 import qualified AST
-import Control.Monad (unless, zipWithM)
+import Control.Monad (unless, when, zipWithM)
 import qualified Core.Check as Core
+import Core.Error (CoreError (PropEliminationForbidden))
 import Core.Syntax (DataDecl (..), GlobalEnv (..), Term)
 import qualified Core.Syntax as Core
 import qualified Core.Term as Core
@@ -35,7 +37,7 @@ import Data.Graph (SCC (..), stronglyConnComp)
 import Data.List (elemIndex, sort)
 import Data.Map.Strict (Map)
 import qualified Data.Map.Strict as Map
-import Data.Maybe (fromMaybe, isJust, maybeToList)
+import Data.Maybe (fromMaybe, isJust, isNothing, maybeToList)
 import Data.Set (Set)
 import qualified Data.Set as Set
 import qualified Data.Text as Text
@@ -666,7 +668,10 @@ lowerCheckedTermWith allowAmbiguous coreEnv mode0 context0 locals0 coreLocals0 e
                                 , isJust (defaultPatternBinder (branchPattern onlyBranch)) ->
                                     (: []) <$> literalAlternative context locals coreLocals expectedCore loweredMotive motive target onlyBranch
                             _ -> lowerDataBranches context locals coreLocals expectedCore motive loweredMotive dataName info effectiveParamCount indexBindersInfo indexModes parameterArguments loweredParams maybeIndexSources targetName depVars abstractTarget branches
-                        (\c -> Core.applyMany c [(Explicit, Core.Bound j) | (j, _, _) <- depVars]) <$> (Core.Case <$> scrutinee <*> pure loweredMotive <*> pure alternatives)
+                        built <- (\c -> Core.applyMany c [(Explicit, Core.Bound j) | (j, _, _) <- depVars]) <$> (Core.Case <$> scrutinee <*> pure loweredMotive <*> pure alternatives)
+                        case [argument | (argument, Nothing) <- zip indexArguments maybeSources] of
+                            argument : _ | allowAmbiguous && needsIndexEquation coreEnv coreLocals built -> Left (UnsupportedCaseIndex argument)
+                            _ -> Right built
                     | otherwise -> Left (UnsupportedCaseTarget (weakHeadNormalType context targetType))
 
         lowerParameterArguments context locals coreLocals dataName paramBinders parameterArguments =
@@ -810,7 +815,9 @@ lowerCheckedTermWith allowAmbiguous coreEnv mode0 context0 locals0 coreLocals0 e
                             pure (foldr (\dom acc -> Core.Lambda Explicit dom acc) innerBody convoyDomains)
                         Nothing -> lowerBranchBodyWithWheres singleBranch refinedWheres refined context locals coreLocals branchExpected
             loweredProof <- go ValueMode context locals coreLocals Nothing target
-            pure (Core.applyMany (Core.Case loweredProof loweredMotive [Core.ReflAlt loweredBody]) [(Explicit, Core.Bound j) | (j, _, _) <- depVars])
+            let built = Core.applyMany (Core.Case loweredProof loweredMotive [Core.ReflAlt loweredBody]) [(Explicit, Core.Bound j) | (j, _, _) <- depVars]
+            when (allowAmbiguous && isNothing rightSource && needsIndexEquation coreEnv coreLocals built) (Left (UnsupportedCaseIndex right))
+            pure built
 
         reflBinder pattern = case pattern of
             PatCon constructor [] | constructor == AST.Identifier "Refl" -> Just Nothing
@@ -967,7 +974,7 @@ lowerCheckedTermWith allowAmbiguous coreEnv mode0 context0 locals0 coreLocals0 e
         lowerBranchBodyWithWheres branch (stmt : rest) body context locals coreLocals branchExpected =
             case stmt of
                 AST.Definition False name maybeAnn val
-                    | Set.notMember name (freeVariables val) -> do
+                    | Set.disjoint (Set.fromList (name : definedNames rest)) (Set.union (freeVariables val) (maybe Set.empty freeVariables maybeAnn)) -> do
                         (coreAnn, coreVal, surfaceAnn) <- case maybeAnn of
                             Just ann -> do
                                 cAnn <- typeTerm context locals coreLocals ann
@@ -1074,6 +1081,7 @@ lowerCheckedTermWith allowAmbiguous coreEnv mode0 context0 locals0 coreLocals0 e
 whnfMaybe :: GlobalEnv -> Term -> Maybe Term
 whnfMaybe env term = either (const Nothing) Just (Core.weakHeadNormalize env term)
 
+-- | the definitions that a term mentions.
 coreDefRefs :: Term -> Set Identifier
 coreDefRefs term = case term of
     Core.Global (Core.DefinitionRef name) -> Set.singleton name
@@ -1124,6 +1132,25 @@ remapFreeBounds f = go 0
                 [Core.withAlternativeBody alt (go (d + Core.alternativeBinders alt) (Core.alternativeBody alt)) | alt <- alts]
         Core.ByRun body -> Core.ByRun (go d body)
         _ -> term
+
+{- | tell whether a match over an index that is not a variable needs what the index says.
+the motive of such a match does not mention the index, so the core sees neither that a constructor is
+impossible nor what a pattern says of the variables of the index. a failure of that match says that
+this lowering cannot express it. the elimination rule for propositions does not depend on the motive,
+so that failure is left for the core to report. the question needs the declarations of the program, so
+it is asked only where the environment has them.
+-}
+needsIndexEquation :: GlobalEnv -> [Maybe Term] -> Term -> Bool
+needsIndexEquation env maybeLocals built = case sequence maybeLocals of
+    Nothing -> True
+    Just locals -> case Core.infer env locals built of
+        Right _ -> False
+        Left (PropEliminationForbidden _) -> False
+        Left _ -> True
+
+-- | the names that a list of local statements defines.
+definedNames :: [Statement] -> [Identifier]
+definedNames statements = [name | AST.Definition _ name _ _ <- statements]
 
 inferCore :: GlobalEnv -> [Maybe Term] -> Term -> Maybe Term
 inferCore env maybeLocals term = do

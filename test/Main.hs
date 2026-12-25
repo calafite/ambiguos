@@ -36,6 +36,7 @@ import CoreQuotientTests (testCoreQuotients)
 import CorePropextTests (testCorePropext)
 import CorePrimitiveTests (testCorePrimitives)
 import CoreProofConversionTests (testCoreProofConversion)
+import CoreReadingTests (testCoreReading)
 import CoreIrrelevanceTests (testCoreIrrelevance)
 import CorePropTests (testCoreProp)
 import CoreSpecialCaseTests (testCoreSpecialCase)
@@ -129,6 +130,7 @@ main = do
     testParser
     testPropGuard preludeContext
     testCoreGate preludeContext
+    testCoreReading preludeContext
     testIrrelevance preludeContext
     testIdentity preludeContext
     testInjectivity preludeContext
