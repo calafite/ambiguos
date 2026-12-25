@@ -20,7 +20,9 @@ import Evaluation (Value (..), emptyEnvironment, evaluate, insertVar, quote)
 import SourceResolution (expressionIdentifiers, renameBranchBinders, resolveExpression, resolveExpressionIn, resolveStatements, separateBinders, separateTelescope)
 import Substitution (alphaEquivalent, freeVariables, freshLocalIdentifier, substitute)
 import Support (assert)
+import TypeChecker.Meta (applyCodomain, freshMeta, orderedMetaIds, solvePattern, zonk)
 import TypeChecker.Types (Context (..), DataInfo (..), Elab, emptyContext, enterBinder, extendContextDefinition, extendContextLet, extendContextMutualDefinitions, extendContextPartialDefinition, extendContextType, freshLocal, openBinder, recordPartialWitness, reserveNumbers, runElab, storeConstructor, storeData, storeGlobalType, storeRecord)
+import TypeChecker.Unify (unify)
 import TypeChecker.Universe (peelIndexTelescope)
 
 -- | run every group.
@@ -28,10 +30,12 @@ testBinderRenaming :: IO ()
 testBinderRenaming = do
     testRanges
     testStoredBinders
+    testStoredForms
     testStoredTelescopes
     testChosenNames
     testRecordSubject
     testEnteredBinders
+    testDependentMetavariables
     testIndexNames
     testUnboundVariables
     testHiddenFields
@@ -75,6 +79,28 @@ testStoredBinders = mapM_ separated terms
         assert (not (null bound)) (label ++ ": no binder is renamed")
         assert (alphaEquivalent stored term) (label ++ ": the meaning changes")
         assert (freeVariables stored == freeVariables term) (label ++ ": the free variables change")
+
+{- | what a context keeps of a global name has binders with negative numbers only.
+the names that are bound around it, which are local, are kept as they are given.
+-}
+testStoredForms :: IO ()
+testStoredForms = do
+    mapM_ (\(label, stored) -> assert (all (< 0) (numbersOf stored) && not (null (numbersOf stored))) (label ++ " keeps the number of a binder")) kept
+    assert (Map.lookup (numbered 5) (contextTypes (extendContextType (numbered 5) term emptyContext)) == Just term) "the type of a local name is changed"
+  where
+    name = Identifier "stored"
+    term = arrow 3 (variable 3)
+    typeOf context = Map.findWithDefault term name (contextTypes context)
+    valueOf context = Map.findWithDefault term name (contextValues context)
+    kept =
+        [ ("the type of a global", typeOf (storeGlobalType name term emptyContext))
+        , ("the type of an assumed global", typeOf (extendContextType name term emptyContext))
+        , ("the type of a constructor", typeOf (storeConstructor name term emptyContext))
+        , ("the type of a definition", typeOf (extendContextDefinition name term term emptyContext))
+        , ("the value of a definition", valueOf (extendContextDefinition name term term emptyContext))
+        , ("the type of a member of a group", typeOf (extendContextMutualDefinitions [(False, name, term, term)] emptyContext))
+        , ("the value of a member of a group", valueOf (extendContextMutualDefinitions [(False, name, term, term)] emptyContext))
+        ]
 
 -- | the parameters of a declaration are renamed in the later domains and in what they bind, and in nothing else.
 testStoredTelescopes :: IO ()
@@ -122,6 +148,29 @@ testEnteredBinders = do
     assert (numbersFrom (traverse (\name -> enterBinder emptyContext name []) [numbered (-2), numbered 5, Identifier "x"]) == Right [1, 3, 5]) "a binder that the checker made keeps its number"
     assert (numbersFrom (replicateM 2 (openBinder emptyContext (numbered 4) [])) == Right [1, 3]) "a binder of a type keeps its number"
     assert (numbersFrom (pure <$> openBinder (extendContextType (numbered 4) (Universe TypeLevel) emptyContext) (numbered 4) []) == Right [1]) "a binder of a type takes the number of a variable in scope"
+
+{- | a metavariable made below a binder may be solved by an expression that mentions the binder.
+the binder keeps its number then, unless a variable in scope has that number. when the binder is
+replaced by an argument or becomes a parameter of a solution, the metavariable may not mention it any
+more, and two binders opened together are a variable that no metavariable made outside can mention.
+-}
+testDependentMetavariables :: IO ()
+testDependentMetavariables = do
+    assert (numbersFrom (opened emptyContext) == Right [3]) "a binder that a metavariable can mention gets another number"
+    assert (numbersFrom (opened inner) == Right [1]) "a binder that a metavariable can mention takes the number of a variable in scope"
+    assert (isRight (runElab (below >>= solvedByBinder))) "a metavariable cannot be solved by the binder above it"
+    assert (isLeft (runElab (below >>= applyCodomain (numbered 3) (Universe TypeLevel) >>= solvedByBinder))) "a codomain keeps a metavariable that mentions the parameter after it was replaced"
+    assert (isLeft (runElab (below >>= asSolution >>= solvedByBinder))) "a solution keeps a metavariable that mentions its parameter"
+    assert (isLeft (runElab (below >>= \body -> unify inner (arrow 3 body) (arrow 5 (variable 5))))) "a metavariable is solved by the variable of two binders below which it was not made"
+  where
+    inner = extendContextType (numbered 3) (Universe TypeLevel) emptyContext
+    below = freshMeta inner (Universe TypeLevel)
+    opened context = below >>= \body -> pure <$> openBinder context (numbered 3) [body]
+    solvedByBinder body = unify inner body (variable 3)
+    asSolution body = do
+        solved <- freshMeta emptyContext (arrow 3 (Universe TypeLevel))
+        mapM_ (\solvedId -> solvePattern inner solvedId [(Explicit, numbered 3)] body) (orderedMetaIds solved)
+        zonk body
 
 {- | the indices of a datatype come into scope as new variables, also when a definition gives the kind.
 the binders of a stored definition have negative numbers, and one in scope could meet another.
