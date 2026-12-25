@@ -1,0 +1,36 @@
+{-# LANGUAGE OverloadedStrings #-}
+
+-- author: Walter Linhares
+-- created: 2026-12-25
+-- modified: 2026-12-25
+
+{- | the datatypes that the types of literals and primitive operations name.
+
+the core has no datatype of its own except the empty one. a string literal is a list of characters
+and a comparison returns a truth value, so their types name datatypes that the program declares, and
+the values the core computes are built from the constructors of those datatypes. both are only right
+for one declaration of each name, which is written here. with another one a literal could be a member
+of a type that no constructor builds.
+-}
+module Core.BuiltinData (
+    builtinDeclaration,
+) where
+
+import AST (Identifier (..), Visibility (..))
+import Core.Syntax (DataDecl (..), GlobalRef (..), Term (..), typeSort)
+import qualified Data.Map.Strict as Map
+
+-- | the declaration that a name of the literals and primitive operations must have, or nothing for any other name.
+builtinDeclaration :: Identifier -> Maybe DataDecl
+builtinDeclaration name = case name of
+    Identifier "Unit" -> Just (plain [(Identifier "Unit", itself)])
+    Identifier "Bool" -> Just (plain [(Identifier "False", itself), (Identifier "True", itself)])
+    Identifier "Nat" -> Just (plain [(Identifier "Zero", itself), (Identifier "Succ", Pi Explicit itself itself)])
+    Identifier "Maybe" -> Just (overType [(Identifier "Nothing", applied 0), (Identifier "Just", Pi Explicit (Bound 0) (applied 1))])
+    Identifier "List" -> Just (overType [(Identifier "[]", applied 0), (Identifier ":", Pi Explicit (Bound 0) (Pi Explicit (applied 1) (applied 2)))])
+    _ -> Nothing
+  where
+    itself = Global (DataRef name)
+    applied = Application Explicit itself . Bound
+    plain constructors = DataDecl typeSort 0 (Map.fromList constructors)
+    overType constructors = DataDecl (Pi Explicit typeSort typeSort) 1 (Map.map (Pi Implicit typeSort) (Map.fromList constructors))

@@ -173,6 +173,10 @@ data TypeError
     | -- | two datatypes that need each other, each with the level of its sort.
       GroupSortMismatch Identifier UniverseLevel Identifier UniverseLevel
     | ReservedDataTypeName Identifier
+    | -- | a datatype that a literal or a primitive operation names, declared in another way or not at all.
+      NonstandardData Identifier
+    | -- | a datatype with a constructor of the standard lists, and that constructor.
+      ReservedListConstructor Identifier Identifier
     | CannotRedefineName Identifier
     | NonTerminatingDefinition Identifier (Maybe RecursionFailure)
     | MissingPartialWitness Identifier Expression

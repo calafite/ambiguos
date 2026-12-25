@@ -70,7 +70,7 @@ cabal run ambiguos -- compile program.amb --emit-closed-lcnf
 cabal run ambiguos -- compile program.amb --emit-ll
 ```
 
-> **Note on `emptyContext` and `import prelude`**: Standalone `.amb` files start from `emptyContext` and do not implicitly import `prelude.amb`. Any file using standard types (`Bool`, `Nat`, `Maybe`, `List`, `Ordering`), type classes (`Eq`, `Ord`, `Functor`, `Monad`), guards/conditionals, or `IO` helpers should begin with `import prelude`.
+> **Note on `emptyContext` and `import prelude`**: Standalone `.amb` files start from `emptyContext` and do not implicitly import `prelude.amb`. A file that declares `List`, `Bool`, `Maybe`, `Unit` or `Nat` itself must declare them as the prelude does before a literal or a primitive operation can use them. Any file using standard types (`Bool`, `Nat`, `Maybe`, `List`, `Ordering`), type classes (`Eq`, `Ord`, `Functor`, `Monad`), guards/conditionals, or `IO` helpers should begin with `import prelude`.
 
 ### CLI Subcommands
 
@@ -478,6 +478,7 @@ The test suite (`test/Main.hs`) exercises:
 - **Well Founded Tests** (`test/WellFoundedTests.hs`): `Acc`, `accRec`, `WellFounded` and `wellFoundedFix` in the kernel, in `byRun`, in a strict run and in compiled code, attacks with false or partial accessibility proofs, data hidden in a proof, a proof of the wrong relation, and the budget sentence.
 - **Proof Conversion Tests** (`test/ProofConversionTests.hs`, `test/CoreProofConversionTests.hs`): a closed proof whose reduction never ends, compared with another proof in every place that compares two terms, each under a time limit; the eliminators that must still compute on data; and the same questions asked to the Core alone on terms built by hand.
 - **Termination Tests** (`test/TerminationTests.hs`, `test/CoreTerminationTests.hs`): recursion on a value of a variable type, on a field declared with a parameter, behind a local function, an instance or a partner, refused with the position and the reason, beside the recursions that must stay accepted; and the analysis of the Core alone on environments built by hand.
+- **Builtin Data Tests** (`test/BuiltinDataTests.hs`): literals, primitive operations, `byRun` and operators over datatypes and classes that take a standard name with another declaration, on source text for the elaborator and on environments built by hand for the Core.
 - **Prelude Trust Tests** (`test/PreludeTrustTests.hs`): libraries that take the file name of the prelude, in the same and in another directory, an axiom that such a library uses, and programs that depend on a decision of the real prelude through a type, a value, a declaration, an instance or a recorded fact.
 - **Datatype Group Tests** (`test/DatatypeGroupTests.hs`): parameters that change in a field, behind a definition, in the result of a function and in a partner, members of different sorts, and the forms that stay valid, refused by the elaborator on source text and by the Core on environments built by hand.
 - **Declaration Order Tests** (`test/DeclarationOrderTests.hs`): a datatype in the arguments of its own result, plainly, behind other constructs and through a mutual partner, and in its own kind, refused by the elaborator on source text and by the Core on environments built by hand.

@@ -39,6 +39,7 @@ import CoreProofConversionTests (testCoreProofConversion)
 import CoreReadingTests (testCoreReading)
 import BinderRenamingTests (testBinderRenaming)
 import BinderSeparationTests (testBinderSeparation)
+import BuiltinDataTests (testBuiltinData)
 import DatatypeGroupTests (testDatatypeGroups)
 import CoreIrrelevanceTests (testCoreIrrelevance)
 import CorePropTests (testCoreProp)
@@ -137,6 +138,7 @@ main = do
     testBinderRenaming
     testBinderSeparation preludeContext
     testDatatypeGroups preludeContext
+    testBuiltinData
     testIrrelevance preludeContext
     testIdentity preludeContext
     testInjectivity preludeContext

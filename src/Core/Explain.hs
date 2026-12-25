@@ -2,7 +2,7 @@
 
 -- author: Walter Linhares
 -- created: 2026-12-23
--- modified: 2026-12-24
+-- modified: 2026-12-25
 
 {- | readable text for failures of the independent core.
 
@@ -69,6 +69,7 @@ explainCoreError coreError = case coreError of
     DuplicateReflAlternative -> "a match on an identity proof has two alternatives for reflexivity"
     ByRunNotClosed expression -> "a byRun expression is not closed: " <> termText expression
     UnrecordedByRunFact expression -> "no run fact is recorded for the byRun expression " <> termText expression
+    NonstandardData name -> "the datatype '" <> prettyIdentifier name <> "' is not the one that literals and primitive operations use"
 
 {- | render a validation failure, naming where an exhausted budget happened.
 

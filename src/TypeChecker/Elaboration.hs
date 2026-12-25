@@ -2,7 +2,7 @@
 
 -- author: Walter Linhares
 -- created: 2026-11-16
--- modified: 2026-12-24
+-- modified: 2026-12-25
 
 module TypeChecker.Elaboration (
     tupleValue,
@@ -52,6 +52,7 @@ import Evaluation.Strict (
     renderStrictValue,
  )
 import Substitution (freeVariables, freshLocalIdentifier, substitute)
+import TypeChecker.BuiltinData (requireBuiltinData, requireOperationData)
 import TypeChecker.Meta (
     applyCodomain,
     freshMeta,
@@ -165,12 +166,7 @@ checkIsType context expression =
             Tuple [] -> synthesizeElab typeCtx (Variable (Identifier "Unit"))
             Tuple [x] -> checkIsType context x
             _ | Just listType <- listTypeSugar expression -> checkIsType context listType
-            Tuple (x : xs) -> do
-                (left, leftUniverse) <- checkIsType context x
-                (right, rightUniverse) <- checkIsType context (Tuple xs)
-                levelL <- extractUniverse context leftUniverse
-                levelR <- extractUniverse context rightUniverse
-                pure (Application Explicit (Application Explicit (Variable (Identifier "Pair")) left) right, Universe (simplifyUMax levelL levelR))
+            Tuple (x : xs) -> checkIsType context (Application Explicit (Application Explicit (Variable (Identifier "Pair")) x) (Tuple xs))
             _ -> do
                 -- only a type head shared with a constructor needs an explicit
                 -- type interpretation. elsewhere, each argument's expected
@@ -198,13 +194,13 @@ synthesizeElab context expression = case expression of
     Literal (LitInt n) -> pure (Literal (LitInt n), PrimType PTInt)
     Literal (LitFloat _) -> pure (expression, PrimType PTFloat)
     Literal (LitChar _) -> pure (expression, PrimType PTChar)
-    Literal (LitString _) -> pure (expression, listCharType)
+    Literal (LitString _) -> (expression, listCharType) <$ requireBuiltinData context listCharType
     Tuple [] -> synthesizeElab context (Variable (Identifier "unit"))
     Tuple elements -> synthesizeTuple context elements
     PrimType PTIO -> pure (PrimType PTIO, primitiveTypeArity)
     PrimType PTArray -> pure (PrimType PTArray, primitiveTypeArity)
     PrimType primitiveType -> pure (PrimType primitiveType, Universe TypeLevel)
-    PrimOp operation -> pure (expression, primitiveOpType operation)
+    PrimOp operation -> (expression, primitiveOpType operation) <$ requireBuiltinData context (primitiveOpType operation)
     MetaVar i -> synthesizeMetaVariable context i
     Hole mName -> synthesizeHole context mName
     Annotation term annotationType -> synthesizeAnnotation context term annotationType
@@ -226,7 +222,9 @@ synthesizeElab context expression = case expression of
 synthesizeVariable :: Context -> Identifier -> Elab (Expression, Expression)
 synthesizeVariable context identifier =
     case lookupVisible identifier context of
-        Right rawType -> instantiateLeadingImplicits context (Variable identifier) rawType
+        Right rawType -> do
+            requireOperationData context identifier rawType
+            instantiateLeadingImplicits context (Variable identifier) rawType
         Left err -> case qualifiedProjection context identifier of
             Just (record, field) -> synthesizeProjection context (Variable record) field
             Nothing -> throwError err
@@ -253,7 +251,7 @@ synthesizeApplicationHead context expression = case expression of
     Located sp inner -> localSpan sp (synthesizeApplicationHead context inner)
     Variable identifier
         | Right rawType <- lookupVisible identifier context ->
-            pure (Variable identifier, rawType)
+            (Variable identifier, rawType) <$ requireOperationData context identifier rawType
     _ -> synthesizeElab context expression
 
 synthesizeUniverse :: UniverseLevel -> Elab (Expression, Expression)
@@ -302,6 +300,7 @@ synthesizeAnnotation context term annotationType = do
 
 synthesizeByRun :: Context -> Expression -> Elab (Expression, Expression)
 synthesizeByRun context rawBool = do
+    requireBuiltinData context (Variable (Identifier "Bool"))
     elabBool <- checkElab context rawBool (Variable (Identifier "Bool"))
     solvePendingInstances
     zonkedBool <- zonk elabBool
@@ -811,7 +810,7 @@ checkExpression context expression zonkedExpected whnfExpected = case (expressio
     (Literal (LitInt number), PrimType PTFloat) -> pure (Literal (LitFloat (fromIntegral number)))
     (Literal (LitFloat number), PrimType PTFloat) -> pure (Literal (LitFloat number))
     (Literal (LitChar character), PrimType PTChar) -> pure (Literal (LitChar character))
-    (Literal (LitString stringValue), ty) | ty == listCharType -> pure (Literal (LitString stringValue))
+    (Literal (LitString stringValue), ty) | ty == listCharType -> Literal (LitString stringValue) <$ requireBuiltinData context listCharType
     (Hole name, _) -> checkHole context name zonkedExpected
     (Lambda Explicit parameter maybeType body, Pi Explicit binder domain codomain) ->
         checkLambda context Explicit parameter maybeType body binder domain codomain
@@ -898,7 +897,10 @@ checkTuple :: Context -> [Expression] -> Expression -> Elab Expression
 checkTuple context elements expected = case elements of
     [] -> checkElab context (Variable (Identifier "unit")) expected
     _ -> case expected of
-        Universe _ -> fst <$> checkIsType context (Tuple elements)
+        Universe _ -> do
+            (elaborated, universe) <- checkIsType context (Tuple elements)
+            unify context universe expected
+            pure elaborated
         _ -> checkElab context (tupleValue elements) expected
 
 checkHole :: Context -> Maybe Identifier -> Expression -> Elab Expression

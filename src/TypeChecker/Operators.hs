@@ -3,7 +3,7 @@
 {-
 author: Walter Linhares
 created: 2026-11-29
-modified: 2026-12-18
+modified: 2026-12-25
 -}
 
 module TypeChecker.Operators (
@@ -15,15 +15,19 @@ import AST (Expression (..), Identifier (..), PrimOp (..), PrimType (..), Visibi
 import qualified Data.Map.Strict as Map
 import qualified Data.Set as Set
 import Substitution (freeVariables, freshLocalIdentifier)
+import TypeChecker.BuiltinData (requireBuiltinData)
 import TypeChecker.Meta (unfoldApp, zonk)
-import TypeChecker.Primitives (coerceNumeric, numericKind, numericPrimitive)
+import TypeChecker.Primitives (coerceNumeric, numericKind, numericPrimitive, primitiveOpType)
 import TypeChecker.Types (Context (..), Elab, TypeError (..), throwError, weakHeadNormalType)
 import TypeChecker.Unify (resolveOrDeferInstance, unify)
+
+-- | how a term is elaborated and its type found, given by the caller to avoid a cycle of modules.
+type Synthesis = Context -> Expression -> Elab (Expression, Expression)
 
 {- | elaborates prefix negation from the operand type.
 primitive numeric types use primitive operations, while other types may use an instance.
 -}
-numericNegation :: (Context -> Expression -> Elab (Expression, Expression)) -> Context -> Expression -> Elab (Expression, Expression)
+numericNegation :: Synthesis -> Context -> Expression -> Elab (Expression, Expression)
 numericNegation synthesizeTerm context operand = do
     (elabOperand, operandType0) <- synthesizeTerm context operand
     operandType <- weakHeadNormalType context <$> zonk operandType0
@@ -40,7 +44,7 @@ numericNegation synthesizeTerm context operand = do
             _
                 | Map.member negClass (contextRecords context) -> do
                     dict <- resolveOrDeferInstance context (Application Explicit (Variable negClass) operandType)
-                    let method = Application Instance (Application Implicit (Variable (Identifier "negate")) operandType) dict
+                    method <- methodAt synthesizeTerm context (Identifier "negate") operandType dict [operandType] operandType
                     pure (Application Explicit method elabOperand, operandType)
                 | otherwise -> primitiveNegation IntNeg PTInt
   where
@@ -49,7 +53,7 @@ numericNegation synthesizeTerm context operand = do
 {- | elaborates a binary operator using primitive types or class instances.
 aliases are normalized before selection and the result keeps the resolved type.
 -}
-numericBinary :: (Context -> Expression -> Elab (Expression, Expression)) -> Context -> Identifier -> Expression -> Expression -> Elab (Expression, Expression)
+numericBinary :: Synthesis -> Context -> Identifier -> Expression -> Expression -> Elab (Expression, Expression)
 numericBinary synthesizeTerm context op left right = do
     (elabLeft, leftType0) <- synthesizeTerm context left
     (elabRight, rightType0) <- synthesizeTerm context right
@@ -66,10 +70,8 @@ numericBinary synthesizeTerm context op left right = do
                 _ | listOperand leftType || listOperand rightType -> do
                     unify context leftType rightType
                     resultType <- zonk leftType
-                    (appendFunction, appendType) <- synthesizeTerm context (Variable (Identifier "append"))
-                    unify context appendType (appendFunctionType context resultType)
-                    appendFunction' <- zonk appendFunction
-                    pure (Application Explicit (Application Explicit appendFunction' elabLeft) elabRight, resultType)
+                    appendFunction <- functionOf synthesizeTerm context (Variable (Identifier "append")) [resultType, resultType] resultType
+                    pure (Application Explicit (Application Explicit appendFunction elabLeft) elabRight, resultType)
                 _ -> arithmetic elabLeft elabRight leftType rightType
         Identifier "==" -> equality False elabLeft elabRight leftType rightType
         Identifier "/=" -> equality True elabLeft elabRight leftType rightType
@@ -109,20 +111,22 @@ numericBinary synthesizeTerm context op left right = do
                         resolveOrDeferInstance
                             context
                             (Application Explicit (Variable (Identifier "Eq")) commonType)
-                    let eqAtType = Application Implicit (Variable (Identifier "==")) commonType
-                        eqWithDict = Application Instance eqAtType dictExpr
-                        core = Application Explicit (Application Explicit eqWithDict elabLeft) elabRight
-                        result =
-                            if negated
-                                then Application Explicit (Variable (Identifier "not")) core
-                                else core
+                    method <- methodAt synthesizeTerm context (Identifier "==") commonType dictExpr [commonType, commonType] boolType
+                    result <- negatedWhen negated (Application Explicit (Application Explicit method elabLeft) elabRight)
                     pure (result, boolType)
 
     {- \| applies a primitive equality operation and optional negation. -}
     eqPrim negated prim elabLeft elabRight = do
-        let core = Application Explicit (Application Explicit (PrimOp prim) elabLeft) elabRight
-            result = if negated then Application Explicit (Variable (Identifier "not")) core else core
+        requireBuiltinData context (primitiveOpType prim)
+        result <- negatedWhen negated (Application Explicit (Application Explicit (PrimOp prim) elabLeft) elabRight)
         pure (result, boolType)
+
+    {- \| applies the negation that the program declares, when the operator asks for it. -}
+    negatedWhen negated comparison
+        | negated = do
+            negation <- functionOf synthesizeTerm context (Variable (Identifier "not")) [boolType] boolType
+            pure (Application Explicit negation comparison)
+        | otherwise = pure comparison
 
     {- \| selects numeric primitives or a class-based arithmetic method. -}
     arithmetic elabLeft elabRight leftType rightType = do
@@ -146,11 +150,9 @@ numericBinary synthesizeTerm context op left right = do
                     _ -> throwError (TypeMismatch leftType rightType)
                 let classType = Application Explicit (Variable (Identifier className)) commonType
                 dict <- resolveOrDeferInstance context classType
-                let method = Application Implicit (Variable op) commonType
-                    core = Application Explicit (Application Instance method dict) elabLeft
-                    result = Application Explicit core elabRight
-                    comparison = className == "Ord"
-                pure (result, if comparison then boolType else commonType)
+                let resultType = if className == "Ord" then boolType else commonType
+                method <- methodAt synthesizeTerm context op commonType dict [commonType, commonType] resultType
+                pure (Application Explicit (Application Explicit method elabLeft) elabRight, resultType)
       where
         {- \| coerces operands and applies the selected numeric primitive. -}
         primitiveArithmetic targetKind = do
@@ -161,6 +163,7 @@ numericBinary synthesizeTerm context op left right = do
             case numericPrimitive op targetKind of
                 Nothing -> throwError (TypeMismatch target leftType)
                 Just primitive -> do
+                    requireBuiltinData context (primitiveOpType primitive)
                     let core = Application Explicit (Application Explicit (PrimOp primitive) left') right'
                     pure (core, if comparison then boolType else target)
 
@@ -191,12 +194,27 @@ numericBinary synthesizeTerm context op left right = do
         (Variable (Identifier "List"), [(_, element)]) -> element == PrimType PTChar
         _ -> False
 
-{- | builds an append function type with fresh identities for both arguments.
-the ids avoid all locals and free variables already present in the context.
+{- | a method of a class at a type, given with its dictionary, the types of its operands and that of its result.
+an operator gives the type of its result itself, so the method that the program declares must have it.
 -}
-appendFunctionType :: Context -> Expression -> Expression
-appendFunctionType context resultType =
-    let used = Set.union (Set.fromList (contextLocals context)) (freeVariables resultType)
-        first = freshLocalIdentifier (Identifier "_") used
-        second = freshLocalIdentifier (Identifier "_") (Set.insert first used)
-     in Pi Explicit first resultType (Pi Explicit second resultType resultType)
+methodAt :: Synthesis -> Context -> Identifier -> Expression -> Expression -> [Expression] -> Expression -> Elab Expression
+methodAt synthesizeTerm context name carrier dictionary =
+    functionOf synthesizeTerm context (Application Instance (Application Implicit (Variable name) carrier) dictionary)
+
+-- | elaborates a function that an operator stands for and requires its type to be the one of the operator.
+functionOf :: Synthesis -> Context -> Expression -> [Expression] -> Expression -> Elab Expression
+functionOf synthesizeTerm context function operandTypes resultType = do
+    (elaborated, functionType) <- synthesizeTerm context function
+    unify context functionType (functionTypeOf context operandTypes resultType)
+    zonk elaborated
+
+{- | builds the type of a function from the types of its arguments and of its result.
+every argument gets a fresh identity that avoids the locals and free variables of the context.
+-}
+functionTypeOf :: Context -> [Expression] -> Expression -> Expression
+functionTypeOf context operandTypes resultType = foldr arrow (const resultType) operandTypes used
+  where
+    used = Set.unions (Set.fromList (contextLocals context) : map freeVariables (resultType : operandTypes))
+    arrow domain rest taken =
+        let argument = freshLocalIdentifier (Identifier "_") taken
+         in Pi Explicit argument domain (rest (Set.insert argument taken))

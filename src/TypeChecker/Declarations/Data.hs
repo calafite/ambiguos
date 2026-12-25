@@ -3,7 +3,7 @@
 {-
 author: Walter Linhares
 created: 2026-11-29
-modified: 2026-12-24
+modified: 2026-12-25
 -}
 
 module TypeChecker.Declarations.Data (
@@ -20,6 +20,7 @@ import Data.Text (Text)
 import Pretty (prettyIdentifier)
 import SourceResolution (resolveStatements)
 import Substitution (freeVariables)
+import TypeChecker.BuiltinData (checkListConstructors)
 import TypeChecker.Elaboration (checkElab, checkIsType, synthesizeElab)
 import TypeChecker.Meta (unfoldApp, zonk)
 import TypeChecker.Mutual (ElabOps (..), elaborateDeclaredTypeWith, freeTypeVariables)
@@ -162,6 +163,7 @@ checkMutualDataDeclarationsResolved context decls = do
                         )
                         constructors
             let dataInfo = DataInfo elabParams indices elabUniv localConstructors
+            checkListConstructors dataName dataInfo
             pure (dataName, dataInfo, fullConstructors)
 
     checkCon groupNames dataName elabParams indices pCtx lvl (cName, cType) = do

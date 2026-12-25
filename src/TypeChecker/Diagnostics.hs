@@ -2,7 +2,7 @@
 
 -- author: Walter Linhares
 -- created: 2026-11-16
--- modified: 2026-12-24
+-- modified: 2026-12-25
 
 module TypeChecker.Diagnostics (
     renderGoals,
@@ -348,6 +348,10 @@ renderTypeError rawMetaNames typeError =
                     <> exprText (Universe otherLevel)
             ReservedDataTypeName (Identifier dName) ->
                 "Cannot declare built-in data type '" <> dName <> "'"
+            NonstandardData (Identifier dName) ->
+                "The datatype '" <> dName <> "' is not the one that literals and primitive operations use; import the prelude or declare it as there"
+            ReservedListConstructor (Identifier dName) (Identifier constructor) ->
+                "The datatype '" <> dName <> "' cannot have the constructor '" <> constructor <> "', which belongs to the standard list; give it another name"
             CannotRedefineName (Identifier name) ->
                 "Cannot redefine existing data type or constructor '" <> name <> "'"
             CannotDerive (Identifier className) (Identifier typeName) reason ->

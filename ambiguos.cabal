@@ -71,6 +71,7 @@ library
                     , Core.Finding
                     , Core.Gate
                     , Core.Explain
+                    , Core.BuiltinData
                     , Core.DatatypeGroup
                     , Core.DeclarationOrder
                     , Core.Dictionary
@@ -124,6 +125,7 @@ library
                     , TypeChecker.ProofErasure
                     , TypeChecker.RunEnvironment
                     , TypeChecker.CaseCongruence
+                    , TypeChecker.BuiltinData
                     , TypeChecker.CaseSplit
                     , TypeChecker.Elaboration
                     , TypeChecker.Operators
@@ -209,6 +211,8 @@ test-suite ambiguos-test
                     , CoreReadingTests
                     , BinderRenamingTests
                     , BinderSeparationTests
+                    , BuiltinDataTests
+                    , StandardData
                     , DatatypeGroupTests
                     , CorePropTests
                     , CoreIdentityTests

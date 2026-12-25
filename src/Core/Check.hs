@@ -2,7 +2,7 @@
 
 -- author: Walter Linhares
 -- created: 2026-12-07
--- modified: 2026-12-24
+-- modified: 2026-12-25
 
 module Core.Check (
     CoreError (..),
@@ -19,10 +19,11 @@ module Core.Check (
 import AST (AxiomConstant (..), Identifier (..), Literal (..), PrimOp (..), PrimType (..), QuotientConstant (..), Visibility (..), propRank, typeRank)
 import Control.Monad (when)
 import Control.Monad.State.Strict (StateT (..), evalStateT, get, put)
+import Core.BuiltinData (builtinDeclaration)
 import Core.Check.Case (CaseOps (..), inferCase, reduceCase, termToStringLiteral)
 import Core.Check.Primitive (PrimitiveValue (..), integerArity, integerOperation)
 import Core.Error (CoreError (..))
-import Core.Syntax (CaseAlt (..), DataDecl (coreDataConstructors, coreDataParameterCount, coreDataType), GlobalEnv (..), GlobalRef (..), Term (..), alternativeBody, globalTypeOf, typeSort)
+import Core.Syntax (CaseAlt (..), DataDecl (coreDataConstructors, coreDataParameterCount), GlobalEnv (..), GlobalRef (..), Term (..), alternativeBody, globalTypeOf, typeSort)
 import Core.Term (applicationSpine, applyMany, isClosedCore, shift, substituteTop)
 import qualified Data.Map.Strict as Map
 import Data.Maybe (fromMaybe)
@@ -593,14 +594,14 @@ infer env locals term = case term of
         LitFloat _ -> Right (PrimitiveType PTFloat)
         LitChar _ -> Right (PrimitiveType PTChar)
         LitString _ -> do
-            checkBuiltinData env (Identifier "List") (Pi Explicit typeSort typeSort)
+            checkBuiltinData env (Identifier "List")
             Right charList
     PrimitiveType PTIO -> Right (Pi Explicit typeSort typeSort)
     PrimitiveType PTArray -> Right (Pi Explicit typeSort typeSort)
     PrimitiveType _ -> Right typeSort
     PrimitiveOp operation -> do
         let opType = primitiveOpType operation
-        mapM_ (\name -> maybe (Right ()) (checkBuiltinData env name) (expectedBuiltinKind name)) (Set.toList (Set.fromList (termDataRefs opType)))
+        mapM_ (checkBuiltinData env) (Set.toList (Set.fromList (termDataRefs opType)))
         Right opType
     Identity -> Right (identityTypeOver typeSort)
     Reflexivity -> Right (reflexivityTypeOver typeSort)
@@ -614,12 +615,7 @@ infer env locals term = case term of
         let boolName = Identifier "Bool"
             boolType = Global (DataRef boolName)
             trueRef = ConstructorRef boolName (Identifier "True")
-        checkBuiltinData env boolName typeSort
-        case globalTypeOf env trueRef of
-            Nothing -> Left (UnboundGlobal trueRef)
-            Just trueTy -> do
-                ok <- convertible env trueTy boolType
-                when (not ok) (Left (TypeMismatch boolType trueTy))
+        checkBuiltinData env boolName
         check env [] body boolType
         if any (sameCoreTerm body) (Map.elems (globalRunFacts env))
             then pure (identityApplied boolType body (Global trueRef))
@@ -753,22 +749,17 @@ check env locals term expected = do
     accepted <- convertibleIn env locals actual expected
     when (not accepted) (Left (TypeMismatch expected actual))
 
-checkBuiltinData :: GlobalEnv -> Identifier -> Term -> Either CoreError ()
-checkBuiltinData env name expectedKind = case Map.lookup name (globalDataDeclarations env) of
+-- | refuse a type of a literal or an operation when a datatype that it names is
+-- not declared exactly as the core reads it. the constructors are compared too,
+-- since a literal is a member that none of them builds.
+checkBuiltinData :: GlobalEnv -> Identifier -> Either CoreError ()
+checkBuiltinData env name = case Map.lookup name (globalDataDeclarations env) of
     Nothing -> Left (UnboundGlobal (DataRef name))
-    Just decl -> do
-        ok <- convertible env (coreDataType decl) expectedKind
-        when (not ok) (Left (TypeMismatch expectedKind (coreDataType decl)))
+    declared
+        | declared == builtinDeclaration name -> Right ()
+        | otherwise -> Left (NonstandardData name)
 
-expectedBuiltinKind :: Identifier -> Maybe Term
-expectedBuiltinKind name = case name of
-    Identifier "Nat" -> Just typeSort
-    Identifier "Bool" -> Just typeSort
-    Identifier "Unit" -> Just typeSort
-    Identifier "List" -> Just (Pi Explicit typeSort typeSort)
-    Identifier "Maybe" -> Just (Pi Explicit typeSort typeSort)
-    _ -> Nothing
-
+-- | the datatypes that a term mentions.
 termDataRefs :: Term -> [Identifier]
 termDataRefs term = case term of
     Global (DataRef name) -> [name]

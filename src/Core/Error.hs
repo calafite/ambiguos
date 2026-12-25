@@ -1,6 +1,6 @@
 -- author: Walter Linhares
 -- created: 2026-12-08
--- modified: 2026-12-23
+-- modified: 2026-12-25
 module Core.Error (CoreError (..)) where
 
 import AST (Identifier, Literal, Visibility)
@@ -35,4 +35,5 @@ data CoreError
     | DuplicateReflAlternative
     | ByRunNotClosed !Term
     | UnrecordedByRunFact !Term
+    | NonstandardData !Identifier
     deriving (Eq, Show)

@@ -2,7 +2,7 @@
 
 -- author: Walter Linhares
 -- created: 2026-12-08
--- modified: 2026-12-23
+-- modified: 2026-12-25
 module CoreSpecialCaseTests (testCoreSpecialCase) where
 
 import AST (Identifier (..), Literal (..), PrimType (..), Visibility (..))
@@ -10,6 +10,7 @@ import Core.Check (CoreError (..), convertible, infer, shift, substituteTop, wea
 import Core.Syntax (CaseAlt (..), DataDecl (..), GlobalEnv (..), GlobalRef (..), Term (..), emptyGlobalEnv, typeAt, typeSort)
 import qualified Data.Map.Strict as Map
 import GHC.Float (castWord64ToDouble)
+import StandardData (declarationOf)
 import Support (assert)
 
 int, float, char, stringType :: Term
@@ -31,7 +32,7 @@ identityOf :: Term -> Term -> Term -> Term
 identityOf ty left right = apply (apply (apply Identity ty) left) right
 
 environment :: GlobalEnv
-environment = emptyGlobalEnv{globalDataDeclarations = Map.fromList [(Identifier "List", DataDecl (Pi Explicit typeSort typeSort) 1 Map.empty)]}
+environment = emptyGlobalEnv{globalDataDeclarations = Map.singleton (Identifier "List") (declarationOf "List")}
 
 -- | runs the core special-case regression tests.
 testCoreSpecialCase :: IO ()

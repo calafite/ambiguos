@@ -2,7 +2,7 @@
 
 -- author: Walter Linhares
 -- created: 2026-12-07
--- modified: 2026-12-23
+-- modified: 2026-12-25
 module CoreTests (testCore) where
 
 import AST (Identifier (..), Literal (..), PrimOp (..), PrimType (..), Visibility (..))
@@ -10,6 +10,7 @@ import Core.Check (CoreError (..), check, convertible, infer)
 import Core.Syntax (CaseAlt (..), DataDecl (..), GlobalEnv (..), GlobalRef (..), Term (..), emptyGlobalEnv, typeAt, typeSort)
 import qualified Data.Map.Strict as Map
 import GHC.Float (castWord64ToDouble)
+import StandardData (declarationOf, standardData)
 import Support (assert)
 
 identityLambda :: Term
@@ -45,17 +46,7 @@ allPrimOps =
     ]
 
 signatureEnv :: GlobalEnv
-signatureEnv =
-    emptyGlobalEnv
-        { globalDataDeclarations =
-            Map.fromList
-                [ (Identifier "Nat", DataDecl typeSort 0 Map.empty)
-                , (Identifier "Bool", DataDecl typeSort 0 Map.empty)
-                , (Identifier "Unit", DataDecl typeSort 0 Map.empty)
-                , (Identifier "List", DataDecl (Pi Explicit typeSort typeSort) 1 Map.empty)
-                , (Identifier "Maybe", DataDecl (Pi Explicit typeSort typeSort) 1 Map.empty)
-                ]
-        }
+signatureEnv = emptyGlobalEnv{globalDataDeclarations = standardData}
 
 wellFormedSignature :: GlobalEnv -> Term -> Bool
 wellFormedSignature kernelEnv constant =
@@ -190,22 +181,17 @@ testCore = do
     -- built-in DataRef kind checks
     assert (infer env [] (Literal (LitString "hi")) == Left (UnboundGlobal (DataRef (Identifier "List")))) "LitString requires List in env"
     let badListEnv = env{globalDataDeclarations = Map.singleton (Identifier "List") (DataDecl typeSort 0 Map.empty)}
-    assert
-        ( case infer badListEnv [] (Literal (LitString "hi")) of
-            Left (TypeMismatch _ _) -> True
-            _ -> False
-        )
-        "LitString rejects List with wrong kind"
+    assert (infer badListEnv [] (Literal (LitString "hi")) == Left (NonstandardData (Identifier "List"))) "LitString rejects List with wrong kind"
     assert (infer env [] (PrimitiveOp IntAdd) /= Left (UnboundGlobal (DataRef (Identifier "Bool")))) "IntAdd works in minimal env without Bool"
     assert (infer env [] (PrimitiveOp NatToInt) == Left (UnboundGlobal (DataRef (Identifier "Nat")))) "NatToInt requires Nat in env"
     assert (infer env [] (PrimitiveOp IntEq) == Left (UnboundGlobal (DataRef (Identifier "Bool")))) "IntEq requires Bool in env"
     assert (infer env [] (PrimitiveOp StringIndex) == Left (UnboundGlobal (DataRef (Identifier "List")))) "StringIndex requires List and Maybe in env"
-    let listOnlyEnv = env{globalDataDeclarations = Map.singleton (Identifier "List") (DataDecl (Pi Explicit typeSort typeSort) 1 Map.empty)}
+    let listOnlyEnv = env{globalDataDeclarations = Map.singleton (Identifier "List") (declarationOf "List")}
     assert (infer listOnlyEnv [] (PrimitiveOp StringIndex) == Left (UnboundGlobal (DataRef (Identifier "Maybe")))) "StringIndex rejects missing Maybe"
     assert (infer env [] (ByRun (Literal (LitInt 1))) == Left (UnboundGlobal (DataRef (Identifier "Bool")))) "ByRun requires Bool in env"
     let boolNoTrueEnv = env{globalDataDeclarations = Map.singleton (Identifier "Bool") (DataDecl typeSort 0 Map.empty)}
     assert
-        (infer boolNoTrueEnv [] (ByRun (Literal (LitInt 1))) == Left (UnboundGlobal (ConstructorRef (Identifier "Bool") (Identifier "True"))))
+        (infer boolNoTrueEnv [] (ByRun (Literal (LitInt 1))) == Left (NonstandardData (Identifier "Bool")))
         "ByRun requires Bool.True in env"
 
     -- List constructor reduction in literal case and index checking in constructor case

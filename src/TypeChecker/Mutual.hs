@@ -2,7 +2,7 @@
 
 -- author: Walter Linhares
 -- created: 2026-11-29
--- modified: 2026-12-24
+-- modified: 2026-12-25
 
 module TypeChecker.Mutual (
     ElabOps (..),
@@ -171,7 +171,7 @@ groupMutualStatements = groupRuns . groupStatements
             let itemNodes =
                     [ (item, idx, depIndices)
                     | (idx, item@(_, _, mTy, body)) <- zip [0 :: Int ..] items
-                    , let refs = defRefs mTy body
+                    , let refs = withOperatorFunctions (defRefs mTy body)
                           depIndices =
                             [ j
                             | (j, (_, targetName, _, _)) <- zip [0 :: Int ..] items
@@ -190,6 +190,12 @@ groupMutualStatements = groupRuns . groupStatements
                         : map (\c -> freeVariablesStmt (FunctionDefinition False (clauseName c) Nothing [c])) clauses
                     )
     groupRuns (stmt : rest) = SingleStatement stmt : groupRuns rest
+
+-- | adds the functions that the operators among some names stand for, which the elaborator looks up when it reads the operator.
+withOperatorFunctions :: Set Identifier -> Set Identifier
+withOperatorFunctions names = Set.union names (Set.fromList [function | (operator, function) <- standsFor, Set.member operator names])
+  where
+    standsFor = [(Identifier "/=", Identifier "not"), (Identifier "++", Identifier "append")]
 
 sccDataRun ::
     [(Identifier, [(Visibility, Identifier, Expression)], Expression, [(Identifier, Expression)])] ->
