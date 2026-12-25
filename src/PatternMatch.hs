@@ -6,11 +6,12 @@ created: 2026-11-15
 modified: 2026-12-25
 -}
 
-module PatternMatch (compileCaseBranches, compileCaseBranchesOr, compileClauses, normalizePattern) where
+module PatternMatch (compileCaseBranches, compileCaseBranchesOr, compileClauses, defaultPatternBinder, normalizePattern, throughDefault) where
 
 import AST (CaseBranch (..), Clause (..), Expression (..), Guard (..), GuardedRhs (..), Identifier (..), Literal (..), Pattern (..), Statement (..), Visibility (..), isSourceIdentifier)
 import Data.List (nub)
 import qualified Data.Map.Strict as Map
+import Data.Maybe (isJust)
 import qualified Data.Set as Set
 import qualified Data.Text as Text
 import SourceResolution (resolveExpression)
@@ -219,6 +220,26 @@ telescopeHasFree target ((_, name, dom) : rest) =
 -- | collects binder names from a dependent telescope.
 telescopeNames :: [(Visibility, Identifier, Expression)] -> Set.Set Identifier
 telescopeNames = foldr (\(_, name, dom) acc -> Set.insert name (Set.union (freeVariables dom) acc)) Set.empty
+
+{- | the branches up to the first one that fits every value, which is the last that can run.
+the core and the compiler read the default of a match last, wherever it stands, so nothing may follow it.
+-}
+throughDefault :: [CaseBranch] -> [CaseBranch]
+throughDefault branches = case break fitsAll branches of
+    (before, first : _) -> before ++ [first]
+    (before, []) -> before
+  where
+    fitsAll branch = case branch of
+        CaseBranch pat [GuardedRhs [] _] _ -> isJust (defaultPatternBinder pat)
+        _ -> False
+
+-- | the name that a pattern gives to a value of any form, or nothing when the pattern does not fit every value.
+defaultPatternBinder :: Pattern -> Maybe (Maybe Identifier)
+defaultPatternBinder pat = case pat of
+    PatWild -> Just Nothing
+    PatVar name -> Just (Just name)
+    PatAs name PatWild -> Just (Just name)
+    _ -> Nothing
 
 -- | compiles case branches and resolves generated binders before elaboration.
 compileCaseBranches :: Identifier -> [CaseBranch] -> Expression

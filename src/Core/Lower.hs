@@ -44,7 +44,7 @@ import Data.Set (Set)
 import qualified Data.Set as Set
 import qualified Data.Text as Text
 import Core.IndexEquation (ConstructorShape (..), Equation (..), equationType, reflexivityMatch, simplerMatch)
-import PatternMatch (compileCaseBranchesOr)
+import PatternMatch (compileCaseBranchesOr, defaultPatternBinder, throughDefault)
 import Substitution (freeVariables, freshLocalIdentifier, freshLocalIdentifiers, patternBindings, substitute, substituteAll, substituteBranch)
 import TypeChecker.UniformParameters (uniformPrefixCount)
 import TypeChecker.Types (Context (..), DataInfo (..), emptyContext, extendContextDefinition, extendContextType, resolveAlias, typeConstructorContext, weakHeadNormalType)
@@ -1210,26 +1210,6 @@ nameFields names fields patterns = snd (List.mapAccumL nameField (hiddenPatternN
         (Explicit, _, []) -> ((hidden, []), PatVar fresh)
         (_, name : rest, _) -> ((rest, explicit), PatHidden name)
         (_, [], _) -> (([], explicit), PatHidden fresh)
-
-{- | the branches up to the first one that fits every value, which is the last that can run.
-the core reads the default of a match after its literals, wherever it stands, so nothing may follow it.
--}
-throughDefault :: [CaseBranch] -> [CaseBranch]
-throughDefault branches = case break fitsAll branches of
-    (before, first : _) -> before ++ [first]
-    (before, []) -> before
-  where
-    fitsAll branch = case branch of
-        CaseBranch pat [GuardedRhs [] _] _ -> isJust (defaultPatternBinder pat)
-        _ -> False
-
--- | the name that a pattern gives to a value of any form, or nothing when the pattern does not fit every value.
-defaultPatternBinder :: Pattern -> Maybe (Maybe Identifier)
-defaultPatternBinder pat = case pat of
-    PatWild -> Just Nothing
-    PatVar name -> Just (Just name)
-    PatAs name PatWild -> Just (Just name)
-    _ -> Nothing
 
 whnfMaybe :: GlobalEnv -> Term -> Maybe Term
 whnfMaybe env term = either (const Nothing) Just (Core.weakHeadNormalize env term)

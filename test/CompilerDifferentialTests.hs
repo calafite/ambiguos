@@ -1,5 +1,8 @@
 {-# LANGUAGE OverloadedStrings #-}
 
+-- author: Walter Linhares
+-- created: 2026-12-07
+-- modified: 2026-12-25
 module CompilerDifferentialTests (testCompilerDifferential) where
 
 import AST (Expression (..), Identifier (..), Literal (..), PrimOp (..), Visibility (..))
@@ -45,6 +48,12 @@ testCompilerDifferential context = do
                 , "    x | x > 10 -> 1"
                 , "      | x > 5 -> 2"
                 , "    _ -> 3"
+                , "diffAlways :: Int -> Int"
+                , "diffAlways n = case n of"
+                , "    0 -> 5"
+                , "    x | _ <- x -> 1"
+                , "    3 -> 7"
+                , "    _ -> 9"
                 , "diffWhere :: Maybe Int -> Int"
                 , "diffWhere value = case value of"
                 , "    Just n -> result"
@@ -67,6 +76,8 @@ testCompilerDifferential context = do
             , "diffGuard 11"
             , "diffGuard 7"
             , "diffGuard 1"
+            , "diffAlways 0"
+            , "diffAlways 3"
             , "diffWhere (Just 4)"
             , "diffWhere Nothing"
             ]

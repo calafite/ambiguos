@@ -39,6 +39,7 @@ import Data.Maybe (catMaybes, fromMaybe, listToMaybe)
 import qualified Data.Set as Set
 import Data.Text (Text)
 import qualified Data.Text as Text
+import PatternMatch (throughDefault)
 import Substitution (freeVariables, freshLocalIdentifier, substitute, substituteAll)
 import TypeChecker (TypeDiagnostic, synthesize)
 import TypeChecker.Elaboration (builtinTypeSignature)
@@ -904,7 +905,7 @@ eraseFlatCase context locals expected target targetType motive branches
                 (Map.insert name (RuntimeLocal runtimeVar) locals)
                 (desugarCaseBranches name branches)
                 expected
-    | otherwise = eraseSimpleCase context locals expected target targetType motive branches
+    | otherwise = eraseSimpleCase context locals expected target targetType motive (throughDefault branches)
 
 {- | lowers a flat constructor case after checking branch shape and ordering.
 unsupported patterns and missing constructor tags remain explicit failures.
