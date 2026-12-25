@@ -2,7 +2,7 @@
 
 -- author: Walter Linhares
 -- created: 2026-12-23
--- modified: 2026-12-24
+-- modified: 2026-12-25
 
 {- | what the independent core found wrong with a checked context, and which of
 those findings are disagreements with the elaborator.
@@ -22,6 +22,7 @@ module Core.Finding (
     coreErrorFinding,
     explainUnread,
     renderFinding,
+    runFinding,
 ) where
 
 import AST (Expression (MetaVar), Identifier, UniverseLevel (..))
@@ -54,6 +55,10 @@ lowerFinding goalIds subject failure =
 validationFinding :: ValidationError -> CoreFinding
 validationFinding failure =
     CoreFinding Nothing (explainValidationError failure) (not (validationErrorIsLimit failure))
+
+-- | the finding for a recorded run that is not a fact, which is never a limit.
+runFinding :: Text -> CoreFinding
+runFinding message = CoreFinding Nothing message True
 
 -- | the finding for a type error in one lowered expression.
 coreErrorFinding :: CoreError -> CoreFinding

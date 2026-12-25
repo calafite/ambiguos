@@ -884,20 +884,7 @@ checkIdentityCaseBranches synthesizeElab' checkElab' checkWheres' context elabTa
                                 pure (ctx2, [checkedA, checkedX])
                             _ -> pure (context, [])
                         let refinedCtx = applyRefinementsToContext refinements extCtx
-                            (refContext, branchExpected) =
-                                case (elabTarget, mMotive) of
-                                    (Variable targetVar, Just (mv, mtype)) ->
-                                        ( extendContextDefinition targetVar whnfTargetType conApp refinedCtx
-                                        , substitute targetVar conApp (substitute mv conApp (applyRefinements refinements mtype))
-                                        )
-                                    (Variable targetVar, Nothing) ->
-                                        ( extendContextDefinition targetVar whnfTargetType conApp refinedCtx
-                                        , substitute targetVar conApp (applyRefinements refinements expType)
-                                        )
-                                    (_, Just (mv, mtype)) ->
-                                        (refinedCtx, substitute mv conApp (applyRefinements refinements mtype))
-                                    _ ->
-                                        (refinedCtx, applyRefinements refinements expType)
+                            (refContext, branchExpected) = refineTarget elabTarget whnfTargetType conApp (fmap (applyRefinements refinements) <$> mMotive) (applyRefinements refinements expType) refinedCtx
                         rebuilt <- rebuildWith (PatCon (Identifier "Refl") checkedFields) refContext branchExpected rhss wheres
                         pure (bindReflexivityFields argPatterns unifiedA unifiedX rebuilt)
         PatCon other _ ->
@@ -1090,22 +1077,27 @@ checkConstructorBranch synthesizeElab' checkElab' checkWheres' context elabTarge
                 (\acc (vis, v, _) -> Application vis acc (applyRefinements allRefs (Variable v)))
                 (Variable con)
                 binders
-        refinedExp = applyRefinements allRefs expType
-        (refContext, branchExpected) =
-            case (elabTarget, mMotive) of
-                (Variable targetVar, Just (mv, mtype)) ->
-                    let refinedMotive = applyRefinements allRefs mtype
-                     in ( extendContextDefinition targetVar whnfTargetType conApp nestedContext
-                        , substitute targetVar conApp (substitute mv conApp refinedMotive)
-                        )
-                (Variable targetVar, Nothing) ->
-                    ( extendContextDefinition targetVar whnfTargetType conApp nestedContext
-                    , substitute targetVar conApp refinedExp
-                    )
-                (_, Just (mv, mtype)) ->
-                    (nestedContext, substitute mv conApp (applyRefinements allRefs mtype))
-                _ -> (nestedContext, refinedExp)
+        (refContext, branchExpected) = refineTarget elabTarget whnfTargetType conApp (fmap (applyRefinements allRefs) <$> mMotive) (applyRefinements allRefs expType) nestedContext
     checkAndRebuildBranch synthesizeElab' checkElab' checkWheres' refContext branchExpected (checkedPattern con parameterCount binders nestedPatterns) rhss wheres
+
+{- | what a branch knows of the matched value: the context of the branch and the type it has to give.
+a variable of the function is the constructor of the branch, in the context and in the type. a name of the
+module keeps its definition: a branch only assumes that the name has the constructor, and a run, or a proof
+by computation, must not believe it. there the type is the written motive at the constructor, or without a
+motive the expected type with the constructor for the name.
+-}
+refineTarget :: Expression -> Expression -> Expression -> Maybe (Identifier, Expression) -> Expression -> Context -> (Context, Expression)
+refineTarget target targetType value motive expected context = case target of
+    Variable name
+        | isLocalVariable context name -> (extendContextDefinition name targetType value context, substitute name value (stated expected))
+        | otherwise -> (context, stated (substitute name value expected))
+    _ -> (context, stated expected)
+  where
+    stated unwritten = maybe unwritten (\(variable, result) -> substitute variable value result) motive
+
+-- | tell whether a name is a variable of the function that is checked, and not a definition of the module or the one that is checked.
+isLocalVariable :: Context -> Identifier -> Bool
+isLocalVariable context name = name `elem` contextLocals context && Set.notMember name (contextActiveDefinitions context)
 
 checkGuardedRhss ::
     (Context -> Expression -> Elab (Expression, Expression)) ->

@@ -73,6 +73,7 @@ library
                     , Core.Explain
                     , Core.BuiltinData
                     , Core.IndexEquation
+                    , Core.RunFact
                     , Core.DatatypeGroup
                     , Core.DeclarationOrder
                     , Core.Dictionary
@@ -266,6 +267,7 @@ test-suite ambiguos-test
                     , Regressions
                     , ExploitTests
                     , RunCastTests
+                    , RunFactTests
                     , RunProofTests
                     , RuntimeTests
                     , Repl.Commands

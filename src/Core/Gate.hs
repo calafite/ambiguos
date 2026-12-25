@@ -8,7 +8,7 @@
 
 the elaborator is the first check of every rule: levels, arities, constructor
 fields, solved metavariables and the large elimination guard. this gate is the
-backstop for all of them. every module and every repl expression is lowered and
+backstop for all of them, and it repeats every recorded run (see core.runfact). every module and every repl expression is lowered and
 verified by the core, and every failure of the lowering adapter is collected
 instead of skipped. a module that uses propositions, quotients or axioms, itself or
 through a name it depends on, is refused for every failure. any other module is refused for every failure as well,
@@ -27,17 +27,20 @@ module Core.Gate (
     expressionUsesProp,
 ) where
 
-import AST (AxiomConstant (..), CaseBranch (..), Clause (..), Expression (..), Guard (..), GuardedRhs (..), Identifier, QuotientConstant (..), RecordField (..), RecordInfo (..), Statement (..), UniverseLevel (..), axiomName, quotientName)
+import AST (AxiomConstant (..), CaseBranch (..), Clause (..), Expression (..), Guard (..), GuardedRhs (..), Identifier (..), QuotientConstant (..), RecordField (..), RecordInfo (..), Statement (..), UniverseLevel (..), axiomName, quotientName)
 import qualified Core.Check as Core
 import Core.Explain (explainLowerError, explainValidationError)
-import Core.Finding (CoreFinding (..), coreErrorFinding, explainUnread, lowerFinding, renderFinding, validationFinding)
+import Core.Finding (CoreFinding (..), coreErrorFinding, explainUnread, lowerFinding, renderFinding, runFinding, validationFinding)
 import Core.Lower (LowerError, lowerCheckedContext, lowerCheckedContextCollecting, lowerCheckedTermWithType, lowerCheckedType)
+import Core.RunFact (factFailure)
 import Core.Validate (collectClosedGlobalEnvErrors, validateClosedGlobalEnv)
 import Data.Bifunctor (first)
 import qualified Data.Map.Strict as Map
+import Data.Maybe (listToMaybe, mapMaybe)
 import Data.Set (Set)
 import qualified Data.Set as Set
 import Data.Text (Text)
+import qualified Data.Text as Text
 import Substitution (freeVariables)
 import TypeChecker.Types (Context (..), DataInfo (..), Goal (..))
 
@@ -70,9 +73,14 @@ collectContextFindings :: Set Int -> Context -> [CoreFinding]
 collectContextFindings goalIds context =
     map (\(subject, failure) -> lowerFinding goalIds subject failure) lowerFailures
         ++ [explainUnread skipped failure (validationFinding failure) | failure <- collectClosedGlobalEnvErrors skipped coreEnvironment]
+        ++ map runFinding (runFailures context [statement | (_, statement, _) <- contextRunFacts context])
   where
     (lowerFailures, coreEnvironment) = lowerCheckedContextCollecting context
     skipped = Set.fromList [name | (Just name, _) <- lowerFailures]
+
+-- | the reasons why some recorded runs are not facts of a finished module.
+runFailures :: Context -> [Expression] -> [Text]
+runFailures context = mapMaybe (factFailure context)
 
 -- | the metavariable numbers of the goals that were reported to the user.
 goalIdentifiers :: [Goal] -> Set Int
@@ -94,11 +102,13 @@ verifyCoreContext :: Context -> Either Text ()
 verifyCoreContext context = do
     coreEnvironment <- renderLowering (lowerCheckedContext context)
     first explainValidationError (validateClosedGlobalEnv coreEnvironment)
+    maybe (Right ()) Left (listToMaybe (runFailures context [statement | (_, statement, _) <- contextRunFacts context]))
 
 {- | verify one elaborated expression against the type that the elaborator gives it, in a context.
 
 the core runs on every expression and on its type, and the two have to agree, as for a definition. the failures of the definitions of the
-context were reported when they were added, so only the expression is judged.
+context were reported when they were added, so only the expression is judged. the runs inside the expression are
+facts of it alone, and each is repeated here.
 an expression that uses propositions, itself or through a name of the context,
 or one in a context that does, is refused for every failure; any other passes
 when the failure is a limit.
@@ -109,12 +119,17 @@ verifyExpression goals context expression expressionType = case reported protect
     finding : _ -> Left (renderFinding finding)
   where
     protected = contextUsesProp context || mentionsProp (propositionNames context) expression
-    (_, coreEnvironment) = lowerCheckedContextCollecting context
+    (_, coreEnvironment) = lowerCheckedContextCollecting context{contextRunFacts = contextRunFacts context ++ [(Identifier ("_expression_" <> Text.pack (show place)), statement, 0) | (place, statement) <- zip [0 :: Int ..] statements]}
+    statements = concatMap (selectExpressions runStatement) [expression, expressionType]
     lowered = (,) <$> lowerCheckedTermWithType context [] (Just expressionType) expression <*> lowerCheckedType context [] expressionType
     findings = case lowered of
         Left failure -> [lowerFinding (goalIdentifiers goals) Nothing failure]
         Right (coreTerm, coreType) ->
             either (pure . coreErrorFinding) (const []) (Core.inferSort coreEnvironment [] coreType >> Core.check coreEnvironment [] coreTerm coreType)
+                ++ map runFinding (runFailures context statements)
+    runStatement node = case node of
+        ByRun statement -> Just statement
+        _ -> Nothing
 
 -- | render a failure from the lowering adapter as a sentence.
 renderLowering :: Either LowerError result -> Either Text result
@@ -230,11 +245,15 @@ expressionUsesProp = anyExpression isProp
     isProp (Axiom _) = True
     isProp _ = False
 
-{- | test a predicate on an expression and all of its subexpressions, including
+-- | test a predicate on an expression and all of its subexpressions.
+anyExpression :: (Expression -> Bool) -> Expression -> Bool
+anyExpression predicate = not . null . selectExpressions (\node -> if predicate node then Just () else Nothing)
+
+{- | what a function finds in an expression and all of its subexpressions, including
 those inside case branches, guards and local statements.
 -}
-anyExpression :: (Expression -> Bool) -> Expression -> Bool
-anyExpression predicate expression = predicate expression || any (anyExpression predicate) (children expression)
+selectExpressions :: (Expression -> Maybe found) -> Expression -> [found]
+selectExpressions select expression = maybe id (:) (select expression) (concatMap (selectExpressions select) (children expression))
   where
     children node = case node of
         Lambda _ _ domain body -> maybe [] pure domain ++ [body]

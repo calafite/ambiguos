@@ -82,6 +82,7 @@ import PropertyTests (testProperties)
 import Regressions (testRegressions)
 import ExploitTests (testExploitProbes)
 import RunCastTests (testRunCasts)
+import RunFactTests (testRunFacts)
 import RunProofTests (testRunProofs)
 import RuntimeTests (testRuntimeABI)
 import SharedGlobalTests (testSharedGlobals)
@@ -133,6 +134,7 @@ main = do
     testSyntax
     preludeContext <- testInference
     testRunProofs preludeContext
+    testRunFacts preludeContext
     testCoreDictionaries preludeContext
     testExploitProbes
     testGuardedUnfolding preludeContext
