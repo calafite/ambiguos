@@ -63,7 +63,7 @@ whnf env scope unfolding term =
         Application v f a -> do
             f' <- whnf env scope unfolding f
             case f' of
-                Lambda _ _ body -> whnf env scope unfolding (substituteTop a body)
+                Lambda _ _ body -> whnf env scope unfolding (substituteTop (computeLiterals env a) body)
                 _ -> do
                     let stuck = Application v f' a
                     contracted <- contractStuck env scope stuck
@@ -89,7 +89,7 @@ whnfNoDelta env scope term =
             (f', r1) <- whnfNoDelta env scope f
             case f' of
                 Lambda _ _ body -> do
-                    (res, _) <- whnfNoDelta env scope (substituteTop a body)
+                    (res, _) <- whnfNoDelta env scope (substituteTop (computeLiterals env a) body)
                     pure (res, True)
                 _ -> do
                     let stuck = Application v f' a
@@ -148,6 +148,21 @@ contractPrimitive env scope term = case applicationSpine term of
                 | otherwise = applyMany step [(Explicit, Literal (LitInt (count - 1))), (Explicit, shorter count)]
         pure (roundOf <$> integerLiteral reduced)
     _ -> pure Nothing
+
+{- | the value of an integer operation whose arguments are written as literals, and any other term as it is.
+an argument is passed on in this form, because a parameter that is read more than once would otherwise be computed
+again at every use, and a loop that counts down would compute every earlier round again.
+-}
+computeLiterals :: GlobalEnv -> Term -> Term
+computeLiterals env term = case applicationSpine term of
+    (PrimitiveOp operation, arguments)
+        | Just forms <- argumentForms operation
+        , all (== IntegerForm) forms
+        , length arguments == length forms
+        , all ((== Explicit) . fst) arguments
+        , Just known <- mapM (fmap IntegerValue . integerLiteral . snd) arguments ->
+            fromMaybe term (primitiveOperation operation known >>= primitiveTerm env)
+    _ -> term
 
 {- | the value of an argument in the form that its operation reads, or nothing when it is not known.
 a natural number and a text are known when their constructors are, down to the last one.

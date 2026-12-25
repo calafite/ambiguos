@@ -23,6 +23,7 @@ testCorePrimitives = do
     testStuckOperations
     testReduceInsideTerms
     testFold
+    testComputedArgument
     testAgreesWithElaborator
 
 -- | an arithmetic operation on two literals is equal to the literal it computes.
@@ -84,6 +85,20 @@ testFold = do
     assert (agree (fold (int 2) known) (op2 IntAdd (op2 IntMul (op2 IntAdd (op2 IntMul known (int 10)) (int 0)) (int 10)) (int 1))) "a fold from an unknown start takes its rounds"
     assert (not (agree (fold known (int 7)) (int 7)) && agree (fold known (int 7)) (fold known (int 7))) "a fold of an unknown length waits"
     assert (convertibleIn environment [] (fold (int 1000000000000) (int 7)) (int 7) == Left ConversionFuelExhausted) "a fold that is too long gives an answer"
+
+{- | an operation on literals is computed before it is passed on, so a loop that counts down does the same
+work in every round. the loop below reads its counter twice a round, and without this rule the last round
+alone would need more steps than the budget has.
+-}
+testComputedArgument :: IO ()
+testComputedArgument = do
+    let name = Identifier "countDown"
+        counter = Bound 0
+        countDown = Lambda Explicit intType (matchBooleanWith (op2 IntLe counter (int 0)) counter (Application Explicit (Global (DefinitionRef name)) (op2 IntSub counter (int 1))))
+        looping = environment{globalDefinitions = Map.insert name countDown (globalDefinitions environment)}
+        loopFrom rounds = Application Explicit (Global (DefinitionRef name)) (int rounds)
+    assert (convertibleIn looping [] (loopFrom 200) (int 0) == Right True) ("counting down from 200: " ++ show (convertibleIn looping [] (loopFrom 200) (int 0)))
+    assert (convertibleIn looping [] (loopFrom 200) (int 1) == Right False) "counting down from 200 ends at one"
 
 -- | the core gives the value the elaborator's evaluator gives, for a spread of operands.
 testAgreesWithElaborator :: IO ()
@@ -162,12 +177,16 @@ false = booleanConstructor "False"
 
 -- | pick one for true and zero for false.
 matchBoolean :: Term -> Term
-matchBoolean scrutinee =
+matchBoolean scrutinee = matchBooleanWith scrutinee (int 1) (int 0)
+
+-- | a case on a truth value with the results for true and for false.
+matchBooleanWith :: Term -> Term -> Term -> Term
+matchBooleanWith scrutinee onTrue onFalse =
     Case
         scrutinee
         (Lambda Explicit booleanType intType)
-        [ ConstructorAlt (ConstructorRef (Identifier "Bool") (Identifier "False")) 0 (int 0)
-        , ConstructorAlt (ConstructorRef (Identifier "Bool") (Identifier "True")) 0 (int 1)
+        [ ConstructorAlt (ConstructorRef (Identifier "Bool") (Identifier "False")) 0 onFalse
+        , ConstructorAlt (ConstructorRef (Identifier "Bool") (Identifier "True")) 0 onTrue
         ]
 
 -- | an environment with the boolean type.
