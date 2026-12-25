@@ -23,9 +23,26 @@ import Parser (parseProgram)
 import Support (assert, orFail)
 import TypeChecker (Context (..), Goal (..), checkStatements)
 
--- | a definition the core cannot lower, because it takes an equation between two successors apart.
+-- | a definition the core cannot lower, because its result mentions the value of a match at a built index.
 limitSource :: Text
-limitSource = "size :: (a :: Nat) -> (b :: Nat) -> Id Nat a b -> Nat\nsize a b q = a\n\ninjected :: (m :: Nat) -> (n :: Nat) -> Id Nat (Succ m) (Succ n) -> Nat\ninjected m n p = case p of { Refl -> size m n (Refl Nat m) }\n\nkept :: Nat\nkept = Succ Zero\n"
+limitSource =
+    Text.unlines
+        [ "data Held :: Bool -> Type where"
+        , "    Holds :: Nat -> Held True"
+        , "    Lacks :: Held False"
+        , ""
+        , "data Copy :: Held True -> Type where"
+        , "    MkCopy :: (h :: Held True) -> Nat -> Copy h"
+        , ""
+        , "copied :: (h :: Held True) -> Copy h"
+        , "copied (Holds n) = MkCopy (Holds n) n"
+        , ""
+        , "content :: {h :: Held True} -> Copy h -> Nat"
+        , "content (MkCopy h n) = n"
+        , ""
+        , "kept :: Nat"
+        , "kept = Succ Zero"
+        ]
 
 -- | a definition whose stored value is replaced by an ill typed one below.
 tamperSource :: Text
@@ -92,9 +109,9 @@ testExpressionGate preludeContext = do
 testCollection :: Context -> IO ()
 testCollection limitContext = do
     let (failures, environment) = lowerCheckedContextCollecting limitContext
-    assert (map fst failures == [Just (Identifier "injected")]) "exactly the match on the equation fails to lower"
-    assert (Map.member (Identifier "injected") (globalTypes environment)) "a definition that does not lower keeps its type"
-    assert (Map.notMember (Identifier "injected") (globalDefinitions environment)) "a definition that does not lower loses its body"
+    assert (map fst failures == [Just (Identifier "copied")]) "exactly the match on the held number fails to lower"
+    assert (Map.member (Identifier "copied") (globalTypes environment)) "a definition that does not lower keeps its type"
+    assert (Map.notMember (Identifier "copied") (globalDefinitions environment)) "a definition that does not lower loses its body"
     assert (Map.member (Identifier "kept") (globalDefinitions environment)) "the other definitions are still lowered"
     let twoBad =
             emptyGlobalEnv
@@ -130,10 +147,10 @@ testNothingHidden preludeContext = do
 -- | a mismatch between terms that mention a definition the core could not read stops the module and names that definition.
 testUnreadIsNamed :: Context -> IO ()
 testUnreadIsNamed preludeContext = do
-    computed <- checkSource "computed" preludeContext (limitSource <> "\ncomputes :: Id Nat (injected Zero Zero (Refl Nat (Succ Zero))) Zero\ncomputes = Refl Nat Zero\n")
+    computed <- checkSource "computed" preludeContext (limitSource <> "\ncomputes :: Id Nat (content (copied (Holds Zero))) Zero\ncomputes = Refl Nat Zero\n")
     case verifyModuleContext [] computed of
         Right () -> assert False "a statement about a definition the core did not read passes"
-        Left message -> assert ("the core could not read 'injected'" `Text.isInfixOf` message) ("the refusal names the definition without a body: " ++ Text.unpack message)
+        Left message -> assert ("the core could not read 'copied'" `Text.isInfixOf` message) ("the refusal names the definition without a body: " ++ Text.unpack message)
 
 -- | a definition of the fixtures added to an environment.
 withDefinition :: Text -> Term -> Term -> GlobalEnv -> GlobalEnv

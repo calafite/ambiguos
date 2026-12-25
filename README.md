@@ -482,6 +482,7 @@ The test suite (`test/Main.hs`) exercises:
 - **Bounded Arithmetic Tests** (`test/BoundedArithmeticTests.hs`): products, powers and folds that are too large for one step, in the kernel, in the Core, in a run and in programs.
 - **Branch Order Tests** (`test/BranchOrderTests.hs`): matches where an earlier branch fits as well, read by the elaborator, by `byRun`, by the lowering alone and by the rules of the Core alone.
 - **Primitive Quote Tests** (`test/PrimitiveQuoteTests.hs`): every primitive operation, whole and partly applied, written back from its value with the hidden arguments of its type.
+- **Core Index Equation Tests** (`test/CoreIndexEquationTests.hs`): matches at built indices and on equations between built values that the Core has to read and compute, with wrong bodies that it has to refuse alone.
 - **Core Void Case Tests** (`test/CoreVoidCaseTests.hs`): matches without branches on the empty type that the Core has to read, and the same match on types with values that it has to refuse.
 - **Core Nested Case Tests** (`test/CoreNestedCaseTests.hs`): matches with nested patterns, named patterns and guards that the Core has to read, compute and refuse without the elaborator.
 - **Core Text Tests** (`test/CoreTextTests.hs`): matches on a text by the constructors of lists and comparisons of texts with cells, by the rules of the Core alone and by both checkers.

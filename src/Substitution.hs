@@ -10,6 +10,7 @@ module Substitution (
     freeVariablesStmt,
     freshIdentifier,
     freshLocalIdentifier,
+    freshLocalIdentifiers,
     patternBindings,
     statementBindings,
     substitute,
@@ -20,5 +21,5 @@ module Substitution (
 ) where
 
 import Substitution.AlphaEquivalence (alphaEquivalent)
-import Substitution.FreeVariables (freeVariables, freeVariablesRhs, freeVariablesStmt, freshIdentifier, freshLocalIdentifier, patternBindings, statementBindings)
+import Substitution.FreeVariables (freeVariables, freeVariablesRhs, freeVariablesStmt, freshIdentifier, freshLocalIdentifier, freshLocalIdentifiers, patternBindings, statementBindings)
 import Substitution.Substitute (substitute, substituteAll, substituteBranch, substituteClause)

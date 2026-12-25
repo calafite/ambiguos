@@ -87,18 +87,15 @@ axiomLibrary =
     , "merge p q f g = propext {p} {q} f g"
     ]
 
--- | a program the core cannot lower, because it takes an equation between two successors apart.
+-- | a program the core cannot lower, because only an induction refutes the equation it matches on.
 unreadProgram :: [Text]
 unreadProgram = unreadOver ""
 
 -- | the same match in a function with one more parameter of the given type, written with its arrow.
 unreadOver :: Text -> [Text]
 unreadOver parameter =
-    [ "size :: (a :: Nat) -> (b :: Nat) -> Id Nat a b -> Nat"
-    , "size a b q = a"
-    , ""
-    , "injected :: " <> parameter <> "(m :: Nat) -> (n :: Nat) -> Id Nat (Succ m) (Succ n) -> Nat"
-    , "injected " <> (if Text.null parameter then "" else "_ ") <> "m n p = case p of { Refl -> size m n (Refl Nat m) }"
+    [ "noLoop :: " <> parameter <> "(n :: Nat) -> Id Nat n (Succ n) -> Nat"
+    , "noLoop " <> (if Text.null parameter then "" else "_ ") <> "n p = case p of {}"
     ]
 
 -- | the scenarios, given the lines of the real prelude.
@@ -186,7 +183,7 @@ testReachingExpressions preludeContext = do
     overDecision <- verified ("case decEqNat Zero Zero of { Yes _ -> " <> unread <> "; No _ -> Zero }")
     assert (isLeft overDecision) "an expression over a decision passes with a construct that the core cannot read"
   where
-    unread = "(\\(m :: Nat) -> \\(p :: Id Nat (Succ m) (Succ Zero)) -> case p of { Refl -> (\\(q :: Id Nat m Zero) -> m) (Refl Nat m) }) Zero (Refl Nat (Succ Zero))"
+    unread = "(\\(f :: (n :: Nat) -> Id Nat n (Succ n) -> Nat) -> Zero) (\\n p -> case p of {})"
     verified source = do
         expression <- orFail "an expression over the prelude" (parseExpression source)
         (elaborated, inferred, goals) <- orFail "an expression over the prelude" (synthesize preludeContext expression)

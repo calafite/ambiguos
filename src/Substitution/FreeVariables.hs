@@ -14,6 +14,7 @@ module Substitution.FreeVariables (
     patternBindings,
     freshIdentifier,
     freshLocalIdentifier,
+    freshLocalIdentifiers,
 ) where
 
 import AST (CaseBranch (..), Clause (..), Expression (..), Guard (..), GuardedRhs (..), Identifier (..), LocalId (..), Pattern (..), Statement (..), localIdentifier)
@@ -145,6 +146,14 @@ freshLocalIdentifier :: Identifier -> Set Identifier -> Identifier
 freshLocalIdentifier base usedIdentifiers = localIdentifier (LocalId (lowest - 1)) base
   where
     lowest = minimum (0 : [value | Just (LocalId value) <- map identifierLocalId (base : maybe [] pure (firstNumbered usedIdentifiers))])
+
+-- | gives each of several generated binders a number of its own, by the rule for one.
+freshLocalIdentifiers :: [Identifier] -> Set Identifier -> [Identifier]
+freshLocalIdentifiers bases usedIdentifiers = case bases of
+    [] -> []
+    base : rest ->
+        let fresh = freshLocalIdentifier base usedIdentifiers
+         in fresh : freshLocalIdentifiers rest (Set.insert fresh usedIdentifiers)
 
 -- | the used name with the lowest number, when any has one. names without a number come first in the order of names.
 firstNumbered :: Set Identifier -> Maybe Identifier

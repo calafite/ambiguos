@@ -2,7 +2,7 @@
 
 -- author: Walter Linhares
 -- created: 2026-12-24
--- modified: 2026-12-24
+-- modified: 2026-12-25
 
 {- | valid programs that the core once misread, and the near misses that it must still refuse.
 
@@ -37,9 +37,9 @@ import TypeChecker.Types (extendContextType)
 testCoreReading :: Context -> IO ()
 testCoreReading preludeContext = do
     base <- checkText "indexed families" preludeContext families
-    assertProbes base readPrograms []
+    assertProbes base (readPrograms ++ indexPrograms ++ identityPrograms) []
     testEliminatedIndex base
-    mapM_ (testUnread base) (indexPrograms ++ identityPrograms ++ localPrograms)
+    mapM_ (testUnread base) (localPrograms ++ endlessPrograms)
     testLetRule
     testParameterizedDictionaries
 
@@ -105,6 +105,10 @@ indexPrograms =
     , ("an index that is a pair", "firstOf :: {i j :: Nat} -> At (Pair i j) -> Fin i\nfirstOf (MkAt x y) = x\n")
     , ("a constructor with a variable index", "open :: (n :: Nat) -> Sized (Succ n) -> Vec Nat (Succ n)\nopen n (MkSized i v) = v\n")
     ]
+
+-- | a match on an equation that only an induction can refute.
+endlessPrograms :: [(String, Text)]
+endlessPrograms = [("a number that is its own successor", "noLoop :: (n :: Nat) -> Id Nat n (Succ n) -> Void\nnoLoop n h = case h of {}\n")]
 
 -- | matches on an identity whose right end is built by a constructor.
 identityPrograms :: [(String, Text)]

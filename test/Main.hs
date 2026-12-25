@@ -46,6 +46,7 @@ import BuiltinDataTests (testBuiltinData)
 import CharacterTests (testCharacters)
 import DatatypeGroupTests (testDatatypeGroups)
 import CoreIrrelevanceTests (testCoreIrrelevance)
+import CoreIndexEquationTests (testCoreIndexEquations)
 import CoreNestedCaseTests (testCoreNestedCase)
 import CorePropTests (testCoreProp)
 import CoreSpecialCaseTests (testCoreSpecialCase)
@@ -159,6 +160,7 @@ main = do
     testPrimitiveQuotes preludeContext
     testCoreNestedCase preludeContext
     testCoreVoidCase preludeContext
+    testCoreIndexEquations preludeContext
     testIrrelevance preludeContext
     testIdentity preludeContext
     testInjectivity preludeContext

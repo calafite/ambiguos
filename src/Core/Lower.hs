@@ -26,7 +26,7 @@ module Core.Lower (
 
 import AST (CaseBranch (..), Expression, GuardedRhs (..), Identifier (..), Pattern (..), PrimType (..), Statement (..), UniverseLevel (..), Visibility (..), explicitPatterns, hiddenPatternNames, typeRank)
 import qualified AST
-import Control.Monad (unless, when, zipWithM)
+import Control.Monad (foldM, unless, when, zipWithM)
 import qualified Core.Check as Core
 import Core.Error (CoreError (PropEliminationForbidden))
 import Core.Syntax (DataDecl (..), GlobalEnv (..), Term)
@@ -38,12 +38,13 @@ import Data.List (elemIndex, sort)
 import qualified Data.List as List
 import Data.Map.Strict (Map)
 import qualified Data.Map.Strict as Map
-import Data.Maybe (fromMaybe, isJust, isNothing, maybeToList)
+import Data.Maybe (fromMaybe, isJust, isNothing, listToMaybe, maybeToList)
 import Data.Set (Set)
 import qualified Data.Set as Set
 import qualified Data.Text as Text
+import Core.IndexEquation (ConstructorShape (..), Equation (..), equationType, reflexivityMatch, simplerMatch)
 import PatternMatch (compileCaseBranchesOr)
-import Substitution (freeVariables, freshLocalIdentifier, substitute, substituteAll)
+import Substitution (freeVariables, freshLocalIdentifier, freshLocalIdentifiers, patternBindings, substitute, substituteAll, substituteBranch)
 import TypeChecker.UniformParameters (uniformPrefixCount)
 import TypeChecker.Types (Context (..), DataInfo (..), emptyContext, extendContextDefinition, extendContextType, resolveAlias, typeConstructorContext, weakHeadNormalType)
 
@@ -599,9 +600,74 @@ lowerCheckedTermWith allowAmbiguous coreEnv mode0 context0 locals0 coreLocals0 e
                 case go ValueMode context locals coreLocals expected (compileCaseBranchesOr (AST.Hole Nothing) targetName branches) of
                     Left (UnsupportedExpression (AST.Hole Nothing)) -> Left (UnsupportedCaseBranch unread)
                     result -> result
-            | otherwise = lowerFlatCase context locals coreLocals expectedCore expression targetName target motive branches
+            | otherwise = case lowerFlatCase context locals coreLocals expectedCore expression targetName target motive branches of
+                Left failure | allowAmbiguous && needsEquations failure -> lowerWithEquations failure context locals coreLocals expectedCore targetName target motive branches
+                result -> result
           where
+            needsEquations failure = case failure of
+                UnsupportedCaseIndex _ -> True
+                UnsupportedReflBranches _ -> True
+                _ -> False
             isIdentity = maybe False ((== AST.Identity) . fst . applicationSpine . weakHeadNormalType (typeConstructorContext context))
+
+        -- a match at an index that is not a variable, or on an equation whose right end is none, is written
+        -- with simpler matches. a term that the core does not accept is dropped, and the failure stays.
+        lowerWithEquations failure context locals coreLocals expectedCore targetName target motive branches = do
+            targetType <- maybe (Left failure) (Right . weakHeadNormalType (typeConstructorContext context)) (Map.lookup targetName (contextTypes context))
+            expected <- maybe (maybe (Left failure) Right expectedCore) (\(name, result) -> typeTerm context locals coreLocals (substitute name target result)) motive
+            let names = Set.unions ([Set.fromList (contextLocals context ++ locals), Map.keysSet (contextTypes context), freeVariables targetType, freeVariables (AST.Case target motive branches)] ++ map (Set.fromList . patternBindings . branchPattern) branches)
+                ends = stripLocations . weakHeadNormalType context
+                accepted lowered = do
+                    built <- lowered
+                    if needsIndexEquation coreEnv coreLocals built then Left failure else Right built
+                shapeOf name = do
+                    dataName <- listToMaybe (owners name)
+                    ConstructorShape <$> Map.lookup name (contextTypes context) <*> (Core.coreDataParameterCount <$> Map.lookup dataName (Core.globalDataDeclarations coreEnv))
+                proofNamed branch = case reflBinder (branchPattern branch) of
+                    Just (Just name) -> branch{branchPattern = PatCon (Identifier "Refl") [], branchRhss = [GuardedRhs guards (substitute name target body) | GuardedRhs guards body <- branchRhss branch], branchWhere = map (substWhereStmt (substitute name target)) (branchWhere branch)}
+                    _ -> branch
+            case visibleSpine targetType of
+                (AST.Identity, [(_, domain), (_, left), (_, right)]) ->
+                    let equation = Equation domain (ends left) (ends right) target
+                     in maybe (Left failure) (accepted . go ValueMode context locals coreLocals (Just expected)) (simplerMatch shapeOf (Set.fromList locals) names equation (map proofNamed branches))
+                (AST.Variable dataName, arguments)
+                    | Just info <- Map.lookup dataName declared -> accepted (lowerOverIndices failure context locals coreLocals names expected dataName info arguments target branches)
+                _ -> Left failure
+
+        -- the match at new variables for the indices that are not variables, where every alternative takes
+        -- the equations between its own indices and those of the value, applied to the indices, the value
+        -- and the proofs that the equations hold.
+        lowerOverIndices failure context locals coreLocals names expected dataName info arguments target branches = do
+            unless (length arguments == length binders && not (null unknown)) (Left failure)
+            ((innerContext, innerLocals, innerCoreLocals), domains) <- foldM bindLocal ((context, locals, coreLocals), []) ([(name, domain) | (name, domain, _) <- unknown] ++ [(valueName, family)])
+            statements <- mapM (typeTerm innerContext innerLocals innerCoreLocals . equationType) equations
+            let underProofs = foldr (\(position, statement) rest -> Core.Pi Explicit (Core.shift position 0 statement) rest) (Core.shift (length domains + length statements) 0 expected) (zip [0 ..] statements)
+            match <- go ValueMode innerContext innerLocals innerCoreLocals (Just underProofs) (AST.Case (AST.Variable valueName) Nothing (alternativesWithProofs proofNames target [(constructor, fieldsOf constructor) | (constructor, _) <- dataConstructors info] (drop (2 * length indices) generated) branches))
+            values <- mapM (\(_, domain, index) -> typeTerm context locals coreLocals domain >>= \coreDomain -> go ValueMode context locals coreLocals (Just coreDomain) index) unknown
+            value <- go ValueMode context locals coreLocals Nothing target
+            reflexivities <- mapM (\(_, domain, index) -> go ValueMode context locals coreLocals Nothing (AST.Application Explicit (AST.Application Explicit AST.Reflexivity domain) index)) unknown
+            pure (Core.applyMany (foldl (flip (Core.Lambda Explicit)) match domains) (map ((,) Explicit) (values ++ value : reflexivities)))
+          where
+            parameterCount = maybe (uniformPrefixCount context dataName info) Core.coreDataParameterCount (Map.lookup dataName (Core.globalDataDeclarations coreEnv))
+            binders = dataParams info ++ dataIndices info
+            (parameterBinders, indexBinders) = splitAt parameterCount binders
+            (parameters, indices) = splitAt parameterCount (map snd arguments)
+            sources = optionalIndexVariables (Set.fromList (contextLocals context ++ locals)) indices
+            valueName = freshLocalIdentifier (Identifier "_value") names
+            generated = freshLocalIdentifiers (map (const (Identifier "_index")) indices ++ map (const (Identifier "_same")) indices ++ repeat (Identifier "_field")) (Set.insert valueName names)
+            indexNames = take (length indices) generated
+            proofNames = take (length unknown) (drop (length indices) generated)
+            general = [maybe (AST.Variable name) (const index) source | (name, index, source) <- zip3 indexNames indices sources]
+            unknown = [(name, domain, index) | (name, domain, index, Nothing) <- List.zip4 indexNames (indexDomains parameterBinders indexBinders parameters general) indices sources]
+            family = foldl (\function ((visibility, _), argument) -> AST.Application visibility function argument) (AST.Variable dataName) (zip arguments (parameters ++ general))
+            equations = [Equation domain (AST.Variable name) index (AST.Variable proof) | ((name, domain, index), proof) <- zip unknown proofNames]
+            fieldsOf constructor = maybe [] (drop parameterCount . typeVisibilities) (Map.lookup constructor (contextTypes context))
+            typeVisibilities ty = case weakHeadNormalType context ty of
+                AST.Pi visibility _ _ codomain -> visibility : typeVisibilities codomain
+                _ -> []
+            bindLocal ((outerContext, outerLocals, outerCoreLocals), domains) (name, domain) = do
+                coreDomain <- typeTerm outerContext outerLocals outerCoreLocals domain
+                pure ((extendContextType name domain outerContext, name : outerLocals, Just coreDomain : outerCoreLocals), coreDomain : domains)
 
         lowerFlatCase context locals coreLocals expectedCore expression targetName target motive branches = do
             targetType <- maybe (Left (MissingCaseTargetType targetName)) Right (Map.lookup targetName (contextTypes context))
@@ -653,7 +719,7 @@ lowerCheckedTermWith allowAmbiguous coreEnv mode0 context0 locals0 coreLocals0 e
                                 indexSources <- indexVariables (Set.fromList (contextLocals context ++ locals)) indexArguments
                                 let used = Set.unions [Set.fromList (contextLocals context ++ locals), Set.fromList [motiveName, targetName], freeVariables motiveResult, Set.unions (map freeVariables typeArguments)]
                                     (indexNames, _) = foldl (\(names, taken) (_, binder, _) -> let name = freshLocalIdentifier (if binder == AST.Identifier "_" then AST.Identifier "index" else binder) taken in (names ++ [name], Set.insert name taken)) ([], used) indexBindersInfo
-                                    indexBinders = zip3 [visibility | (visibility, _, _) <- indexBindersInfo] indexNames (indexDomains paramBinders indexBindersInfo parameterArguments indexNames)
+                                    indexBinders = zip3 [visibility | (visibility, _, _) <- indexBindersInfo] indexNames (indexDomains paramBinders indexBindersInfo parameterArguments (map AST.Variable indexNames))
                                     family = foldl (\function (visibility, argument) -> AST.Application visibility function argument) (AST.Variable dataName) (zip (map (\(v, _, _) -> v) allBinders) (parameterArguments ++ map AST.Variable indexNames))
                                     generalized = foldl (\body (source, name) -> substitute source (AST.Variable name) body) (if motiveName == targetName then motiveResult else substitute targetName (AST.Variable motiveName) motiveResult) [(source, name) | (source, name) <- zip indexSources indexNames, source /= motiveName]
                                     motiveExpression = foldr (\(visibility, name, domain) body -> AST.Lambda visibility name (Just domain) body) (AST.Lambda AST.Explicit motiveName (Just family) generalized) indexBinders
@@ -742,7 +808,7 @@ lowerCheckedTermWith allowAmbiguous coreEnv mode0 context0 locals0 coreLocals0 e
 
         lowerRefl context locals coreLocals expectedCore motive (typeA, left, right) branches targetName target = do
             let bound = Set.fromList (contextLocals context ++ locals)
-                rightSource = case stripLocations right of
+                rightSource = case stripLocations (weakHeadNormalType context right) of
                     AST.Variable name | Set.member name bound -> Just name
                     _ -> Nothing
                 targetIdx = elemIndex targetName locals
@@ -1044,9 +1110,9 @@ lowerCheckedTermWith allowAmbiguous coreEnv mode0 context0 locals0 coreLocals0 e
                     | Set.member name bound && Set.notMember name seen -> Just name : go' (Set.insert name seen) rest
                 _ -> Nothing : go' seen rest
 
-        indexDomains paramBinders indexBindersInfo parameterArguments indexNames =
+        indexDomains paramBinders indexBindersInfo parameterArguments indexValues =
             let parameters = zip [name | (_, name, _) <- paramBinders] parameterArguments
-                indices = zip [binder | (_, binder, _) <- indexBindersInfo] (map AST.Variable indexNames)
+                indices = zip [binder | (_, binder, _) <- indexBindersInfo] indexValues
              in [substituteAll (Map.delete (AST.Identifier "_") (Map.fromList (parameters ++ take position indices))) domain | (position, (_, _, domain)) <- zip [0 ..] indexBindersInfo]
 
         literalAlternative context locals coreLocals expectedCore loweredMotive motive target branch = case branch of
@@ -1107,6 +1173,36 @@ isFlatBranch branch = case branch of
     isFlatField field = case field of
         PatHidden _ -> True
         _ -> isJust (patternBinder field)
+
+{- | the alternatives of a match that also takes proofs of equations, one for each constructor.
+a written branch first makes a match on every proof. a constructor without a branch takes the one that
+fits every value, whose variable stands for the given target, and one without either is impossible: its
+last proof is matched without a branch. a constructor is given with the visibility of its fields, and every
+field gets a name from the given ones, because the equations mention the fields.
+-}
+alternativesWithProofs :: [Identifier] -> Expression -> [(Identifier, [Visibility])] -> [Identifier] -> [CaseBranch] -> [CaseBranch]
+alternativesWithProofs proofs target constructors names branches = map alternative constructors
+  where
+    alternative (constructor, fields) = case ([(patterns, branch) | branch@(CaseBranch (PatCon name patterns) _ _) <- branches, name == constructor], [(name, branch) | branch <- branches, Just name <- [defaultPatternBinder (branchPattern branch)]]) of
+        ((patterns, branch) : _, _) -> CaseBranch (PatCon constructor (nameFields names fields patterns)) (lastMatch [branch{branchPattern = reflexivity}]) []
+        ([], (name, branch) : _) -> CaseBranch (PatCon constructor (nameFields names fields [])) (lastMatch [renamed name branch{branchPattern = reflexivity}]) []
+        ([], []) -> CaseBranch (PatCon constructor (nameFields names fields [])) (lastMatch []) []
+    reflexivity = PatCon (Identifier "Refl") []
+    renamed name branch = maybe branch (\variable -> substituteBranch variable target branch) name
+    lastMatch lastBranches =
+        [GuardedRhs [] (foldr (\proof -> AST.Lambda Explicit proof Nothing) (foldr (reflexivityMatch . AST.Variable) (AST.Case (AST.Variable (last proofs)) Nothing lastBranches) (init proofs)) proofs)]
+
+{- | the patterns of the fields of a constructor where every field has a name.
+a field keeps the name that the written patterns give it, and any other field takes the next given name.
+-}
+nameFields :: [Identifier] -> [Visibility] -> [Pattern] -> [Pattern]
+nameFields names fields patterns = snd (List.mapAccumL nameField (hiddenPatternNames patterns, explicitPatterns patterns) (zip names fields))
+  where
+    nameField (hidden, explicit) (fresh, visibility) = case (visibility, hidden, explicit) of
+        (Explicit, _, pattern : rest) -> ((hidden, rest), if pattern == PatWild then PatVar fresh else pattern)
+        (Explicit, _, []) -> ((hidden, []), PatVar fresh)
+        (_, name : rest, _) -> ((rest, explicit), PatHidden name)
+        (_, [], _) -> (([], explicit), PatHidden fresh)
 
 {- | the branches up to the first one that fits every value, which is the last that can run.
 the core reads the default of a match after its literals, wherever it stands, so nothing may follow it.

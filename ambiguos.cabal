@@ -72,6 +72,7 @@ library
                     , Core.Gate
                     , Core.Explain
                     , Core.BuiltinData
+                    , Core.IndexEquation
                     , Core.DatatypeGroup
                     , Core.DeclarationOrder
                     , Core.Dictionary
@@ -240,6 +241,7 @@ test-suite ambiguos-test
                     , ProofConversionTests
                     , CoreCaseTests
                     , CoreSpecialCaseTests
+                    , CoreIndexEquationTests
                     , CoreNestedCaseTests
                     , CoreTests
                     , CoreVoidCaseTests
