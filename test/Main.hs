@@ -30,6 +30,7 @@ import CoreCaseTests (testCoreCase)
 import CoreConversionOperationTests (testCoreConversionOperations)
 import CoreDataTests (testCoreData)
 import CoreExplainTests (testCoreExplain)
+import CoreTermTests (testCoreTerms)
 import CoreDictionaryTests (testCoreDictionaries)
 import CoreFunctionFieldTests (testCoreFunctionFields)
 import CoreIdentityTests (testCoreIdentity)
@@ -119,6 +120,7 @@ main = do
     testCompilerLIR
     testCompilerLCNF
     testCore
+    testCoreTerms
     testCoreData
     testCoreCase
     testCoreProp

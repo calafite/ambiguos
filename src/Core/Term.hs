@@ -1,6 +1,6 @@
 -- author: Walter Linhares
 -- created: 2026-12-08
--- modified: 2026-12-23
+-- modified: 2026-12-25
 
 -- | de bruijn operations on core terms: shifting, substitution and application
 -- spines. case alternatives bind as many variables as their binder count.
@@ -18,6 +18,7 @@ import Core.Syntax (Term (..), alternativeBinders, alternativeBody, withAlternat
 -- | shift free de bruijn indices at or above a cutoff. entering a binder raises
 -- the cutoff, while closed constants and sorts remain unchanged.
 shift :: Int -> Int -> Term -> Term
+shift 0 _ term = term
 shift amount cutoff term = case term of
     Bound i
         | i >= cutoff -> Bound (i + amount)
@@ -43,19 +44,26 @@ shift amount cutoff term = case term of
     Abort -> term
     ByRun body -> ByRun (shift amount cutoff body)
 
--- | replace one free de bruijn index and shift the replacement under binders.
--- the depth is relative to the current scope and no term is evaluated.
-substitute :: Int -> Term -> Term -> Term
-substitute depth replacement term = case term of
+-- | instantiate index zero of a body with a replacement and close the gap left by the binder.
+substituteTop :: Term -> Term -> Term
+substituteTop = instantiate 0
+
+{- | put a replacement for one index and lower every index above it by one, in a single walk.
+the depth counts the binders entered so far, so it is the index that is replaced, and the replacement
+is moved under those binders only where it is put. no term is evaluated.
+-}
+instantiate :: Int -> Term -> Term -> Term
+instantiate depth replacement term = case term of
     Bound i
-        | i == depth -> replacement
+        | i == depth -> shift depth 0 replacement
+        | i > depth -> Bound (i - 1)
         | otherwise -> term
     Lambda v d b -> Lambda v (go d) (under b)
     Application v f a -> Application v (go f) (go a)
     Pi v d b -> Pi v (go d) (under b)
     Let t v b -> Let (go t) (go v) (under b)
     Case scrutinee motive alternatives ->
-        Case (go scrutinee) (go motive) [withAlternativeBody alternative (substitute (depth + alternativeBinders alternative) (shift (alternativeBinders alternative) 0 replacement) (alternativeBody alternative)) | alternative <- alternatives]
+        Case (go scrutinee) (go motive) [withAlternativeBody alternative (instantiate (depth + alternativeBinders alternative) replacement (alternativeBody alternative)) | alternative <- alternatives]
     Global _ -> term
     Prop -> term
     Sort _ -> term
@@ -71,12 +79,8 @@ substitute depth replacement term = case term of
     Abort -> term
     ByRun body -> ByRun (go body)
   where
-    go = substitute depth replacement
-    under = substitute (depth + 1) (shift 1 0 replacement)
-
--- | instantiate index zero of the body and close the gap left by the binder.
-substituteTop :: Term -> Term -> Term
-substituteTop replacement body = shift (-1) 0 (substitute 0 (shift 1 0 replacement) body)
+    go = instantiate depth replacement
+    under = instantiate (depth + 1) replacement
 
 -- | return the head with its arguments, ordered from outermost to innermost.
 applicationSpine :: Term -> (Term, [(Visibility, Term)])

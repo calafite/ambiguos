@@ -230,6 +230,7 @@ test-suite ambiguos-test
                     , CorePrimitiveTests
                     , CoreIrrelevanceTests
                     , CoreExplainTests
+                    , CoreTermTests
                     , PreludeTrustTests
                     , UnsolvedImplicitTests
                     , SharedGlobalTests

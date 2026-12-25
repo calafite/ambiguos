@@ -2,6 +2,7 @@
 
 ## [Unreleased]
 
+- Substitute in the Core in one walk. Every reduction walked the body twice and raised the replacement again at every binder, which was more than half of the time of a check with large terms.
 - **Breaking:** A match on a global name no longer redefines it in the branches. In the branch `True` of a match on `flag`, where `flag = False`, `byRun flag` found `True`, the fact was recorded for the whole module, and an implicit argument could carry its proof out: a closed `Void` that `check --core` called verified. A branch still gives the result at its constructor, by the motive or by the expected type. A match on a parameter or a local variable is as before.
 - Repeat every recorded run in the Core gate, on the statement as it is stored and with the definitions of the finished module. A fact that is not closed or does not give `True` there stops `check`, `check --core`, the REPL, `run` and `compile`.
 - Accept `byRun` in an expression at the prompt again. It was refused since the prompt checks an expression against its type.

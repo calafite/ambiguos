@@ -483,6 +483,7 @@ The test suite (`test/Main.hs`) exercises:
 - **Branch Order Tests** (`test/BranchOrderTests.hs`): matches where an earlier branch fits as well, read by the elaborator, by `byRun`, by the lowering alone and by the rules of the Core alone.
 - **Shared Name Tests** (`test/SharedNameTests.hs`): datatypes that share their name with a constructor, in equations between types and between values.
 - **Run Fact Tests** (`test/RunFactTests.hs`): runs in a branch that assumes something about a global, and recorded runs that nobody made, which the Core has to repeat.
+- **Core Term Tests** (`test/CoreTermTests.hs`): substitution in the Core against the textbook definition, on a few thousand open terms.
 - **Reader Agreement Tests** (`test/ReaderAgreementTests.hs`): random closed terms with values at the edges of each type, whose value the kernel, the Core and a run have to share with a small semantics that is written apart from them.
 - **Operator Meaning Tests** (`test/OperatorMeaningTests.hs`): operators that a program declares itself, as functions and as methods, in every way to write a use, by computation and by a run.
 - **Primitive Quote Tests** (`test/PrimitiveQuoteTests.hs`): every primitive operation, whole and partly applied, written back from its value with the hidden arguments of its type.
