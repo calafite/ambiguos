@@ -2,7 +2,7 @@
 
 -- author: Walter Linhares
 -- created: 2026-12-08
--- modified: 2026-12-23
+-- modified: 2026-12-25
 
 {- | typing and reduction of @case@ on constructors, literals and equality
 proofs. it sits beside the generic kernel and reaches it only through the
@@ -122,8 +122,8 @@ termToStringLiteral env = stringText Set.empty
 reduceLiteral :: Literal -> [CaseAlt] -> Maybe Term
 reduceLiteral literal alternatives = do
     let patterns = [pattern | LiteralAlt pattern _ <- alternatives]
-    defaultBody <- case [body | DefaultAlt body <- alternatives] of
-        [body] -> Just body
+    defaultBody <- case reverse alternatives of
+        DefaultAlt body : _ -> Just body
         _ -> Nothing
     if any (uncurry literalsOverlap) (earlierPairs patterns) || length patterns + 1 /= length alternatives
         then Nothing
@@ -413,6 +413,7 @@ inferLiteralCase ops env locals scrutinee motive alternatives = do
         0 -> Left (MissingDefaultAlternative scrutineeType)
         1 -> Right ()
         _ -> Left MultipleDefaultAlternatives
+    mapM_ (\alternative -> case alternative of DefaultAlt _ -> Left MisplacedDefaultAlternative; _ -> Right ()) (take (length alternatives - 1) alternatives)
     let patterns = [pattern | LiteralAlt pattern _ <- alternatives]
     mapM_ (\(earlier, later) -> when (literalsOverlap earlier later) (Left (DuplicateLiteralAlternative later))) (earlierPairs patterns)
     mapM_

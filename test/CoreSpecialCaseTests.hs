@@ -61,7 +61,7 @@ testCoreSpecialCase = do
     -- literals
     assert (infers (caseInt (lit 0) alternatives) == Right (apply intMotive (lit 0))) "a literal case has the motive applied to its scrutinee"
     assert (same (caseInt (lit 0) alternatives) (lit 10) && same (caseInt (lit 5) alternatives) (lit 20)) "a literal case takes the matching branch or the default"
-    assert (same (caseInt (lit 0) (reverse alternatives)) (lit 10) && infers (caseInt (lit 0) (reverse alternatives)) == infers (caseInt (lit 0) alternatives)) "the default may come first"
+    assert (infers (caseInt (lit 0) (reverse alternatives)) == Left MisplacedDefaultAlternative) "a literal after the default is refused, since the default already fits"
     let stuck = caseInt (Bound 0) alternatives
     assert (either (const False) (\ty -> same ty (Pi Explicit int int)) (infers (Lambda Explicit int stuck))) "a case on a variable checks under a binder"
     assert (weakHeadNormalize environment stuck == Right stuck) "a literal case on a variable stays stuck"

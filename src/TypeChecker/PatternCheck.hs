@@ -2,7 +2,7 @@
 
 -- author: Walter Linhares
 -- created: 2026-11-16
--- modified: 2026-12-24
+-- modified: 2026-12-25
 
 module TypeChecker.PatternCheck (
     checkCaseBranches,
@@ -37,6 +37,7 @@ import qualified Data.Set as Set
 import qualified Data.Text as Text
 import Evaluation (Environment, Neutral (..), Value (..), evaluate, insertWheres, unwrapGlued)
 import Evaluation.Value (insertVar)
+import LiteralSemantics (literalPatternsOverlap)
 import PatternMatch (normalizePattern)
 import Pretty (prettyPrimType)
 import SourceResolution (renameBranchBinders)
@@ -76,7 +77,7 @@ checkCaseBranches synthesizeElab' checkElab' checkWheres' context elabTarget whn
     zonkedTargetType <- zonk whnfTargetType
     inferredTargetType <- inferMetaTargetType context zonkedTargetType branches
     let targetType = weakHeadNormalType context inferredTargetType
-    case targetType of
+    reachableBranches context <$> case targetType of
         PrimType pt -> checkPrimitiveCaseBranches synthesizeElab' checkElab' checkWheres' context elabTarget pt expType mMotive branches
         _
             | (Identity, [(_, typeA), (_, lhs), (_, rhs)]) <- unfoldApp targetType ->
@@ -85,6 +86,42 @@ checkCaseBranches synthesizeElab' checkElab' checkWheres' context elabTarget whn
                 checkClassCaseBranches synthesizeElab' checkElab' checkWheres' context elabTarget targetType expType mMotive branches
             | otherwise ->
                 checkDataCaseBranches synthesizeElab' checkElab' checkWheres' context elabTarget targetType expType mMotive branches
+
+{- | leaves out every checked branch that can never run, because an earlier one fits whenever it does.
+the first branch that fits is the one that counts, so such a branch says nothing about the match. every
+later reader, the core and the compiler among them, then finds a default only at the end and one branch
+for each constructor and literal.
+-}
+reachableBranches :: Context -> [CaseBranch] -> [CaseBranch]
+reachableBranches context = map fst . List.foldl' keep []
+  where
+    keep earlier branch
+        | or [hides context (branchPattern shown) (branchPattern branch) | (shown, True) <- earlier] = earlier
+        | otherwise = earlier ++ [(branch, hasUnconditionalRhs context branch)]
+
+-- | tell whether a pattern fits every value that another one fits.
+hides :: Context -> Pattern -> Pattern -> Bool
+hides context earlier later
+    | isIrrefutableInContext context earlier = True
+    | otherwise = case (withoutName earlier, withoutName later) of
+        (PatCon constructor fields, PatCon other _) -> constructor == other && all (isIrrefutableInContext context) fields
+        (PatLit literal, PatLit other) -> literalPatternsOverlap literal other
+        _ -> False
+  where
+    withoutName pattern = case pattern of
+        PatAs _ inner -> withoutName inner
+        _ -> pattern
+
+{- | leaves out the wildcards that stand after branches which fit every value, given as a test on the
+branches before. the compiler of clauses ends a match with such a wildcard, and its body is a goal that
+nobody has to solve, so it is left out before it is checked.
+-}
+withoutIdleWildcards :: ([CaseBranch] -> Bool) -> [CaseBranch] -> [CaseBranch]
+withoutIdleWildcards fitsAll = List.foldl' keep []
+  where
+    keep earlier branch = case branchPattern branch of
+        PatWild | fitsAll earlier -> earlier
+        _ -> earlier ++ [branch]
 
 {- | brings every variable that a branch binds into scope under a number of its own.
 these are the variables of its pattern, those of the patterns of its guards, and its local
@@ -365,19 +402,16 @@ checkDataCaseBranches synthesizeElab' checkElab' checkWheres' context elabTarget
                     cName
             )
             expectedConstructors
-    let branchConstructors =
+    let constructorsOf rows =
             [ c
-            | branch@(CaseBranch (PatCon c subPatterns) _ _) <- branches
+            | branch@(CaseBranch (PatCon c subPatterns) _ _) <- rows
             , all (isIrrefutableInContext context) subPatterns
             , hasUnconditionalRhs context branch
             ]
         hasDefault = hasDefaultPattern context branches
-        missingConstructors =
-            filter (`notElem` branchConstructors) expectedNonAbsurd
-        effectiveBranches =
-            if hasDefault && null missingConstructors && not (null branchConstructors) && dataTypeName /= Identifier "Void"
-                then filter (not . isWildBranch) branches
-                else branches
+        missingAfter rows = filter (`notElem` constructorsOf rows) expectedNonAbsurd
+        missingConstructors = missingAfter branches
+        fitsAll rows = null (missingAfter rows) && not (null (constructorsOf rows))
     if not hasDefault && not (null missingConstructors) && dataTypeName /= Identifier "Void"
         then throwError (NonExhaustivePatternMatch dataTypeName missingConstructors)
         else
@@ -396,10 +430,7 @@ checkDataCaseBranches synthesizeElab' checkElab' checkWheres' context elabTarget
                     mMotive
                     expType
                 )
-                effectiveBranches
-  where
-    isWildBranch (CaseBranch PatWild _ _) = True
-    isWildBranch _ = False
+                (withoutIdleWildcards fitsAll branches)
 
 data IndexUnifyResult
     = Unified ![(Identifier, Expression)]
@@ -774,19 +805,11 @@ checkIdentityCaseBranches synthesizeElab' checkElab' checkWheres' context elabTa
                         all (isIrrefutableInContext context) subPatterns && hasUnconditionalRhs context branch
                     _ -> False
                 )
-                branches
         hasDefault = hasDefaultPattern context branches
-        effectiveBranches =
-            if hasDefault && hasReflBranch
-                then filter (not . isWildBranch) branches
-                else branches
-    if reflPossible && not hasReflBranch && not hasDefault
+    if reflPossible && not (hasReflBranch branches) && not hasDefault
         then throwError (NonExhaustivePatternMatch (Identifier "Id") [Identifier "Refl"])
-        else map (canonicalReflexivityBranch context lhs rhs) <$> traverse checkIdBranch effectiveBranches
+        else map (canonicalReflexivityBranch context lhs rhs) <$> traverse checkIdBranch (withoutIdleWildcards hasReflBranch branches)
   where
-    isWildBranch (CaseBranch PatWild _ _) = True
-    isWildBranch _ = False
-
     checkIdBranch (CaseBranch pat rhss wheres) =
         checkIdBranchPat pat pat rhss wheres
 

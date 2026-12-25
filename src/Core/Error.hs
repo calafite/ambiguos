@@ -31,6 +31,7 @@ data CoreError
     | LiteralAlternativeType !Literal !Term !Term
     | MissingDefaultAlternative !Term
     | MultipleDefaultAlternatives
+    | MisplacedDefaultAlternative
     | MissingReflAlternative
     | DuplicateReflAlternative
     | ByRunNotClosed !Term

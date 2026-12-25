@@ -2,7 +2,7 @@
 
 -- author: Walter Linhares
 -- created: 2026-12-07
--- modified: 2026-12-24
+-- modified: 2026-12-25
 
 {- | the untrusted adapter from elaborated surface expressions into core terms.
 
@@ -547,7 +547,7 @@ lowerCheckedTermWith allowAmbiguous coreEnv mode0 context0 locals0 coreLocals0 e
                     AST.Located _ inner -> go effMode context locals coreLocals expectedCore inner
                     AST.Annotation term _ -> go effMode context locals coreLocals expectedCore term
                     AST.Case target motive branches ->
-                        lowerCaseEntry context locals coreLocals expectedCore expression target motive branches
+                        lowerCaseEntry context locals coreLocals expectedCore expression target motive (throughDefault branches)
                     AST.Literal literal -> Right (Core.Literal literal)
                     AST.PrimType primitive -> Right (Core.PrimitiveType primitive)
                     AST.PrimOp operation -> Right (Core.PrimitiveOp operation)
@@ -853,12 +853,6 @@ lowerCheckedTermWith allowAmbiguous coreEnv mode0 context0 locals0 coreLocals0 e
                 _ ->
                     mapM (constructorAlternative context locals coreLocals expectedCore motive loweredMotive dataName info effectiveParamCount indexBindersInfo indexModes parameterArguments loweredParams maybeIndexSources targetName depVars abstractTarget) branches
 
-        defaultPatternBinder pat = case pat of
-            PatWild -> Just Nothing
-            PatVar x -> Just (Just x)
-            PatAs x PatWild -> Just (Just x)
-            _ -> Nothing
-
         expandDefaultAlternative context locals coreLocals expectedCore motive loweredMotive dataName effectiveParamCount indexBindersInfo indexModes parameterArguments loweredParams maybeIndexSources targetName depVars abstractTarget branch maybeVar defBody defWheres constructor = do
             constructorType <- maybe (Left (CaseConstructorMismatch dataName constructor)) Right (Map.lookup constructor (contextTypes context))
             (paramVisibilities, remaining) <- maybe (Left (UnsupportedConstructorBinders constructor)) Right (peelLeadingParameters parameterArguments constructorType)
@@ -1081,6 +1075,26 @@ lowerCheckedTermWith allowAmbiguous coreEnv mode0 context0 locals0 coreLocals0 e
         owners constructor = [owner | (owner, info) <- Map.toList declared, constructor `elem` map fst (dataConstructors info)]
 
     go mode0 context0 locals0 coreLocals0 expectedCore0 expression0
+
+{- | the branches up to the first one that fits every value, which is the last that can run.
+the core reads the default of a match after its literals, wherever it stands, so nothing may follow it.
+-}
+throughDefault :: [CaseBranch] -> [CaseBranch]
+throughDefault branches = case break fitsAll branches of
+    (before, first : _) -> before ++ [first]
+    (before, []) -> before
+  where
+    fitsAll branch = case branch of
+        CaseBranch pat [GuardedRhs [] _] _ -> isJust (defaultPatternBinder pat)
+        _ -> False
+
+-- | the name that a pattern gives to a value of any form, or nothing when the pattern does not fit every value.
+defaultPatternBinder :: Pattern -> Maybe (Maybe Identifier)
+defaultPatternBinder pat = case pat of
+    PatWild -> Just Nothing
+    PatVar name -> Just (Just name)
+    PatAs name PatWild -> Just (Just name)
+    _ -> Nothing
 
 whnfMaybe :: GlobalEnv -> Term -> Maybe Term
 whnfMaybe env term = either (const Nothing) Just (Core.weakHeadNormalize env term)

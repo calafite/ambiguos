@@ -65,6 +65,7 @@ explainCoreError coreError = case coreError of
     LiteralAlternativeType literal expected found -> "the literal " <> literalText literal <> " has type " <> termText found <> ", but the match is on " <> termText expected
     MissingDefaultAlternative matched -> "a match on a value of type " <> termText matched <> " needs a default alternative"
     MultipleDefaultAlternatives -> "a match has more than one default alternative"
+    MisplacedDefaultAlternative -> "a match has an alternative after its default, which can never run"
     MissingReflAlternative -> "a match on an identity proof has no alternative for reflexivity"
     DuplicateReflAlternative -> "a match on an identity proof has two alternatives for reflexivity"
     ByRunNotClosed expression -> "a byRun expression is not closed: " <> termText expression
