@@ -20,7 +20,7 @@ import AST (AxiomConstant (..), Identifier (..), Literal (..), PrimOp (..), Prim
 import Control.Monad (when)
 import Control.Monad.State.Strict (StateT (..), evalStateT, get, put)
 import Core.BuiltinData (builtinDeclaration)
-import Core.Check.Case (CaseOps (..), inferCase, reduceCase, termToStringLiteral)
+import Core.Check.Case (CaseOps (..), inferCase, reduceCase, termToStringLiteral, textAsConstructor)
 import Core.Check.Primitive (PrimitiveValue (..), integerArity, integerOperation)
 import Core.Error (CoreError (..))
 import Core.Syntax (CaseAlt (..), DataDecl (coreDataConstructors, coreDataParameterCount), GlobalEnv (..), GlobalRef (..), Term (..), alternativeBody, globalTypeOf, typeSort)
@@ -342,6 +342,10 @@ convStructure env scope unfoldedL unfoldedR l r =
             pure (v1 == v2) &&^ conv env scope Set.empty Set.empty d1 d2 &&^ conv env (enterBinder d1 scope) Set.empty Set.empty b1 b2
         (Application v1 f1 a1, Application v2 f2 a2) ->
             pure (v1 == v2) &&^ conv env scope Set.empty Set.empty f1 f2 &&^ conv env scope Set.empty Set.empty a1 a2
+        (Literal (LitString text), other)
+            | isListCell other -> conv env scope Set.empty Set.empty (textAsConstructor text) other
+        (other, Literal (LitString text))
+            | isListCell other -> conv env scope Set.empty Set.empty other (textAsConstructor text)
         (ByRun a, ByRun b) ->
             conv env scope Set.empty Set.empty a b
         (Case s1 m1 alts1, Case s2 m2 alts2) ->
@@ -350,6 +354,11 @@ convStructure env scope unfoldedL unfoldedR l r =
                 &&^ conv env scope Set.empty Set.empty m1 m2
                 &&^ allM (uncurry (sameAlt s1)) (zip alts1 alts2)
         _ -> pure (sameCoreTerm l r)
+
+    -- | tells whether a term is built by a constructor of lists.
+    isListCell term = case applicationSpine term of
+        (Global (ConstructorRef (Identifier "List") _), _) -> True
+        _ -> False
 
     -- | compares a function written as a lambda with any other term by applying the other term to the bound variable, which is the eta rule; the flag says which side the lambda came from.
     convEta visibility domain body other flipped =

@@ -50,6 +50,7 @@ import CoreSpecialCaseTests (testCoreSpecialCase)
 import CoreTerminationTests (testCoreTermination)
 import CoreLowerTests (testCoreLowering)
 import CoreTests (testCore)
+import CoreTextTests (testCoreText)
 import DeclarationOrderTests (testDeclarationOrder)
 import EtaTests (testEta)
 import EvaluationTests (testEvaluation)
@@ -149,6 +150,7 @@ main = do
     testAlphaEquivalence preludeContext
     testStuckMatches preludeContext
     testTextIndices preludeContext
+    testCoreText preludeContext
     testIrrelevance preludeContext
     testIdentity preludeContext
     testInjectivity preludeContext

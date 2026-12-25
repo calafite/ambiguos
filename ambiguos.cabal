@@ -240,6 +240,7 @@ test-suite ambiguos-test
                     , CoreCaseTests
                     , CoreSpecialCaseTests
                     , CoreTests
+                    , CoreTextTests
                     , EtaTests
                     , EvaluationTests
                     , Generator

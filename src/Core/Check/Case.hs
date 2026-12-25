@@ -13,6 +13,7 @@ module Core.Check.Case (
     inferCase,
     reduceCase,
     termToStringLiteral,
+    textAsConstructor,
     validatePropElimination,
 ) where
 
@@ -38,12 +39,13 @@ data CaseOps = CaseOps
 
 {- | selects the alternative a scrutinee reduces to: a constructor application
 substitutes its fields (last field first), a literal takes its first matching
-literal alternative or the default, and a reflexivity proof takes the
-equality alternative. malformed alternatives and neutral scrutinees stay stuck.
+literal alternative or the default, a text takes the alternative of the list
+constructor that it stands for, and a reflexivity proof takes the equality alternative. malformed alternatives and neutral scrutinees stay stuck.
 -}
 reduceCase :: GlobalEnv -> Term -> [CaseAlt] -> Maybe Term
 reduceCase _ _ [DefaultAlt body] = Just body
 reduceCase env scrutinee alternatives = case (scrutinee, applicationSpine scrutinee) of
+    (Literal (LitString text), _) | not (any isLiteralForm alternatives) -> reduceCase env (textAsConstructor text) alternatives
     (Literal literal, _) -> reduceLiteral literal alternatives
     (_, (Global reference@(ConstructorRef owner _), arguments))
         | any isLiteralForm alternatives -> do
@@ -67,6 +69,15 @@ isLiteralForm alternative = case alternative of
     LiteralAlt _ _ -> True
     DefaultAlt _ -> True
     _ -> False
+
+-- | the list constructor that a text stands for: the empty list, or a cell with the first character and the rest of the text.
+textAsConstructor :: Text -> Term
+textAsConstructor text = case Text.uncons text of
+    Nothing -> listConstructor "[]" []
+    Just (first, rest) -> listConstructor ":" [Literal (LitChar first), Literal (LitString rest)]
+  where
+    listConstructor name fields =
+        applyMany (Global (ConstructorRef (Identifier "List") (Identifier name))) ((Implicit, PrimitiveType PTChar) : [(Explicit, field) | field <- fields])
 
 -- | reduces a string literal or a char list with reducible aliases to text.
 termToStringLiteral :: GlobalEnv -> Term -> Maybe Text
