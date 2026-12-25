@@ -121,8 +121,10 @@ applyPrimOp applyValue operation args = case (operation, map unwrapGlued args) o
         | Just result <- floatBinary operation a b -> result
     (_, [VLit (LitFloat a)])
         | Just result <- floatUnary operation a -> result
-    (StringAppend, [VLit (LitString a), VLit (LitString b)]) -> VLit (LitString (a <> b))
-    (StringEq, [VLit (LitString a), VLit (LitString b)]) -> boolValue (a == b)
+    (StringAppend, [left, right])
+        | Just a <- valueToText left, Just b <- valueToText right -> VLit (LitString (a <> b))
+    (StringEq, [left, right])
+        | Just a <- valueToText left, Just b <- valueToText right -> boolValue (a == b)
     (StringIndex, [str, VLit (LitInt idx)])
         | Just s <- valueToText str ->
             if idx >= 0 && idx < fromIntegral (Text.length s)
@@ -145,10 +147,12 @@ applyPrimOp applyValue operation args = case (operation, map unwrapGlued args) o
     (IntToString, [VLit (LitInt n)]) -> VLit (LitString (Text.pack (show n)))
     (FloatToString, [VLit (LitFloat n)]) -> VLit (LitString (Text.pack (show n)))
     (CharToString, [VLit (LitChar c)]) -> VLit (LitString (Text.singleton c))
-    (StringLength, [VLit (LitString s)]) -> VLit (LitInt (fromIntegral (Text.length s)))
+    (StringLength, [str])
+        | Just s <- valueToText str -> VLit (LitInt (fromIntegral (Text.length s)))
     (CharToInt, [VLit (LitChar c)]) -> VLit (LitInt (fromIntegral (fromEnum c)))
     (IntToChar, [VLit (LitInt n)]) | Just character <- characterFromCode n -> VLit (LitChar character)
-    (StringToList, [VLit (LitString s)]) -> textToList s
+    (StringToList, [str])
+        | Just s <- valueToText str -> textToList s
     (ListToString, [str])
         | Just s <- valueToText str -> VLit (LitString s)
     _ -> VPrimOp operation args

@@ -2,6 +2,7 @@
 
 ## [Unreleased]
 
+- Compute `primStringLength`, `primStringAppend`, `primStringEq` and `primStringToList` in types also when a text is a list of known characters, such as `append "y" "z"`. The Core and a run did so already, while the elaborator left the operation as it was and refused a valid equation.
 - Let the Core read a match in a function that is applied where it is written, and a match over another match when the outer patterns tell its type (a number, a character, or a datatype without parameters). The type of such a match is not written, and the Core gave up on it.
 - Give an operator the meaning that the program declares for it. In a file without the prelude that declares its own `-` on integers, and for an own `^` in any file, `5 - 3` still was the primitive operation while `(-)` alone was the declared function, so a proof could speak of another function than the one that is written. A declared operator is now an ordinary function in every use, also between values of other types, where it was refused. When the declaration is the primitive operation, the checkers still know it as such, so recursion on `n - 1` is accepted as before. A prefix minus before a number is always the primitive negation, so an instance of a class `Neg` that gives another one for `Int` or `Float` is refused.
 - Compile a match with a guard that always holds before other branches. The compiler stopped with an internal error on `case n of { x | _ <- x -> 1; _ -> 9 }`, because it did not leave out the branches that can never run.
