@@ -52,7 +52,7 @@ import qualified Data.Set as Set
 import Data.Text (Text)
 import qualified Data.Text as Text
 import Evaluation.Primitive (isIOPrimOp, maxReferenceArrayLength, primitiveArity)
-import LiteralSemantics (characterFromCode, literalPatternMatches)
+import LiteralSemantics (characterFromCode, literalPatternMatches, powerWithinBounds, productWithinBounds)
 import PatternMatch (compileClauses)
 
 data StrictValue
@@ -770,6 +770,7 @@ applyStrictPrimOp operation args
                 throwStrict (StrictRuntimeError "primIntPow: negative exponent")
         (_, [SValLit (LitInt a), SValLit (LitInt b)])
             | Just result <- intBinaryStrict operation a b -> pure result
+            | operation `elem` [IntMul, IntPow] -> throwStrict (StrictRuntimeError "the result of an integer operation is too large")
         (IntFold, [_ty, SValLit (LitInt n), z, step]) ->
             let loop i acc
                     | i >= n = pure acc
@@ -854,10 +855,10 @@ applyStrictPrimOp operation args
     intBinaryStrict op a b = case op of
         IntAdd -> Just (SValLit (LitInt (a + b)))
         IntSub -> Just (SValLit (LitInt (a - b)))
-        IntMul -> Just (SValLit (LitInt (a * b)))
+        IntMul -> SValLit . LitInt <$> productWithinBounds a b
         IntDiv -> Just (SValLit (LitInt (a `div` b)))
         IntMod -> Just (SValLit (LitInt (a `mod` b)))
-        IntPow -> Just (SValLit (LitInt (a ^ b)))
+        IntPow -> SValLit . LitInt <$> powerWithinBounds a b
         IntEq -> Just (boolVal (a == b))
         IntNeq -> Just (boolVal (a /= b))
         IntLt -> Just (boolVal (a < b))

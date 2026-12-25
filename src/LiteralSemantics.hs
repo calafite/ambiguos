@@ -3,6 +3,8 @@
 -- modified: 2026-12-25
 module LiteralSemantics (
     characterFromCode,
+    powerWithinBounds,
+    productWithinBounds,
     literalPatternMatches,
     literalPatternsEquivalent,
     literalPatternsOverlap,
@@ -12,6 +14,33 @@ module LiteralSemantics (
 import AST (Literal (..))
 import Data.Char (chr)
 import GHC.Float (castDoubleToWord64)
+import GHC.Num.Integer (integerLog2)
+
+{- | the largest number of binary digits that one multiplication or power may ask for.
+a check computes these operations in one step, so without a limit one step could need more memory than
+there is, and the process would end without an answer.
+-}
+maximalBits :: Integer
+maximalBits = 8388608
+
+-- | the number of binary digits of an integer without its sign.
+bitLength :: Integer -> Integer
+bitLength number
+    | number == 0 = 0
+    | otherwise = toInteger (integerLog2 (abs number)) + 1
+
+-- | a product, or nothing when it is too large to be computed in one step.
+productWithinBounds :: Integer -> Integer -> Maybe Integer
+productWithinBounds left right
+    | left == 0 || right == 0 || bitLength left + bitLength right <= maximalBits = Just (left * right)
+    | otherwise = Nothing
+
+-- | a power, or nothing when the exponent is negative or the result is too large to be computed in one step.
+powerWithinBounds :: Integer -> Integer -> Maybe Integer
+powerWithinBounds base power
+    | power < 0 = Nothing
+    | abs base <= 1 || bitLength base * power <= maximalBits = Just (base ^ power)
+    | otherwise = Nothing
 
 {- | the character with a code point, or nothing when no character has it.
 a character is a unicode scalar value. the surrogate code points are left out: a text cannot hold

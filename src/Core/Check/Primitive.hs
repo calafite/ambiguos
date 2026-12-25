@@ -1,6 +1,6 @@
 -- author: Walter Linhares
 -- created: 2026-12-23
--- modified: 2026-12-23
+-- modified: 2026-12-25
 
 {- | the integer operations the core computes.
 
@@ -19,6 +19,7 @@ module Core.Check.Primitive (
 ) where
 
 import AST (PrimOp (..))
+import LiteralSemantics (powerWithinBounds, productWithinBounds)
 
 -- | what an integer operation computes: a number or a truth value.
 data PrimitiveValue
@@ -49,18 +50,18 @@ integerArity operation = case operation of
 {- | the value of an integer operation on integer arguments.
 
 division and remainder round toward minus infinity, as the elaborator's do. an
-operation applied to the wrong number of arguments, a division by zero and a
-negative power have no value.
+operation applied to the wrong number of arguments, a division by zero, a
+negative power and a result that is too large have no value.
 -}
 integerOperation :: PrimOp -> [Integer] -> Maybe PrimitiveValue
 integerOperation operation arguments = case (operation, arguments) of
     (IntNeg, [value]) -> Just (IntegerValue (negate value))
     (IntAdd, [left, right]) -> Just (IntegerValue (left + right))
     (IntSub, [left, right]) -> Just (IntegerValue (left - right))
-    (IntMul, [left, right]) -> Just (IntegerValue (left * right))
+    (IntMul, [left, right]) -> IntegerValue <$> productWithinBounds left right
     (IntDiv, [left, right]) | right /= 0 -> Just (IntegerValue (left `div` right))
     (IntMod, [left, right]) | right /= 0 -> Just (IntegerValue (left `mod` right))
-    (IntPow, [left, right]) | right >= 0 -> Just (IntegerValue (left ^ right))
+    (IntPow, [left, right]) -> IntegerValue <$> powerWithinBounds left right
     (IntEq, [left, right]) -> Just (BooleanValue (left == right))
     (IntNeq, [left, right]) -> Just (BooleanValue (left /= right))
     (IntLt, [left, right]) -> Just (BooleanValue (left < right))

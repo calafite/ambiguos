@@ -2,6 +2,7 @@
 
 ## [Unreleased]
 
+- Leave a product, a power or a fold that is too large as it is. One step of a check could ask for `primIntPow 3 100000000000` or for a fold of a million million rounds, and the checker then ran out of memory without an answer. A result of more than eight million binary digits and a fold of more than a million rounds are not computed in types, and a run stops with an error.
 - Read a constructor among the arguments of a pattern as one argument. `f (Pair Zero y)` was read as `Pair (Zero y)` and refused with a wrong number of arguments. A constructor with arguments of its own needs parentheses there, as in an expression.
 - Let the Core read a text literal as the list of its characters in a match on the constructors of lists, and compare it with a cell part by part. The elaborator packs a list of known characters into a text, so the Core left `case "a" of { [] -> ...; c : rest -> ... }` stuck and refused valid equations such as `Id Int (length "ab") 2`.
 - End the check of a match on an equation between a text and a list cell. For `Id (List Char) "ab" (c : rest)`, and for a family whose index is a text, the elaborator wrote the text as a cell, the evaluator packed the cell into the same text again, and the check never ended. The equation is now taken apart one character at a time. Two values with one constructor and different forms of arguments no longer count as different.

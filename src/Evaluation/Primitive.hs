@@ -13,7 +13,7 @@ module Evaluation.Primitive
 
 import AST (Identifier (..), Literal (..), PrimOp (..), PrimType (..), Visibility (..))
 import Data.Text (Text)
-import LiteralSemantics (characterFromCode)
+import LiteralSemantics (characterFromCode, powerWithinBounds, productWithinBounds)
 import qualified Data.Text as Text
 import Evaluation.Value (Value (..), unwrapGlued)
 
@@ -78,6 +78,12 @@ primitiveArity operation = case operation of
     IOWriteFile -> 2
     IOBind -> 4
 
+{- | the largest number of rounds of a fold that a check runs.
+a longer fold stays as it is, since the kernel counts no steps. a run has its own budget.
+-}
+maxFoldRounds :: Integer
+maxFoldRounds = 1000000
+
 applyPrimOp :: (Value -> Value -> Value) -> PrimOp -> [Value] -> Value
 applyPrimOp applyValue operation args = case (operation, map unwrapGlued args) of
     (NatToInt, [natVal]) ->
@@ -87,7 +93,7 @@ applyPrimOp applyValue operation args = case (operation, map unwrapGlued args) o
     (_, [VLit (LitInt a), VLit (LitInt b)])
         | Just result <- intBinary operation a b -> result
     (IntNeg, [VLit (LitInt a)]) -> VLit (LitInt (-a))
-    (IntFold, [_ty, VLit (LitInt n), _z, _step]) ->
+    (IntFold, [_ty, VLit (LitInt n), _z, _step]) | n <= maxFoldRounds ->
         case args of
             [_, _, z, step] ->
                 let go i acc
@@ -140,10 +146,10 @@ applyPrimOp applyValue operation args = case (operation, map unwrapGlued args) o
     intBinary op a b = case op of
         IntAdd -> Just (VLit (LitInt (a + b)))
         IntSub -> Just (VLit (LitInt (a - b)))
-        IntMul -> Just (VLit (LitInt (a * b)))
+        IntMul -> VLit . LitInt <$> productWithinBounds a b
         IntDiv | b /= 0 -> Just (VLit (LitInt (a `div` b)))
         IntMod | b /= 0 -> Just (VLit (LitInt (a `mod` b)))
-        IntPow | b >= 0 -> Just (VLit (LitInt (a ^ b)))
+        IntPow -> VLit . LitInt <$> powerWithinBounds a b
         IntEq -> Just (boolValue (a == b))
         IntNeq -> Just (boolValue (a /= b))
         IntLt -> Just (boolValue (a < b))

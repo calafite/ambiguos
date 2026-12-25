@@ -40,6 +40,7 @@ import CoreReadingTests (testCoreReading)
 import BinderRenamingTests (testBinderRenaming)
 import BinderSeparationTests (testBinderSeparation)
 import AlphaEquivalenceTests (testAlphaEquivalence)
+import BoundedArithmeticTests (testBoundedArithmetic)
 import BranchOrderTests (testBranchOrder)
 import BuiltinDataTests (testBuiltinData)
 import CharacterTests (testCharacters)
@@ -151,6 +152,7 @@ main = do
     testStuckMatches preludeContext
     testTextIndices preludeContext
     testCoreText preludeContext
+    testBoundedArithmetic preludeContext
     testIrrelevance preludeContext
     testIdentity preludeContext
     testInjectivity preludeContext
