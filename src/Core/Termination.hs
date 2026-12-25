@@ -2,7 +2,7 @@
 
 -- author: Walter Linhares
 -- created: 2026-12-24
--- modified: 2026-12-24
+-- modified: 2026-12-25
 
 {- | the termination of the definitions of a core environment.
 
@@ -221,8 +221,8 @@ callsIn reading scope term = case term of
         let (function, spine) = applicationSpine term
             arguments = map snd spine
             functionCalls = case function of
-                Case scrutinee motive alternatives -> matchCalls reading scope scrutinee motive alternatives (map (knowledgeOf reading scope) arguments)
-                _ -> callTo reading scope function arguments ++ callsUnder function
+                Global _ -> callTo reading scope function arguments
+                _ -> appliedCalls reading scope (map (knowledgeOf reading scope) arguments) function
          in functionCalls ++ concatMap (callsIn reading scope) arguments
     Case scrutinee motive alternatives -> matchCalls reading scope scrutinee motive alternatives []
     Lambda _ domain body -> callsIn reading scope domain ++ callsIn reading (bind Nothing scope) body
@@ -244,10 +244,6 @@ callsIn reading scope term = case term of
     Axiom _ -> []
     Void -> []
     Abort -> []
-  where
-    callsUnder function = case function of
-        Global _ -> []
-        _ -> callsIn reading scope function
 
 {- | the call made by applying a member of the clique, or nothing for any other function.
 a relation counts only when both parameters have a size and the two sizes can be compared. an
@@ -274,13 +270,15 @@ matchCalls reading scope scrutinee motive alternatives applied =
   where
     branch alternative = appliedCalls reading (alternativeScope reading scrutinee alternative scope) applied (alternativeBody alternative)
 
-{- | the calls of an alternative whose match is applied to arguments.
-a match applied to arguments is the match whose alternatives are applied to them, so a lambda that
-opens an alternative stands for the argument and keeps what is known of it.
+{- | the calls of a term that is applied to arguments, given what is known of each.
+a lambda applied to an argument is its body with the argument put in for the variable, so the variable
+keeps what is known of the argument. a match applied to arguments is the match whose alternatives are
+applied to them.
 -}
 appliedCalls :: Reading -> Scope -> [Maybe Knowledge] -> Term -> [(Identifier, SizeMatrix)]
 appliedCalls reading scope applied body = case (applied, body) of
     (known : rest, Lambda _ domain inner) -> callsIn reading scope domain ++ appliedCalls reading (bind known scope) rest inner
+    (_, Case scrutinee motive alternatives) -> matchCalls reading scope scrutinee motive alternatives applied
     _ -> callsIn reading scope body
 
 -- | the scope below one more binder, with what is known of its variable.

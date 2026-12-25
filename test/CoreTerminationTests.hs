@@ -2,7 +2,7 @@
 
 -- author: Walter Linhares
 -- created: 2026-12-24
--- modified: 2026-12-24
+-- modified: 2026-12-25
 
 {- | the termination analysis of the core on environments built by hand.
 
@@ -28,6 +28,7 @@ testCoreTermination = do
     testAcceptedRecursion
     testIntegers
     testApplications
+    testFunctionsInPlace
     testTypeCycles
     testSizeChange
     testAnalysisAlone
@@ -280,6 +281,24 @@ testApplications = do
     accepts "a partial application whose argument is smaller" (environment [] [later, over 1 0])
     refuses "a partial application that leaves the smaller argument out" "partly" (environment [] [later, over 0 2])
     refuses "a member named without arguments" "bare" (environment [] [later, bare])
+
+{- | a function that is written in place and applied stands for its body with the arguments put in.
+an argument that is smaller stays so inside the function, and each variable stands for its own argument.
+-}
+testFunctionsInPlace :: IO ()
+testFunctionsInPlace = do
+    let nat = dataType "Nat"
+        zero = constructor "Nat" "Zero"
+        call argument = apply (definition "inside") [argument]
+        inside body = ("inside", function nat nat, matching nat nat [alternative "Nat" "Zero" 0 zero, alternative "Nat" "Succ" 1 body])
+        matched result next = matching nat (function nat nat) [alternative "Nat" "Zero" 0 (lambda nat zero), alternative "Nat" "Succ" 1 (lambda nat (result next))]
+        whole argument = ("inside", function nat nat, lambda nat (apply (matched call argument) [Bound 0, zero]))
+    accepts "a smaller argument of a function in place" (environment [] [inside (apply (lambda nat (call (Bound 0))) [Bound 0])])
+    accepts "the smaller one of two arguments" (environment [] [inside (apply (lambda nat (lambda nat (call (Bound 0)))) [Bound 1, Bound 0])])
+    accepts "a match inside a function in place that takes more arguments" (environment [] [whole (Bound 1)])
+    refuses "an argument that is not smaller" "inside" (environment [] [inside (apply (lambda nat (call (Bound 0))) [Bound 1])])
+    refuses "the other one of two arguments" "inside" (environment [] [inside (apply (lambda nat (lambda nat (call (Bound 1)))) [Bound 1, Bound 0])])
+    refuses "the argument beside the match" "inside" (environment [] [whole (Bound 0)])
 
 -- | a definition whose own type needs it is refused, since the type would have to make sense first.
 testTypeCycles :: IO ()
