@@ -3,7 +3,7 @@
 
 -- author: Walter Linhares
 -- created: 2026-11-29
--- modified: 2026-12-23
+-- modified: 2026-12-25
 
 module Repl.Load (
     loadFileFrom,
@@ -24,12 +24,12 @@ import Parser (renderParseErrorWithSource)
 import Repl.Display (bold, green, red)
 import Repl.State (ReplState (..), withLoadedFile)
 import System.Console.Haskeline (InputT, outputStrLn)
-import TypeChecker (Context, emptyContext, renderGoals, renderTypeDiagnostic)
+import TypeChecker (Context, freshContext, renderGoals, renderTypeDiagnostic)
 
 cmdLoadFile :: IORef ReplState -> FilePath -> Bool -> IO Bool
 cmdLoadFile contextRef filePath reset = do
     ReplState{replContext = ctx} <- readIORef contextRef
-    let startCtx = if reset then emptyContext else ctx
+    let startCtx = if reset then freshContext ctx else ctx
     mNew <- loadFileFrom startCtx filePath
     case mNew of
         Just newCtx -> do

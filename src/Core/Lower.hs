@@ -354,7 +354,7 @@ lowerItemsCollecting context declarations = (itemFailures ++ factFailures, final
                     ]
          in Set.toAscList (Set.union directOrdinary viaData)
     itemSccs = stronglyConnComp [(name, name, itemDeps name) | name <- ordinaryNames]
-    baseEnv = Core.emptyGlobalEnv{Core.globalDataDeclarations = declarations}
+    baseEnv = Core.emptyGlobalEnv{Core.globalDataDeclarations = declarations, Core.globalReductionBudget = fromMaybe Core.defaultReductionBudget (contextCoreBudget context)}
 
     (itemFailures, envWithItems) = foldl lowerGroup ([], baseEnv) itemSccs
     (factFailures, finalEnvironment) = foldl lowerFact ([], envWithItems) (contextRunFacts context)

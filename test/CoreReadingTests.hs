@@ -126,7 +126,7 @@ localPrograms =
     , ("local functions that call each other", "parity :: Nat -> Bool\nparity n = ev n\n  where\n    ev Zero = True\n    ev (Succ k) = od k\n    od Zero = False\n    od (Succ k) = ev k\n")
     ]
 
--- | such a program lowers to nothing for that definition, and the gate lets the module pass.
+-- | such a program lowers to nothing for that definition, and the gate refuses the module for it.
 testUnread :: Context -> (String, Text) -> IO ()
 testUnread base (label, source) = do
     updated <- checkText label base source
@@ -134,7 +134,7 @@ testUnread base (label, source) = do
         invalid = collectGlobalEnvErrors environment
     assert (length failures == 1) (label ++ ": the lowering reports one form it cannot read: " ++ show failures)
     assert (null invalid) (label ++ ": the core was handed a wrong term: " ++ show invalid)
-    assert (verifyModuleContext [] updated == Right ()) (label ++ ": a form the core cannot read stops the module")
+    assert (either (Text.isInfixOf "cannot read") (const False) (verifyModuleContext [] updated)) (label ++ ": a form the core cannot read does not stop the module, or the refusal does not say so")
 
 {- | a let has the type of its body with the value put in, and nothing is skipped on the way.
 the value is checked against its type also when the body never uses it, and a body that is wrong with

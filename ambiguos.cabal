@@ -68,6 +68,7 @@ library
                     , Core.Check
                     , Core.Check.Case
                     , Core.Check.Primitive
+                    , Core.Budget
                     , Core.Finding
                     , Core.Gate
                     , Core.Explain
@@ -229,6 +230,7 @@ test-suite ambiguos-test
                     , CorePropextTests
                     , CorePrimitiveTests
                     , CoreIrrelevanceTests
+                    , CoreBudgetTests
                     , CoreExplainTests
                     , CoreTermTests
                     , PreludeTrustTests

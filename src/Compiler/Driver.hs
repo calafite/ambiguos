@@ -1,5 +1,9 @@
 {-# LANGUAGE OverloadedStrings #-}
 
+-- author: Walter Linhares
+-- created: 2026-12-07
+-- modified: 2026-12-25
+
 module Compiler.Driver
     ( EmitTarget (..)
     , CompileOptions (..)
@@ -8,6 +12,7 @@ module Compiler.Driver
     , parseCompileOptions
     , prepareCompilation
     , compileFile
+    , compileFileWith
     , emitTargetName
     ) where
 
@@ -43,7 +48,7 @@ import System.Exit (ExitCode (..))
 import System.FilePath (replaceExtension, takeDirectory)
 import System.IO (hClose, openTempFile)
 import System.Process (proc, readCreateProcessWithExitCode)
-import TypeChecker (Context (..), Goal, emptyContext)
+import TypeChecker (Context (..), Goal, emptyContext, freshContext)
 
 data EmitTarget = EmitLIR | EmitLCNF | EmitClosedLCNF | EmitLLVM | EmitNative
     deriving (Eq, Show)
@@ -123,9 +128,10 @@ parseCompileOptions = go (ParseState [] Nothing Nothing)
         [input] -> Right (CompileOptions input (parsedOutput state) (fromMaybe EmitNative (parsedTarget state)))
         _ -> Left "expected exactly one input file"
 
-loadFrontend :: CompileOptions -> IO (Either CompileError Context)
-loadFrontend options = do
-    result <- Module.loadModuleWithGoals emptyContext (compileInput options)
+-- | load and check the module to compile, with the settings of the given context.
+loadFrontend :: Context -> CompileOptions -> IO (Either CompileError Context)
+loadFrontend settings options = do
+    result <- Module.loadModuleWithGoals (freshContext settings) (compileInput options)
     pure $ case result of
         Left moduleError -> Left (CompileModuleError moduleError)
         Right (_, goals@(_ : _)) -> Left (CompileUnsolvedGoals goals)
@@ -134,7 +140,7 @@ loadFrontend options = do
 -- | Runs the verified frontend only; the planned output is not written.
 prepareCompilation :: CompileOptions -> IO (Either CompileError CompileSummary)
 prepareCompilation options = do
-    frontend <- loadFrontend options
+    frontend <- loadFrontend emptyContext options
     pure $ do
         context <- frontend
         Right
@@ -148,8 +154,12 @@ prepareCompilation options = do
 -- | Compiles to the selected stage. LIR, LCNF and LLVM are written as text;
 -- the native target also links a standalone executable with clang.
 compileFile :: CompileOptions -> IO (Either CompileError CompileSummary)
-compileFile options = do
-    frontend <- loadFrontend options
+compileFile = compileFileWith emptyContext
+
+-- | the same with the settings of the given context, such as the step budget of the core.
+compileFileWith :: Context -> CompileOptions -> IO (Either CompileError CompileSummary)
+compileFileWith settings options = do
+    frontend <- loadFrontend settings options
     case frontend of
         Left failure -> pure (Left failure)
         Right context -> case compileTarget options of

@@ -155,6 +155,7 @@ explainLowerError lowerError = case lowerError of
     UnsupportedConstructorBinders name -> "the core cannot read the arguments of the constructor " <> prettyIdentifier name <> " in this match"
     UnsupportedCaseIndex expression -> "the core needs a variable for the index of a matched family, but found " <> prettyExpression expression
     ShadowedCaseIndex name -> "a pattern binds " <> prettyIdentifier name <> ", which is the index of the matched family"
+    UnsupportedReflBranches [] -> "the core cannot read this match without branches: only an induction shows that the equation has no proof"
     UnsupportedReflBranches branches -> "the core cannot read this match on an identity proof: " <> Text.intercalate "; " (map branchText branches)
 
 -- | a match branch as the pattern it matches, followed by its first right hand side.

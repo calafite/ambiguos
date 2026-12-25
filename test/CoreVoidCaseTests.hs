@@ -12,7 +12,7 @@ so the core has to refuse the same match on every other type.
 module CoreVoidCaseTests (testCoreVoidCase) where
 
 import AST (Identifier (..))
-import Core.Gate (coreLimits, verifyCoreContext)
+import Core.Gate (coreFailures, verifyCoreContext)
 import Data.Either (isLeft)
 import qualified Data.Map.Strict as Map
 import Data.Text (Text)
@@ -30,7 +30,7 @@ testCoreVoidCase preludeContext = do
   where
     testRead (label, source) = do
         updated <- checkText label preludeContext source
-        let limits = filter (`notElem` coreLimits preludeContext) (coreLimits updated)
+        let limits = filter (`notElem` coreFailures preludeContext) (coreFailures updated)
         assert (null limits) (label ++ ": " ++ show limits)
     testCoreAlone (input, valid) = do
         checked <- checkText "a function" preludeContext ("pick :: " <> input <> " -> Nat\npick input = Zero\n")

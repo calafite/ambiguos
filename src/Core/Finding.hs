@@ -4,16 +4,12 @@
 -- created: 2026-12-23
 -- modified: 2026-12-25
 
-{- | what the independent core found wrong with a checked context, and which of
-those findings are disagreements with the elaborator.
+{- | what the independent core found wrong with a checked context.
 
-every finding is a disagreement, and so an error, except the limits listed here
-one by one. there are two kinds: a construct the lowering cannot read, such as a
-recursive local function or a match with nested patterns, and a check that used
-up its step budget. in both the core has said nothing about the program. a type
-mismatch, a definition that is not shown to terminate and every other failure on
-a definition the core did read say that the elaborator accepted something the
-core refuses. a new kind of failure counts as a disagreement until it is listed.
+every finding is an error. a construct that the lowering cannot read and a check that used up its step
+budget are errors too, although the core has said nothing about the program then: whatever the
+elaborator got wrong in such a definition would be seen by nobody. the one exception is a hole that
+was reported to the user as a goal, since a program with a goal is not accepted either way.
 -}
 module Core.Finding (
     CoreFinding (..),
@@ -25,7 +21,7 @@ module Core.Finding (
     runFinding,
 ) where
 
-import AST (Expression (MetaVar), Identifier, UniverseLevel (..))
+import AST (Expression (MetaVar), Identifier)
 import Core.Error (CoreError (..))
 import Core.Explain (explainCoreError, explainLowerError, explainValidationError)
 import Core.Lower (LowerError (..), coreDefRefs)
@@ -37,11 +33,11 @@ import qualified Data.Text as Text
 import Pretty (prettyIdentifier)
 
 -- | one failure of the core: the definition it belongs to, the sentence that
--- words it, and whether it is a disagreement with the elaborator.
+-- words it, and whether it only meets a hole that the user was told about.
 data CoreFinding = CoreFinding
     { findingSubject :: !(Maybe Identifier)
     , findingMessage :: !Text
-    , findingIsDisagreement :: !Bool
+    , findingIsGoal :: !Bool
     }
     deriving (Eq, Show)
 
@@ -49,25 +45,23 @@ data CoreFinding = CoreFinding
 -- are the metavariables that stand for goals the user was told about.
 lowerFinding :: Set Int -> Maybe Identifier -> LowerError -> CoreFinding
 lowerFinding goalIds subject failure =
-    CoreFinding subject (explainLowerError failure) (not (lowerErrorIsLimit goalIds failure))
+    CoreFinding subject (explainLowerError failure) (isReportedGoal goalIds failure)
 
 -- | the finding for a failure of the validation of a lowered environment.
 validationFinding :: ValidationError -> CoreFinding
-validationFinding failure =
-    CoreFinding Nothing (explainValidationError failure) (not (validationErrorIsLimit failure))
+validationFinding failure = CoreFinding Nothing (explainValidationError failure) False
 
--- | the finding for a recorded run that is not a fact, which is never a limit.
+-- | the finding for a recorded run that is not a fact.
 runFinding :: Text -> CoreFinding
-runFinding message = CoreFinding Nothing message True
+runFinding message = CoreFinding Nothing message False
 
 -- | the finding for a type error in one lowered expression.
 coreErrorFinding :: CoreError -> CoreFinding
-coreErrorFinding failure =
-    CoreFinding Nothing (explainCoreError failure) (not (coreErrorIsLimit failure))
+coreErrorFinding failure = CoreFinding Nothing (explainCoreError failure) False
 
 {- | adds to a mismatch the definitions in it that the core could not read, given all of those.
 such a definition keeps its type and has no body in the core, so it does not compute there, and two
-terms that are equal only by computing it are a mismatch. the finding still counts as it did.
+terms that are equal only by computing it are a mismatch.
 -}
 explainUnread :: Set Identifier -> ValidationError -> CoreFinding -> CoreFinding
 explainUnread unread failure finding
@@ -86,38 +80,11 @@ renderFinding finding = case findingSubject finding of
     Nothing -> findingMessage finding
     Just name -> "in '" <> prettyIdentifier name <> "': " <> findingMessage finding
 
-{- | the failures of the lowering that say that it cannot read a construct.
-a metavariable is a limit only when it stands for a reported goal, and a universe
-only when no level variable is left in it: neither may survive the elaboration.
-a constructor or a variable that does not agree with its declaration is not here.
--}
-lowerErrorIsLimit :: Set Int -> LowerError -> Bool
-lowerErrorIsLimit goalIds failure = case failure of
+-- | tell whether the lowering only met a metavariable that stands for a reported goal.
+isReportedGoal :: Set Int -> LowerError -> Bool
+isReportedGoal goalIds failure = case failure of
     UnsupportedExpression (MetaVar meta) -> Set.member meta goalIds
-    UnsupportedExpression{} -> True
-    UnsupportedUniverse level -> not (levelHasVariable level)
-    UnsupportedCaseTarget{} -> True
-    UnsupportedDependentCase{} -> True
-    UnsupportedCaseBranch{} -> True
-    UnsupportedCaseIndex{} -> True
-    UnsupportedReflBranches{} -> True
-    ShadowedCaseIndex{} -> True
-    MissingLambdaDomain{} -> True
-    MissingLetType{} -> True
-    MissingCaseMotive{} -> True
     _ -> False
-
--- | tell whether a universe level mentions a level variable.
-levelHasVariable :: UniverseLevel -> Bool
-levelHasVariable level = case level of
-    UVar _ -> True
-    UFixed _ -> False
-    UMax left right -> levelHasVariable left || levelHasVariable right
-    USucc inner -> levelHasVariable inner
-
--- | the failures of the validation that are limits: a check of one item that used up the step budget.
-validationErrorIsLimit :: ValidationError -> Bool
-validationErrorIsLimit = maybe False coreErrorIsLimit . failureCause
 
 -- | the type error behind a failure of the validation, when one item was checked and refused.
 failureCause :: ValidationError -> Maybe CoreError
@@ -130,9 +97,3 @@ failureCause failure = case failure of
     InvalidPartialBody _ cause -> Just cause
     InvalidRunFact _ cause -> Just cause
     _ -> Nothing
-
--- | the one type error that is a limit: the step budget ran out before the answer was known.
-coreErrorIsLimit :: CoreError -> Bool
-coreErrorIsLimit failure = case failure of
-    ConversionFuelExhausted -> True
-    _ -> False

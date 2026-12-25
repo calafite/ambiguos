@@ -13,7 +13,7 @@ computes, and an error in the body of the match is found by the core without the
 module CoreIndexEquationTests (testCoreIndexEquations) where
 
 import AST (Expression, Identifier (..))
-import Core.Gate (coreLimits, verifyCoreContext)
+import Core.Gate (coreFailures, verifyCoreContext)
 import Data.Either (isLeft)
 import qualified Data.Map.Strict as Map
 import Data.Text (Text)
@@ -123,7 +123,7 @@ refusedPrograms =
 
 -- | the definitions of a program that the core does not read, beside those of the context it extends.
 unread :: Context -> Context -> [Text]
-unread base updated = filter (`notElem` coreLimits base) (coreLimits updated)
+unread base updated = filter (`notElem` coreFailures base) (coreFailures updated)
 
 -- | the core reads the program.
 testRead :: Context -> (String, Text) -> IO ()

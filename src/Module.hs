@@ -28,7 +28,7 @@ import StandardPrelude (isStandardPrelude)
 import Substitution (alphaEquivalent, freshIdentifier)
 import System.Directory (canonicalizePath, doesFileExist)
 import System.FilePath (takeDirectory, takeExtension, (<.>), (</>))
-import TypeChecker (Context (..), DataInfo (..), Goal, TypeDiagnostic, checkStatements, emptyContext, instancesOverlap)
+import TypeChecker (Context (..), DataInfo (..), Goal, TypeDiagnostic, checkStatements, emptyContext, freshContext, instancesOverlap)
 import TypeChecker.Primitives (numericOperators)
 
 data ModuleError
@@ -94,7 +94,7 @@ parseModuleWithImports entry = do
 searchPathsFor :: FilePath -> [FilePath]
 searchPathsFor entry = List.nub (takeDirectory entry : ["."])
 
--- | resolves, caches, and checks one module while tracking import identities.
+-- | resolves, caches, and checks one module over the given scope, while tracking import identities.
 loadFile :: ModuleScope -> [FilePath] -> [FilePath] -> ModuleCache -> FilePath -> IO ImportState
 loadFile initialCtx searchPaths stack cache requested = do
     pathResult <- resolve searchPaths requested
@@ -105,8 +105,7 @@ loadFile initialCtx searchPaths stack cache requested = do
             | Just ctx <- Map.lookup path cache -> pure (Right (ctx, []), cache)
             | otherwise -> do
                 content <- TextIO.readFile path
-                let startCtx = if null stack then initialCtx else scopeForContext emptyContext
-                prepared <- prepareModule searchPaths (path : stack) cache startCtx path content
+                prepared <- prepareModule searchPaths (path : stack) cache initialCtx path content
                 case prepared of
                     (Left err, c) -> pure (Left err, c)
                     (Right (base, importGoals, statements), c) ->
@@ -171,7 +170,7 @@ prepareModule searchPaths stack cache startCtx path content = do
 -- | adds one imported module while retaining its binding identities.
 loadImport :: FilePath -> [FilePath] -> [FilePath] -> ImportState -> Statement -> IO ImportState
 loadImport importerPath searchPaths stack (Right (base, accGoals), c) (ImportStmt isQualified path mSpec mAlias) = do
-    (result, c') <- loadFile (scopeForContext emptyContext) searchPaths stack c (modulePath path)
+    (result, c') <- loadFile (scopeForContext (freshContext (scopeContext base))) searchPaths stack c (modulePath path)
     case result of
         Left err -> pure (Left err, c')
         Right (importedScope, importGoals) ->
@@ -353,6 +352,7 @@ mergeContexts a b = do
                 , contextRunFacts = mergeRunFactLists (contextRunFacts contextA) (contextRunFacts contextB)
                 , contextEscaped = contextEscaped contextA ++ contextEscaped contextB
                 , contextActiveDefinitions = Set.union (contextActiveDefinitions contextA) (contextActiveDefinitions contextB)
+                , contextCoreBudget = contextCoreBudget contextA
                 , contextTrustedNames = Set.union (contextTrustedNames contextA) (contextTrustedNames contextB)
                 }
         mergedScope = ModuleScope mergedContext (Map.union (scopeBindings a) (scopeBindings b))

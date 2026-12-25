@@ -3,7 +3,7 @@
 
 -- author: Walter Linhares
 -- created: 2026-10-31
--- modified: 2026-12-23
+-- modified: 2026-12-25
 
 module Main (main) where
 
@@ -12,7 +12,8 @@ import qualified Compiler.Driver as Compiler
 import Compiler.LIR.Erase (EraseError, describeProgramLimit)
 import qualified Control.Exception as Exception
 import Control.Monad (forM_, unless, void)
-import Core.Gate (axiomUses, coreLimits, verifyCoreContext)
+import Core.Budget (budgetOption, takeBudget)
+import Core.Gate (axiomUses, verifyCoreContext)
 import Data.IORef (IORef, newIORef)
 import qualified Data.List as List
 import qualified Data.Map.Strict as Map
@@ -33,7 +34,7 @@ import Repl.Completion (replCompletion)
 import Repl.Display (bold, dim, green, magenta, red)
 import Repl.Input (readMultiLine)
 import Repl.Load (loadFileFrom, renderModuleErrorWithSource)
-import Repl.State (ReplState, emptyReplState, withLoadedFile)
+import Repl.State (ReplState (..), emptyReplState, withLoadedFile)
 import Repl.Statement (processStatement)
 import System.Console.Haskeline (
     InputT,
@@ -59,10 +60,17 @@ import TypeChecker.RunEnvironment (runtimeEnvironment)
 main :: IO ()
 main = do
     args <- getArgs
+    case takeBudget args of
+        Left message -> TextIO.putStrLn (red "✗ " <> message) >> TextIO.putStrLn usage >> exitFailure
+        Right (budget, commandArgs) -> runCommand emptyContext{contextCoreBudget = budget} commandArgs
+
+-- | run the command that the arguments name, over an empty context with the settings of the user.
+runCommand :: Context -> [String] -> IO ()
+runCommand startContext args =
     case args of
         [] -> do
             printWelcomeBanner
-            runReplWithHaskeline emptyReplState
+            runReplWithHaskeline startState
         ["--help"] -> TextIO.putStrLn usage
         "check" : checkArgs ->
             let (flags, filePaths) = List.partition (List.isPrefixOf "--") checkArgs
@@ -73,25 +81,27 @@ main = do
                     then TextIO.putStrLn usage >> exitFailure
                     else do
                         terminal <- hIsTerminalDevice stdout
-                        results <- mapM (checkFile terminal verifyCore showTrust) filePaths
+                        results <- mapM (checkFile startContext terminal verifyCore showTrust) filePaths
                         if and results then pure () else exitFailure
-        "compile" : compileArgs -> runCompileCommand compileArgs
+        "compile" : compileArgs -> runCompileCommand startContext compileArgs
         ["format", filePath] -> formatFile filePath
-        ["run", filePath] -> runProgramFile filePath
+        ["run", filePath] -> runProgramFile startContext filePath
         [filePath] -> do
             TextIO.putStrLn (dim "●" <> " Verifying " <> bold (Text.pack filePath) <> dim "...")
-            result <- loadFileFrom emptyContext filePath
+            result <- loadFileFrom startContext filePath
             case result of
                 Just contextWithFile -> do
                     TextIO.putStrLn ("\n" <> bold (magenta "Ambiguos") <> dim " interactive REPL ready.")
                     TextIO.putStrLn (dim "Type expressions or 'quit' to exit.\n")
-                    runReplWithHaskeline (withLoadedFile filePath contextWithFile emptyReplState)
+                    runReplWithHaskeline (withLoadedFile filePath contextWithFile startState)
                 Nothing -> do
                     TextIO.putStrLn (red "✗ " <> "Verification aborted.")
                     exitFailure
         _ -> do
             TextIO.putStrLn usage
             exitFailure
+  where
+    startState = emptyReplState{replContext = startContext}
 
 usage :: Text
 usage =
@@ -107,6 +117,7 @@ usage =
         , "  ambiguos run <file.amb>          typecheck and execute main :: IO a"
         , "  ambiguos --help                  show this help"
         , ""
+        , "Every command that checks a program takes " <> Text.pack budgetOption <> " <n>, which lets the core spend n steps on one comparison."
         , "Formatting drops comments because comments are not preserved in the syntax tree."
         ]
 
@@ -121,15 +132,15 @@ printErasureFailures errors = do
         TextIO.putStrLn (red "✗ " <> "compiler internal validation failure: erasure rejected the program:")
         mapM_ (TextIO.putStrLn . ("  " <>) . Text.pack . show) internal
 
-runCompileCommand :: [String] -> IO ()
-runCompileCommand compileArgs = case Compiler.parseCompileOptions compileArgs of
+runCompileCommand :: Context -> [String] -> IO ()
+runCompileCommand startContext compileArgs = case Compiler.parseCompileOptions compileArgs of
     Left message -> do
         TextIO.putStrLn (red "✗ " <> message)
         TextIO.putStrLn usage
         exitFailure
     Right options -> do
         terminal <- hIsTerminalDevice stdout
-        result <- Compiler.compileFile options
+        result <- Compiler.compileFileWith startContext options
         case result of
             Left (Compiler.CompileModuleError err) -> do
                 rendered <- renderModuleErrorWithSource (Compiler.compileInput options) err
@@ -214,9 +225,9 @@ runCompileCommand compileArgs = case Compiler.parseCompileOptions compileArgs of
                         <> maybe "nothing" Text.pack (Compiler.summaryOutput summary)
                     )
 
-checkFile :: Bool -> Bool -> Bool -> FilePath -> IO Bool
-checkFile terminal verifyCore showTrust filePath = do
-    moduleResult <- Module.loadModuleWithGoals emptyContext filePath
+checkFile :: Context -> Bool -> Bool -> Bool -> FilePath -> IO Bool
+checkFile startContext terminal verifyCore showTrust filePath = do
+    moduleResult <- Module.loadModuleWithGoals startContext filePath
     case moduleResult of
         Left err -> do
             let prefix = if terminal then red "✗ " else "✗ "
@@ -286,10 +297,6 @@ printTrustFootprint ctx = do
                         )
                 )
                 facts
-    let limits = coreLimits ctx
-    unless (null limits) $ do
-        TextIO.putStrLn ("  core limits (" <> Text.pack (show (length limits)) <> ", accepted by check, refused by check --core):")
-        mapM_ (\limit -> TextIO.putStrLn ("    - " <> limit)) limits
 
 printUnsolvedGoals :: Bool -> FilePath -> [Goal] -> IO ()
 printUnsolvedGoals terminal filePath goals =
@@ -346,8 +353,8 @@ formatFile filePath = do
         Right (importedFixities, statements) ->
             TextIO.putStrLn (formatProgram importedFixities statements)
 
-runProgramFile :: FilePath -> IO ()
-runProgramFile filePath = do
+runProgramFile :: Context -> FilePath -> IO ()
+runProgramFile startContext filePath = do
     terminal <- hIsTerminalDevice stdout
     let errPrefix = if terminal then red "✗ " else "✗ "
     initialCtx <- loadDefaultPrelude errPrefix filePath
@@ -378,20 +385,20 @@ runProgramFile filePath = do
     loadDefaultPrelude errPrefix path = do
         isSelfPrelude <- pure (path == "prelude.amb" || List.isSuffixOf "/prelude.amb" path)
         if isSelfPrelude
-            then pure emptyContext
+            then pure startContext
             else do
                 importsPrelude <- fileImportsPrelude path
                 preludeExists <- Directory.doesFileExist "prelude.amb"
                 if not importsPrelude && preludeExists
                     then do
-                        preludeRes <- Module.loadModuleWithGoals emptyContext "prelude.amb"
+                        preludeRes <- Module.loadModuleWithGoals startContext "prelude.amb"
                         case preludeRes of
                             Left err -> do
                                 rendered <- renderModuleErrorWithSource "prelude.amb" err
                                 TextIO.putStrLn (errPrefix <> rendered)
                                 exitFailure
                             Right (pCtx, _) -> pure pCtx
-                    else pure emptyContext
+                    else pure startContext
 
     fileImportsPrelude path = do
         exists <- Directory.doesFileExist path

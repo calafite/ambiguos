@@ -14,7 +14,7 @@ body of such a match without the elaborator.
 module CoreNestedCaseTests (testCoreNestedCase) where
 
 import AST (Identifier (..))
-import Core.Gate (coreLimits, verifyCoreContext)
+import Core.Gate (coreFailures, verifyCoreContext)
 import Data.Either (isLeft)
 import qualified Data.Map.Strict as Map
 import Data.Text (Text)
@@ -96,7 +96,7 @@ refused match = (matchLabel match, program match (if matchOutput match == "Int" 
 unread :: Context -> String -> Text -> IO [Text]
 unread preludeContext label source = do
     updated <- checkText label preludeContext source
-    pure [limit | limit <- coreLimits updated, limit `notElem` coreLimits preludeContext]
+    pure [limit | limit <- coreFailures updated, limit `notElem` coreFailures preludeContext]
 
 -- | the core reads the program.
 testRead :: Context -> (String, Text) -> IO ()
@@ -146,7 +146,7 @@ testUnread preludeContext = do
     uncovered <- checkText "a function on optional values" preludeContext "pick :: Maybe (Maybe Int) -> Int\npick input = 0\n"
     partly <- orFail "a match that misses a constructor" (parseExpression "\\(input :: Maybe (Maybe Int)) -> case input of { Just (Just n) -> n }")
     let limits = limitsWith checked written
-        limitsWith context body = coreLimits context{contextValues = Map.insert (Identifier "pick") body (contextValues context)}
+        limitsWith context body = coreFailures context{contextValues = Map.insert (Identifier "pick") body (contextValues context)}
     assert (any (Text.isInfixOf "pick") (limitsWith checked missing)) "a nested match whose guards may fail is not reported as unread"
     assert (isLeft (verifyCoreContext uncovered{contextValues = Map.insert (Identifier "pick") partly (contextValues uncovered)})) "a match that misses a constructor is accepted"
     assert (any (Text.isInfixOf "pick") limits) ("a match whose guards may fail is not reported as unread: " ++ show limits)

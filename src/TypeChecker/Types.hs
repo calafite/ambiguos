@@ -13,6 +13,7 @@ module TypeChecker.Types (
     TypeDiagnostic (..),
     Context (..),
     emptyContext,
+    freshContext,
     claimGlobalNames,
     typeConstructorContext,
     weakHeadNormalType,
@@ -240,11 +241,11 @@ data Context = Context
     -}
     , contextRunFacts :: [(Identifier, Expression, Integer)]
     , contextActiveDefinitions :: Set Identifier
+    , contextCoreBudget :: Maybe Int
+    {- ^ the steps that one comparison of the core may take, when the user asked for more than usual. -}
     , contextTrustedNames :: Set Identifier
     {- ^ names declared by the standard prelude, which is verified when it is
-    loaded. the gate does not count them as uses of propositions on their own,
-    only the names of a program that depend on them, and the list of the
-    definitions that use an axiom leaves them out. an operator with one of these
+    loaded. the list of the definitions that use an axiom leaves them out. an operator with one of these
     names is read by the rules of the elaborator for operators, while one that
     the program declares is an ordinary function.
     -}
@@ -321,8 +322,13 @@ emptyContext =
         , contextRunFacts = []
         , contextEscaped = []
         , contextActiveDefinitions = Set.empty
+        , contextCoreBudget = Nothing
         , contextTrustedNames = Set.empty
         }
+
+-- | an empty context with the settings of another one, for the check of another module.
+freshContext :: Context -> Context
+freshContext context = emptyContext{contextCoreBudget = contextCoreBudget context}
 
 typeConstructorContext :: Context -> Context
 typeConstructorContext context =

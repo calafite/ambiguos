@@ -40,6 +40,8 @@ Comparing [bench_prime_kernel.amb](file:///home/walt/.repos/ambiguos/paper/bench
 | `bench_prime_kernel` (`Refl`) | 1518.37 | 1525.09 | 1536.50 | 1525.09 | 1526.66 | N/A (NbE conversion) |
 | `bench_prime_byrun` (`byRun`) | 72.37 | 74.70 | 67.82 | 72.37 | 71.63 | `steps = 225109`, `k >= 225110` |
 
+These times are from before the Core ran on every module. The first program now needs `--core-steps 1000000`, because the Core refuses a check that uses up its usual step budget.
+
 Observed speedup: `21.07x` (median) and `21.31x` (mean), with zero partial constants in the trust footprint (`partial constants: (none)`).
 
 ## 4. Native Compilation and Reuse/Sharing Differential Check

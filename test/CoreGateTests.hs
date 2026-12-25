@@ -10,7 +10,7 @@ import qualified AST
 import AST (Expression (MetaVar, Universe, Variable), Identifier (..), UniverseLevel (..), Visibility (..))
 import Core.Error (CoreError (..))
 import Core.Finding (CoreFinding (..), coreErrorFinding, lowerFinding, validationFinding)
-import Core.Gate (coreLimits, verifyExpression, verifyModuleContext)
+import Core.Gate (coreFailures, verifyExpression, verifyModuleContext)
 import Core.Lower (LowerError (..), lowerCheckedContextCollecting)
 import Core.Syntax (DataDecl (..), GlobalEnv (..), GlobalRef (..), Term (..), emptyGlobalEnv, typeAt, typeSort)
 import Core.Validate (ValidationError (..), collectGlobalEnvErrors)
@@ -66,15 +66,13 @@ checkSource label context source = do
     (updated, _, _) <- orFail label (checkStatements context statements)
     pure updated
 
--- | the gate runs on a context without propositions and refuses only disagreements.
+-- | the gate runs on a context without propositions and refuses every failure, also a form that the core cannot read.
 testModuleGate :: Context -> Context -> Context -> IO ()
 testModuleGate preludeContext limitContext tamperContext = do
     assert (verifyModuleContext [] preludeContext == Right ()) "the prelude passes the gate"
-    assert (verifyModuleContext [] limitContext == Right ()) "a limit of the core does not stop a program without propositions"
-    assert (length (coreLimits limitContext) == 1) "the trust footprint lists the one limit of the core"
-    let ownProposition = limitContext{contextTypes = Map.insert (Identifier "Own") (Universe PropLevel) (contextTypes limitContext)}
-    assert (isLeft (verifyModuleContext [] ownProposition)) "a limit of the core stops a program that mentions propositions"
-    assert (null (coreLimits ownProposition)) "a program that mentions propositions has no silent limit"
+    assert (either (Text.isInfixOf "in 'copied': the core needs a variable") (const False) (verifyModuleContext [] limitContext)) ("a program with a definition that the core cannot read passes the gate, or the refusal does not say so: " ++ show (verifyModuleContext [] limitContext))
+    assert (length (coreFailures limitContext) == 1) "the one form that the core cannot read is not one failure"
+    assert (null (coreFailures tamperContext)) "a program that the core reads has a failure"
     let wrongType = tamperContext{contextTypes = Map.insert (Identifier "universeHolder") (Universe TypeLevel) (contextTypes tamperContext)}
     assert (verifyModuleContext [] tamperContext == Right ()) "a well typed universe definition passes the gate"
     assert (isLeft (verifyModuleContext [] wrongType)) "a stored value that only mismatches in its universe stops a program without propositions"
@@ -84,7 +82,7 @@ testModuleGate preludeContext limitContext tamperContext = do
     assert (isLeft (verifyModuleContext [] (stored (Variable (Identifier "True"))))) "a stored value of another type stops a program without propositions"
     assert (isLeft (verifyModuleContext [] (stored (Variable (Identifier "universeHolder"))))) "a stored value that loops stops a program without propositions"
     assert (isLeft (verifyModuleContext [] (without "universeHolder"))) "a name with a type and no value stops a program without propositions"
-    let unsolved = limitContext{contextValues = Map.insert (Identifier "kept") (MetaVar 77) (contextValues limitContext)}
+    let unsolved = tamperContext{contextTypes = Map.insert (Identifier "kept") (Variable (Identifier "Nat")) (contextTypes tamperContext), contextValues = Map.insert (Identifier "kept") (MetaVar 77) (contextValues tamperContext)}
     assert (isLeft (verifyModuleContext [] unsolved)) "an unsolved metavariable that reaches the core stops a program without propositions"
     assert (verifyModuleContext [reportedGoal 77] unsolved == Right ()) "a metavariable that is a reported goal does not"
 
@@ -141,8 +139,8 @@ testNothingHidden preludeContext = do
         addData name declaration environment = environment{globalDataDeclarations = Map.insert (Identifier name) declaration (globalDataDeclarations environment)}
         positivityFailures environment = [name | NonStrictlyPositive name _ _ <- collectGlobalEnvErrors environment]
         resultFailures environment = [name | DatatypeInResultArgument name _ _ <- collectGlobalEnvErrors environment]
-    assert (map findingIsDisagreement (findings looping) == [True]) "a definition that loops is one disagreement"
-    assert (map findingIsDisagreement (findings illTyped) == [True]) "an ill typed definition is one disagreement"
+    assert (map findingIsGoal (findings looping) == [False]) "a definition that loops is not one failure"
+    assert (map findingIsGoal (findings illTyped) == [False]) "an ill typed definition is not one failure"
     assert (positivityFailures (addData "Negative" negative looping) == [Identifier "Negative"]) "a loop does not hide a datatype that is not strictly positive"
     assert (positivityFailures (addData "Negative" negative illTyped) == [Identifier "Negative"]) "an ill typed definition does not hide a datatype that is not strictly positive"
     assert (resultFailures (addData "Self" selfIndexed illTyped) == [Identifier "Self"]) "an ill typed definition does not hide a datatype in the index of its own result"
@@ -155,9 +153,8 @@ testNothingHidden preludeContext = do
 testUnreadIsNamed :: Context -> IO ()
 testUnreadIsNamed preludeContext = do
     computed <- checkSource "computed" preludeContext (limitSource <> "\ncomputes :: Id Nat (content (copied (Holds Zero))) Zero\ncomputes = Refl Nat Zero\n")
-    case verifyModuleContext [] computed of
-        Right () -> assert False "a statement about a definition the core did not read passes"
-        Left message -> assert ("the core could not read 'copied'" `Text.isInfixOf` message) ("the refusal names the definition without a body: " ++ Text.unpack message)
+    assert (isLeft (verifyModuleContext [] computed)) "a statement about a definition the core did not read passes"
+    assert (any ("the core could not read 'copied'" `Text.isInfixOf`) (coreFailures computed)) ("the refusal of the statement does not name the definition without a body: " ++ show (coreFailures computed))
 
 -- | a definition of the fixtures added to an environment.
 withDefinition :: Text -> Term -> Term -> GlobalEnv -> GlobalEnv
@@ -206,31 +203,31 @@ testLoweringKeepsGoing preludeContext = do
     assert (map fst failures == [Just (Identifier "Holder")]) ("only the datatype fails to lower, and the failure names it: " ++ show failures)
     assert (Map.member (Identifier "universeHolder") (globalDefinitions environment)) "the definitions are still lowered"
     assert (fmap (Map.keys . coreDataConstructors) (Map.lookup (Identifier "Holder") (globalDataDeclarations environment)) == Just [Identifier "MkSecond"]) "the datatype keeps its kind and the constructor that lowers"
-    assert (verifyModuleContext [] tampered == Right ()) "an unreadable datatype alone is a limit"
-    assert (isLeft (verifyModuleContext [] wrongUniverse)) "an unreadable datatype does not hide a mismatch of universes"
+    assert (length (coreFailures tampered) == 1 && isLeft (verifyModuleContext [] tampered)) "an unreadable datatype alone is not one failure that stops the module"
+    assert (length (coreFailures wrongUniverse) == 2) "an unreadable datatype hides a mismatch of universes"
 
-{- | which failures are disagreements with the elaborator and which are limits.
-the only limits are a construct the lowering cannot read and an exhausted step budget.
+{- | which failures stop a program: every one, whatever the reason.
+a construct that the lowering cannot read and an exhausted step budget are errors like a mismatch, and
+only a hole that was reported as a goal is not one.
 -}
 testClassification :: IO ()
 testClassification = do
     let name = Identifier "d"
         natType = Variable (Identifier "Nat")
         mismatch = TypeMismatch typeSort (Pi Explicit typeSort typeSort)
-        isLimit = not . findingIsDisagreement . validationFinding
+        stops = not . findingIsGoal . validationFinding
         inPlaces failure = [InvalidGlobalType name failure, InvalidGlobalDefinition name failure, InvalidDataType name failure, InvalidConstructorType name name failure, InvalidPartialWitness name failure, InvalidPartialBody name failure, InvalidRunFact name failure]
         refusals = [NonTerminatingCoreDefinition name, UnjustifiedGlobalAxiom name, DefinitionWithoutType name, ConstructorFieldUniverseTooLarge name name 2 1, NonStrictlyPositive name name name, DuplicateGlobalName name [], CyclicPartialWitness name]
-    assert (all isLimit (inPlaces ConversionFuelExhausted)) "an exhausted budget is a limit"
-    assert (not (any isLimit (inPlaces mismatch))) "a mismatch is a disagreement wherever it is found"
-    assert (not (any isLimit (inPlaces (MissingCaseAlternatives name [])))) "a match without an alternative is a disagreement"
-    assert (not (any isLimit refusals)) "every other failure of the validation is a disagreement"
-    assert (findingIsDisagreement (coreErrorFinding mismatch)) "a mismatch in an expression is a disagreement"
-    assert (not (findingIsDisagreement (coreErrorFinding ConversionFuelExhausted))) "an exhausted budget in an expression is a limit"
-    let lowering goals = findingIsDisagreement . lowerFinding (Set.fromList goals) Nothing
+    assert (all stops (inPlaces ConversionFuelExhausted)) "an exhausted budget does not stop a program"
+    assert (all stops (inPlaces mismatch)) "a mismatch does not stop a program"
+    assert (all stops (inPlaces (MissingCaseAlternatives name []))) "a match without an alternative does not stop a program"
+    assert (all stops refusals) "another failure of the validation does not stop a program"
+    assert (not (any (findingIsGoal . coreErrorFinding) [mismatch, ConversionFuelExhausted])) "a failure in an expression does not stop it"
+    let isGoal goals = findingIsGoal . lowerFinding (Set.fromList goals) Nothing
         unread = [UnsupportedExpression natType, UnsupportedUniverse TypeLevel, MissingLambdaDomain name, MissingLetType name, MissingCaseMotive natType, UnsupportedCaseTarget natType, UnsupportedDependentCase natType, UnsupportedCaseBranch (AST.CaseBranch AST.PatWild [] []), UnsupportedCaseIndex natType, ShadowedCaseIndex name, UnsupportedReflBranches []]
         inconsistent = [MissingConstructorType name name, AmbiguousConstructorOwner name [], AmbiguousGlobalReference name, MissingCaseTargetType name, CaseConstructorMismatch name name, UnsupportedConstructorBinders name]
-    assert (lowering [] (UnsupportedExpression (MetaVar 3))) "an unsolved metavariable is a disagreement"
-    assert (not (lowering [3] (UnsupportedExpression (MetaVar 3)))) "a reported goal is not"
-    assert (lowering [] (UnsupportedUniverse (UVar 0))) "a level variable is a disagreement"
-    assert (not (any (lowering []) unread)) "a form that the lowering cannot read is a limit"
-    assert (all (lowering []) inconsistent) "a name that does not agree with its declaration is a disagreement"
+    assert (not (isGoal [] (UnsupportedExpression (MetaVar 3)))) "an unsolved metavariable passes for a goal"
+    assert (not (isGoal [4] (UnsupportedExpression (MetaVar 3)))) "an unsolved metavariable passes for another goal"
+    assert (isGoal [3] (UnsupportedExpression (MetaVar 3))) "a reported goal is not known as one"
+    assert (not (isGoal [] (UnsupportedUniverse (UVar 0)))) "a level variable passes for a goal"
+    assert (not (any (isGoal [3]) (unread ++ inconsistent))) "a form that the lowering cannot read passes for a goal"

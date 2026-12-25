@@ -29,6 +29,7 @@ import CompilerTests (testCompiler)
 import CoreCaseTests (testCoreCase)
 import CoreConversionOperationTests (testCoreConversionOperations)
 import CoreDataTests (testCoreData)
+import CoreBudgetTests (testCoreBudget)
 import CoreExplainTests (testCoreExplain)
 import CoreTermTests (testCoreTerms)
 import CoreDictionaryTests (testCoreDictionaries)
@@ -189,6 +190,7 @@ main = do
     testModuleMerge
     testPreludeTrust preludeContext
     testCoreExplain preludeContext
+    testCoreBudget preludeContext
     testUnsolvedImplicit preludeContext
     testRegressions preludeContext
     testProperties preludeContext

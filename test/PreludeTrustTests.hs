@@ -5,18 +5,16 @@
 -- modified: 2026-12-25
 module PreludeTrustTests (testPreludeTrust) where
 
-import AST (Expression (..), Identifier (..), UniverseLevel (..))
+import AST (Identifier (..))
 import qualified Control.Exception as Exception
 import Control.Monad (forM_, unless)
-import Core.Gate (axiomUses, contextUsesProp, verifyExpression)
-import Data.Either (isLeft, isRight)
-import qualified Data.Map.Strict as Map
+import Core.Gate (axiomUses, verifyExpression)
+import Data.Either (isRight)
 import Data.Text (Text)
 import qualified Data.Text as Text
 import qualified Data.Text.IO as TextIO
 import qualified Module
 import Parser (parseExpression)
-import ProbeSupport (checkText)
 import StandardPrelude (isStandardPrelude)
 import Support (assert, orFail)
 import System.Directory (createDirectoryIfMissing, getTemporaryDirectory, removePathForcibly)
@@ -35,12 +33,10 @@ data Scenario = Scenario
     , scenarioVerdict :: Verdict
     }
 
-{- | the core cannot read every construct, and a program that uses propositions
-is refused for that. the standard prelude mentions propositions in the type of
-its decisions, so a program that only imports it must not count as one that uses
-them, while a program that depends on such a name of the prelude, or brings
-propositions of its own, must. the trust belongs to the text of the prelude and
-not to the name of its file.
+{- | the core cannot read every construct, and a program with one that it cannot read is refused, whatever
+it imports and whether or not it mentions propositions. what the standard prelude is trusted for is
+the meaning of its operators and the list of axioms, and that trust belongs to its text and not to the
+name of its file.
 -}
 testPreludeTrust :: Context -> IO ()
 testPreludeTrust preludeContext = do
@@ -50,8 +46,7 @@ testPreludeTrust preludeContext = do
     forM_ failures (putStrLn . ("FAIL: prelude trust: " ++))
     unless (null failures) exitFailure
     testHiddenAxiom (Text.lines prelude)
-    testReachingNames preludeContext
-    testReachingExpressions preludeContext
+    testUnreadExpressions preludeContext
 
 -- | only the exact text of the prelude is the standard prelude.
 testPreludeText :: Text -> IO ()
@@ -104,7 +99,7 @@ scenarios prelude =
     [ Scenario
         "a program that only imports the standard prelude"
         [("prelude.amb", prelude), ("main.amb", "import prelude" : "" : unreadProgram)]
-        Loads
+        RefusedByCore
     , Scenario
         "a library of another name that mentions propositions"
         [("lib.amb", propositionLibrary), ("main.amb", "import lib" : "" : unreadProgram)]
@@ -126,7 +121,7 @@ scenarios prelude =
     , Scenario
         "a program that imports the standard prelude qualified"
         [("prelude.amb", prelude), ("main.amb", "import qualified prelude as P" : "import prelude" : "" : unreadProgram)]
-        Loads
+        RefusedByCore
     , Scenario
         "a program over a decision of the prelude"
         [("prelude.amb", prelude), ("main.amb", "import prelude" : "" : unreadOver "Dec (Id Nat Zero Zero) -> ")]
@@ -172,42 +167,19 @@ testHiddenAxiom prelude = do
     context <- orFail "the library that hides an axiom" loaded
     assert (axiomUses context == [("propext", [Identifier "merge"])]) ("the footprint of a program hides an axiom: " ++ show (axiomUses context))
 
-{- | a context uses propositions when a name that is not of the prelude depends on one that mentions them,
-through its type, its value, a declaration, a default method or a recorded fact, at any distance.
--}
-testReachingNames :: Context -> IO ()
-testReachingNames preludeContext = do
-    assert (not (contextUsesProp preludeContext)) "the prelude alone counts as a use of propositions"
-    lenient <- checkText "a program without propositions" preludeContext "plain :: Nat -> Nat\nplain n = Succ n\n"
-    assert (not (contextUsesProp lenient)) "a program without propositions counts as one that uses them"
-    mapM_ reaches programs
-    assert (contextUsesProp lenient{contextRunFacts = [(Identifier "fact", Variable (Identifier "decEqNat"), 1)]}) "a recorded fact over a decision does not count"
-    assert (contextUsesProp lenient{contextClassDefaults = Map.singleton (Identifier "Made") [(Identifier "made", Variable (Identifier "decEqNat"))]}) "a default method over a decision does not count"
-    assert (contextUsesProp lenient{contextPartialWitnesses = Map.singleton (Identifier "witness") (Variable (Identifier "decEqNat"))}) "a witness over a decision does not count"
-    assert (contextUsesProp lenient{contextTypes = Map.insert (Identifier "assumed") (Variable (Identifier "Dec")) (contextTypes lenient)}) "a type over a decision without a value does not count"
-    assert (contextUsesProp lenient{contextRunFacts = [(Identifier "fact", Universe PropLevel, 1)]}) "a recorded fact over a proposition does not count"
-  where
-    reaches (label, source) = do
-        context <- checkText label preludeContext source
-        assert (contextUsesProp context) (label ++ " does not count as a use of propositions")
-    programs =
-        [ ("a type over a decision", "given :: Dec (Id Nat Zero Zero) -> Nat\ngiven _ = Zero\n")
-        , ("a value over a decision", "hidden :: Nat\nhidden = case decEqNat Zero Zero of { Yes _ -> Zero; No _ -> Zero }\n")
-        , ("a definition over a definition over a decision", "first :: Nat\nfirst = case decEqNat Zero Zero of { Yes _ -> Zero; No _ -> Zero }\n\nsecond :: Nat\nsecond = first\n")
-        , ("data over a decision", "data Kept = Keep (Dec (Id Nat Zero Zero))\n")
-        , ("a record over a decision", "record Kept :: Type where { constructor MkKept; kept :: Dec (Id Nat Zero Zero) }\n")
-        , ("an instance over a decision", "data Point = MkPoint deriving DecEq\n")
-        ]
-
--- | an expression is judged with every failure when it depends on a name of the prelude that mentions propositions.
-testReachingExpressions :: Context -> IO ()
-testReachingExpressions preludeContext = do
-    plain <- verified unread
-    assert (isRight plain) ("an expression without propositions is refused for a limit of the core: " ++ show plain)
-    overDecision <- verified ("case decEqNat Zero Zero of { Yes _ -> " <> unread <> "; No _ -> Zero }")
-    assert (isLeft overDecision) "an expression over a decision passes with a construct that the core cannot read"
+-- | an expression with a form that the core cannot read is refused, whether or not it mentions propositions.
+testUnreadExpressions :: Context -> IO ()
+testUnreadExpressions preludeContext = do
+    mapM_ readable ["Zero", "case decEqNat Zero Zero of { Yes _ -> Zero; No _ -> Zero }"]
+    mapM_ unreadable [unread, "case decEqNat Zero Zero of { Yes _ -> " <> unread <> "; No _ -> Zero }"]
   where
     unread = "(\\(f :: (n :: Nat) -> Id Nat n (Succ n) -> Nat) -> Zero) (\\n p -> case p of {})"
+    readable source = do
+        verdict <- verified source
+        assert (isRight verdict) ("an expression that the core reads is refused: " ++ show verdict)
+    unreadable source = do
+        verdict <- verified source
+        assert (either (Text.isInfixOf "cannot read") (const False) verdict) ("an expression passes with a form that the core cannot read: " ++ show verdict)
     verified source = do
         expression <- orFail "an expression over the prelude" (parseExpression source)
         (elaborated, inferred, goals) <- orFail "an expression over the prelude" (synthesize preludeContext expression)
