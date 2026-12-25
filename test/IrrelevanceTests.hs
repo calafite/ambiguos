@@ -2,7 +2,7 @@
 
 -- author: Walter Linhares
 -- created: 2026-12-23
--- modified: 2026-12-23
+-- modified: 2026-12-24
 module IrrelevanceTests (testIrrelevance, sharedTrees) where
 
 import AST (CaseBranch (..), Expression (..), Guard (..), GuardedRhs (..), Identifier (..), Pattern (..), Visibility (..))
@@ -161,7 +161,36 @@ attackProbes =
     , ("an empty match returning an impossible identity", "onlyLeft :: Wrap RightChoice -> Id Bool True False\nonlyLeft w = case w of {}\n", "Non-exhaustive")
     , ("a two member family missing the member over the other proof", "gone :: Fam RightChoice -> Nat\ngone f = case f of\n    FamRight -> Zero\n", "Non-exhaustive")
     , ("an index that contains itself under a proof constructor", "noTwice :: (m :: Nest) -> Twice m m -> Void\nnoTwice m t = case t of {}\n", "Non-exhaustive")
+    , ("data that contains itself inside a proof", boxes <> "noLoop :: (b :: Box) -> Id Box b (Keep (MkHeld Box b)) -> Void\nnoLoop b h = case h of {}\n", "Non-exhaustive")
+    , ("an index that contains itself inside a proof", boxes <> "noLoop :: (b :: Box) -> SameBox b (Keep (MkHeld Box b)) -> Void\nnoLoop b h = case h of {}\n", "Non-exhaustive")
+    , ("data that contains itself inside a proof of an identity", boxes <> "noLoop :: (b :: Box) -> Id Box b (Store (MkStated (Id Box b b) (Refl Box b))) -> Void\nnoLoop b h = case h of {}\n", "Non-exhaustive")
     ]
+
+{- | empty matches on data that contains itself outside every proof, which stay impossible.
+the core has no form for a match on an identity between constructors, so only the elaborator reads them.
+-}
+cycleProbes :: [(String, Text)]
+cycleProbes =
+    [ ("a number that is its own successor", "noLoop :: (n :: Nat) -> Id Nat n (Succ n) -> Void\nnoLoop n h = case h of {}\n")
+    , ("data that contains itself beside a proof", boxes <> "noLoop :: (b :: Box) -> Id Box b (Beside b (MkHeld Nat Zero)) -> Void\nnoLoop b h = case h of {}\n")
+    ]
+
+-- | data with a field for a proof of any proposition, and a proposition that any value proves.
+boxes :: Text
+boxes =
+    Text.unlines
+        [ "data Held :: Prop where"
+        , "    MkHeld :: (a :: Type) -> a -> Held"
+        , ""
+        , "data Stated :: Type where"
+        , "    MkStated :: (p :: Prop) -> p -> Stated"
+        , ""
+        , "data Box = Closed | Keep Held | Store Stated | Beside Box Held"
+        , ""
+        , "data SameBox :: Box -> Box -> Type where"
+        , "    MkSameBox :: (b :: Box) -> SameBox b b"
+        , ""
+        ]
 
 -- | run every probe against a context that already has the prelude.
 testIrrelevance :: Context -> IO ()
@@ -170,6 +199,7 @@ testIrrelevance preludeContext = do
     mapM_ (assertAccepted base) acceptedProbes
     mapM_ (assertRejected base) rejectedProbes
     mapM_ (assertAttackRejected base) attackProbes
+    mapM_ (\(label, source) -> checkText label base source) cycleProbes
     testUnifier base
     testPatternBinders base
     testBranchAlignment

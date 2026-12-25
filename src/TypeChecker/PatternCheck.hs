@@ -487,12 +487,15 @@ applyRefinementsToContext refinements initialCtx =
                     (contextTypes ctxWithDef)
          in ctxWithDef{contextTypes = updatedTypes}
 
+{- | tell whether a variable stands below constructors of data only, so that no value of it can equal the expression.
+a proof on the way hides the variable: any two proofs of one proposition are equal, so data that holds
+a proof can equal data that holds a proof about itself.
+-}
 occursRigidlyUnderConstructor :: Context -> Identifier -> Expression -> Bool
 occursRigidlyUnderConstructor context v expr =
     let (hd, args) = unfoldApp (weakHeadNormalType context expr)
         isRigidCon = case hd of
-            Variable c -> isDataConstructor context c
-            Reflexivity -> True
+            Variable c -> isDataConstructor context c && not (isPropConstructor context c)
             _ -> False
      in isRigidCon
             && any
@@ -591,7 +594,7 @@ unifyDependentIndices context impVars = go []
 
     bindVar v term subst rest
         | Set.member v (freeVariables term) =
-            if occursRigidlyUnderConstructor context v term && not (isProofHead context term)
+            if occursRigidlyUnderConstructor context v term
                 then pure AbsurdClash
                 else pure (StuckUnify (Variable v) term)
         | otherwise =
