@@ -2,11 +2,12 @@
 
 -- author: Walter Linhares
 -- created: 2026-12-23
--- modified: 2026-12-23
+-- modified: 2026-12-25
 module CorePrimitiveTests (testCorePrimitives) where
 
 import AST (Identifier (..), Literal (..), PrimOp (..), PrimType (..), Visibility (..))
 import Core.Check (check, convertibleIn)
+import Core.Error (CoreError (..))
 import Core.Syntax (CaseAlt (..), DataDecl (..), GlobalEnv (..), GlobalRef (..), Term (..), emptyGlobalEnv, typeSort)
 import Evaluation.Primitive (applyPrimOp)
 import Evaluation.Value (Value (..))
@@ -21,6 +22,7 @@ testCorePrimitives = do
     testComparisons
     testStuckOperations
     testReduceInsideTerms
+    testFold
     testAgreesWithElaborator
 
 -- | an arithmetic operation on two literals is equal to the literal it computes.
@@ -66,6 +68,22 @@ testReduceInsideTerms = do
     assert (agree (matchBoolean (binary IntGt 2 3)) (int 0)) "a case on a false comparison picks the other branch"
     assert (check environment [] (reflexivity intType (int 5)) (identity intType (binary IntAdd 2 3) (int 5)) == Right ()) "reflexivity proves that two plus three is five"
     assert (check environment [] (reflexivity intType (int 5)) (identity intType (binary IntAdd 2 3) (int 6)) /= Right ()) "reflexivity does not prove that two plus three is six"
+
+{- | a fold over the numbers below a literal takes its rounds in order, and one over an unknown number waits.
+the step here depends on the order of its rounds. a fold that is longer than the budget has no answer.
+-}
+testFold :: IO ()
+testFold = do
+    let known = Global (DefinitionRef (Identifier "unknown"))
+        step = Lambda Explicit intType (Lambda Explicit intType (op2 IntAdd (op2 IntMul (Bound 0) (int 10)) (Bound 1)))
+        fold rounds start = apply (apply (apply (Application Implicit (PrimitiveOp IntFold) intType) rounds) start) step
+    assert (agree (fold (int 4) (int 7)) (int 70123)) "a fold takes its rounds from zero up"
+    assert (not (agree (fold (int 4) (int 7)) (int 73210))) "a fold takes its rounds from the last down"
+    assert (agree (fold (int 0) (int 7)) (int 7) && agree (fold (int (-3)) (int 7)) (int 7)) "a fold without a round is its start"
+    assert (agree (fold (binary IntAdd 1 1) (int 7)) (int 701)) "the number of rounds is computed first"
+    assert (agree (fold (int 2) known) (op2 IntAdd (op2 IntMul (op2 IntAdd (op2 IntMul known (int 10)) (int 0)) (int 10)) (int 1))) "a fold from an unknown start takes its rounds"
+    assert (not (agree (fold known (int 7)) (int 7)) && agree (fold known (int 7)) (fold known (int 7))) "a fold of an unknown length waits"
+    assert (convertibleIn environment [] (fold (int 1000000000000) (int 7)) (int 7) == Left ConversionFuelExhausted) "a fold that is too long gives an answer"
 
 -- | the core gives the value the elaborator's evaluator gives, for a spread of operands.
 testAgreesWithElaborator :: IO ()

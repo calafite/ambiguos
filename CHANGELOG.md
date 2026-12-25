@@ -2,6 +2,7 @@
 
 ## [Unreleased]
 
+- Let the Core compute `primIntFold` over a known number of rounds, within its step budget. It had no rule for the operation, so `check --core` refused a valid equation about a short fold.
 - Check an expression at the prompt against the type that the elaborator gives it. The Core inferred a type for the expression and never compared the two, so an annotated proof whose equation only the Core refuses passed at the prompt and was refused as a definition.
 - Let the Core read a match at an index that is not a variable, such as `VCons x xs` at `Vec a (Succ n)`, and a match on an equation between values built from constructors or literals. Such a match is written with the eliminators that the Core has: the match is made at a new index, and every alternative gets the equation between its own index and the given one, which is turned round, taken apart field by field, or refuted. The Core checks the term that comes out, so a mistake there cannot make a program pass. A match whose result mentions the matched value, or whose equation needs an induction, still counts as unread. In the Core, recursion inside a function that is written in place and applied is followed like recursion under `let`.
 - Let the Core read a match without branches on `Void`. It is the eliminator of the empty type at the type of the match, which the Core already has. A definition with `case v of {}` was checked by the elaborator alone until now. The same match on any other type is still refused.

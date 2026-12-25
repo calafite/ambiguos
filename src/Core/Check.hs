@@ -127,7 +127,9 @@ elaborator's evaluator does. the arguments are reduced first and the operation
 fires only when every one is an integer literal, so an operation on an unknown
 term, a division by zero and a negative power stay as they are. the comparison
 results are the constructors of the boolean type the environment declares; with
-no such type there is nothing to produce and the operation stays as it is.
+no such type there is nothing to produce and the operation stays as it is. a
+fold over the numbers below a literal is its start when there are none, and the
+step at the last number and the fold over the others otherwise.
 -}
 contractPrimitive :: GlobalEnv -> Scope -> Term -> Normalize (Maybe Term)
 contractPrimitive env scope term = case applicationSpine term of
@@ -137,6 +139,13 @@ contractPrimitive env scope term = case applicationSpine term of
         , all ((== Explicit) . fst) arguments -> do
             reduced <- traverse (whnf env scope Set.empty . snd) arguments
             pure (traverse integerLiteral reduced >>= integerOperation operation >>= primitiveTerm env)
+    (PrimitiveOp IntFold, [resultType, (Explicit, rounds), (Explicit, start), (Explicit, step)]) -> do
+        reduced <- whnf env scope Set.empty rounds
+        let shorter count = applyMany (PrimitiveOp IntFold) [resultType, (Explicit, Literal (LitInt (count - 1))), (Explicit, start), (Explicit, step)]
+            roundOf count
+                | count <= 0 = start
+                | otherwise = applyMany step [(Explicit, Literal (LitInt (count - 1))), (Explicit, shorter count)]
+        pure (roundOf <$> integerLiteral reduced)
     _ -> pure Nothing
 
 -- | the integer a term is, when it is an integer literal.
