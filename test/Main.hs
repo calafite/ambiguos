@@ -27,6 +27,7 @@ import CompilerLCNFTests (testCompilerLCNF)
 import CompilerLIRTests (testCompilerLIR)
 import CompilerTests (testCompiler)
 import CoreCaseTests (testCoreCase)
+import CoreConversionOperationTests (testCoreConversionOperations)
 import CoreDataTests (testCoreData)
 import CoreExplainTests (testCoreExplain)
 import CoreDictionaryTests (testCoreDictionaries)
@@ -161,6 +162,7 @@ main = do
     testCoreNestedCase preludeContext
     testCoreVoidCase preludeContext
     testCoreIndexEquations preludeContext
+    testCoreConversionOperations preludeContext
     testIrrelevance preludeContext
     testIdentity preludeContext
     testInjectivity preludeContext

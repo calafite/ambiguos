@@ -2,70 +2,118 @@
 -- created: 2026-12-23
 -- modified: 2026-12-25
 
-{- | the integer operations the core computes.
+{- | the primitive operations the core computes.
 
-the elaborator evaluates an operation on integer literals while it checks a
-program, so a type that mentions one, such as an identity between the sum of two
-numbers and its value, is accepted there. the independent core must reach the
-same value or it would reject what the elaborator accepted. this module holds the
-pure rules for the integer family: arithmetic, negation and comparisons. an
-operation with no value, such as a division by zero or a negative power, has
-none here either and stays unevaluated.
+the elaborator evaluates an operation on known arguments while it checks a program, so a type that
+mentions one, such as an identity between the sum of two numbers and its value, is accepted there. the
+independent core must reach the same value or it would reject what the elaborator accepted. this module
+holds the pure rules for integers, natural numbers, truth values, characters and texts. an operation
+with no value, such as a division by zero or a negative power, has none here either and stays
+unevaluated. floats and arrays are left out: the core gives them types and computes nothing with them.
 -}
 module Core.Check.Primitive (
+    ArgumentForm (..),
     PrimitiveValue (..),
-    integerArity,
-    integerOperation,
+    argumentForms,
+    isComputed,
+    primitiveOperation,
 ) where
 
 import AST (PrimOp (..))
-import LiteralSemantics (powerWithinBounds, productWithinBounds)
+import Data.Maybe (isJust)
+import Data.Text (Text)
+import qualified Data.Text as Text
+import LiteralSemantics (characterFromCode, powerWithinBounds, productWithinBounds)
 
--- | what an integer operation computes: a number or a truth value.
+-- | a known argument of an operation, or what an operation computes.
 data PrimitiveValue
-    = IntegerValue Integer
-    | BooleanValue Bool
+    = IntegerValue !Integer
+    | BooleanValue !Bool
+    | CharacterValue !Char
+    | TextValue !Text
+    | OptionalCharacterValue !(Maybe Char)
     deriving (Eq, Show)
 
-{- | how many arguments an integer operation takes, or nothing for any other
-operation, which the core does not compute.
--}
-integerArity :: PrimOp -> Maybe Int
-integerArity operation = case operation of
-    IntNeg -> Just 1
-    IntAdd -> Just 2
-    IntSub -> Just 2
-    IntMul -> Just 2
-    IntDiv -> Just 2
-    IntMod -> Just 2
-    IntPow -> Just 2
-    IntEq -> Just 2
-    IntNeq -> Just 2
-    IntLt -> Just 2
-    IntLe -> Just 2
-    IntGt -> Just 2
-    IntGe -> Just 2
-    _ -> Nothing
+-- | how an argument is read. a natural number is counted and becomes an integer.
+data ArgumentForm
+    = IntegerForm
+    | NaturalForm
+    | BooleanForm
+    | CharacterForm
+    | TextForm
+    deriving (Eq, Show)
 
-{- | the value of an integer operation on integer arguments.
+-- | how the arguments of an operation are read, or nothing for one that is not computed from its values alone.
+argumentForms :: PrimOp -> Maybe [ArgumentForm]
+argumentForms operation = case operation of
+    IntNeg -> Just [IntegerForm]
+    IntToChar -> Just [IntegerForm]
+    IntToString -> Just [IntegerForm]
+    NatToInt -> Just [NaturalForm]
+    BoolEq -> Just [BooleanForm, BooleanForm]
+    CharEq -> Just [CharacterForm, CharacterForm]
+    CharToInt -> Just [CharacterForm]
+    CharToString -> Just [CharacterForm]
+    StringAppend -> Just [TextForm, TextForm]
+    StringEq -> Just [TextForm, TextForm]
+    StringLength -> Just [TextForm]
+    StringIndex -> Just [TextForm, IntegerForm]
+    StringSlice -> Just [TextForm, IntegerForm]
+    StringToList -> Just [TextForm]
+    ListToString -> Just [TextForm]
+    _
+        | operation `elem` [IntAdd, IntSub, IntMul, IntDiv, IntMod, IntPow, IntEq, IntNeq, IntLt, IntLe, IntGt, IntGe] -> Just [IntegerForm, IntegerForm]
+        | otherwise -> Nothing
+
+-- | tell whether the core has a rule for an operation. a fold has one of its own, since it takes a function.
+isComputed :: PrimOp -> Bool
+isComputed operation = operation == IntFold || isJust (argumentForms operation)
+
+{- | the value of an operation on known arguments.
 
 division and remainder round toward minus infinity, as the elaborator's do. an
-operation applied to the wrong number of arguments, a division by zero, a
-negative power and a result that is too large have no value.
+operation applied to the wrong arguments, a division by zero, a negative power,
+a result that is too large and a character that does not exist have no value.
+a place outside a text has no character, and a part of a text that starts
+before or after it starts at its first or last end.
 -}
-integerOperation :: PrimOp -> [Integer] -> Maybe PrimitiveValue
-integerOperation operation arguments = case (operation, arguments) of
-    (IntNeg, [value]) -> Just (IntegerValue (negate value))
-    (IntAdd, [left, right]) -> Just (IntegerValue (left + right))
-    (IntSub, [left, right]) -> Just (IntegerValue (left - right))
-    (IntMul, [left, right]) -> IntegerValue <$> productWithinBounds left right
-    (IntDiv, [left, right]) | right /= 0 -> Just (IntegerValue (left `div` right))
-    (IntMod, [left, right]) | right /= 0 -> Just (IntegerValue (left `mod` right))
-    (IntPow, [left, right]) -> IntegerValue <$> powerWithinBounds left right
-    (IntEq, [left, right]) -> Just (BooleanValue (left == right))
-    (IntNeq, [left, right]) -> Just (BooleanValue (left /= right))
-    (IntLt, [left, right]) -> Just (BooleanValue (left < right))
-    (IntLe, [left, right]) -> Just (BooleanValue (left <= right))
-    (IntGt, [left, right]) -> Just (BooleanValue (left > right))
-    (IntGe, [left, right]) -> Just (BooleanValue (left >= right))
+primitiveOperation :: PrimOp -> [PrimitiveValue] -> Maybe PrimitiveValue
+primitiveOperation operation arguments = case (operation, arguments) of
+    (IntNeg, [IntegerValue value]) -> Just (IntegerValue (negate value))
+    (IntToChar, [IntegerValue code]) -> CharacterValue <$> characterFromCode code
+    (IntToString, [IntegerValue value]) -> Just (TextValue (Text.pack (show value)))
+    (NatToInt, [IntegerValue count]) -> Just (IntegerValue count)
+    (BoolEq, [BooleanValue left, BooleanValue right]) -> Just (BooleanValue (left == right))
+    (CharEq, [CharacterValue left, CharacterValue right]) -> Just (BooleanValue (left == right))
+    (CharToInt, [CharacterValue character]) -> Just (IntegerValue (toInteger (fromEnum character)))
+    (CharToString, [CharacterValue character]) -> Just (TextValue (Text.singleton character))
+    (StringAppend, [TextValue left, TextValue right]) -> Just (TextValue (left <> right))
+    (StringEq, [TextValue left, TextValue right]) -> Just (BooleanValue (left == right))
+    (StringLength, [TextValue text]) -> Just (IntegerValue (toInteger (Text.length text)))
+    (StringIndex, [TextValue text, IntegerValue place]) -> Just (OptionalCharacterValue (characterAt text place))
+    (StringSlice, [TextValue text, IntegerValue start]) -> Just (TextValue (Text.drop (fromInteger (min (toInteger (Text.length text)) (max 0 start))) text))
+    (StringToList, [TextValue text]) -> Just (TextValue text)
+    (ListToString, [TextValue text]) -> Just (TextValue text)
+    (_, [IntegerValue left, IntegerValue right]) -> integerOperation operation left right
+    _ -> Nothing
+  where
+    characterAt text place
+        | place >= 0 && place < toInteger (Text.length text) = Just (Text.index text (fromInteger place))
+        | otherwise = Nothing
+
+-- | the value of an operation on two integers.
+integerOperation :: PrimOp -> Integer -> Integer -> Maybe PrimitiveValue
+integerOperation operation left right = case operation of
+    IntAdd -> Just (IntegerValue (left + right))
+    IntSub -> Just (IntegerValue (left - right))
+    IntMul -> IntegerValue <$> productWithinBounds left right
+    IntDiv | right /= 0 -> Just (IntegerValue (left `div` right))
+    IntMod | right /= 0 -> Just (IntegerValue (left `mod` right))
+    IntPow -> IntegerValue <$> powerWithinBounds left right
+    IntEq -> Just (BooleanValue (left == right))
+    IntNeq -> Just (BooleanValue (left /= right))
+    IntLt -> Just (BooleanValue (left < right))
+    IntLe -> Just (BooleanValue (left <= right))
+    IntGt -> Just (BooleanValue (left > right))
+    IntGe -> Just (BooleanValue (left >= right))
     _ -> Nothing

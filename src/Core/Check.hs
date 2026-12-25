@@ -17,11 +17,11 @@ module Core.Check (
 ) where
 
 import AST (AxiomConstant (..), Identifier (..), Literal (..), PrimOp (..), PrimType (..), QuotientConstant (..), Visibility (..), propRank, typeRank)
-import Control.Monad (when)
+import Control.Monad (when, zipWithM)
 import Control.Monad.State.Strict (StateT (..), evalStateT, get, put)
 import Core.BuiltinData (builtinDeclaration)
 import Core.Check.Case (CaseOps (..), inferCase, reduceCase, termToStringLiteral, textAsConstructor)
-import Core.Check.Primitive (PrimitiveValue (..), integerArity, integerOperation)
+import Core.Check.Primitive (ArgumentForm (..), PrimitiveValue (..), argumentForms, primitiveOperation)
 import Core.Error (CoreError (..))
 import Core.Syntax (CaseAlt (..), DataDecl (coreDataConstructors, coreDataParameterCount), GlobalEnv (..), GlobalRef (..), Term (..), alternativeBody, globalTypeOf, typeSort)
 import Core.Term (applicationSpine, applyMany, isClosedCore, shift, substituteTop)
@@ -30,6 +30,7 @@ import qualified Data.Map.Strict as Map
 import Data.Maybe (fromMaybe)
 import Data.Set (Set)
 import qualified Data.Set as Set
+import qualified Data.Text as Text
 import LiteralSemantics (sameFloatForConversion)
 
 type Normalize = StateT Int (Either CoreError)
@@ -122,23 +123,23 @@ contractStuck env scope term = do
                 Just _ -> pure onQuotient
                 Nothing -> contractPrimitive env scope term
 
-{- | contract an integer operation applied to all the arguments it takes, as the
+{- | contract an operation applied to all the arguments it takes, as the
 elaborator's evaluator does. the arguments are reduced first and the operation
-fires only when every one is an integer literal, so an operation on an unknown
-term, a division by zero and a negative power stay as they are. the comparison
-results are the constructors of the boolean type the environment declares; with
-no such type there is nothing to produce and the operation stays as it is. a
+fires only when every one is known, so an operation on an unknown term, a
+division by zero and a negative power stay as they are. the truth values are the
+constructors of the boolean type the environment declares; with no such type
+there is nothing to produce and the operation stays as it is. a
 fold over the numbers below a literal is its start when there are none, and the
 step at the last number and the fold over the others otherwise.
 -}
 contractPrimitive :: GlobalEnv -> Scope -> Term -> Normalize (Maybe Term)
 contractPrimitive env scope term = case applicationSpine term of
     (PrimitiveOp operation, arguments)
-        | Just arity <- integerArity operation
-        , length arguments == arity
+        | Just forms <- argumentForms operation
+        , length arguments == length forms
         , all ((== Explicit) . fst) arguments -> do
-            reduced <- traverse (whnf env scope Set.empty . snd) arguments
-            pure (traverse integerLiteral reduced >>= integerOperation operation >>= primitiveTerm env)
+            known <- zipWithM (primitiveArgument env scope) forms (map snd arguments)
+            pure (sequence known >>= primitiveOperation operation >>= primitiveTerm env)
     (PrimitiveOp IntFold, [resultType, (Explicit, rounds), (Explicit, start), (Explicit, step)]) -> do
         reduced <- whnf env scope Set.empty rounds
         let shorter count = applyMany (PrimitiveOp IntFold) [resultType, (Explicit, Literal (LitInt (count - 1))), (Explicit, start), (Explicit, step)]
@@ -148,17 +149,42 @@ contractPrimitive env scope term = case applicationSpine term of
         pure (roundOf <$> integerLiteral reduced)
     _ -> pure Nothing
 
+{- | the value of an argument in the form that its operation reads, or nothing when it is not known.
+a natural number and a text are known when their constructors are, down to the last one.
+-}
+primitiveArgument :: GlobalEnv -> Scope -> ArgumentForm -> Term -> Normalize (Maybe PrimitiveValue)
+primitiveArgument env scope form term = do
+    reduced <- whnf env scope Set.empty term
+    case (form, applicationSpine reduced) of
+        (IntegerForm, _) -> pure (IntegerValue <$> integerLiteral reduced)
+        (CharacterForm, (Literal (LitChar character), [])) -> pure (Just (CharacterValue character))
+        (BooleanForm, (Global (ConstructorRef (Identifier "Bool") (Identifier name)), [])) -> pure (Just (BooleanValue (name == "True")))
+        (NaturalForm, (Global (ConstructorRef (Identifier "Nat") (Identifier "Zero")), [])) -> pure (Just (IntegerValue 0))
+        (NaturalForm, (Global (ConstructorRef (Identifier "Nat") (Identifier "Succ")), [(Explicit, number)])) -> do
+            before <- primitiveArgument env scope NaturalForm number
+            pure (case before of Just (IntegerValue count) -> Just (IntegerValue (count + 1)); _ -> Nothing)
+        (TextForm, (Literal (LitString text), [])) -> pure (Just (TextValue text))
+        (TextForm, (Global (ConstructorRef (Identifier "List") (Identifier "[]")), [_])) -> pure (Just (TextValue Text.empty))
+        (TextForm, (Global (ConstructorRef (Identifier "List") (Identifier ":")), [_, (Explicit, first), (Explicit, others)])) -> do
+            character <- primitiveArgument env scope CharacterForm first
+            rest <- maybe (pure Nothing) (const (primitiveArgument env scope TextForm others)) character
+            pure (case (character, rest) of (Just (CharacterValue known), Just (TextValue text)) -> Just (TextValue (Text.cons known text)); _ -> Nothing)
+        _ -> pure Nothing
+
 -- | the integer a term is, when it is an integer literal.
 integerLiteral :: Term -> Maybe Integer
 integerLiteral term = case term of
     Literal (LitInt value) -> Just value
     _ -> Nothing
 
--- | the term for a computed value: a literal, or a constructor of the boolean type.
+-- | the term for a computed value: a literal, or a constructor of the type of truth values or of optional ones.
 primitiveTerm :: GlobalEnv -> PrimitiveValue -> Maybe Term
 primitiveTerm env value = case value of
     IntegerValue number -> Just (Literal (LitInt number))
     BooleanValue truth -> booleanConstructor env truth
+    CharacterValue character -> Just (Literal (LitChar character))
+    TextValue text -> Just (Literal (LitString text))
+    OptionalCharacterValue found -> Just (applyMany (Global (ConstructorRef (Identifier "Maybe") (Identifier (maybe "Nothing" (const "Just") found)))) ((Implicit, PrimitiveType PTChar) : [(Explicit, Literal (LitChar character)) | Just character <- [found]]))
 
 {- | the constructor for a truth value, from the datatype named Bool when the
 environment has one with both constructors, and from no other datatype.

@@ -2,6 +2,7 @@
 
 ## [Unreleased]
 
+- Let the Core compute the operations on characters, texts, truth values and natural numbers when their arguments are known, as it does for integers. A valid equation about `primStringAppend`, `primNatToInt` or `primCharEq` was refused, because the elaborator computes it and the Core did not. Floats and arrays are still not computed there.
 - Keep the literal of a named pattern at a primitive type. `case n of { whole@1 -> 10; _ -> 20 }` was elaborated as `case n of { whole -> 10 }`, so the branch ran for every number, in proofs, in a run and in compiled code. The name of a second pattern inside was lost as well, and a literal of another type or a constructor below a name was accepted.
 - Let the Core compute `primIntFold` over a known number of rounds, within its step budget. It had no rule for the operation, so `check --core` refused a valid equation about a short fold.
 - Check an expression at the prompt against the type that the elaborator gives it. The Core inferred a type for the expression and never compared the two, so an annotated proof whose equation only the Core refuses passed at the prompt and was refused as a definition.

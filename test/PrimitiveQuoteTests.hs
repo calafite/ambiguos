@@ -17,7 +17,7 @@ import qualified Data.Map.Strict as Map
 import Data.Text (Text)
 import qualified Data.Text as Text
 import Evaluation (emptyEnvironment, evaluateWeakHeadNormalForm, normalize)
-import ProbeSupport (assertProbes, checkText)
+import ProbeSupport (assertProbes)
 import Support (assert)
 import TypeChecker (Context)
 import TypeChecker.Primitives (primitiveOpType, primitiveValues)
@@ -27,7 +27,6 @@ testPrimitiveQuotes :: Context -> IO ()
 testPrimitiveQuotes preludeContext = do
     mapM_ testVisibilities [(name, operation) | (name, PrimOp operation) <- Map.toList primitiveValues]
     testCells
-    _ <- checkText "the cells of a text" preludeContext "same :: Id (List Char) (primStringToList \"ab\") ('a' : \"b\")\nsame = Refl\n"
     assertProbes preludeContext acceptedProbes refusedProbes
 
 -- | how each argument of an operation is written, read from its type.
@@ -62,6 +61,7 @@ acceptedProbes =
     , ("an element at an unknown place", "same :: (i :: Int) -> Id Int (primArrayGet (primArrayNew 2 5) i) (primArrayGet (primArrayNew (primIntAdd 1 1) 5) i)\nsame i = Refl\n")
     , ("a fold of an unknown length", "same :: (n :: Int) -> Id Int (primIntFold n 0 (\\i a -> a)) (primIntFold n (primIntSub 1 1) (\\i a -> a))\nsame n = Refl\n")
     , ("a fold that is too long", "same :: Id Int (primIntFold 1000000000000 0 (\\i a -> a)) (primIntFold 1000000000000 0 (\\i a -> a))\nsame = Refl\n")
+    , ("the cells of a text", "same :: Id (List Char) (primStringToList \"ab\") ('a' : \"b\")\nsame = Refl\n")
     , ("an action", "same :: (n :: Int) -> Id (IO Int) (primIOPure n) (primIOPure (primIntAdd n 0)) -> Id (IO Int) (primIOPure n) (primIOPure (primIntAdd n 0))\nsame n p = p\n")
     ]
 

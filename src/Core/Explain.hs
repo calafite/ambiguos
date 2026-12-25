@@ -22,7 +22,7 @@ module Core.Explain (
 
 import AST (CaseBranch (..), Identifier, Literal, PrimOp, Visibility (..))
 import qualified AST
-import Core.Check.Primitive (integerArity)
+import Core.Check.Primitive (isComputed)
 import Core.DatatypeGroup (GroupFault (..))
 import Core.Error (CoreError (..))
 import Core.Lower (LowerError (..), coreToSurface)
@@ -230,7 +230,7 @@ primitiveSentence operation =
 {- | the place and the operation of a mismatch that involves an operation the core does not compute.
 
 only a mismatch between two terms is read, and only when one of them uses an
-operation outside the integer family. any other failure answers nothing.
+operation that the core does not compute. any other failure answers nothing.
 -}
 primitivePlace :: ValidationError -> Maybe (Text, PrimOp)
 primitivePlace validationError = case validationError of
@@ -242,7 +242,7 @@ primitivePlace validationError = case validationError of
     uncomputedIn failure = case failure of
         TypeMismatch left right -> firstUncomputed (primitiveOperations left ++ primitiveOperations right)
         _ -> Nothing
-    firstUncomputed operations = case [operation | operation <- operations, integerArity operation == Nothing] of
+    firstUncomputed operations = case [operation | operation <- operations, not (isComputed operation)] of
         operation : _ -> Just operation
         [] -> Nothing
 

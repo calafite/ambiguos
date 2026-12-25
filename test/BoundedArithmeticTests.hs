@@ -13,7 +13,7 @@ stops with an error. operations of an ordinary size are computed as before.
 module BoundedArithmeticTests (testBoundedArithmetic) where
 
 import AST (Expression (..), Literal (..), PrimOp (..), Visibility (..))
-import Core.Check.Primitive (PrimitiveValue (..), integerOperation)
+import Core.Check.Primitive (PrimitiveValue (..), primitiveOperation)
 import Data.Either (isLeft, isRight)
 import qualified Data.Map.Strict as Map
 import qualified Data.Set as Set
@@ -63,7 +63,7 @@ tooLarge = [("a power", IntPow, [3, huge]), ("a power of a negative number", Int
 testTooLarge :: (String, PrimOp, [Integer]) -> IO ()
 testTooLarge (label, operation, arguments) = do
     assert (normalize emptyEnvironment (applied operation arguments) == applied operation arguments) (label ++ ": the kernel computes it")
-    assert (integerOperation operation arguments == Nothing) (label ++ ": the core computes it")
+    assert (primitiveOperation operation (map IntegerValue arguments) == Nothing) (label ++ ": the core computes it")
     assert (isLeft (evalStrictClosed 1000 Map.empty Set.empty (applied operation arguments))) (label ++ ": a run computes it")
 
 -- | operations of an ordinary size with their results.
@@ -74,7 +74,7 @@ computed = [(IntPow, [2, 200], 2 ^ (200 :: Int)), (IntPow, [1, huge], 1), (IntMu
 testComputed :: (PrimOp, [Integer], Integer) -> IO ()
 testComputed (operation, arguments, result) = do
     assert (normalize emptyEnvironment (applied operation arguments) == Literal (LitInt result)) (show operation ++ ": the kernel does not compute it")
-    assert (integerOperation operation arguments == Just (IntegerValue result)) (show operation ++ ": the core does not compute it")
+    assert (primitiveOperation operation (map IntegerValue arguments) == Just (IntegerValue result)) (show operation ++ ": the core does not compute it")
     assert (isRight (evalStrictClosed 1000 Map.empty Set.empty (applied operation arguments))) (show operation ++ ": a run does not compute it")
 
 -- | equations about ordinary folds and powers.
