@@ -70,6 +70,7 @@ library
                     , Core.Finding
                     , Core.Gate
                     , Core.Explain
+                    , Core.DatatypeGroup
                     , Core.DeclarationOrder
                     , Core.Dictionary
                     , Core.Error
@@ -205,6 +206,7 @@ test-suite ambiguos-test
                     , CoreReadingTests
                     , BinderRenamingTests
                     , BinderSeparationTests
+                    , DatatypeGroupTests
                     , CorePropTests
                     , CoreIdentityTests
                     , CoreDictionaryTests

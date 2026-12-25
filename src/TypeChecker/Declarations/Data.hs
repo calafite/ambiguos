@@ -13,7 +13,7 @@ module TypeChecker.Declarations.Data (
 ) where
 
 import AST
-import Control.Monad (foldM, when)
+import Control.Monad (foldM, unless, when)
 import qualified Data.Map.Strict as Map
 import qualified Data.Set as Set
 import Data.Text (Text)
@@ -23,6 +23,7 @@ import Substitution (freeVariables)
 import TypeChecker.Elaboration (checkElab, checkIsType, synthesizeElab)
 import TypeChecker.Meta (unfoldApp, zonk)
 import TypeChecker.Mutual (ElabOps (..), elaborateDeclaredTypeWith, freeTypeVariables)
+import TypeChecker.RecursiveFields (dataSizes)
 import TypeChecker.Termination (checkPositiveGroup)
 import TypeChecker.Types (
     Context (..),
@@ -30,6 +31,7 @@ import TypeChecker.Types (
     Elab,
     TypeDiagnostic (..),
     TypeError (..),
+    catchElab,
     claimGlobalNames,
     extendContextType,
     liftEither,
@@ -41,8 +43,9 @@ import TypeChecker.Types (
     throwError,
     weakHeadNormalType,
  )
-import TypeChecker.UniformParameters (uniformPrefixCount)
-import TypeChecker.Universe (checkConstructorUniverse, peelIndexTelescope, solveUnivConstraints)
+import TypeChecker.UniformParameters (LimitCause (..), ParameterLimit (..), uniformPrefix)
+import TypeChecker.Unify (unify)
+import TypeChecker.Universe (checkConstructorUniverse, isPropLevel, peelIndexTelescope, solveUnivConstraints)
 
 type DataDeclSpec =
     (Identifier, [(Visibility, Identifier, Expression)], Expression, [(Identifier, Expression)])
@@ -109,6 +112,7 @@ checkMutualDataDeclarationsResolved :: Context -> [DataDeclSpec] -> Elab Context
 checkMutualDataDeclarationsResolved context decls = do
     let groupNames = Set.fromList [dName | (dName, _, _, _) <- decls]
     prepared <- traverse prepareData decls
+    checkGroupSort context [(dataName, level) | (dataName, _, _, _, level, _, _) <- prepared]
     let contextWithTypes =
             foldr
                 ( \(dName, _, _, _, _, typeConType, _) ctx ->
@@ -118,11 +122,11 @@ checkMutualDataDeclarationsResolved context decls = do
                 context
                 prepared
     checked <- traverse (checkDataGroup groupNames contextWithTypes) prepared
-    let finalContext = foldr applyChecked contextWithTypes checked
+    let finalContext = (foldr applyChecked contextWithTypes checked){contextLocals = contextLocals context}
     mapM_
         (\((_, _, _, _, level, _, _), (dataName, dataInfo, _)) -> checkDemotedParameters finalContext dataName dataInfo level)
         (zip prepared checked)
-    pure (finalContext{contextLocals = contextLocals context})
+    pure finalContext
   where
     prepareData (dataName, params, univ, constructors) =
         localTrace ("while checking data declaration '" <> prettyIdentifier dataName <> "'") $ do
@@ -213,22 +217,23 @@ usedParametersOf parameters target = snd (foldr step (freeVariables target, []) 
         | Set.member name needed = (Set.union needed (freeVariables domain), parameter : accepted)
         | otherwise = (needed, accepted)
 
-{- | a parameter that a constructor changes in its result is an index in the
+{- | a parameter that changes in the declaration of its group is an index in the
 core, and so is every parameter after it. when a constructor mentions such a
 parameter it takes it as a field, so its type must fit in the universe of the
-datatype. the elaborator reads the parameters as fixed and misses this.
+datatype. the elaborator reads the parameters as fixed and misses this. a
+proposition takes fields of any universe.
 -}
 checkDemotedParameters :: Context -> Identifier -> DataInfo -> UniverseLevel -> Elab ()
 checkDemotedParameters context dataName info level =
-    mapM_ checkConstructor (dataConstructors info)
+    unless (isPropLevel level) (mapM_ checkConstructor (dataConstructors info))
   where
     parameters = dataParams info
-    uniformCount = uniformPrefixCount context dataName info
+    ParameterLimit uniformCount cause = uniformPrefix (dataSizes context) context dataName info
     parameterContext = foldr (\(_, name, domain) ctx -> extendContextType name domain ctx) context parameters
     checkConstructor (constructorName, constructorType) =
         mapM_
             ( \(_, parameterName, domain) ->
-                localTrace (demotionHint parameterName constructorName) $ do
+                localTrace (demotionHint dataName parameterName cause) $ do
                     (_, domainUniverse) <- checkIsType parameterContext domain
                     checkConstructorUniverse parameterContext dataName constructorName level domainUniverse
             )
@@ -238,13 +243,27 @@ checkDemotedParameters context dataName info level =
 parameter counts as a field and what to change, as Lean does for a mismatched
 parameter.
 -}
-demotionHint :: Identifier -> Identifier -> Text
-demotionHint parameterName constructorName =
-    "the parameter '"
-        <> prettyIdentifier parameterName
-        <> "' follows a parameter that constructor '"
-        <> prettyIdentifier constructorName
-        <> "' changes, so it is an index and a field; write the parameters that never change first and the others after the colon, as in data Vec (a :: Type) :: Nat -> Type"
+demotionHint :: Identifier -> Identifier -> LimitCause -> Text
+demotionHint dataName parameterName cause =
+    "the parameter '" <> prettyIdentifier parameterName <> "' " <> case cause of
+        ChangedInResult constructor -> "follows a parameter that constructor '" <> prettyIdentifier constructor <> "' changes, so it is an index and a field; " <> advice
+        ChangedInField constructor held -> "is, or follows, a parameter that constructor '" <> prettyIdentifier constructor <> "' changes in a field of type '" <> prettyIdentifier held <> "', so it is an index and a field; " <> advice
+        NotSharedWith partner -> "is, or follows, a parameter that '" <> prettyIdentifier partner <> "' does not have, and '" <> prettyIdentifier partner <> "' and '" <> prettyIdentifier dataName <> "' need each other, so it is an index and a field; give every datatype of the group the same parameters"
+        EveryParameterFixed -> "is an index and a field"
+  where
+    advice = "write the parameters that never change first and the others after the colon, as in data Vec (a :: Type) :: Nat -> Type"
+
+{- | refuse a group whose members live in different sorts.
+the members are one inductive definition with one recursor, so a proposition and data, or data of two
+universes, cannot need each other.
+-}
+checkGroupSort :: Context -> [(Identifier, UniverseLevel)] -> Elab ()
+checkGroupSort context members = case members of
+    (first, firstLevel) : others -> mapM_ (agree first firstLevel) others
+    [] -> pure ()
+  where
+    agree first firstLevel (other, otherLevel) =
+        catchElab (unify context (Universe otherLevel) (Universe firstLevel)) (const (throwError (GroupSortMismatch first firstLevel other otherLevel)))
 
 {- | resolves all local binders in a mutual data group.
 the statement constructor is preserved, so an unexpected shape is rejected.

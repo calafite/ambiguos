@@ -18,6 +18,7 @@ module TypeChecker.RecursiveFields (
     Measure (..),
     DataSizes,
     dataSizes,
+    datatypeGroup,
     explicitRoles,
     hidesRecursiveField,
     measureOf,
@@ -83,6 +84,12 @@ dataSizes context = DataSizes{sizeRoles = roles, sizeReach = reach}
             | (dataName, constructors) <- Map.toList heads
             , (constructor, fields) <- constructors
             ]
+
+-- | a datatype and its partners: the datatypes that its fields lead to and whose fields lead back to it.
+datatypeGroup :: DataSizes -> Identifier -> Set Identifier
+datatypeGroup sizes name = Set.insert name (Set.filter leadsBack (Map.findWithDefault Set.empty name (sizeReach sizes)))
+  where
+    leadsBack partner = leadsTo (sizeReach sizes) partner name
 
 -- | the roles of the explicit fields of a constructor, in the order a pattern lists them.
 explicitRoles :: DataSizes -> Identifier -> [FieldRole]

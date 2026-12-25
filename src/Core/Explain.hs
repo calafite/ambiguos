@@ -23,6 +23,7 @@ module Core.Explain (
 import AST (CaseBranch (..), Identifier, Literal, PrimOp, Visibility (..))
 import qualified AST
 import Core.Check.Primitive (integerArity)
+import Core.DatatypeGroup (GroupFault (..))
 import Core.Error (CoreError (..))
 import Core.Lower (LowerError (..), coreToSurface)
 import Core.Syntax (CaseAlt (..), GlobalRef (..), Term (..), alternativeBody)
@@ -103,6 +104,7 @@ validationSentence validationError = case validationError of
     ConstructorParameterDomainMismatch owner name position expected found -> "the constructor " <> quotedName name <> " of " <> quotedName owner <> " declares parameter number " <> number position <> " as " <> termText found <> ", but the datatype declares " <> termText expected
     ConstructorFieldUniverseTooLarge owner name fieldLevel dataLevel -> "a field of the constructor " <> quotedName name <> " of " <> quotedName owner <> " lives in " <> prettySort fieldLevel <> ", which is larger than " <> prettySort dataLevel <> ", the sort of the datatype"
     NonStrictlyPositive owner name offender -> "the datatype " <> quotedName owner <> " is not strictly positive in its constructor " <> quotedName name <> ": " <> quotedName offender <> " occurs in a negative position"
+    UnevenDatatypeGroup fault -> groupSentence fault
     DatatypeInResultArgument owner name offender -> "the constructor " <> quotedName name <> " of " <> quotedName owner <> " uses " <> quotedReference offender <> " in an argument of the type it returns, but " <> dependence owner offender
     DatatypeInOwnKind owner offender -> "the kind of the datatype " <> quotedName owner <> " uses " <> quotedReference offender <> ", but " <> dependence owner offender
     PartialWitnessWithoutType name -> "the witness of " <> quotedName name <> " has no declared type"
@@ -113,6 +115,14 @@ validationSentence validationError = case validationError of
     NonTerminatingCoreDefinition name -> "the definition " <> quotedName name <> " is not shown to terminate: a recursive call does not have a structurally smaller argument"
     UnjustifiedGlobalAxiom name -> "the name " <> quotedName name <> " has a type but no definition or witness"
     InvalidRunFact name cause -> "the run fact " <> quotedName name <> " is not valid: " <> explainCoreError cause
+
+-- | the sentence for datatypes that need each other and are not one inductive definition.
+groupSentence :: GroupFault -> Text
+groupSentence fault = case fault of
+    GroupSortsDiffer first firstSort other otherSort -> together first other <> " must live in one sort, but " <> quotedName first <> " is in " <> termText firstSort <> " and " <> quotedName other <> " is in " <> termText otherSort
+    GroupIndexTooLarge owner position found expected -> "parameter number " <> number position <> " of the datatype " <> quotedName owner <> " is not the same in every field and every datatype of its group, so it is an index and a field of each constructor, and its type is in " <> termText found <> ", which is larger than " <> termText expected <> ", the sort of the datatype"
+  where
+    together first other = "the datatypes " <> quotedName first <> " and " <> quotedName other <> " need each other and"
 
 -- | why a name cannot be used before a datatype exists: it is the datatype, or it needs the datatype.
 dependence :: Identifier -> GlobalRef -> Text

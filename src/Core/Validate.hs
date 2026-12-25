@@ -6,7 +6,7 @@
 
 {- | independent validation of a core signature: deterministic namespaces,
 well-sorted types, inductive-family telescopes with uniform parameters,
-conservative strict positivity per mutual group, and checked definitions.
+mutual groups that are one inductive definition, conservative strict positivity per group, and checked definitions.
 errors are reported in a fixed order: namespaces, ordinary types, data
 declarations, definitions, termination, positivity, declaration order, partial witnesses, and
 run facts. every phase looks at every item, whatever the phases before it found.
@@ -25,6 +25,7 @@ import Control.Monad (forM_, unless, when)
 import Control.Monad.State.Strict (StateT (..), evalStateT, get, put)
 import Core.Check (CoreError, check, convertible, inferSort, weakHeadNormalize)
 import Core.Check.Case (reduceCase)
+import Core.DatatypeGroup (GroupFault, groupFaults, peelNormalized)
 import Core.DeclarationOrder (dependentsOf, globalReferences)
 import Core.Error (CoreError (ByRunNotClosed, ConversionFuelExhausted, ExpectedSort))
 import Core.Syntax (DataDecl (..), GlobalEnv (..), GlobalRef (..), Term (..), alternativeBody)
@@ -59,6 +60,7 @@ data ValidationError
     | ConstructorParameterDomainMismatch !Identifier !Identifier !Int !Term !Term
     | ConstructorFieldUniverseTooLarge !Identifier !Identifier !Int !Int
     | NonStrictlyPositive !Identifier !Identifier !Identifier
+    | UnevenDatatypeGroup !GroupFault
     | DatatypeInResultArgument !Identifier !Identifier !GlobalRef
     | DatatypeInOwnKind !Identifier !GlobalRef
     | PartialWitnessWithoutType !Identifier
@@ -163,19 +165,6 @@ namespaceErrors env =
                                         then Left (PartialWitnessWithoutType name)
                                         else Right ()
 
-
-{- | normalize leading products without reducing under a binder. the returned
-telescope is ordered from outermost to innermost, and evaluator errors pass
-through unchanged.
--}
-peelNormalized :: GlobalEnv -> Term -> Either CoreError ([(Visibility, Term)], Term)
-peelNormalized env term = do
-    normalized <- weakHeadNormalize env term
-    case normalized of
-        Pi visibility domain codomain -> do
-            (rest, result) <- peelNormalized env codomain
-            pure ((visibility, domain) : rest, result)
-        _ -> Right ([], normalized)
 
 -- | what the constructors of a datatype are checked against: its name, the binders of its kind, its sort, and how many binders are parameters.
 data DataHeader = DataHeader
@@ -359,8 +348,9 @@ fieldsOf env owner constructor declaration constructorType =
         (Right . drop (coreDataParameterCount declaration) . map snd . fst)
         (peelNormalized env constructorType)
 
-{- | the errors of strict positivity. the datatypes are grouped by the
-datatypes their fields can reach, and every field is checked against its group.
+{- | the errors of the mutual groups. the datatypes are grouped by the
+datatypes their fields can reach, the members of a group must be one inductive
+definition, and every field is checked against its group for strict positivity.
 a field whose reachable datatypes cannot be computed is an error, so it is never
 read as a field that reaches nothing.
 -}
@@ -382,7 +372,8 @@ positivityErrors env = concatMap fst reached ++ concatMap groupErrors groups
          in (failures, (name, name, Set.toAscList (Set.unions sets)))
     occurrencesOf name field = either (Left . InvalidDataType name) Right (occurrences env field)
     fieldLists name declaration = [fieldsOf env name constructor declaration constructorType | (constructor, constructorType) <- Map.toAscList (coreDataConstructors declaration)]
-    groupErrors members =
+    groupErrors members = positivityOf members ++ either (pure . uncurry InvalidDataType) (map UnevenDatatypeGroup) (groupFaults env members)
+    positivityOf members =
         [ failure
         | name <- members
         , Just declaration <- [Map.lookup name declarations]

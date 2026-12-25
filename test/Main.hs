@@ -1,6 +1,6 @@
 -- author: Walter Linhares
 -- created: 2026-11-13
--- modified: 2026-12-24
+-- modified: 2026-12-25
 module Main (main) where
 
 import CompilerCallTests (testCompilerCalls)
@@ -39,6 +39,7 @@ import CoreProofConversionTests (testCoreProofConversion)
 import CoreReadingTests (testCoreReading)
 import BinderRenamingTests (testBinderRenaming)
 import BinderSeparationTests (testBinderSeparation)
+import DatatypeGroupTests (testDatatypeGroups)
 import CoreIrrelevanceTests (testCoreIrrelevance)
 import CorePropTests (testCoreProp)
 import CoreSpecialCaseTests (testCoreSpecialCase)
@@ -135,6 +136,7 @@ main = do
     testCoreReading preludeContext
     testBinderRenaming
     testBinderSeparation preludeContext
+    testDatatypeGroups preludeContext
     testIrrelevance preludeContext
     testIdentity preludeContext
     testInjectivity preludeContext

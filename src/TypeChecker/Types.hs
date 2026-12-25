@@ -170,6 +170,8 @@ data TypeError
     | NonStrictlyPositive Identifier Identifier
     | DatatypeInResultArgument Identifier Identifier
     | InvalidConstructorReturnType Identifier Identifier Expression
+    | -- | two datatypes that need each other, each with the level of its sort.
+      GroupSortMismatch Identifier UniverseLevel Identifier UniverseLevel
     | ReservedDataTypeName Identifier
     | CannotRedefineName Identifier
     | NonTerminatingDefinition Identifier (Maybe RecursionFailure)

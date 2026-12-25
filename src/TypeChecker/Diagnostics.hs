@@ -337,6 +337,15 @@ renderTypeError rawMetaNames typeError =
                     <> dName
                     <> "', but returns:\n  "
                     <> exprText returnType
+            GroupSortMismatch (Identifier first) firstLevel (Identifier other) otherLevel ->
+                "Datatypes that need each other must live in one sort: '"
+                    <> first
+                    <> "' is in "
+                    <> exprText (Universe firstLevel)
+                    <> " and '"
+                    <> other
+                    <> "' is in "
+                    <> exprText (Universe otherLevel)
             ReservedDataTypeName (Identifier dName) ->
                 "Cannot declare built-in data type '" <> dName <> "'"
             CannotRedefineName (Identifier name) ->
