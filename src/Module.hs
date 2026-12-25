@@ -2,7 +2,7 @@
 
 -- author: Walter Linhares
 -- created: 2026-11-14
--- modified: 2026-12-24
+-- modified: 2026-12-25
 
 module Module (
     ModuleError (..),
@@ -24,9 +24,10 @@ import qualified Data.Text.IO as TextIO
 import Evaluation (Environment, Neutral (..), Value (..))
 import Evaluation.Value (environmentEntries, environmentFromList, environmentLookup, environmentUnion, insertVar)
 import Parser (FixityEnv, ParseError, defaultFixityEnv, parseImportsWith, parseProgramWith)
+import StandardPrelude (isStandardPrelude)
 import Substitution (alphaEquivalent, freshIdentifier)
 import System.Directory (canonicalizePath, doesFileExist)
-import System.FilePath (takeDirectory, takeExtension, takeFileName, (<.>), (</>))
+import System.FilePath (takeDirectory, takeExtension, (<.>), (</>))
 import TypeChecker (Context (..), DataInfo (..), Goal, TypeDiagnostic, checkStatements, emptyContext, instancesOverlap)
 
 data ModuleError
@@ -112,21 +113,21 @@ loadFile initialCtx searchPaths stack cache requested = do
                             Left err -> pure (Left (ModuleTypeError path err), c)
                             Right (ctx, declaredNames, localGoals) ->
                                 let assigned = assignModuleBindings path base ctx declaredNames
-                                    loaded = trustStandardPrelude path assigned
+                                    loaded = trustStandardPrelude path content assigned
                                  in case verifyModuleContext localGoals (scopeContext assigned) of
                                         Left message -> pure (Left (ModuleCoreValidationError path message), c)
                                         Right () -> pure (Right (loaded, importGoals ++ localGoals), Map.insert path loaded c)
 
-{- | mark every name the standard prelude declares as trusted.
+{- | mark every name the standard prelude declares as trusted, given the path and the text of a module.
 
 the prelude is verified in full when it is loaded, before this runs, so a
-program that only imports it is not sent to the core again for the
-propositions it mentions. only a module whose file is named like the prelude
-is trusted, and every other module keeps its names untrusted.
+program that only imports it does not count as one that uses the
+propositions it mentions. only a module with the text of the prelude is
+trusted, since a file name can be taken by any library.
 -}
-trustStandardPrelude :: FilePath -> ModuleScope -> ModuleScope
-trustStandardPrelude path scope
-    | takeFileName path /= "prelude.amb" = scope
+trustStandardPrelude :: FilePath -> Text -> ModuleScope -> ModuleScope
+trustStandardPrelude path content scope
+    | not (isStandardPrelude content) = scope
     | otherwise = scope{scopeContext = context{contextTrustedNames = Set.union (contextTrustedNames context) owned}}
   where
     context = scopeContext scope

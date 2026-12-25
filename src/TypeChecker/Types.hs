@@ -2,7 +2,7 @@
 
 -- author: Walter Linhares
 -- created: 2026-11-16
--- modified: 2026-12-24
+-- modified: 2026-12-25
 
 module TypeChecker.Types (
     Goal (..),
@@ -235,9 +235,9 @@ data Context = Context
     , contextActiveDefinitions :: Set Identifier
     , contextTrustedNames :: Set Identifier
     {- ^ names declared by the standard prelude, which is verified when it is
-    loaded. the proposition gate does not count their mentions of the
-    proposition sort, so a program is checked by the core only when it brings
-    propositions of its own.
+    loaded. the gate does not count them as uses of propositions on their own,
+    only the names of a program that depend on them, and the list of the
+    definitions that use an axiom leaves them out.
     -}
     , contextEscaped :: [(Identifier, Identifier)]
     {- ^ global names with a variable that their stored form leaves unbound.

@@ -2,7 +2,7 @@
 
 -- author: Walter Linhares
 -- created: 2026-12-23
--- modified: 2026-12-24
+-- modified: 2026-12-25
 
 {- | the trust gate between the elaborator and the independent core checker.
 
@@ -10,8 +10,8 @@ the elaborator is the first check of every rule: levels, arities, constructor
 fields, solved metavariables and the large elimination guard. this gate is the
 backstop for all of them. every module and every repl expression is lowered and
 verified by the core, and every failure of the lowering adapter is collected
-instead of skipped. a module that mentions propositions, quotients or axioms is
-refused for every failure. any other module is refused for every failure as well,
+instead of skipped. a module that uses propositions, quotients or axioms, itself or
+through a name it depends on, is refused for every failure. any other module is refused for every failure as well,
 except for two limits of the core: a construct that the lowering cannot read and
 a check that used up its step budget (see core.finding). those limits are listed
 by the trust footprint. every entry point that can add definitions or run code
@@ -44,8 +44,8 @@ import TypeChecker.Types (Context (..), DataInfo (..), Goal (..))
 {- | verify a whole context with the core, as every module and every repl
 declaration must be.
 
-the core runs on every context. when the context mentions propositions,
-quotients or axioms every failure is an error. otherwise every failure is one
+the core runs on every context. when the context uses propositions, quotients
+or axioms every failure is an error. otherwise every failure is one
 except the limits of the core, which are left to the trust footprint. failure to lower a definition never counts as a pass for a
 context that mentions propositions. returns the first rendered failure.
 -}
@@ -99,15 +99,16 @@ verifyCoreContext context = do
 
 the core runs on every expression. the failures of the definitions of the
 context were reported when they were added, so only the expression is judged.
-an expression that mentions propositions, or one in a context that does, is
-refused for every failure; any other passes when the failure is a limit.
+an expression that uses propositions, itself or through a name of the context,
+or one in a context that does, is refused for every failure; any other passes
+when the failure is a limit.
 -}
 verifyExpression :: [Goal] -> Context -> Expression -> Expression -> Either Text ()
 verifyExpression goals context expression expressionType = case reported protected findings of
     [] -> Right ()
     finding : _ -> Left (renderFinding finding)
   where
-    protected = contextUsesProp context || expressionUsesProp expression
+    protected = contextUsesProp context || mentionsProp (propositionNames context) expression
     (_, coreEnvironment) = lowerCheckedContextCollecting context
     findings = case lowerCheckedTermWithType context [] (Just expressionType) expression of
         Left failure -> [lowerFinding (goalIdentifiers goals) Nothing failure]
@@ -117,30 +118,43 @@ verifyExpression goals context expression expressionType = case reported protect
 renderLowering :: Either LowerError result -> Either Text result
 renderLowering = first explainLowerError
 
-{- | tell whether any type, value, declaration or recorded fact in a context
-mentions the proposition sort. imported names stay in the context, so a module
-that only imports propositions is detected too. the names of the standard
+{- | tell whether a context uses propositions, quotients or axioms.
+
+every name counts that mentions one of them or depends on a name that does, and
+so does every recorded fact. imported names stay in the context, so a module
+that only imports propositions is detected too. only the names of the standard
 prelude are left out: it is verified when it is loaded, and the decision type it
-declares over propositions must not send every program that imports it to the
-core.
+declares over propositions must not change how a program is checked that never
+uses it. a name of the program that depends on such a name does count.
 -}
 contextUsesProp :: Context -> Bool
-contextUsesProp context =
-    any expressionUsesProp (Map.elems (untrusted (contextTypes context)) ++ Map.elems (untrusted (contextValues context)) ++ Map.elems (untrusted (contextPartialWitnesses context)))
-        || any expressionUsesProp (map snd (concat (Map.elems (untrusted (contextClassDefaults context)))))
-        || any (\(_, expression, _) -> expressionUsesProp expression) (contextRunFacts context)
-        || any dataUsesProp (Map.elems (untrusted (contextData context)))
-        || any recordUsesProp (Map.elems (untrusted (contextRecords context)))
+contextUsesProp context = not (Set.null (Set.difference reaching (contextTrustedNames context))) || any factUsesProp (contextRunFacts context)
   where
-    untrusted = Map.filterWithKey (\name _ -> Set.notMember name (contextTrustedNames context))
-    dataUsesProp info =
-        expressionUsesProp (dataUniverse info)
-            || any (expressionUsesProp . thirdOf) (dataParams info ++ dataIndices info)
-            || any (expressionUsesProp . snd) (dataConstructors info)
-    recordUsesProp info =
-        expressionUsesProp (recordUniverse info)
-            || any (expressionUsesProp . thirdOf) (recordParams info)
-            || any (expressionUsesProp . recordFieldType) (recordFields info)
+    reaching = propositionNames context
+    factUsesProp (_, expression, _) = mentionsProp reaching expression
+
+-- | the names of a context that mention propositions, quotients or axioms, or depend on a name that does.
+propositionNames :: Context -> Set Identifier
+propositionNames context = dependentNames owned (Map.keysSet (Map.filter (any expressionUsesProp) owned))
+  where
+    owned = ownedExpressions context
+
+-- | tell whether an expression uses propositions, given the names of its context that do.
+mentionsProp :: Set Identifier -> Expression -> Bool
+mentionsProp names expression = expressionUsesProp expression || not (Set.disjoint names (freeVariables expression))
+
+{- | the given names with every name that depends on one of them, where each name is
+given with the expressions it stands behind. every name is visited once.
+-}
+dependentNames :: Map.Map Identifier [Expression] -> Set Identifier -> Set Identifier
+dependentNames owned = grow Set.empty . Set.toList
+  where
+    users = Map.fromListWith (++) [(used, [name]) | (name, expressions) <- Map.toList owned, used <- Set.toList (Set.unions (map freeVariables expressions))]
+    grow known pending = case pending of
+        [] -> known
+        name : rest
+            | Set.member name known -> grow known rest
+            | otherwise -> grow (Set.insert name known) (Map.findWithDefault [] name users ++ rest)
 
 {- | the definitions of a context that depend on each axiom of the kernel.
 
@@ -162,7 +176,7 @@ axiomUses :: Context -> [(Text, [Identifier])]
 axiomUses context =
     [ (name, Set.toAscList listed)
     | (name, direct) <- axioms
-    , let listed = Set.filter printable (dependents direct)
+    , let listed = Set.filter printable (dependentNames owned direct)
     , not (Set.null listed)
     ]
   where
@@ -171,14 +185,8 @@ axiomUses context =
         , (quotientName QuotientSound, directUses (Quotient QuotientSound))
         ]
     owned = ownedExpressions context
-    references = Map.map (Set.unions . map freeVariables) owned
     directUses axiom = Set.fromList [name | (name, expressions) <- Map.toList owned, any (anyExpression (== axiom)) expressions]
     printable name = Set.notMember name (contextTrustedNames context) && Map.notMember name (contextAliases context)
-    dependents known
-        | Set.null added = known
-        | otherwise = dependents (Set.union known added)
-      where
-        added = Set.fromList [name | (name, used) <- Map.toList references, Set.notMember name known, not (Set.disjoint known used)]
 
 {- | the expressions each global name of a context stands behind.
 

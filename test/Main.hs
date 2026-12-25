@@ -151,7 +151,7 @@ main = do
     testWellFounded preludeContext
     testProofErasure preludeContext
     testModuleMerge
-    testPreludeTrust
+    testPreludeTrust preludeContext
     testCoreExplain preludeContext
     testUnsolvedImplicit preludeContext
     testRegressions preludeContext
