@@ -73,6 +73,7 @@ readPrograms =
     , ("a number below one", "belowOne :: {n :: Nat} -> Below (Succ n) (Succ Zero) -> Void\nbelowOne (BelowNext x) = case x of {}\n")
     , ("the numbers before two next ones", "before :: {m n :: Nat} -> Below (Succ m) (Succ n) -> Below m n\nbefore (BelowNext x) = x\n")
     , ("the number below a bounded one", "below :: {n :: Nat} -> Fin (Succ n) -> Maybe (Fin n)\nbelow FZ = Nothing\nbelow (FS i) = Just i\n")
+    , ("a hidden field that no index determines", "data Some :: Nat -> Type where\n    MkSome :: {k :: Nat} -> Fin k -> Some (Succ Zero)\n\nplace :: {n :: Nat} -> Fin n -> Nat\nplace FZ = Zero\nplace (FS i) = Succ (place i)\n\nplaceOf :: Some (Succ Zero) -> Nat\nplaceOf (MkSome i) = place i\n")
     , ("a default for the constructors that are left", "below :: {n :: Nat} -> Fin (Succ n) -> Maybe (Fin n)\nbelow x = case x of { FS i -> Just i; _ -> Nothing }\n")
     , ("an index that is a pair", "firstOf :: {i j :: Nat} -> At (Pair i j) -> Fin i\nfirstOf (MkAt x y) = x\n")
     , ("a constructor with a variable index", "open :: (n :: Nat) -> Sized (Succ n) -> Vec Nat (Succ n)\nopen n (MkSized i v) = v\n")

@@ -45,6 +45,7 @@ acceptedProbes =
     , ("a match on a call", "never :: (Nat -> Void) -> Nat\nnever f = case f Zero of {}\n")
     , ("a result that mentions the value", "never :: (v :: Void) -> Id Void v v\nnever v = case v of {}\n")
     , ("a proposition", "never :: Void -> (n :: Nat) -> Id Nat n Zero\nnever v n = case v of {}\n")
+    , ("an empty datatype of the program", "data Empty :: Type where {}\n\nnever :: Empty -> Nat\nnever v = case v of {}\n")
     , ("a type", "Never :: Void -> Type\nNever v = case v of {}\n")
     , ("a branch of another match", "never :: Maybe Void -> Nat\nnever m = case m of { Just v -> case v of {}; Nothing -> Zero }\n")
     , ("a refutation that is used", "never :: Id Bool True False -> Void\nnever p = J Bool True (\\b q -> case b of { True -> Unit; False -> Void }) unit False p\n\nuse :: Id Bool True False -> Nat\nuse p = case never p of {}\n")

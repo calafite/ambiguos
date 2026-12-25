@@ -104,6 +104,7 @@ testExpressionGate preludeContext = do
     assert (isLeft (verifyExpression [] preludeContext (Variable (Identifier "Zero")) (Variable (Identifier "Bool")))) "an expression whose stated type is another one stops the gate"
     assert (isLeft (verifyExpression [] preludeContext identityOfNumbers (AST.Pi Explicit (Identifier "n") natType (Variable (Identifier "Bool"))))) "a function whose stated type has another result stops the gate"
     assert (verifyExpression [] preludeContext identityOfNumbers (AST.Pi Explicit (Identifier "n") natType natType) == Right ()) "a function with its own type passes the gate"
+    assert (isLeft (verifyExpression [] preludeContext (Variable (Identifier "Zero")) (AST.Application Explicit (AST.Lambda Explicit binder (Just natType) natType) (Variable (Identifier "True"))))) "a stated type that is wrong inside and computes to the right one stops the gate"
     assert (isLeft (verifyExpression [] preludeContext (Variable (Identifier "Zero")) (MetaVar 5))) "an unsolved metavariable in the type of an expression stops the gate"
     assert (verifyExpression [reportedGoal 5] preludeContext (Variable (Identifier "Zero")) (MetaVar 5) == Right ()) "a reported goal in the type of an expression does not"
     assert (isLeft (verifyExpression [] preludeContext wrongArgument typeOfTypes)) "an application wrong only in a universe stops the gate"

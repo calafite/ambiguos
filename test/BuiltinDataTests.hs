@@ -14,25 +14,34 @@ environments built by hand, since each has to refuse on its own.
 -}
 module BuiltinDataTests (testBuiltinData) where
 
-import AST (Literal (..), PrimOp (..), Visibility (..))
+import AST (Expression (PrimOp), Literal (..), PrimOp (..), Visibility (..))
 import Core.Check (infer)
 import Core.Error (CoreError (..))
 import Core.Syntax (DataDecl (..), GlobalEnv (..), GlobalRef (..), Term (..), emptyGlobalEnv, typeAt)
-import Data.Either (isRight)
+import Data.Either (isLeft, isRight)
 import qualified Data.Map.Strict as Map
 import Data.Text (Text)
 import qualified Data.Text as Text
-import ProbeSupport (assertProbes)
+import ProbeSupport (assertProbes, checkText)
 import StandardData (dataType, declarationOf, ident, standardData)
 import Support (assert)
-import TypeChecker (emptyContext)
+import TypeChecker (emptyContext, synthesize)
 
 -- | run the probes of both checkers.
 testBuiltinData :: IO ()
 testBuiltinData = do
     assertProbes emptyContext acceptedProbes refusedProbes
+    testElaborated
     testCoreShapes
     testCoreUses
+
+-- | an operation that is already elaborated needs the standard datatypes as much as its name does.
+testElaborated :: IO ()
+testElaborated = do
+    usual <- checkText "truth values" emptyContext "data Bool = False | True\n"
+    other <- checkText "one truth value" emptyContext "data Bool = Yes\n"
+    assert (isRight (synthesize usual (PrimOp IntEq))) "a comparison has a type over the standard truth values"
+    assert (isLeft (synthesize other (PrimOp IntEq))) "a comparison has a type over other truth values"
 
 -- | the standard datatypes, declared by the program in other ways that mean the same.
 acceptedProbes :: [(String, Text)]

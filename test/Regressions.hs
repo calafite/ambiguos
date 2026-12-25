@@ -1165,7 +1165,7 @@ testRegressions prelude = do
     let conflictDir = sysTmp ++ "/ambiguos-batch3-module-tests"
     (conflictRes, originsRes, hidingConflictRes, twinRes, diamondRes, canonicalRes, hiddenQualifiedRes, overlapInstRes) <-
         Exception.bracket
-            (createDirectoryIfMissing True conflictDir >> pure conflictDir)
+            (removePathForcibly conflictDir >> createDirectoryIfMissing True conflictDir >> pure conflictDir)
             removePathForcibly
             ( \dir -> do
                 TextIO.writeFile (dir ++ "/ModA.amb") "import prelude\nflag :: Bool\nflag = False\n"

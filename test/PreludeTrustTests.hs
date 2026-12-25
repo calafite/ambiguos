@@ -139,7 +139,31 @@ scenarios prelude =
         "a program that calls a decision of the prelude"
         [("prelude.amb", prelude), ("main.amb", "import prelude" : "" : "same = decEqNat Zero Zero" : "" : unreadProgram)]
         RefusedByCore
+    , Scenario
+        "a program with a minus of its own"
+        [("main.amb", ownOperator "-" ++ operatorEquation "-")]
+        Loads
+    , Scenario
+        "a program over a library with a minus of its own"
+        [("lib.amb", ownOperator "-"), ("main.amb", "import lib" : "" : operatorEquation "-")]
+        Loads
+    , Scenario
+        "a program over a library with a minus of its own and the name of the prelude"
+        [("prelude.amb", ownOperator "-"), ("main.amb", "import prelude" : "" : operatorEquation "-")]
+        Loads
+    , Scenario
+        "a program with a power of its own beside the standard prelude"
+        [("prelude.amb", prelude), ("main.amb", "import prelude" : "" : ownOperator "^" ++ operatorEquation "^")]
+        Loads
     ]
+
+-- | an operator that is the same number for every two integers, which its primitive operation is not.
+ownOperator :: Text -> [Text]
+ownOperator name = ["(" <> name <> ") :: Int -> Int -> Int", "(" <> name <> ") a b = 77", ""]
+
+-- | an equation that holds for that operator alone.
+operatorEquation :: Text -> [Text]
+operatorEquation name = ["same :: Id Int (5 " <> name <> " 3) 77", "same = Refl"]
 
 -- | an axiom used by a library with the name of the prelude is in the footprint of a program that imports it.
 testHiddenAxiom :: [Text] -> IO ()
