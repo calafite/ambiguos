@@ -2,7 +2,7 @@
 
 -- author: Walter Linhares
 -- created: 2026-11-29
--- modified: 2026-12-23
+-- modified: 2026-12-25
 
 module SyntaxTests (
     testSyntax,
@@ -147,6 +147,7 @@ testSyntax = do
     testInfixDefinitions
     testDerivingSyntax
     testClausePatternGuards
+    testConstructorArguments
     testCaseBranchWhere
     testUntypedImplicitBinders
 
@@ -891,6 +892,32 @@ testOperatorConstructors = do
         FunctionClause clause -> clausePats clause
         FunctionDefinition _ _ _ clauses -> concatMap clausePats clauses
         _ -> []
+
+{- | a constructor among the arguments of a pattern takes no arguments of its own without parentheses, like
+in an application of an expression.
+-}
+testConstructorArguments :: IO ()
+testConstructorArguments = mapM_ parsesTo expected
+  where
+    constructor name = PatCon (Identifier name)
+    variable = PatVar . Identifier
+    expected =
+        [ ("Pair Zero y", constructor "Pair" [constructor "Zero" [], variable "y"])
+        , ("Pair Zero Zero", constructor "Pair" [constructor "Zero" [], constructor "Zero" []])
+        , ("Triple Zero 1 Nothing", constructor "Triple" [constructor "Zero" [], PatLit (LitInt 1), constructor "Nothing" []])
+        , ("Pair Refl y", constructor "Pair" [constructor "Refl" [], variable "y"])
+        , ("Pair (Succ n) y", constructor "Pair" [constructor "Succ" [variable "n"], variable "y"])
+        , ("Pair (Zero) y", constructor "Pair" [constructor "Zero" [], variable "y"])
+        , ("Just Succ n", constructor "Just" [constructor "Succ" [], variable "n"])
+        , ("(:>) Zero rest", constructor ":>" [constructor "Zero" [], variable "rest"])
+        , ("Just Zero :> rest", constructor ":>" [constructor "Just" [constructor "Zero" []], variable "rest"])
+        , ("whole@(Pair Zero y)", PatAs (Identifier "whole") (constructor "Pair" [constructor "Zero" [], variable "y"]))
+        ]
+    parsesTo (source, pattern) = do
+        parsed <- parseOrDie ("case x of { " <> source <> " -> 1 }")
+        case stripExpressionLocations parsed of
+            Case _ _ [CaseBranch actual _ _] -> assert (actual == pattern) ("the pattern " ++ Text.unpack source ++ " is read as " ++ show actual)
+            other -> assert False ("the pattern " ++ Text.unpack source ++ " is read as " ++ show other)
 
 -- | valid syntax that leans on the parser's intentional ambiguity (an
 -- expression statement that starts like an equation, a constraint in

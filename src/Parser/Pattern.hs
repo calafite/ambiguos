@@ -1,5 +1,9 @@
 {-# LANGUAGE OverloadedStrings #-}
 
+-- author: Walter Linhares
+-- created: 2026-11-16
+-- modified: 2026-12-25
+
 module Parser.Pattern
     ( parseCasePattern
     , parseOperandPattern
@@ -108,8 +112,17 @@ parseTupleOrParenPattern = do
                     expectToken TokenRightParen "')'"
                     pure first
 
+{- | parses one argument of a constructor pattern.
+a constructor in this place stands alone, and one with arguments needs parentheses, so that a pair of
+zero and a variable has two arguments.
+-}
 parsePatternArgument :: Parser Pattern
-parsePatternArgument = parsePatternAtom
+parsePatternArgument = do
+    next <- peekToken
+    case next of
+        Just TokenKeywordRefl -> consumeToken *> pure (PatCon (Identifier "Refl") [])
+        Just (TokenIdentifier name) | constructorName name -> consumeToken *> pure (PatCon name [])
+        _ -> parsePatternAtom
 
 parseListPattern :: Parser Pattern
 parseListPattern = do
