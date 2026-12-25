@@ -62,19 +62,34 @@ matches =
     , Match "a wildcard before reflexivity" "Id Int 1 1" "_ -> 10; Refl -> 20" "(Refl Int 1)" "10" "20"
     ]
 
+{- | matches where a name stands beside a literal or another name. the pattern below the name still has to
+fit, and every branch can run.
+-}
+namedMatches :: [Match]
+namedMatches =
+    [ Match "a named literal" "Int" "whole@1 -> 10; _ -> 20" "5" "20" "10"
+    , Match "a named literal at its own value" "Int" "whole@1 -> primIntAdd whole 9; _ -> 20" "1" "10" "20"
+    , Match "a named literal after the same literal" "Int" "1 -> 10; whole@1 -> 20; _ -> 30" "5" "30" "20"
+    , Match "a literal with two names" "Int" "whole@(same@1) -> primIntAdd whole same; _ -> 20" "1" "2" "20"
+    , Match "a variable with another name" "Int" "0 -> 10; whole@same -> primIntAdd whole same" "4" "8" "10"
+    ]
+
 -- | the first fitting branch gives the value, for the type checkers and for a run.
 acceptedProbes :: [(String, Text)]
 acceptedProbes =
     [ (matchLabel match, definition match <> equation match (matchResult match) <> run match (matchResult match))
-    | match <- matches
+    | match <- matches ++ namedMatches
     ]
 
 -- | a later branch never does, and a branch that cannot run is checked like any other.
 refusedProbes :: [(String, Text, Text)]
 refusedProbes =
-    [(matchLabel match, definition match <> equation match (matchLater match), "Type mismatch") | match <- matches]
-        ++ [(matchLabel match ++ " in a run", definition match <> run match (matchLater match), "did not evaluate to True") | match <- matches]
+    [(matchLabel match, definition match <> equation match (matchLater match), "Type mismatch") | match <- matches ++ namedMatches]
+        ++ [(matchLabel match ++ " in a run", definition match <> run match (matchLater match), "did not evaluate to True") | match <- matches ++ namedMatches]
         ++ [ ("a wrong body after a wildcard", "pick :: Bool -> Int\npick b = case b of { _ -> 10; True -> Zero }\n", "Type mismatch")
+           , ("a named literal of another type", "pick :: Int -> Int\npick n = case n of { whole@'a' -> 10; _ -> 20 }\n", "Type mismatch")
+           , ("a named constructor on a number", "pick :: Int -> Int\npick n = case n of { whole@Zero -> 10; _ -> 20 }\n", "non-data type")
+           , ("only a named literal", "pick :: Int -> Int\npick n = case n of { whole@1 -> 10 }\n", "Non-exhaustive")
            , ("a wrong body after the same literal", "pick :: Int -> Int\npick n = case n of { 1 -> 10; 1 -> Zero; _ -> 20 }\n", "Type mismatch")
            ]
 
@@ -106,7 +121,7 @@ guardedFirst =
 
 -- | the matches whose branches the lowering has to order by itself.
 loweredMatches :: [Match]
-loweredMatches = [match | match <- matches, matchInput match `elem` ["Bool", "Int"], matchLabel match `notElem` ["two branches for one constructor", "two branches for one literal"]]
+loweredMatches = [match | match <- matches ++ namedMatches, matchInput match `elem` ["Bool", "Int"], matchLabel match `notElem` ["two branches for one constructor", "two branches for one literal", "a named literal after the same literal"]]
 
 {- | the elaborator keeps no branch that can never run. the number of a hidden branch occurs nowhere else in
 the match, so it is not found in the stored definition.

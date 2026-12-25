@@ -290,26 +290,35 @@ checkPrimitiveBranch ::
     CaseBranch ->
     Elab CaseBranch
 checkPrimitiveBranch synthesizeElab' checkElab' checkWheres' context elabTarget primitiveType expected mMotive (CaseBranch pattern rhss wheres) = do
-    let (effectivePattern, branchContext) = case pattern of
-            PatVar name -> (PatVar name, extendContextType name (PrimType primitiveType) context)
-            PatAs name _ -> (PatVar name, extendContextType name (PrimType primitiveType) context)
-            PatWild -> (PatWild, context)
-            PatLit (LitInt number) | primitiveType == PTInt -> (PatLit (LitInt number), context)
-            PatLit (LitInt number) | primitiveType == PTFloat -> (PatLit (LitFloat (fromIntegral number)), context)
-            PatLit literal -> (PatLit literal, context)
-            _ -> (pattern, context)
-    case effectivePattern of
-        PatLit literal
-            | literalPrimitiveType literal /= Just primitiveType ->
-                throwError (TypeMismatch (PrimType primitiveType) (literalExpressionType literal))
-        PatCon _ _ -> throwError (CannotMatchOnNonDataType (PrimType primitiveType))
-        _ -> pure ()
+    (effectivePattern, branchContext) <- checkPrimitivePattern primitiveType context pattern
     let branchExpected = case mMotive of
-            Just (mv, elabMtype) -> case effectivePattern of
-                PatLit literal -> substitute mv (Literal literal) elabMtype
-                _ -> substitute mv elabTarget elabMtype
+            Just (mv, elabMtype) -> substitute mv (maybe elabTarget Literal (literalOf effectivePattern)) elabMtype
             Nothing -> expected
     checkAndRebuildBranch synthesizeElab' checkElab' checkWheres' branchContext branchExpected effectivePattern rhss wheres
+  where
+    literalOf matched = case matched of
+        PatLit literal -> Just literal
+        PatAs _ inner -> literalOf inner
+        _ -> Nothing
+
+{- | checks a pattern for a value of a primitive type and brings its variables into scope.
+a name stands beside the pattern that it is given to, which still has to fit. a number is also a
+pattern for a float.
+-}
+checkPrimitivePattern :: PrimType -> Context -> Pattern -> Elab (Pattern, Context)
+checkPrimitivePattern primitiveType context pattern = case pattern of
+    PatWild -> pure (PatWild, context)
+    PatVar name -> pure (PatVar name, named name)
+    PatAs name inner -> do
+        (checked, innerContext) <- checkPrimitivePattern primitiveType (named name) inner
+        pure (if checked == PatWild then PatVar name else PatAs name checked, innerContext)
+    PatLit (LitInt number) | primitiveType == PTFloat -> pure (PatLit (LitFloat (fromIntegral number)), context)
+    PatLit literal
+        | literalPrimitiveType literal == Just primitiveType -> pure (PatLit literal, context)
+        | otherwise -> throwError (TypeMismatch (PrimType primitiveType) (literalExpressionType literal))
+    _ -> throwError (CannotMatchOnNonDataType (PrimType primitiveType))
+  where
+    named name = extendContextType name (PrimType primitiveType) context
 
 {- | checks the branches of a match on a member of a quotient.
 
