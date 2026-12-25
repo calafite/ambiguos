@@ -617,6 +617,9 @@ lowerCheckedTermWith allowAmbiguous coreEnv mode0 context0 locals0 coreLocals0 e
             case (motive, expectedCore) of
                 (Nothing, Nothing) -> Left (MissingCaseMotive expression)
                 _
+                    | headType == AST.VoidType && null branches -> do
+                        result <- maybe (maybe (Left (MissingCaseMotive expression)) Right expectedCore) (\(name, result) -> typeTerm context locals coreLocals (substitute name target result)) motive
+                        (\value -> Core.applyMany Core.Abort [(Explicit, result), (Explicit, value)]) <$> scrutinee
                     | isJust identitySpine ->
                         maybe (Left (UnsupportedCaseTarget target)) (\spine -> lowerRefl context locals coreLocals expectedCore motive spine branches targetName target) identitySpine
                     | literalType headType typeArguments && (headType /= AST.Variable (Identifier "List") || any isLiteralBranch branches) -> do

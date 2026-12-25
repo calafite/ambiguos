@@ -53,6 +53,7 @@ import CoreTerminationTests (testCoreTermination)
 import CoreLowerTests (testCoreLowering)
 import CoreTests (testCore)
 import CoreTextTests (testCoreText)
+import CoreVoidCaseTests (testCoreVoidCase)
 import DeclarationOrderTests (testDeclarationOrder)
 import EtaTests (testEta)
 import EvaluationTests (testEvaluation)
@@ -157,6 +158,7 @@ main = do
     testBoundedArithmetic preludeContext
     testPrimitiveQuotes preludeContext
     testCoreNestedCase preludeContext
+    testCoreVoidCase preludeContext
     testIrrelevance preludeContext
     testIdentity preludeContext
     testInjectivity preludeContext

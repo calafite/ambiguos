@@ -242,6 +242,7 @@ test-suite ambiguos-test
                     , CoreSpecialCaseTests
                     , CoreNestedCaseTests
                     , CoreTests
+                    , CoreVoidCaseTests
                     , CoreTextTests
                     , EtaTests
                     , EvaluationTests
