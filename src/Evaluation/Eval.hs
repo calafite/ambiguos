@@ -3,7 +3,7 @@
 
 -- author: Walter Linhares
 -- created: 2026-11-29
--- modified: 2026-12-24
+-- modified: 2026-12-25
 
 module Evaluation.Eval (
     instantiateClosure,
@@ -165,6 +165,12 @@ insertBindings env bindings = foldr insertOne env bindings
   where
     insertOne (name, value) currentEnvironment = insertVar name value currentEnvironment
 
+{- | matches a value against a pattern and returns what the pattern binds.
+
+a match fails only when the value shows another constructor or another literal. every other value that
+does not match, such as a primitive operation on a variable, may still turn into one that does, so the
+match waits for it and no later branch is taken.
+-}
 tryMatch :: Environment -> Pattern -> Value -> MatchResult [(Identifier, Value)]
 tryMatch _ PatWild _ = Matched []
 tryMatch _ (PatVar name) value = Matched [(name, value)]
@@ -178,8 +184,7 @@ tryMatch _ (PatLit literal) value = case unwrapGlued value of
     VLit valueLiteral
         | literalPatternMatches literal valueLiteral -> Matched []
         | otherwise -> MatchFailed
-    VNeutral _ -> MatchStuck
-    _ -> MatchFailed
+    _ -> MatchStuck
 tryMatch env (PatHidden name) value = tryMatch env (PatVar name) value
 tryMatch env (PatCon constructor arguments) value
     | Just arity <- skippedProofArity env constructor patterns =
@@ -196,38 +201,24 @@ tryMatch env (PatCon constructor arguments) value
         (Identifier "Refl", _, VRefl typeA x)
             | null patterns -> Matched []
             | length patterns == 2 -> zipWithMatched (tryMatch env) patterns [typeA, x]
-            | otherwise -> MatchFailed
-        (Identifier "Refl", _, VPrimQuotient QuotientSound _) -> MatchStuck
-        (Identifier "Refl", _, VAxiom _) -> MatchStuck
         (_, _, VCon actualConstructor args)
-            | actualConstructor == constructor ->
-                let explicitArgs = [argument | (Explicit, argument) <- args]
-                 in if length explicitArgs == length patterns
-                        then withHiddenFields hidden [argument | (visibility, argument) <- args, visibility /= Explicit] (zipWithMatched (tryMatch env) patterns explicitArgs)
-                        else MatchFailed
+            | actualConstructor == constructor -> withHiddenFields hidden [argument | (visibility, argument) <- args, visibility /= Explicit] (zipWithMatched (tryMatch env) patterns [argument | (Explicit, argument) <- args])
             | otherwise -> MatchFailed
-        (_, _, VNeutral _) -> MatchStuck
-        _ -> MatchFailed
+        _ -> MatchStuck
   where
     patterns = explicitPatterns arguments
     hidden = hiddenPatternNames arguments
 tryMatch _ (PatTuple []) value = case unwrapGlued value of
     VCon (Identifier "Unit") [] -> Matched []
-    VNeutral _ -> MatchStuck
-    _ -> MatchFailed
+    _ -> MatchStuck
 tryMatch env (PatTuple [pat]) value = tryMatch env pat value
 tryMatch env (PatTuple (pat : patterns)) value =
     let restPattern = case patterns of
             [nextPattern] -> nextPattern
             _ -> PatTuple patterns
      in case unwrapGlued value of
-            VCon (Identifier "Pair") args ->
-                let explicitArgs = [argument | (Explicit, argument) <- args]
-                 in if length explicitArgs == 2
-                        then zipWithMatched (tryMatch env) [pat, restPattern] explicitArgs
-                        else MatchFailed
-            VNeutral _ -> MatchStuck
-            _ -> MatchFailed
+            VCon (Identifier "Pair") args -> zipWithMatched (tryMatch env) [pat, restPattern] [argument | (Explicit, argument) <- args]
+            _ -> MatchStuck
 tryMatch env (PatList []) value = tryMatch env (PatCon (Identifier "[]") []) value
 tryMatch env (PatList (pat : patterns)) value =
     tryMatch env (PatCon (Identifier ":") [pat, PatList patterns]) value
@@ -258,37 +249,31 @@ skippedProofArity env constructor patterns
     | otherwise = proofConstructorArity constructor env
 
 {- | matches the patterns of a proof that is skipped, without looking at the proof.
-every field is a value that cannot be read. a pattern list that does not fit the declaration fails
-to match.
+every field is a value that cannot be read, and a pattern list that does not fit the declaration takes
+no branch.
 -}
 matchSkippedProof :: Environment -> [Pattern] -> Int -> MatchResult [(Identifier, Value)]
-matchSkippedProof env patterns arity
-    | length patterns == arity = zipWithMatched (tryMatch env) patterns (replicate arity skippedFieldValue)
-    | otherwise = MatchFailed
+matchSkippedProof env patterns arity = zipWithMatched (tryMatch env) patterns (replicate arity skippedFieldValue)
 
+-- | matches a text against a value character by character, by the same rule.
 matchStringText :: Text.Text -> Value -> MatchResult [(Identifier, Value)]
 matchStringText expected value = case unwrapGlued value of
     VLit (LitString actual)
         | expected == actual -> Matched []
         | otherwise -> MatchFailed
-    VCon (Identifier "[]") args
-        | null [v | (Explicit, v) <- args] ->
-            if Text.null expected then Matched [] else MatchFailed
+    VCon (Identifier "[]") _
+        | Text.null expected -> Matched []
         | otherwise -> MatchFailed
-    VCon (Identifier ":") args ->
-        case [v | (Explicit, v) <- args] of
-            [headVal, tailVal] -> case Text.uncons expected of
-                Nothing -> MatchFailed
-                Just (c, rest) -> case unwrapGlued headVal of
-                    VLit (LitChar actualChar)
-                        | c == actualChar -> matchStringText rest tailVal
-                        | otherwise -> MatchFailed
-                    VNeutral _ -> MatchStuck
-                    _ -> MatchFailed
-            _ -> MatchFailed
-    VNeutral _ -> MatchStuck
-    _ -> MatchFailed
+    VCon (Identifier ":") args
+        | [headVal, tailVal] <- [v | (Explicit, v) <- args] -> case (Text.uncons expected, unwrapGlued headVal) of
+            (Nothing, _) -> MatchFailed
+            (Just (c, rest), VLit (LitChar actualChar))
+                | c == actualChar -> matchStringText rest tailVal
+                | otherwise -> MatchFailed
+            _ -> MatchStuck
+    _ -> MatchStuck
 
+-- | matches the fields from left to right. the first one that fails or waits decides, and so does a missing field, which waits.
 zipWithMatched :: (a -> b -> MatchResult [c]) -> [a] -> [b] -> MatchResult [c]
 zipWithMatched _ [] [] = Matched []
 zipWithMatched function (first : remainingFirst) (second : remainingSecond) =
@@ -300,7 +285,7 @@ zipWithMatched function (first : remainingFirst) (second : remainingSecond) =
                 MatchStuck -> MatchStuck
         MatchFailed -> MatchFailed
         MatchStuck -> MatchStuck
-zipWithMatched _ _ _ = MatchFailed
+zipWithMatched _ _ _ = MatchStuck
 
 -- | semantic function application.
 vApp :: Visibility -> Value -> Value -> Value

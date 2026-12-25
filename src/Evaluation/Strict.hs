@@ -651,22 +651,17 @@ tryMatchStrict erasure pat value = case pat of
     PatAs name inner -> do
         matchResult <- tryMatchStrict erasure inner value
         pure (((name, value) :) <$> matchResult)
-    PatLit (LitString expectedText) -> case value of
-        _ | isAbsent value -> Left strictErasedMatchError
-        _ -> case strictValueToText value of
-            Just actualText | expectedText == actualText -> pure (Just [])
-            _ -> pure Nothing
+    PatLit (LitString expectedText) -> matchStrictText expectedText value
     PatLit lit -> case value of
-        _ | isAbsent value -> Left strictErasedMatchError
-        SValLit actualLit | literalPatternMatches lit actualLit -> pure (Just [])
-        _ -> pure Nothing
+        SValLit actualLit
+            | literalPatternMatches lit actualLit -> pure (Just [])
+            | otherwise -> pure Nothing
+        _ -> Left strictErasedMatchError
     PatHidden name -> pure (Just [(name, SValErased)])
     PatCon con arguments | hidden@(_ : _) <- hiddenPatternNames arguments -> do
         matched <- tryMatchStrict erasure (PatCon con (explicitPatterns arguments)) value
         pure (([(name, SValErased) | name <- hidden] ++) <$> matched)
     PatCon con pats -> case (con, pats, value) of
-        (_, _, SValErased) -> Left strictErasedMatchError
-        (_, _, SValFixedField) -> Left strictErasedMatchError
         (Identifier "Refl", _, SValProof) -> matchReflexivityProof erasure pats
         (_, _, SValProof) -> matchProofConstructor erasure con pats
         (Identifier "[]", [], SValLit (LitString s))
@@ -680,31 +675,39 @@ tryMatchStrict erasure pat value = case pat of
         (Identifier "Refl", _, SValRefl typeA x)
             | null pats -> pure (Just [])
             | length pats == 2 -> zipMatchStrict erasure pats [typeA, x]
-            | otherwise -> pure Nothing
         (_, _, SValCon actualCon args)
-            | actualCon == con && length args == length pats -> zipMatchStrict erasure pats args
+            | actualCon == con -> zipMatchStrict erasure pats args
             | otherwise -> pure Nothing
-        _ -> pure Nothing
+        _ -> Left strictErasedMatchError
     PatTuple [] -> case value of
-        _ | isAbsent value -> Left strictErasedMatchError
         SValCon (Identifier "Unit") [] -> pure (Just [])
-        _ -> pure Nothing
+        _ -> Left strictErasedMatchError
     PatTuple [single] -> tryMatchStrict erasure single value
     PatTuple (firstPat : restPats) ->
         let tailPat = case restPats of
                 [nextPat] -> nextPat
                 _ -> PatTuple restPats
          in case value of
-                _ | isAbsent value -> Left strictErasedMatchError
                 SValCon (Identifier "Pair") [firstValue, tailValue] -> zipMatchStrict erasure [firstPat, tailPat] [firstValue, tailValue]
-                _ -> pure Nothing
+                _ -> Left strictErasedMatchError
     PatList [] -> tryMatchStrict erasure (PatCon (Identifier "[]") []) value
     PatList (firstPat : restPats) ->
         tryMatchStrict erasure (PatCon (Identifier ":") [firstPat, PatList restPats]) value
 
--- | tells whether a value has no content a pattern may read.
-isAbsent :: StrictValue -> Bool
-isAbsent value = value == SValErased || value == SValProof || value == SValFixedField
+{- | matches a text against a value character by character, as the kernel does.
+a character that differs settles the match, and one that cannot be read before that is an error.
+-}
+matchStrictText :: Text -> StrictValue -> Either StrictEvalError (Maybe [(Identifier, StrictValue)])
+matchStrictText expected value = case value of
+    SValLit (LitString actual) -> pure (if expected == actual then Just [] else Nothing)
+    SValCon (Identifier "[]") [] -> pure (if Text.null expected then Just [] else Nothing)
+    SValCon (Identifier ":") [first, rest] -> case (Text.uncons expected, first) of
+        (Nothing, _) -> pure Nothing
+        (Just (character, remaining), SValLit (LitChar actual))
+            | character == actual -> matchStrictText remaining rest
+            | otherwise -> pure Nothing
+        _ -> Left strictErasedMatchError
+    _ -> Left strictErasedMatchError
 
 {- | matches a reflexivity pattern against an identity proof that has no content.
 the match selects the only branch the kernel could pick. the type and the end the
@@ -747,7 +750,7 @@ zipMatchStrict erasure (firstPattern : restPatterns) (firstValue : restValues) =
         Just firstBindings -> do
             restResult <- zipMatchStrict erasure restPatterns restValues
             pure ((firstBindings ++) <$> restResult)
-zipMatchStrict _ _ _ = pure Nothing
+zipMatchStrict _ _ _ = Left strictErasedMatchError
 
 -- | executes a saturated primitive operation or rejects unsupported input.
 applyStrictPrimOp :: PrimOp -> [StrictValue] -> StrictM StrictValue

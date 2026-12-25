@@ -75,6 +75,7 @@ import RunCastTests (testRunCasts)
 import RunProofTests (testRunProofs)
 import RuntimeTests (testRuntimeABI)
 import SharedGlobalTests (testSharedGlobals)
+import StuckMatchTests (testStuckMatches)
 import SyntaxTests (testParser, testSyntax)
 import TerminationTests (testTermination)
 import WellFoundedTests (testWellFounded)
@@ -145,6 +146,7 @@ main = do
     testBranchOrder preludeContext
     testCharacters preludeContext
     testAlphaEquivalence preludeContext
+    testStuckMatches preludeContext
     testIrrelevance preludeContext
     testIdentity preludeContext
     testInjectivity preludeContext

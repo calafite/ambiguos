@@ -2,7 +2,7 @@
 
 -- author: Walter Linhares
 -- created: 2026-11-29
--- modified: 2026-12-23
+-- modified: 2026-12-25
 
 module Regressions (
     testRegressions,
@@ -19,10 +19,11 @@ import qualified Core.Validate as CoreValidate
 import Data.Either (isLeft, isRight)
 import Data.List (isInfixOf)
 import qualified Data.Map.Strict as Map
+import qualified Data.Set as Set
 import Data.Text (Text)
 import qualified Data.Text as Text
 import qualified Data.Text.IO as TextIO
-import Evaluation (Value (..), evaluate)
+import Evaluation (Value (..), evaluate, quote)
 import qualified Module
 import Parser (parseExpressionWith, parseProgramWith)
 import Repl.Load (renderModuleErrorWithSource)
@@ -71,7 +72,7 @@ runProbe context probe = case probe of
     Total source -> case tryEval context source of
         Left err -> pure [Text.unpack source ++ ": " ++ err]
         Right value -> do
-            outcome <- Exception.try (Exception.evaluate (length (show value))) :: IO (Either Exception.SomeException Int)
+            outcome <- Exception.try (Exception.evaluate (length (show (quote Set.empty value)))) :: IO (Either Exception.SomeException Int)
             pure [Text.unpack source ++ " threw " ++ show err | Left err <- [outcome]]
     Accepts source -> pure [Text.unpack source ++ " should be accepted: " ++ err | Left err <- [tryDefine context source]]
     Rejects source -> pure [Text.unpack source ++ " should be rejected" | Right _ <- [tryDefine context source]]

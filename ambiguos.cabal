@@ -216,6 +216,7 @@ test-suite ambiguos-test
                     , BuiltinDataTests
                     , CharacterTests
                     , StandardData
+                    , StuckMatchTests
                     , DatatypeGroupTests
                     , CorePropTests
                     , CoreIdentityTests
