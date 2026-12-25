@@ -42,6 +42,7 @@ import Data.Maybe (fromMaybe, isJust, isNothing, maybeToList)
 import Data.Set (Set)
 import qualified Data.Set as Set
 import qualified Data.Text as Text
+import PatternMatch (compileCaseBranchesOr)
 import Substitution (freeVariables, freshLocalIdentifier, substitute, substituteAll)
 import TypeChecker.UniformParameters (uniformPrefixCount)
 import TypeChecker.Types (Context (..), DataInfo (..), emptyContext, extendContextDefinition, extendContextType, resolveAlias, typeConstructorContext, weakHeadNormalType)
@@ -591,7 +592,18 @@ lowerCheckedTermWith allowAmbiguous coreEnv mode0 context0 locals0 coreLocals0 e
             innerCase <- lowerDirectCase context' locals' coreLocals' expectedCore' expression scrutVar (AST.Variable scrutVar) motive branches
             pure (Core.Let scrutineeType coreScrutinee innerCase)
 
-        lowerDirectCase context locals coreLocals expectedCore expression targetName target motive branches = do
+        lowerDirectCase context locals coreLocals expectedCore expression targetName target motive branches
+            | unread : _ <- filter (not . isFlatBranch) branches
+            , not (isIdentity (Map.lookup targetName (contextTypes context))) = do
+                expected <- maybe (Right expectedCore) (\(name, result) -> Just <$> typeTerm context locals coreLocals (substitute name target result)) motive
+                case go ValueMode context locals coreLocals expected (compileCaseBranchesOr (AST.Hole Nothing) targetName branches) of
+                    Left (UnsupportedExpression (AST.Hole Nothing)) -> Left (UnsupportedCaseBranch unread)
+                    result -> result
+            | otherwise = lowerFlatCase context locals coreLocals expectedCore expression targetName target motive branches
+          where
+            isIdentity = maybe False ((== AST.Identity) . fst . applicationSpine . weakHeadNormalType (typeConstructorContext context))
+
+        lowerFlatCase context locals coreLocals expectedCore expression targetName target motive branches = do
             targetType <- maybe (Left (MissingCaseTargetType targetName)) Right (Map.lookup targetName (contextTypes context))
             let whnfTarget = weakHeadNormalType (typeConstructorContext context) targetType
                 (headType, typeArguments) = applicationSpine whnfTarget
@@ -1074,6 +1086,24 @@ lowerCheckedTermWith allowAmbiguous coreEnv mode0 context0 locals0 coreLocals0 e
         owners constructor = [owner | (owner, info) <- Map.toList declared, constructor `elem` map fst (dataConstructors info)]
 
     go mode0 context0 locals0 coreLocals0 expectedCore0 expression0
+
+{- | tells whether a branch asks for one constructor or literal at most and always gives a result then.
+any other match is compiled into matches of this form first. a match that no branch may fit has a hole
+in that place, which the core does not read.
+-}
+isFlatBranch :: CaseBranch -> Bool
+isFlatBranch branch = case branch of
+    CaseBranch pattern [GuardedRhs [] _] _ -> case pattern of
+        PatCon (Identifier "Refl") _ -> True
+        PatCon _ fields -> all isFlatField fields
+        PatLit _ -> True
+        PatAs _ (PatLit _) -> True
+        _ -> isJust (defaultPatternBinder pattern)
+    _ -> False
+  where
+    isFlatField field = case field of
+        PatHidden _ -> True
+        _ -> isJust (patternBinder field)
 
 {- | the branches up to the first one that fits every value, which is the last that can run.
 the core reads the default of a match after its literals, wherever it stands, so nothing may follow it.

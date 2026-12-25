@@ -2,7 +2,7 @@
 
 -- author: Walter Linhares
 -- created: 2026-12-07
--- modified: 2026-12-23
+-- modified: 2026-12-25
 
 module CoreLowerTests (testCoreLowering) where
 
@@ -468,11 +468,17 @@ testCoreLowering prelude = do
         "a hidden constructor binder becomes a Core branch binder"
     assert (lowerIn hiddenContext (caseOf (explicitMotive natResult) [branch (AST.PatCon hiddenConstructor [AST.PatVar k]) (AST.Variable k)]) == Left (UnsupportedConstructorBinders hiddenConstructor)) "an extra explicit pattern after hidden replay is rejected"
     let nested = branch (AST.PatCon (Identifier "Succ") [AST.PatCon (Identifier "Succ") [AST.PatVar k]]) (AST.Variable k)
-        guarded = AST.CaseBranch (AST.PatCon (Identifier "Zero") []) [AST.GuardedRhs [AST.BoolGuard (AST.Variable (Identifier "True"))] (AST.Variable (Identifier "Zero"))] []
+        guardedBy condition = AST.CaseBranch (AST.PatCon (Identifier "Zero") []) [AST.GuardedRhs [AST.BoolGuard (AST.Variable (Identifier condition))] (AST.Variable (Identifier "Zero"))] []
         withWhere = AST.CaseBranch (AST.PatCon (Identifier "Zero") []) [AST.GuardedRhs [] (AST.Variable (Identifier "Zero"))] [AST.Evaluation (AST.Variable k)]
         wrongOwner = branch (AST.PatCon (Identifier "True") []) (AST.Variable (Identifier "Zero"))
-    assert (lowerIn natContext (caseOf (explicitMotive natResult) [nested]) == Left (UnsupportedCaseBranch nested)) "a nested constructor pattern is rejected"
-    assert (lowerIn natContext (caseOf (explicitMotive natResult) [guarded]) == Left (UnsupportedCaseBranch guarded)) "a guarded branch is rejected"
+    assert
+        ( case lowerIn natContext (caseOf (explicitMotive natResult) [nested]) of
+            Right (Core.Case (Core.Bound 0) _ [Core.ConstructorAlt outer 1 (Core.Case (Core.Bound 0) _ [Core.ConstructorAlt inner 1 (Core.Bound 0)])]) -> outer == inner
+            _ -> False
+        )
+        "a nested constructor pattern becomes a match in the branch"
+    assert (lowerIn natContext (caseOf (explicitMotive natResult) [guardedBy "False"]) == Left (UnsupportedCaseBranch (guardedBy "False"))) "a branch whose guard may fail without another branch is rejected"
+    assert (lowerIn natContext (caseOf (explicitMotive natResult) [guardedBy "True"]) == lowerIn natContext (caseOf (explicitMotive natResult) [zeroBranch])) "a guard that always holds changes the match"
     assert (lowerIn natContext (caseOf (explicitMotive natResult) [withWhere]) == Left (UnsupportedCaseBranch withWhere)) "a branch with where bindings is rejected"
     assert (lowerIn natContext (caseOf (explicitMotive natResult) [wrongOwner]) == Left (CaseConstructorMismatch natName (Identifier "True"))) "a constructor of another datatype is rejected"
     let intResult = AST.PrimType PTInt
@@ -494,7 +500,8 @@ testCoreLowering prelude = do
     assert (literalAlternatives (AST.PatVar k) == Just [Core.DefaultAlt (Core.Bound 0)]) "a variable default is replaced by the scrutinee"
     assert (literalAlternatives (AST.PatAs k AST.PatWild) == Just [Core.DefaultAlt (Core.Bound 0)]) "an as-pattern default is replaced by the scrutinee"
     assert (literalAlternatives (AST.PatAs k (AST.PatLit (LitInt 0))) == Just [Core.LiteralAlt (LitInt 0) (Core.Literal (LitInt 0))]) "an as-pattern over a literal is replaced by the literal"
-    assert (lowerIn intContext (caseOf (explicitMotive intResult) [branch (AST.PatAs k (AST.PatTuple [])) (AST.Variable k)]) == Left (UnsupportedCaseBranch (branch (AST.PatAs k (AST.PatTuple [])) (AST.Variable k)))) "a nested as-pattern default is rejected"
+    assert (lowerIn intContext (caseOf (explicitMotive intResult) [branch (AST.PatAs k (AST.PatTuple [])) (AST.Variable k)]) == Left (UnsupportedCaseBranch (branch (AST.PatCon (Identifier "Unit") []) (AST.Variable n)))) "a nested as-pattern of another type is rejected"
+    assert (lowerIn natContext (caseOf (explicitMotive natResult) [branch (AST.PatAs k (AST.PatCon (Identifier "Zero") [])) (AST.Variable k)]) == lowerIn natContext (caseOf (explicitMotive natResult) [zeroBranch])) "an as-pattern over a constructor is replaced by the constructor"
     assert (lowerCheckedTerm prelude [] (AST.Variable (Identifier "Unit")) == Left (AmbiguousGlobalReference (Identifier "Unit"))) "a same-spelled datatype and constructor is rejected"
     assert (lowerCheckedTerm prelude [] (AST.Variable (Identifier "Zero")) == Right (Core.Global (Core.ConstructorRef natName (Identifier "Zero")))) "a constructor name resolves to its owner"
 

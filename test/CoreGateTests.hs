@@ -2,7 +2,7 @@
 
 -- author: Walter Linhares
 -- created: 2026-12-23
--- modified: 2026-12-24
+-- modified: 2026-12-25
 
 module CoreGateTests (testCoreGate) where
 
@@ -23,9 +23,9 @@ import Parser (parseProgram)
 import Support (assert, orFail)
 import TypeChecker (Context (..), Goal (..), checkStatements)
 
--- | a definition the core cannot lower, because it matches a nested pattern.
+-- | a definition the core cannot lower, because it takes an equation between two successors apart.
 limitSource :: Text
-limitSource = "nested :: Maybe Nat -> Nat\nnested m = case m of { Just (Succ k) -> k; _ -> Zero }\n\nkept :: Nat\nkept = Succ Zero\n"
+limitSource = "size :: (a :: Nat) -> (b :: Nat) -> Id Nat a b -> Nat\nsize a b q = a\n\ninjected :: (m :: Nat) -> (n :: Nat) -> Id Nat (Succ m) (Succ n) -> Nat\ninjected m n p = case p of { Refl -> size m n (Refl Nat m) }\n\nkept :: Nat\nkept = Succ Zero\n"
 
 -- | a definition whose stored value is replaced by an ill typed one below.
 tamperSource :: Text
@@ -92,9 +92,9 @@ testExpressionGate preludeContext = do
 testCollection :: Context -> IO ()
 testCollection limitContext = do
     let (failures, environment) = lowerCheckedContextCollecting limitContext
-    assert (map fst failures == [Just (Identifier "nested")]) "exactly the nested match fails to lower"
-    assert (Map.member (Identifier "nested") (globalTypes environment)) "a definition that does not lower keeps its type"
-    assert (Map.notMember (Identifier "nested") (globalDefinitions environment)) "a definition that does not lower loses its body"
+    assert (map fst failures == [Just (Identifier "injected")]) "exactly the match on the equation fails to lower"
+    assert (Map.member (Identifier "injected") (globalTypes environment)) "a definition that does not lower keeps its type"
+    assert (Map.notMember (Identifier "injected") (globalDefinitions environment)) "a definition that does not lower loses its body"
     assert (Map.member (Identifier "kept") (globalDefinitions environment)) "the other definitions are still lowered"
     let twoBad =
             emptyGlobalEnv
@@ -130,10 +130,10 @@ testNothingHidden preludeContext = do
 -- | a mismatch between terms that mention a definition the core could not read stops the module and names that definition.
 testUnreadIsNamed :: Context -> IO ()
 testUnreadIsNamed preludeContext = do
-    computed <- checkSource "computed" preludeContext (limitSource <> "\ncomputes :: Id Nat (nested (Just (Succ Zero))) Zero\ncomputes = Refl Nat Zero\n")
+    computed <- checkSource "computed" preludeContext (limitSource <> "\ncomputes :: Id Nat (injected Zero Zero (Refl Nat (Succ Zero))) Zero\ncomputes = Refl Nat Zero\n")
     case verifyModuleContext [] computed of
         Right () -> assert False "a statement about a definition the core did not read passes"
-        Left message -> assert ("the core could not read 'nested'" `Text.isInfixOf` message) ("the refusal names the definition without a body: " ++ Text.unpack message)
+        Left message -> assert ("the core could not read 'injected'" `Text.isInfixOf` message) ("the refusal names the definition without a body: " ++ Text.unpack message)
 
 -- | a definition of the fixtures added to an environment.
 withDefinition :: Text -> Term -> Term -> GlobalEnv -> GlobalEnv

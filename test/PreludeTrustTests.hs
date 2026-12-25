@@ -87,15 +87,18 @@ axiomLibrary =
     , "merge p q f g = propext {p} {q} f g"
     ]
 
--- | a program the core cannot lower, because it matches a nested pattern.
-nestedProgram :: [Text]
-nestedProgram = nestedOver ""
+-- | a program the core cannot lower, because it takes an equation between two successors apart.
+unreadProgram :: [Text]
+unreadProgram = unreadOver ""
 
 -- | the same match in a function with one more parameter of the given type, written with its arrow.
-nestedOver :: Text -> [Text]
-nestedOver parameter =
-    [ "nested :: " <> parameter <> "Maybe Nat -> Nat"
-    , "nested " <> (if Text.null parameter then "" else "_ ") <> "m = case m of { Just (Succ k) -> k; _ -> Zero }"
+unreadOver :: Text -> [Text]
+unreadOver parameter =
+    [ "size :: (a :: Nat) -> (b :: Nat) -> Id Nat a b -> Nat"
+    , "size a b q = a"
+    , ""
+    , "injected :: " <> parameter <> "(m :: Nat) -> (n :: Nat) -> Id Nat (Succ m) (Succ n) -> Nat"
+    , "injected " <> (if Text.null parameter then "" else "_ ") <> "m n p = case p of { Refl -> size m n (Refl Nat m) }"
     ]
 
 -- | the scenarios, given the lines of the real prelude.
@@ -103,41 +106,41 @@ scenarios :: [Text] -> [Scenario]
 scenarios prelude =
     [ Scenario
         "a program that only imports the standard prelude"
-        [("prelude.amb", prelude), ("main.amb", "import prelude" : "" : nestedProgram)]
+        [("prelude.amb", prelude), ("main.amb", "import prelude" : "" : unreadProgram)]
         Loads
     , Scenario
         "a library of another name that mentions propositions"
-        [("lib.amb", propositionLibrary), ("main.amb", "import lib" : "" : nestedProgram)]
+        [("lib.amb", propositionLibrary), ("main.amb", "import lib" : "" : unreadProgram)]
         RefusedByCore
     , Scenario
         "a library that takes the name of the prelude"
-        [("prelude.amb", propositionLibrary), ("main.amb", "import prelude" : "" : nestedProgram)]
+        [("prelude.amb", propositionLibrary), ("main.amb", "import prelude" : "" : unreadProgram)]
         RefusedByCore
     , Scenario
         "a library that takes the name of the prelude in another directory"
-        [("prelude.amb", prelude), ("other/prelude.amb", propositionLibrary), ("main.amb", "import other.prelude" : "" : nestedProgram)]
+        [("prelude.amb", prelude), ("other/prelude.amb", propositionLibrary), ("main.amb", "import other.prelude" : "" : unreadProgram)]
         RefusedByCore
     , Scenario
         "a program that mentions propositions beside the standard prelude"
         [ ("prelude.amb", prelude)
-        , ("main.amb", "import prelude" : "" : "data Own :: Prop where" : "    MkOwn :: Own" : "" : nestedProgram)
+        , ("main.amb", "import prelude" : "" : "data Own :: Prop where" : "    MkOwn :: Own" : "" : unreadProgram)
         ]
         RefusedByCore
     , Scenario
         "a program that imports the standard prelude qualified"
-        [("prelude.amb", prelude), ("main.amb", "import qualified prelude as P" : "import prelude" : "" : nestedProgram)]
+        [("prelude.amb", prelude), ("main.amb", "import qualified prelude as P" : "import prelude" : "" : unreadProgram)]
         Loads
     , Scenario
         "a program over a decision of the prelude"
-        [("prelude.amb", prelude), ("main.amb", "import prelude" : "" : nestedOver "Dec (Id Nat Zero Zero) -> ")]
+        [("prelude.amb", prelude), ("main.amb", "import prelude" : "" : unreadOver "Dec (Id Nat Zero Zero) -> ")]
         RefusedByCore
     , Scenario
         "a program over a decision of the prelude under a qualified name"
-        [("prelude.amb", prelude), ("main.amb", "import qualified prelude as P" : "import prelude" : "" : nestedOver "P.Dec (Id Nat Zero Zero) -> ")]
+        [("prelude.amb", prelude), ("main.amb", "import qualified prelude as P" : "import prelude" : "" : unreadOver "P.Dec (Id Nat Zero Zero) -> ")]
         RefusedByCore
     , Scenario
         "a program that calls a decision of the prelude"
-        [("prelude.amb", prelude), ("main.amb", "import prelude" : "" : "same = decEqNat Zero Zero" : "" : nestedProgram)]
+        [("prelude.amb", prelude), ("main.amb", "import prelude" : "" : "same = decEqNat Zero Zero" : "" : unreadProgram)]
         RefusedByCore
     ]
 
@@ -178,12 +181,12 @@ testReachingNames preludeContext = do
 -- | an expression is judged with every failure when it depends on a name of the prelude that mentions propositions.
 testReachingExpressions :: Context -> IO ()
 testReachingExpressions preludeContext = do
-    plain <- verified nested
+    plain <- verified unread
     assert (isRight plain) ("an expression without propositions is refused for a limit of the core: " ++ show plain)
-    overDecision <- verified ("case decEqNat Zero Zero of { Yes _ -> " <> nested <> "; No _ -> Zero }")
+    overDecision <- verified ("case decEqNat Zero Zero of { Yes _ -> " <> unread <> "; No _ -> Zero }")
     assert (isLeft overDecision) "an expression over a decision passes with a construct that the core cannot read"
   where
-    nested = "case Just (Succ Zero) of { Just (Succ k) -> k; _ -> Zero }"
+    unread = "(\\(m :: Nat) -> \\(p :: Id Nat (Succ m) (Succ Zero)) -> case p of { Refl -> (\\(q :: Id Nat m Zero) -> m) (Refl Nat m) }) Zero (Refl Nat (Succ Zero))"
     verified source = do
         expression <- orFail "an expression over the prelude" (parseExpression source)
         (elaborated, inferred, goals) <- orFail "an expression over the prelude" (synthesize preludeContext expression)

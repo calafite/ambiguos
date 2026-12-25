@@ -240,6 +240,7 @@ test-suite ambiguos-test
                     , ProofConversionTests
                     , CoreCaseTests
                     , CoreSpecialCaseTests
+                    , CoreNestedCaseTests
                     , CoreTests
                     , CoreTextTests
                     , EtaTests

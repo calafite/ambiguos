@@ -138,9 +138,12 @@ testCompiledRows = mapM_ compiled rows
         , ("a pattern guard", \name -> row [GuardedRhs [PatGuard (PatCon (Identifier "Just") [PatVar name]) subject] (Variable field)] [])
         , ("a local definition", \name -> row [GuardedRhs [] (Variable field)] [Definition False name Nothing subject])
         , ("a function", \name -> row [GuardedRhs [] (Lambda Explicit name Nothing (Variable field))] [])
+        , ("a local definition above a later row", \name -> row [GuardedRhs [BoolGuard subject] subject] [Definition False name Nothing subject])
+        , ("a pattern guard above a later row", \name -> row [GuardedRhs [PatGuard (PatCon (Identifier "Just") [PatVar name]) subject, BoolGuard subject] subject] [])
         ]
+    later = row [GuardedRhs [] (Variable field)] []
     compiled (label, clause) =
-        assert (and [alphaEquivalent (compileClauses Nothing [clause (numbered number)]) (compileClauses Nothing [clause (numbered (-60))]) | number <- [-9 .. -6]]) (label ++ ": a compiled row depends on the names of its binders")
+        assert (and [alphaEquivalent (compileClauses Nothing [clause (numbered number), later]) (compileClauses Nothing [clause (numbered (-60)), later]) | number <- [-9 .. -6]]) (label ++ ": a compiled row depends on the names of its binders")
 
 -- | functions that take one field of a pair, after some arguments that they do not use.
 taking :: Text -> Text -> Int -> Text

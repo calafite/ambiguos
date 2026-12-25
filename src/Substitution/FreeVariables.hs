@@ -3,7 +3,7 @@
 {-
 author: Walter Linhares
 created: 2026-11-29
-modified: 2026-12-24
+modified: 2026-12-25
 -}
 
 module Substitution.FreeVariables (
@@ -84,13 +84,16 @@ freeVariablesStmt (Definition _ _ mty expr) =
     Set.union (maybe Set.empty freeVariables mty) (freeVariables expr)
 freeVariablesStmt (FunctionDefinition _ _ mty clauses) =
     Set.unions (maybe Set.empty freeVariables mty : map freeVariablesClause clauses)
-  where
-    -- \| computes free names for a branch after removing its local binders.
-    freeVariablesClause (Clause _ pats rhss wheres) =
-        let bodyVars = Set.unions (map freeVariablesRhs rhss ++ map freeVariablesStmt wheres)
-         in foldr Set.delete bodyVars (concatMap patternBindings pats)
+freeVariablesStmt (FunctionClause clause) = freeVariablesClause clause
 freeVariablesStmt (Evaluation expr) = freeVariables expr
 freeVariablesStmt _ = Set.empty
+
+-- | computes the free names of a clause after removing what its patterns and local declarations bind.
+freeVariablesClause :: Clause -> Set Identifier
+freeVariablesClause (Clause _ pats rhss wheres) =
+    foldr Set.delete bodyVars (concatMap patternBindings pats ++ concatMap statementBindings wheres)
+  where
+    bodyVars = Set.unions (map freeVariablesRhs rhss ++ map freeVariablesStmt wheres)
 
 -- | returns names introduced by one local statement.
 statementBindings :: Statement -> [Identifier]

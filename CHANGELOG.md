@@ -2,6 +2,7 @@
 
 ## [Unreleased]
 
+- Let the Core read a match with nested patterns, named patterns, guards and pattern guards. It compiles such a match into matches on one constructor at a time, in the written order, as the clauses of a function already are. Until now a definition with such a match was checked by the elaborator alone. A match whose guards may all fail still counts as unread. The compiler of clauses also avoids the names of the local definitions and guards of an earlier row, below which it puts the later ones.
 - Hide the type argument of a primitive operation again when a term is written back from its value. The Core refused every valid equation whose type mentions an operation on arrays, a fold or an action that cannot compute, since the elaborator had stored the operation with an explicit type argument. The cells that `primStringToList` makes have their type argument too.
 - Leave a product, a power or a fold that is too large as it is. One step of a check could ask for `primIntPow 3 100000000000` or for a fold of a million million rounds, and the checker then ran out of memory without an answer. A result of more than eight million binary digits and a fold of more than a million rounds are not computed in types, and a run stops with an error.
 - Read a constructor among the arguments of a pattern as one argument. `f (Pair Zero y)` was read as `Pair (Zero y)` and refused with a wrong number of arguments. A constructor with arguments of its own needs parentheses there, as in an expression.

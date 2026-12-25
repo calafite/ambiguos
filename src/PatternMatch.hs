@@ -6,7 +6,7 @@ created: 2026-11-15
 modified: 2026-12-25
 -}
 
-module PatternMatch (compileCaseBranches, compileClauses, normalizePattern) where
+module PatternMatch (compileCaseBranches, compileCaseBranchesOr, compileClauses, normalizePattern) where
 
 import AST (CaseBranch (..), Clause (..), Expression (..), Guard (..), GuardedRhs (..), Identifier (..), Literal (..), Pattern (..), Statement (..), Visibility (..), isSourceIdentifier)
 import Data.List (nub)
@@ -14,7 +14,7 @@ import qualified Data.Map.Strict as Map
 import qualified Data.Set as Set
 import qualified Data.Text as Text
 import SourceResolution (resolveExpression)
-import Substitution (freeVariables, freshIdentifier, freshLocalIdentifier, patternBindings, statementBindings, substitute, substituteClause)
+import Substitution (freeVariables, freeVariablesRhs, freeVariablesStmt, freshIdentifier, freshLocalIdentifier, patternBindings, statementBindings, substitute, substituteClause)
 
 {- | compiles clauses and resolves any binders introduced by pattern expansion.
 source binders keep their identities, while generated binders receive fresh
@@ -115,30 +115,8 @@ boundInOtherCol index candidate (Clause _ patterns _ _) =
 freeWithoutCol :: Int -> Identifier -> Clause -> Bool
 freeWithoutCol index candidate (Clause _ patterns rhss wheres) =
     let boundAtIndex = candidate `elem` patternBindings (patternAt index patterns)
-        bodyFree = Set.unions (map freeInRhs rhss ++ map freeInStmt wheres)
+        bodyFree = Set.unions (map freeVariablesRhs rhss ++ map freeVariablesStmt wheres)
      in not boundAtIndex && Set.member candidate bodyFree
-
--- | collects free names from guarded bodies under prior pattern guards.
-freeInRhs :: GuardedRhs -> Set.Set Identifier
-freeInRhs (GuardedRhs guards body) = go guards
-  where
-    go [] = freeVariables body
-    go (BoolGuard expression : rest) = Set.union (freeVariables expression) (go rest)
-    go (PatGuard pattern expression : rest) =
-        Set.union (freeVariables expression) (foldr Set.delete (go rest) (patternBindings pattern))
-
--- | collects free names from a local statement body.
-freeInStmt :: Statement -> Set.Set Identifier
-freeInStmt (TypeSignature _ ty) = freeVariables ty
-freeInStmt (Definition _ _ maybeType expression) =
-    Set.union (maybe Set.empty freeVariables maybeType) (freeVariables expression)
-freeInStmt (FunctionDefinition _ _ maybeType clauses) =
-    Set.unions (maybe Set.empty freeVariables maybeType : map freeInSubClause clauses)
-  where
-    freeInSubClause (Clause _ patterns rhss wheres) =
-        foldr Set.delete (Set.unions (map freeInRhs rhss ++ map freeInStmt wheres)) (concatMap patternBindings patterns)
-freeInStmt (Evaluation expression) = freeVariables expression
-freeInStmt _ = Set.empty
 
 -- | converts a clause to the row representation used by matrix compilation.
 clauseRow :: Clause -> ([Pattern], [GuardedRhs], [Statement])
@@ -244,11 +222,15 @@ telescopeNames = foldr (\(_, name, dom) acc -> Set.insert name (Set.union (freeV
 
 -- | compiles case branches and resolves generated binders before elaboration.
 compileCaseBranches :: Identifier -> [CaseBranch] -> Expression
-compileCaseBranches scrutinee branches = resolveExpression compiled
+compileCaseBranches scrutinee = compileCaseBranchesOr (Case (Variable scrutinee) Nothing []) scrutinee
+
+-- | the same with the term that stands for the case that no branch fits.
+compileCaseBranchesOr :: Expression -> Identifier -> [CaseBranch] -> Expression
+compileCaseBranchesOr noBranch scrutinee branches = resolveExpression compiled
   where
     compiled =
         compileMatrixWithFallback
-            (Case (Variable scrutinee) Nothing [])
+            noBranch
             [scrutinee]
             [([normalizePattern (branchPattern branch)], branchRhss branch, branchWhere branch) | branch <- branches]
 
@@ -338,34 +320,17 @@ allocateArgs used index count
         let name = freshLocalIdentifier (Identifier ("_pat" <> Text.pack (show index))) used
          in name : allocateArgs (Set.insert name used) (index + 1) count
 
--- | collects all names relevant to avoiding capture in a clause row.
+{- | collects the names that a new variable of a clause row has to avoid.
+the rows after it are compiled below its guards and local definitions, so the names that these bind
+count as well.
+-}
 rowNames :: ([Pattern], [GuardedRhs], [Statement]) -> Set.Set Identifier
 rowNames (patterns, rhss, wheres) =
     Set.unions
-        ( Set.fromList (concatMap patternBindings patterns)
+        ( Set.fromList (concatMap patternBindings patterns ++ concatMap statementBindings wheres ++ concat [patternBindings pattern | GuardedRhs guards _ <- rhss, PatGuard pattern _ <- guards])
             : map freeVariablesRhs rhss
             ++ map freeVariablesStmt wheres
         )
-
--- | collects free variables and guard references from a guarded body.
-freeVariablesRhs :: GuardedRhs -> Set.Set Identifier
-freeVariablesRhs (GuardedRhs guards body) =
-    Set.unions (freeVariables body : map freeVariablesGuard guards)
-
--- | collects free variables from a guard expression and its pattern.
-freeVariablesGuard :: Guard -> Set.Set Identifier
-freeVariablesGuard (BoolGuard expression) = freeVariables expression
-freeVariablesGuard (PatGuard pat expression) =
-    Set.union (freeVariables expression) (Set.fromList (patternBindings pat))
-
--- | collects free variables from supported local statement forms.
-freeVariablesStmt :: Statement -> Set.Set Identifier
-freeVariablesStmt statement = case statement of
-    Definition _ _ _ body -> freeVariables body
-    FunctionDefinition _ _ _ clauses ->
-        Set.unions [Set.unions (map freeVariablesRhs (clauseRhss clause)) | clause <- clauses]
-    FunctionClause clause -> Set.unions (map freeVariablesRhs (clauseRhss clause))
-    _ -> Set.empty
 
 -- | replaces a constructor's children with the allocated branch binders. a hidden field stays hidden.
 branchShape :: Pattern -> [Identifier] -> Pattern
