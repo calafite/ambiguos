@@ -2,7 +2,7 @@
 
 -- author: Walter Linhares
 -- created: 2026-11-16
--- modified: 2026-12-23
+-- modified: 2026-12-25
 
 module TypeChecker.Primitives (
     primitiveTypes,
@@ -15,6 +15,7 @@ module TypeChecker.Primitives (
     lowestTypeSort,
     propositionSort,
     numericOperator,
+    numericOperators,
     numericKind,
     numericPrimitive,
     coerceNumeric,
@@ -372,10 +373,13 @@ quotientSignature constant carrierLevel targetLevel = resolveExpression $ case c
     motiveType = Pi Explicit (Identifier "_") (quotientType carrierVariable relationVariable) (Universe propositionSort)
     inductionCase = Pi Explicit elementName carrierVariable (apply (Variable motiveName) (classOf (Variable elementName)))
 
+-- | the operators that the elaborator reads by the types of their operands.
+numericOperators :: [Identifier]
+numericOperators = map Identifier ["+", "-", "*", "/", "%", "^", "==", "/=", "<", "<=", ">", ">=", "++"]
+
+-- | tell whether an operator is one of them.
 numericOperator :: Identifier -> Bool
-numericOperator name =
-    name
-        `elem` map Identifier ["+", "-", "*", "/", "%", "^", "==", "/=", "<", "<=", ">", ">=", "++"]
+numericOperator = (`elem` numericOperators)
 
 numericKind :: Expression -> Maybe PrimType
 numericKind ty = case ty of

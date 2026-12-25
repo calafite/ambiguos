@@ -6,10 +6,11 @@
 
 {- | the text of the standard prelude, copied into the checker when it is built.
 
-the checker trusts the names of the prelude in two places, see core.gate. a file name or a directory
-says nothing about what a file holds, so the trust is given to a text and not to a place: only a
-module with exactly this text is the prelude, wherever it lies. a prelude that was changed after the
-checker was built is a library like any other.
+the checker trusts the names of the prelude in two places, see core.gate, and reads the operators that
+the prelude declares by rules of its own, see typechecker.operators. a file name or a directory says
+nothing about what a file holds, so the trust is given to a text and not to a place: only a module with
+exactly this text is the prelude, wherever it lies. a prelude that was changed after the checker was
+built is a library like any other.
 -}
 module StandardPrelude (
     isStandardPrelude,

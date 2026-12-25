@@ -292,6 +292,8 @@ renderTypeError rawMetaNames typeError =
                 "No instance found for " <> exprText domain
             AmbiguousInstance domain names ->
                 "Ambiguous instances for " <> exprText domain <> ": " <> Text.intercalate ", " (map prettyIdentifier names)
+            NegationNotPrimitive kind ->
+                "A prefix minus before a value of type " <> exprText (PrimType kind) <> " is the primitive negation, so an instance of 'Neg' for this type has to be that negation"
             NonExhaustivePatternMatch (Identifier dataTypeName) missing ->
                 let primitiveName = case dataTypeName of
                         "PTInt" -> Just "Int"

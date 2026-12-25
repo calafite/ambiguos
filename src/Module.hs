@@ -29,6 +29,7 @@ import Substitution (alphaEquivalent, freshIdentifier)
 import System.Directory (canonicalizePath, doesFileExist)
 import System.FilePath (takeDirectory, takeExtension, (<.>), (</>))
 import TypeChecker (Context (..), DataInfo (..), Goal, TypeDiagnostic, checkStatements, emptyContext, instancesOverlap)
+import TypeChecker.Primitives (numericOperators)
 
 data ModuleError
     = ModuleNotFound [FilePath]
@@ -109,14 +110,22 @@ loadFile initialCtx searchPaths stack cache requested = do
                 case prepared of
                     (Left err, c) -> pure (Left err, c)
                     (Right (base, importGoals, statements), c) ->
-                        case checkStatements (scopeContext base) statements of
+                        case checkStatements (withStandardOperators content (scopeContext base)) statements of
                             Left err -> pure (Left (ModuleTypeError path err), c)
                             Right (ctx, declaredNames, localGoals) ->
-                                let assigned = assignModuleBindings path base ctx declaredNames
+                                let assigned = assignModuleBindings path base ctx{contextTrustedNames = contextTrustedNames (scopeContext base)} declaredNames
                                     loaded = trustStandardPrelude path content assigned
                                  in case verifyModuleContext localGoals (scopeContext assigned) of
                                         Left message -> pure (Left (ModuleCoreValidationError path message), c)
                                         Right () -> pure (Right (loaded, importGoals ++ localGoals), Map.insert path loaded c)
+
+{- | a context in which the operators of the standard prelude have their usual reading while its own text is checked.
+the names are taken out again before the prelude is verified, where nothing may be trusted yet.
+-}
+withStandardOperators :: Text -> Context -> Context
+withStandardOperators content context
+    | isStandardPrelude content = context{contextTrustedNames = Set.union (contextTrustedNames context) (Set.fromList numericOperators)}
+    | otherwise = context
 
 {- | mark every name the standard prelude declares as trusted, given the path and the text of a module.
 

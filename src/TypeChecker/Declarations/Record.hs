@@ -27,6 +27,7 @@ import Substitution (freeVariables, freshLocalIdentifier, substitute, substitute
 import TypeChecker.Declarations.Definition (elaborateDeclaredType, finishElaborationStrict)
 import TypeChecker.Elaboration (checkElab, checkIsType, synthesizeElab)
 import TypeChecker.Meta (freshMeta, nameSignatureParameters, solvePattern, unfoldApp, zonk)
+import TypeChecker.Operators (requirePrimitiveNegation)
 import TypeChecker.Termination (checkInstanceTerminationElab, checkPositive, checkTerminationElab)
 import TypeChecker.Types (
     Context (..),
@@ -401,6 +402,9 @@ checkInstanceDeclaration context className headType methods = do
         zonkedFields <- traverse zonk resolvedFields
         rawFacts <- gets elabRunFacts
         zonkedFacts <- traverse (\(factName, factExpr, steps) -> (,,) factName <$> zonk factExpr <*> pure steps) rawFacts
+        case classArgs of
+            [(_, carrier)] -> requirePrimitiveNegation instCtx className carrier (zip (map recordFieldName (recordFields info)) zonkedFields)
+            _ -> pure ()
         let selfReferential = Set.member instanceName (freeVariables zonkedDict)
             projections =
                 Map.fromList

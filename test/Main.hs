@@ -69,6 +69,7 @@ import ModuleMergeTests (testModuleMerge)
 import PreludeTrustTests (testPreludeTrust)
 import UnsolvedImplicitTests (testUnsolvedImplicit)
 import CoreGateTests (testCoreGate)
+import OperatorMeaningTests (testOperatorMeaning)
 import PrimitiveQuoteTests (testPrimitiveQuotes)
 import PropGuardTests (testPropGuard)
 import PropextTests (testPropext)
@@ -163,6 +164,7 @@ main = do
     testCoreVoidCase preludeContext
     testCoreIndexEquations preludeContext
     testCoreConversionOperations preludeContext
+    testOperatorMeaning preludeContext
     testIrrelevance preludeContext
     testIdentity preludeContext
     testInjectivity preludeContext

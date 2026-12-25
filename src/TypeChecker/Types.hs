@@ -65,6 +65,7 @@ import AST (
     Identifier (..),
     LocalId (..),
     PrimOp (..),
+    PrimType,
     RecordField (..),
     RecordInfo (..),
     Statement (..),
@@ -162,6 +163,8 @@ data TypeError
     | RecordUpdateDependency Identifier Identifier Identifier
     | NoInstanceFound Expression
     | AmbiguousInstance Expression [Identifier]
+    | -- | an instance gives a negation of this primitive type that is not the one of a prefix minus.
+      NegationNotPrimitive PrimType
     | NonExhaustivePatternMatch Identifier [Identifier]
     | UnknownConstructor Identifier Identifier
     | ArityMismatch Identifier Int Int
@@ -241,7 +244,9 @@ data Context = Context
     {- ^ names declared by the standard prelude, which is verified when it is
     loaded. the gate does not count them as uses of propositions on their own,
     only the names of a program that depend on them, and the list of the
-    definitions that use an axiom leaves them out.
+    definitions that use an axiom leaves them out. an operator with one of these
+    names is read by the rules of the elaborator for operators, while one that
+    the program declares is an ordinary function.
     -}
     , contextEscaped :: [(Identifier, Identifier)]
     {- ^ global names with a variable that their stored form leaves unbound.

@@ -7,22 +7,77 @@ modified: 2026-12-25
 -}
 
 module TypeChecker.Operators (
+    declaredOperator,
+    asPrimitiveOperator,
     numericBinary,
     numericNegation,
+    requirePrimitiveNegation,
 ) where
 
 import AST (Expression (..), Identifier (..), PrimOp (..), PrimType (..), Visibility (..))
+import Control.Monad (unless)
+import Data.Either (isRight)
 import qualified Data.Map.Strict as Map
 import qualified Data.Set as Set
-import Substitution (freeVariables, freshLocalIdentifier)
+import Evaluation (Neutral (..), Value (..), evaluate)
+import Evaluation.Value (unwrapGlued)
+import Substitution (freeVariables, freshLocalIdentifier, freshLocalIdentifiers)
 import TypeChecker.BuiltinData (requireBuiltinData)
 import TypeChecker.Meta (unfoldApp, zonk)
-import TypeChecker.Primitives (coerceNumeric, numericKind, numericPrimitive, primitiveOpType)
-import TypeChecker.Types (Context (..), Elab, TypeError (..), throwError, weakHeadNormalType)
-import TypeChecker.Unify (resolveOrDeferInstance, unify)
+import TypeChecker.Primitives (coerceNumeric, numericKind, numericOperator, numericPrimitive, primitiveOpType)
+import TypeChecker.Types (Context (..), Elab, TypeError (..), lookupVisible, throwError, weakHeadNormalType)
+import TypeChecker.Unify (resolveOrDeferInstance, solvePendingInstances, unify)
 
 -- | how a term is elaborated and its type found, given by the caller to avoid a cycle of modules.
 type Synthesis = Context -> Expression -> Elab (Expression, Expression)
+
+{- | tells whether an operator has a meaning that the program declares, which is then the only one it has.
+the operators of the standard prelude are read by the rules of this module, since its declarations for
+the primitive types are the primitive operations.
+-}
+declaredOperator :: Context -> Identifier -> Bool
+declaredOperator context name =
+    numericOperator name && Set.notMember name (contextTrustedNames context) && isRight (lookupVisible name context)
+
+{- | writes the use of a declared operator with the primitive operation when the declaration is that operation.
+the two are equal by computation. the primitive one is what the checkers know rules for, such as the one
+for an integer that gets smaller. an instance that the operands decide is found first.
+-}
+asPrimitiveOperator :: Context -> Expression -> Elab Expression
+asPrimitiveOperator context use = do
+    solvePendingInstances
+    solved <- zonk use
+    pure $ case solved of
+        Application Explicit (Application Explicit function left) right
+            | Just operation <- primitiveMeaning context 2 function ->
+                Application Explicit (Application Explicit (PrimOp operation) left) right
+        _ -> solved
+
+{- | the primitive operation that a function of the given number of arguments computes, if it is one.
+the function is applied to variables that occur nowhere else, and the operation must get them in order.
+-}
+primitiveMeaning :: Context -> Int -> Expression -> Maybe PrimOp
+primitiveMeaning context count function =
+    case unwrapGlued (evaluate (contextEnv context) (foldl (Application Explicit) function (map Variable operands))) of
+        VPrimOp operation arguments | [name | VNeutral (NVar name) <- map unwrapGlued arguments] == operands -> Just operation
+        _ -> Nothing
+  where
+    operands = freshLocalIdentifiers (replicate count (Identifier "_operand")) (Set.union (Set.fromList (contextLocals context)) (freeVariables function))
+
+{- | requires the negation that an instance gives for a primitive number to be the primitive one.
+a prefix minus before such a number is always the primitive operation, so another method for it would be
+a second meaning of one sign.
+-}
+requirePrimitiveNegation :: Context -> Identifier -> Expression -> [(Identifier, Expression)] -> Elab ()
+requirePrimitiveNegation context className carrier methods =
+    case numericKind (weakHeadNormalType context carrier) of
+        Just PTInt -> requireOperation PTInt IntNeg
+        Just PTFloat -> requireOperation PTFloat FloatNeg
+        _ -> pure ()
+  where
+    negations = [method | className == Identifier "Neg", (Identifier "negate", method) <- methods]
+    requireOperation kind operation =
+        unless (all ((== Just operation) . primitiveMeaning context 1) negations) (throwError (NegationNotPrimitive kind))
 
 {- | elaborates prefix negation from the operand type.
 primitive numeric types use primitive operations, while other types may use an instance.

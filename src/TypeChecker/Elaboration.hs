@@ -65,7 +65,7 @@ import TypeChecker.Meta (
     zonk,
  )
 import TypeChecker.Mutual (ElabOps (..), checkWhereBlockElab)
-import TypeChecker.Operators (numericBinary, numericNegation)
+import TypeChecker.Operators (asPrimitiveOperator, declaredOperator, numericBinary, numericNegation)
 import TypeChecker.PatternCheck (checkCaseBranches)
 import TypeChecker.PropGuard (guardPropElimination, inspectsConstructors, verifyPropCase)
 import TypeChecker.ProofErasure (strictErasure)
@@ -209,6 +209,10 @@ synthesizeElab context expression = case expression of
     Projection expr field -> synthesizeProjection context expr field
     RecordLiteral recName fieldValues -> synthesizeRecordLiteral context recName fieldValues
     Application Explicit (Application Explicit (Variable op) left) right
+        | declaredOperator context op -> do
+            (use, resultType) <- synthesizeApplication context (Application Explicit (Variable op) left) right
+            written <- asPrimitiveOperator context use
+            pure (written, resultType)
         | numericOperator op -> numericBinary synthesizeElab context op left right
     Application Explicit (PrimOp negation) operand
         | negation `elem` [IntNeg, FloatNeg] -> numericNegation synthesizeElab context operand
