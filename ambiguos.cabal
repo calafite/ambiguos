@@ -211,6 +211,7 @@ test-suite ambiguos-test
                     , CoreReadingTests
                     , BinderRenamingTests
                     , BinderSeparationTests
+                    , AlphaEquivalenceTests
                     , BranchOrderTests
                     , BuiltinDataTests
                     , CharacterTests

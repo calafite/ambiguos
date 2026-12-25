@@ -2,7 +2,7 @@
 
 -- author: Walter Linhares
 -- created: 2026-12-23
--- modified: 2026-12-24
+-- modified: 2026-12-25
 
 {- | pairing the branches of two case expressions so they can be compared.
 
@@ -19,9 +19,10 @@ module TypeChecker.CaseCongruence (
 
 import AST (CaseBranch (..), Expression (..), GuardedRhs (..), Identifier (..), Pattern (..))
 import Control.Monad (guard, zipWithM)
+import qualified Data.Map.Strict as Map
 import Data.Set (Set)
 import qualified Data.Set as Set
-import Substitution (freeVariables, freshIdentifier, patternBindings, substitute)
+import Substitution (freeVariables, freshIdentifier, patternBindings, substituteAll)
 
 {- | one pair of branches whose bodies use the same fresh binder names.
 
@@ -78,9 +79,7 @@ freshNames avoided (name : rest) = chosen : freshNames (Set.insert chosen avoide
 
 -- | replace each old name by the new name at the same position.
 renameBinders :: [Identifier] -> [Identifier] -> Expression -> Expression
-renameBinders oldNames newNames body = foldl rename body (zip oldNames newNames)
-  where
-    rename expression (oldName, newName) = substitute oldName (Variable newName) expression
+renameBinders oldNames newNames = substituteAll (Map.fromList (zip oldNames (map Variable newNames)))
 
 -- | a pattern with every bound name replaced by one placeholder, keeping its structure.
 patternShape :: Pattern -> Pattern

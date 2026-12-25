@@ -3,7 +3,7 @@
 {-
 author: Walter Linhares
 created: 2026-11-15
-modified: 2026-12-24
+modified: 2026-12-25
 -}
 
 module PatternMatch (compileCaseBranches, compileClauses, normalizePattern) where
@@ -14,7 +14,7 @@ import qualified Data.Map.Strict as Map
 import qualified Data.Set as Set
 import qualified Data.Text as Text
 import SourceResolution (resolveExpression)
-import Substitution (freeVariables, freshIdentifier, freshLocalIdentifier, patternBindings, statementBindings, substitute)
+import Substitution (freeVariables, freshIdentifier, freshLocalIdentifier, patternBindings, statementBindings, substitute, substituteClause)
 
 {- | compiles clauses and resolves any binders introduced by pattern expansion.
 source binders keep their identities, while generated binders receive fresh
@@ -277,10 +277,7 @@ compileMatrixWithBound fallback bound args rows = case (args, rows) of
                 fallback
                 bound
                 rest
-                [ (dropFirstPattern ps, rhss', wheres')
-                | (ps, rhss, wheres) <- rows
-                , let (rhss', wheres') = substInto arg (headPattern ps) rhss wheres
-                ]
+                [substInto arg (headPattern ps) (dropFirstPattern ps) rhss wheres | (ps, rhss, wheres) <- rows]
         | otherwise ->
             Case
                 (Variable arg)
@@ -308,11 +305,7 @@ fallbackBranch fallback bound args scrutinee rows
                     fallback
                     bound
                     args
-                    [ (dropFirstPattern patterns, updatedRhss, updatedWheres)
-                    | (patterns, rhss, wheres) <- rows
-                    , isFallback (headPattern patterns)
-                    , let (updatedRhss, updatedWheres) = substInto scrutinee (headPattern patterns) rhss wheres
-                    ]
+                    [substInto scrutinee (headPattern patterns) (dropFirstPattern patterns) rhss wheres | (patterns, rhss, wheres) <- rows, isFallback (headPattern patterns)]
                 )
             ]
             []
@@ -456,79 +449,28 @@ specialize _ _ ([], _, _) _ = Nothing
 specialize wanted childArgs (pat : rest, rhss, wheres) scrutinee =
     specializeHead pat rest rhss wheres
   where
-    specializeHead (PatAs name inner) remaining currentRhss currentWheres =
-        case specialize wanted childArgs (inner : remaining, currentRhss, currentWheres) scrutinee of
-            Just (patterns, updatedRhss, updatedWheres) ->
-                Just (patterns, map (substituteRhs name scrutinee) updatedRhss, map (substituteStmt name scrutinee) updatedWheres)
-            Nothing -> Nothing
-    specializeHead PatWild remaining currentRhss currentWheres =
-        Just (replicate (length childArgs) PatWild ++ remaining, currentRhss, currentWheres)
-    specializeHead (PatHidden name) remaining currentRhss currentWheres =
-        specializeHead (PatVar name) remaining currentRhss currentWheres
-    specializeHead (PatVar name) remaining currentRhss currentWheres =
-        Just
-            ( replicate (length childArgs) PatWild ++ remaining
-            , map (substituteRhs name scrutinee) currentRhss
-            , map (substituteStmt name scrutinee) currentWheres
-            )
+    specializeHead (PatAs name inner) remaining currentRhss currentWheres = do
+        (patterns, bodies, locals) <- specialize wanted childArgs (inner : remaining, currentRhss, currentWheres) scrutinee
+        pure (substInto scrutinee (PatVar name) patterns bodies locals)
+    specializeHead pattern remaining currentRhss currentWheres
+        | isVariablePattern pattern = Just (substInto scrutinee pattern (replicate (length childArgs) PatWild ++ remaining) currentRhss currentWheres)
     specializeHead candidatePattern remaining currentRhss currentWheres
         | sameShape wanted candidatePattern = Just (patternChildren candidatePattern ++ remaining, currentRhss, currentWheres)
         | otherwise = Nothing
 
--- | substitutes a matched variable through guarded bodies and declarations.
-substInto ::
-    Identifier ->
-    Pattern ->
-    [GuardedRhs] ->
-    [Statement] ->
-    ([GuardedRhs], [Statement])
-substInto scrutinee (PatVar name) rhss wheres =
-    (map (substituteRhs name scrutinee) rhss, map (substituteStmt name scrutinee) wheres)
-substInto scrutinee (PatAs name inner) rhss wheres =
-    let (updatedRhss, updatedWheres) = substInto scrutinee inner rhss wheres
-     in (map (substituteRhs name scrutinee) updatedRhss, map (substituteStmt name scrutinee) updatedWheres)
-substInto scrutinee (PatHidden name) rhss wheres = substInto scrutinee (PatVar name) rhss wheres
-substInto _ _ rhss wheres = (rhss, wheres)
-
--- | substitutes through a guarded body unless an earlier guard shadows it.
-substituteRhs :: Identifier -> Identifier -> GuardedRhs -> GuardedRhs
-substituteRhs variable scrutinee (GuardedRhs guards body) =
-    let (updatedGuards, shadowed) = substituteGuards variable scrutinee guards
-        updatedBody = if shadowed then body else substitute variable (Variable scrutinee) body
-     in GuardedRhs updatedGuards updatedBody
-
--- | substitutes through guards until a pattern binds the target name.
-substituteGuards :: Identifier -> Identifier -> [Guard] -> ([Guard], Bool)
-substituteGuards _ _ [] = ([], False)
-substituteGuards variable scrutinee (BoolGuard condition : guards) =
-    let (updatedGuards, shadowed) = substituteGuards variable scrutinee guards
-     in (BoolGuard (substitute variable (Variable scrutinee) condition) : updatedGuards, shadowed)
-substituteGuards variable scrutinee (PatGuard pat expression : guards) =
-    let updatedExpression = substitute variable (Variable scrutinee) expression
-     in if variable `elem` patternBindings pat
-            then (PatGuard pat updatedExpression : guards, True)
-            else
-                let (updatedGuards, shadowed) = substituteGuards variable scrutinee guards
-                 in (PatGuard pat updatedExpression : updatedGuards, shadowed)
-
--- | substitutes through a local statement while preserving declaration names.
-substituteStmt :: Identifier -> Identifier -> Statement -> Statement
-substituteStmt variable scrutinee statement = case statement of
-    TypeSignature name ty -> TypeSignature name (substitute variable (Variable scrutinee) ty)
-    Definition partial name ty definition ->
-        Definition partial name (fmap (substitute variable (Variable scrutinee)) ty) (substitute variable (Variable scrutinee) definition)
-    FunctionDefinition partial name ty clauses ->
-        FunctionDefinition partial name (fmap (substitute variable (Variable scrutinee)) ty) (map (substituteClause variable scrutinee) clauses)
-    FunctionClause clause -> FunctionClause (substituteClause variable scrutinee clause)
-    Evaluation expression -> Evaluation (substitute variable (Variable scrutinee) expression)
-    other -> other
-
--- | substitutes through clause bodies unless one of its patterns shadows.
-substituteClause :: Identifier -> Identifier -> Clause -> Clause
-substituteClause variable scrutinee (Clause name patterns rhss wheres)
-    | variable `elem` concatMap patternBindings patterns = Clause name patterns rhss wheres
-    | otherwise =
-        Clause name patterns (map (substituteRhs variable scrutinee) rhss) (map (substituteStmt variable scrutinee) wheres)
+{- | puts the scrutinee in the place of the variables that a pattern gives to the whole of it, in the rest of a row.
+the patterns that are left and the local definitions bind names around the bodies, so the row is treated as one scope.
+-}
+substInto :: Identifier -> Pattern -> [Pattern] -> [GuardedRhs] -> [Statement] -> ([Pattern], [GuardedRhs], [Statement])
+substInto scrutinee pattern remaining rhss wheres = case pattern of
+    PatVar name -> replaced name (remaining, rhss, wheres)
+    PatHidden name -> replaced name (remaining, rhss, wheres)
+    PatAs name inner -> replaced name (substInto scrutinee inner remaining rhss wheres)
+    _ -> (remaining, rhss, wheres)
+  where
+    replaced name (patterns, bodies, locals) =
+        let Clause _ patterns' bodies' locals' = substituteClause name (Variable scrutinee) (Clause scrutinee patterns bodies locals)
+         in (patterns', bodies', locals')
 
 -- | returns the pattern list carried by a clause row.
 rowPatterns :: ([Pattern], [GuardedRhs], [Statement]) -> [Pattern]

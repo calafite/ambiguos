@@ -3,7 +3,7 @@
 {-
 author: Walter Linhares
 created: 2026-11-29
-modified: 2026-12-24
+modified: 2026-12-25
 -}
 
 module TypeChecker.CaseSplit (
@@ -31,7 +31,7 @@ import qualified Data.Set as Set
 import Data.Text (Text)
 import qualified Data.Text as Text
 import Pretty (prettyExpression, prettyIdentifier, prettyPattern)
-import Substitution (freshIdentifier, substitute)
+import Substitution (freshIdentifier, substituteAll)
 import TypeChecker.Diagnostics (renderTypeDiagnostic)
 import TypeChecker.Meta (unfoldApp)
 import TypeChecker.PatternCheck (isConNonAbsurd, isIdentityReflPossible)
@@ -163,7 +163,7 @@ formatBranch ::
 formatBranch goalCtx usedNames dataInfo paramExprs (cName, localConType) = do
     let paramNames = map (\(_, p, _) -> p) (dataParams dataInfo)
         instantiated =
-            foldr (\(p, arg) acc -> substitute p arg acc) localConType (zip paramNames paramExprs)
+            substituteAll (Map.fromList (zip paramNames paramExprs)) localConType
         explicitFields = collectExplicitFields goalCtx instantiated
         argNames = pickFieldNames usedNames explicitFields
         pat = PatCon cName (map PatVar argNames)

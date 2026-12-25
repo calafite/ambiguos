@@ -2,7 +2,7 @@
 
 -- author: Walter Linhares
 -- created: 2026-11-29
--- modified: 2026-12-24
+-- modified: 2026-12-25
 
 module TypeChecker.Declarations.Record (
     checkRecordDeclaration,
@@ -23,7 +23,7 @@ import Evaluation.Value (deleteVar, environmentLookup, insertVar)
 import PatternMatch (compileClauses)
 import Pretty (prettyExpression, prettyIdentifier)
 import SourceResolution (expressionIdentifiers, resolveStatement)
-import Substitution (freeVariables, freshLocalIdentifier, substitute)
+import Substitution (freeVariables, freshLocalIdentifier, substitute, substituteAll)
 import TypeChecker.Declarations.Definition (elaborateDeclaredType, finishElaborationStrict)
 import TypeChecker.Elaboration (checkElab, checkIsType, synthesizeElab)
 import TypeChecker.Meta (freshMeta, nameSignatureParameters, solvePattern, unfoldApp, zonk)
@@ -388,8 +388,7 @@ checkInstanceDeclaration context className headType methods = do
                     }
         (binders, targetApp, instCtx) <- peelInstanceBinders selfContext elabInstanceType
         let (_, classArgs) = unfoldApp (weakHeadNormalType instCtx targetApp)
-            paramSubst = zip [p | (_, p, _) <- recordParams info] [arg | (_, arg) <- classArgs]
-            substParams ty = foldr (\(p, arg) acc -> substitute p arg acc) ty paramSubst
+            substParams = substituteAll (Map.fromList (zip [p | (_, p, _) <- recordParams info] [arg | (_, arg) <- classArgs]))
             methodMap = Map.fromList orderedMethods
         resolvedFields <- traverse (resolveOrCheckField instCtx elabInstanceType substParams methodMap superNames) (recordFields info)
         let conApplied = foldl (Application Implicit) (Variable (recordConName info)) [arg | (_, arg) <- classArgs]

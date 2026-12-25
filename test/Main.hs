@@ -39,6 +39,7 @@ import CoreProofConversionTests (testCoreProofConversion)
 import CoreReadingTests (testCoreReading)
 import BinderRenamingTests (testBinderRenaming)
 import BinderSeparationTests (testBinderSeparation)
+import AlphaEquivalenceTests (testAlphaEquivalence)
 import BranchOrderTests (testBranchOrder)
 import BuiltinDataTests (testBuiltinData)
 import CharacterTests (testCharacters)
@@ -143,6 +144,7 @@ main = do
     testBuiltinData
     testBranchOrder preludeContext
     testCharacters preludeContext
+    testAlphaEquivalence preludeContext
     testIrrelevance preludeContext
     testIdentity preludeContext
     testInjectivity preludeContext

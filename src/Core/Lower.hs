@@ -42,7 +42,7 @@ import Data.Maybe (fromMaybe, isJust, isNothing, maybeToList)
 import Data.Set (Set)
 import qualified Data.Set as Set
 import qualified Data.Text as Text
-import Substitution (freeVariables, freshLocalIdentifier, substitute)
+import Substitution (freeVariables, freshLocalIdentifier, substitute, substituteAll)
 import TypeChecker.UniformParameters (uniformPrefixCount)
 import TypeChecker.Types (Context (..), DataInfo (..), emptyContext, extendContextDefinition, extendContextType, resolveAlias, typeConstructorContext, weakHeadNormalType)
 
@@ -1030,10 +1030,9 @@ lowerCheckedTermWith allowAmbiguous coreEnv mode0 context0 locals0 coreLocals0 e
                 _ -> Nothing : go' seen rest
 
         indexDomains paramBinders indexBindersInfo parameterArguments indexNames =
-            let parameterNames = [name | (_, name, _) <- paramBinders]
-                instantiate domain = foldl (\acc (name, argument) -> substitute name argument acc) domain (zip parameterNames parameterArguments)
-                rename earlier domain = foldl (\acc (binder, fresh) -> if binder == AST.Identifier "_" then acc else substitute binder (AST.Variable fresh) acc) domain earlier
-             in [rename (zip [binder | (_, binder, _) <- take position indexBindersInfo] (take position indexNames)) (instantiate domain) | (position, (_, _, domain)) <- zip [0 ..] indexBindersInfo]
+            let parameters = zip [name | (_, name, _) <- paramBinders] parameterArguments
+                indices = zip [binder | (_, binder, _) <- indexBindersInfo] (map AST.Variable indexNames)
+             in [substituteAll (Map.delete (AST.Identifier "_") (Map.fromList (parameters ++ take position indices))) domain | (position, (_, _, domain)) <- zip [0 ..] indexBindersInfo]
 
         literalAlternative context locals coreLocals expectedCore loweredMotive motive target branch = case branch of
             CaseBranch (PatLit literal) [GuardedRhs [] body] wheres ->

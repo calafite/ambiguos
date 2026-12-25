@@ -2,7 +2,7 @@
 
 -- author: Walter Linhares
 -- created: 2026-12-07
--- modified: 2026-12-24
+-- modified: 2026-12-25
 
 {- | erasure from checked expressions into the low-level intermediate form.
 this module decides runtime relevance and lowers supported terms; unsupported
@@ -39,7 +39,7 @@ import Data.Maybe (catMaybes, fromMaybe, listToMaybe)
 import qualified Data.Set as Set
 import Data.Text (Text)
 import qualified Data.Text as Text
-import Substitution (freeVariables, freshLocalIdentifier, substitute)
+import Substitution (freeVariables, freshLocalIdentifier, substitute, substituteAll)
 import TypeChecker (TypeDiagnostic, synthesize)
 import TypeChecker.Elaboration (builtinTypeSignature)
 import TypeChecker.Irrelevance (isProposition)
@@ -1037,7 +1037,7 @@ bindFields pattern targetType context0 locals0 ty0 children0 = do
                                 unifyIndexPatterns (zip patArgs actualArgs ++ rest)
                             | otherwise -> unifyIndexPatterns rest
         instantiation = unifyIndexPatterns paired
-        instantiate term = foldl (\ty (n, actual) -> substitute n actual ty) term instantiation
+        instantiate = substituteAll (Map.fromListWith (\_ first -> first) instantiation)
         constructorNames = Set.fromList [c | info <- Map.elems (contextData context0), (c, _) <- dataConstructors info]
         {- | only the constructors of data are injective; a type former never gives
         the equality of its arguments, as in the checker. -}

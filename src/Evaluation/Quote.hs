@@ -3,7 +3,7 @@
 {-
 author: Walter Linhares
 created: 2026-11-29
-modified: 2026-12-23
+modified: 2026-12-25
 -}
 
 module Evaluation.Quote (
@@ -24,7 +24,7 @@ import Evaluation.Eval (evaluate, instantiateClosure)
 import Evaluation.Primitive (primitiveArity)
 import Evaluation.Value (Closure (..), Environment, Neutral (..), Value (..), environmentEntries, environmentLookup, environmentNames, unwrapGlued)
 import SourceResolution (resolveExpression)
-import Substitution (freeVariables, freshIdentifier, patternBindings, statementBindings, substitute)
+import Substitution (freeVariables, freshIdentifier, patternBindings, statementBindings, substitute, substituteAll)
 
 data QuoteResult = QuoteResult
     { qrFreeVars :: !(Set Identifier)
@@ -216,7 +216,7 @@ quoteNeutralCase depth target branches env =
         allNeededFree = Set.unions (map (qrFreeVars . snd) needed)
         allNeededLevelKeys = Map.keysSet (Map.unions (map (qrBlocked . snd) needed))
         baseAvoid = Set.unions [branchVars, binders, environmentNames env, allNeededFree]
-        (avoidWithLvlPh, lvlPhMap) =
+        (_, lvlPhMap) =
             Set.foldl'
                 ( \(used, acc) lvl ->
                     let ph = freshIdentifier (Identifier ("_lvl" <> Text.pack (show lvl))) used
@@ -225,7 +225,7 @@ quoteNeutralCase depth target branches env =
                 (baseAvoid, Map.empty)
                 allNeededLevelKeys
         neededExprs = [(name, qrBuild valRes lvlPhMap) | (name, valRes) <- needed]
-        closed = substituteSimultaneous avoidWithLvlPh neededExprs shell
+        closed = substituteAll (Map.fromList neededExprs) shell
         closedBranches = case closed of
             Case _ _ bs -> bs
             _ -> branches
@@ -401,25 +401,6 @@ branchBinders (CaseBranch pat rhss wheres) =
         ++ concat [patternBindings guardPattern | GuardedRhs guards _ <- rhss, PatGuard guardPattern _ <- guards]
         ++ concatMap statementBindings wheres
 
--- | substitutes several environment bindings without capture.
-substituteSimultaneous :: Set Identifier -> [(Identifier, Expression)] -> Expression -> Expression
-substituteSimultaneous extraAvoid bindings targetExpr
-    | null bindings = targetExpr
-    | otherwise =
-        let avoid =
-                Set.unions
-                    ( extraAvoid
-                        : freeVariables targetExpr
-                        : allBindersExpr targetExpr
-                        : map (freeVariables . snd) bindings
-                    )
-            (_, placeholders) = foldl pickPlaceholder (avoid, []) bindings
-            pickPlaceholder (used, acc) (name, replacement) =
-                let placeholder = freshIdentifier (Identifier "_env") used
-                 in (Set.insert placeholder used, (name, placeholder, replacement) : acc)
-            renamed = foldl (\acc (name, placeholder, _) -> substitute name (Variable placeholder) acc) targetExpr placeholders
-         in foldl (\acc (_, placeholder, replacement) -> substitute placeholder replacement acc) renamed placeholders
-
 {- | evaluates an expression to weak head normal form without reducing under
 binders or forcing nested glued thunks.
 -}
@@ -491,7 +472,7 @@ quoteWeakHeadClosure outerEnv _param (Closure cParam cBody cEnv) =
             if cParam' /= cParam
                 then substitute cParam (Variable cParam') cBody
                 else cBody
-     in (cParam', substituteSimultaneous avoid needed renamedBody)
+     in (cParam', substituteAll (Map.fromList needed) renamedBody)
 
 -- | detects a recursive closure that must remain an external reference.
 isWeakHeadRecursive :: Identifier -> Value -> Bool
@@ -524,8 +505,7 @@ quoteWeakHeadNeutral outerEnv neutralTerm = case neutralTerm of
                 , not (isSelfBinding name value)
                 , not (isWeakHeadRecursive name value)
                 ]
-            extraAvoid = Set.unions [Set.fromList (concatMap branchBinders branches), environmentNames env]
-         in case substituteSimultaneous extraAvoid needed shell of
+         in case substituteAll (Map.fromList needed) shell of
                 Case _ ann branches' -> Case (quoteWeakHeadNeutral outerEnv target) ann branches'
                 other -> other
     NJ a x p d y prf ->
