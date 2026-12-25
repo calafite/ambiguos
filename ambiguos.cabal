@@ -266,6 +266,7 @@ test-suite ambiguos-test
                     , Repl.Statement
                     , Support
                     , SyntaxTests
+                    , TextIndexTests
     hs-source-dirs:   test app
     build-depends:    ambiguos
                     , base ^>=4.20.2.0

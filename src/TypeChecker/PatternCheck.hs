@@ -1,3 +1,4 @@
+{-# LANGUAGE DeriveFunctor #-}
 {-# LANGUAGE OverloadedStrings #-}
 
 -- author: Walter Linhares
@@ -33,6 +34,7 @@ import Control.Monad.State.Strict (get, put)
 import qualified Data.List as List
 import qualified Data.Map.Strict as Map
 import Data.Maybe (listToMaybe)
+import Data.Tuple (swap)
 import qualified Data.Set as Set
 import qualified Data.Text as Text
 import Evaluation (Environment, Neutral (..), Value (..), evaluate, insertWheres, unwrapGlued)
@@ -461,17 +463,6 @@ isDataTypeName ctx alias =
     let ident = resolveAlias ctx alias
      in ident == Identifier "Void" || Map.member ident (contextData ctx)
 
-isCanonicalHead :: Context -> Expression -> Bool
-isCanonicalHead ctx expr = case stripLocated expr of
-    Literal _ -> True
-    PrimType _ -> True
-    VoidType -> True
-    Identity -> True
-    Reflexivity -> True
-    Universe _ -> True
-    Variable v -> isDataConstructor ctx v || isDataTypeName ctx v
-    _ -> False
-
 {- | tell whether an expression head forms a type.
 
 a type former is not injective in a theory without an axiom that says so, and
@@ -554,19 +545,29 @@ isListConstructor ctx c =
     let resolved = resolveAlias ctx c
      in resolved == Identifier "[]" || resolved == Identifier ":"
 
-expandStringLit :: Bool -> Text.Text -> Expression
-expandStringLit includeChar s = case Text.uncons s of
-    Nothing -> withChar (Variable (Identifier "[]"))
-    Just (ch, strRest) ->
-        Application
-            Explicit
-            (Application Explicit (withChar (Variable (Identifier ":"))) (Literal (LitChar ch)))
-            (Literal (LitString strRest))
+-- | what an equation between two built values says about their parts.
+data PartEquations parts
+    = -- | both have one form, so the parts are equal in pairs.
+      Equations parts
+    | -- | the forms differ, so the values do.
+      DifferentForms
+    | -- | one side does not show its form.
+      UnknownForm
+    deriving (Functor)
+
+{- | takes the equation between a text and a list constructor with its arguments apart.
+the rest of the text stays a literal and is shorter than the text, so taking it apart again ends. a cell
+made of the first character and the rest would be packed into the same text again.
+-}
+textEquations :: Text.Text -> Identifier -> [(Visibility, Expression)] -> PartEquations [(Expression, Expression)]
+textEquations text constructor arguments = case (Text.uncons text, constructor, [argument | (Explicit, argument) <- arguments]) of
+    (Nothing, Identifier "[]", []) -> Equations types
+    (Just (character, rest), Identifier ":", [first, others]) -> Equations (types ++ [(Literal (LitChar character), first), (Literal (LitString rest), others)])
+    (Nothing, Identifier ":", _) -> DifferentForms
+    (Just _, Identifier "[]", _) -> DifferentForms
+    _ -> UnknownForm
   where
-    withChar conExpr =
-        if includeChar
-            then Application Implicit conExpr (PrimType PTChar)
-            else conExpr
+    types = [(PrimType PTChar, argument) | (visibility, argument) <- arguments, visibility /= Explicit]
 
 {- | solve the equations between the indices of a constructor and the indices of
 the type being matched, giving the variables they refine.
@@ -641,12 +642,10 @@ unifyDependentIndices context impVars = go []
                 _
                     | isTypeFormer context h1 || isTypeFormer context h2 ->
                         settleTypeFormers t u subst rest
-                (Literal (LitString s), Variable c)
-                    | null args1 && isListConstructor context c ->
-                        go subst ((expandStringLit (any ((== Implicit) . fst) args2) s, u) : rest)
-                (Variable c, Literal (LitString s))
-                    | null args2 && isListConstructor context c ->
-                        go subst ((t, expandStringLit (any ((== Implicit) . fst) args1) s) : rest)
+                (Literal (LitString text), Variable c)
+                    | isListConstructor context c -> takeApart (textEquations text (resolveAlias context c) args2) t u subst rest
+                (Variable c, Literal (LitString text))
+                    | isListConstructor context c -> takeApart (map swap <$> textEquations text (resolveAlias context c) args1) t u subst rest
                 (Literal (LitFloat a), Literal (LitFloat b))
                     | (isNaN a && isNaN b) || a == b -> go subst rest
                     | otherwise -> pure AbsurdClash
@@ -656,27 +655,27 @@ unifyDependentIndices context impVars = go []
                 (Reflexivity, Reflexivity)
                     | length args1 == length args2 ->
                         go subst (zip (map snd args1) (map snd args2) ++ rest)
-                    | otherwise -> pure AbsurdClash
                 (Variable c1, Variable c2)
-                    | isDataConstructor context c1 && isDataConstructor context c2 ->
-                        if resolveAlias context c1 == resolveAlias context c2
-                            && length args1 == length args2
-                            && and (zipWith (\(v1, _) (v2, _) -> v1 == v2) args1 args2)
-                            then
-                                if isProofHead context t
-                                    then decomposeCautiously t u subst (zip (map snd args1) (map snd args2)) rest
-                                    else go subst (zip (map snd args1) (map snd args2) ++ rest)
-                            else
-                                if isProofHead context t || isProofHead context u
-                                    then pure (StuckUnify t u)
-                                    else pure AbsurdClash
+                    | isDataConstructor context c1
+                    , isDataConstructor context c2 ->
+                        decomposeConstructors (resolveAlias context c1 == resolveAlias context c2) (args1, args2) t u subst rest
                 _
-                    | definitionallyEqual context t u ->
-                        go subst rest
-                    | isCanonicalHead context h1 && isCanonicalHead context h2 && not (isProofHead context t || isProofHead context u) ->
-                        pure AbsurdClash
-                    | otherwise ->
-                        pure (StuckUnify t u)
+                    | definitionallyEqual context t u -> go subst rest
+                    | otherwise -> pure (StuckUnify t u)
+
+    -- two constructors of data clash when they differ. one constructor with two forms of arguments shows nothing.
+    decomposeConstructors sameConstructor (args1, args2) t u subst rest
+        | sameConstructor && map fst args1 == map fst args2 = if isProofHead context t then decomposeCautiously t u subst pairs rest else go subst (pairs ++ rest)
+        | sameConstructor || isProofHead context t || isProofHead context u = pure (StuckUnify t u)
+        | otherwise = pure AbsurdClash
+      where
+        pairs = zip (map snd args1) (map snd args2)
+
+    -- the equations between the parts of two sides, when both have the same form.
+    takeApart outcome t u subst rest = case outcome of
+        Equations pairs -> go subst (pairs ++ rest)
+        DifferentForms -> pure AbsurdClash
+        UnknownForm -> pure (StuckUnify t u)
 
     {- | settle an equation in which at least one side is a type former.
 

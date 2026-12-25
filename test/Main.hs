@@ -78,6 +78,7 @@ import SharedGlobalTests (testSharedGlobals)
 import StuckMatchTests (testStuckMatches)
 import SyntaxTests (testParser, testSyntax)
 import TerminationTests (testTermination)
+import TextIndexTests (testTextIndices)
 import WellFoundedTests (testWellFounded)
 
 -- | run the complete unit and regression suite.
@@ -147,6 +148,7 @@ main = do
     testCharacters preludeContext
     testAlphaEquivalence preludeContext
     testStuckMatches preludeContext
+    testTextIndices preludeContext
     testIrrelevance preludeContext
     testIdentity preludeContext
     testInjectivity preludeContext
