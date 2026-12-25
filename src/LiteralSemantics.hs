@@ -35,11 +35,16 @@ productWithinBounds left right
     | left == 0 || right == 0 || bitLength left + bitLength right <= maximalBits = Just (left * right)
     | otherwise = Nothing
 
--- | a power, or nothing when the exponent is negative or the result is too large to be computed in one step.
+{- | a power, or nothing when the exponent is negative or the result is too large to be computed in one step.
+a power of zero, one or minus one is never large. it is read off the exponent, which can be so long that
+even one step for each of its digits would not end.
+-}
 powerWithinBounds :: Integer -> Integer -> Maybe Integer
 powerWithinBounds base power
     | power < 0 = Nothing
-    | abs base <= 1 || bitLength base * power <= maximalBits = Just (base ^ power)
+    | power == 0 = Just 1
+    | abs base <= 1 = Just (if even power then abs base else base)
+    | bitLength base * power <= maximalBits = Just (base ^ power)
     | otherwise = Nothing
 
 {- | the character with a code point, or nothing when no character has it.

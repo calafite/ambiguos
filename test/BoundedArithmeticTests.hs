@@ -13,6 +13,7 @@ stops with an error. operations of an ordinary size are computed as before.
 module BoundedArithmeticTests (testBoundedArithmetic) where
 
 import AST (Expression (..), Literal (..), PrimOp (..), Visibility (..))
+import Control.Exception (evaluate)
 import Core.Check.Primitive (PrimitiveValue (..), primitiveOperation)
 import Data.Either (isLeft, isRight)
 import qualified Data.Map.Strict as Map
@@ -23,6 +24,7 @@ import Evaluation.Strict (evalStrictClosed)
 import LiteralSemantics (powerWithinBounds, productWithinBounds)
 import ProbeSupport (assertProbesWithin)
 import Support (assert)
+import System.Timeout (timeout)
 import TypeChecker (Context)
 
 -- | run the checks of the rules, of the evaluators and of programs.
@@ -38,7 +40,10 @@ testRules :: IO ()
 testRules = do
     assert (powerWithinBounds 2 10 == Just 1024 && powerWithinBounds (-3) 3 == Just (-27) && powerWithinBounds 7 0 == Just 1) "a small power is not computed"
     assert ([powerWithinBounds base huge | base <- [0, 1, -1]] == [Just 0, Just 1, Just 1] && powerWithinBounds (-1) (huge + 1) == Just (-1)) "a power of zero or one depends on the size of the exponent"
-    assert (powerWithinBounds 2 (-1) == Nothing) "a negative power has a value"
+    quick <- timeout 5000000 (evaluate ([powerWithinBounds base (large + 1) | base <- [0, 1, -1]] == [Just 0, Just 1, Just (-1)]))
+    assert (quick == Just True) "a power of zero or one takes a step for each digit of the exponent"
+    assert ([powerWithinBounds base 0 | base <- [0, 1, -1, 5]] == replicate 4 (Just 1)) "the power with exponent zero is not one"
+    assert (powerWithinBounds 2 (-1) == Nothing && powerWithinBounds 1 (-1) == Nothing) "a negative power has a value"
     assert (powerWithinBounds 2 huge == Nothing && powerWithinBounds (-2) huge == Nothing) "a huge power is computed"
     assert (productWithinBounds (-6) 7 == Just (-42) && productWithinBounds 0 large == Just 0) "a small product is not computed"
     assert (productWithinBounds large large == Nothing) "a huge product is computed"
