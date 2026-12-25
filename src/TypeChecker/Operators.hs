@@ -26,7 +26,7 @@ import TypeChecker.BuiltinData (requireBuiltinData)
 import TypeChecker.Meta (unfoldApp, zonk)
 import TypeChecker.Primitives (coerceNumeric, numericKind, numericOperator, numericPrimitive, primitiveOpType)
 import TypeChecker.Types (Context (..), Elab, TypeError (..), lookupVisible, throwError, weakHeadNormalType)
-import TypeChecker.Unify (resolveOrDeferInstance, solvePendingInstances, unify)
+import TypeChecker.Unify (resolveOrDeferInstance, unify)
 
 -- | how a term is elaborated and its type found, given by the caller to avoid a cycle of modules.
 type Synthesis = Context -> Expression -> Elab (Expression, Expression)
@@ -41,11 +41,10 @@ declaredOperator context name =
 
 {- | writes the use of a declared operator with the primitive operation when the declaration is that operation.
 the two are equal by computation. the primitive one is what the checkers know rules for, such as the one
-for an integer that gets smaller. an instance that the operands decide is found first.
+for an integer that gets smaller. an instance that is not found yet leaves the use as it is.
 -}
 asPrimitiveOperator :: Context -> Expression -> Elab Expression
 asPrimitiveOperator context use = do
-    solvePendingInstances
     solved <- zonk use
     pure $ case solved of
         Application Explicit (Application Explicit function left) right
