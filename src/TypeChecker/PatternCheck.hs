@@ -59,6 +59,7 @@ import TypeChecker.Types (
     freshLocal,
     resolveAlias,
     throwError,
+    typeConstructorContext,
     weakHeadNormalType,
  )
 import TypeChecker.Unify (interchangeableProofs, unify)
@@ -443,6 +444,39 @@ checkDataCaseBranches synthesizeElab' checkElab' checkWheres' context elabTarget
                 )
                 (withoutIdleWildcards fitsAll branches)
 
+-- | an equation between two terms, with the type that both have when it is known.
+data IndexEquation = IndexEquation
+    { equationType :: !(Maybe Expression)
+    , equationLeft :: !Expression
+    , equationRight :: !Expression
+    }
+
+-- | what the two sides of an equation are. a name may be that of a type and of a constructor, and only this tells which one is meant.
+data EquationMembers = Types | Values | UnknownMembers
+    deriving (Eq, Show)
+
+-- | what the sides of an equation are, read from the type of the equation.
+equationMembers :: Context -> IndexEquation -> EquationMembers
+equationMembers context equation = case weakHeadNormalType context <$> equationType equation of
+    Just (Universe _) -> Types
+    Just (MetaVar _) -> UnknownMembers
+    Just _ -> Values
+    Nothing -> UnknownMembers
+
+{- | the equations between the arguments of two applications of one function, given the type of the function.
+the type of an argument may mention the arguments before it, which are taken from the left side: they are
+equal to those of the right side once the equations before have been solved.
+-}
+argumentEquations :: Context -> Maybe Expression -> [(Visibility, Expression)] -> [Expression] -> [IndexEquation]
+argumentEquations context functionType lefts rights = case (weakHeadNormalType context <$> functionType, lefts, rights) of
+    (Just (Pi _ parameter domain codomain), (_, left) : otherLefts, right : otherRights) ->
+        IndexEquation (Just domain) left right : argumentEquations context (Just (substitute parameter left codomain)) otherLefts otherRights
+    (_, _, _) -> zipWith (IndexEquation Nothing . snd) lefts rights
+
+-- | the kind of a datatype: its parameters, its indices and its sort.
+dataKind :: DataInfo -> Expression
+dataKind dataInfo = foldr (\(visibility, parameter, ty) codomain -> Pi visibility parameter ty codomain) (dataUniverse dataInfo) (dataParams dataInfo)
+
 data IndexUnifyResult
     = Unified ![(Identifier, Expression)]
     | AbsurdClash
@@ -479,17 +513,17 @@ two different types can be equal to a reasoner who is given a proof. a clash
 between two types therefore never shows that a match is impossible, and two
 types with the same head are never compared by their arguments; the
 unification is only stuck. a name that is both a type and a constructor is
-read as the constructor, as elsewhere in this module.
+the constructor in an equation between values, and may be the type otherwise.
 -}
-isTypeFormer :: Context -> Expression -> Bool
-isTypeFormer ctx expr = case stripLocated expr of
+isTypeFormer :: Context -> EquationMembers -> Expression -> Bool
+isTypeFormer ctx members expr = case stripLocated expr of
     PrimType _ -> True
     VoidType -> True
     Identity -> True
     Quotient QuotientType -> True
     Universe _ -> True
     Pi{} -> True
-    Variable v -> isDataTypeName ctx v && not (isDataConstructor ctx v)
+    Variable v -> isDataTypeName ctx v && (members /= Values || not (isDataConstructor ctx v))
     _ -> False
 
 isRefinableVar :: Context -> Set.Set Identifier -> Identifier -> Bool
@@ -519,24 +553,20 @@ applyRefinementsToContext refinements initialCtx =
          in ctxWithDef{contextTypes = updatedTypes}
 
 {- | tell whether a variable stands below constructors of data only, so that no value of it can equal the expression.
+the expression is a value, and so is every argument that is looked into: a type may equal one that mentions it.
 a proof on the way hides the variable: any two proofs of one proposition are equal, so data that holds
 a proof can equal data that holds a proof about itself.
 -}
 occursRigidlyUnderConstructor :: Context -> Identifier -> Expression -> Bool
-occursRigidlyUnderConstructor context v expr =
-    let (hd, args) = unfoldApp (weakHeadNormalType context expr)
-        isRigidCon = case hd of
-            Variable c -> isDataConstructor context c && not (isPropConstructor context c)
-            _ -> False
-     in isRigidCon
-            && any
-                ( \(vis, arg) ->
-                    vis == Explicit
-                        && ( stripLocated (weakHeadNormalType context arg) == Variable v
-                                || occursRigidlyUnderConstructor context v arg
-                           )
-                )
-                args
+occursRigidlyUnderConstructor context v expr = case unfoldApp (weakHeadNormalType context expr) of
+    (Variable c, args)
+        | isDataConstructor context c && not (isPropConstructor context c) ->
+            or
+                [ stripLocated (weakHeadNormalType context arg) == Variable v || occursRigidlyUnderConstructor context v arg
+                | ((Explicit, arg), equation) <- zip args (argumentEquations context (Map.lookup c (contextTypes context)) args (map snd args))
+                , equationMembers context equation == Values
+                ]
+    _ -> False
 
 {- | tell whether an expression is headed by a constructor of a proposition.
 
@@ -584,7 +614,8 @@ the type being matched, giving the variables they refine.
 a variable that can be refined is replaced by the other side, and the
 constructors of data are taken apart because they are injective and disjoint.
 a type former is never taken apart, since that is an assumption the theory does
-not make, so an equation between two different types is stuck. a clash between
+not make, so an equation between two different types is stuck. the type of an
+equation says whether its sides are types. a clash between
 constructors of data is absurd, and a clash that involves proofs or types never
 is. the result lists the refinements, or says that the match is impossible, or
 returns the equation it could not solve.
@@ -592,40 +623,41 @@ returns the equation it could not solve.
 unifyDependentIndices ::
     Context ->
     Set.Set Identifier ->
-    [(Expression, Expression)] ->
+    [IndexEquation] ->
     Elab IndexUnifyResult
 unifyDependentIndices context impVars = go []
   where
     go subst [] = pure (Unified subst)
-    go subst ((t0, u0) : rest) = do
-        zt <- zonk (applyRefinements subst t0)
-        zu <- zonk (applyRefinements subst u0)
+    go subst (equation : rest) = do
+        zt <- zonk (applyRefinements subst (equationLeft equation))
+        zu <- zonk (applyRefinements subst (equationRight equation))
+        members <- equationMembers context . (\ty -> equation{equationType = ty}) <$> traverse (zonk . applyRefinements subst) (equationType equation)
         let t = weakHeadNormalType context zt
             u = weakHeadNormalType context zu
         if alphaEquivalent t u
             then go subst rest
             else case (t, u) of
                 (Variable v, MetaVar _)
-                    | Set.member v impVars -> bindVar v u subst rest
+                    | Set.member v impVars -> bindVar members v u subst rest
                 (MetaVar _, Variable v)
-                    | Set.member v impVars -> bindVar v t subst rest
+                    | Set.member v impVars -> bindVar members v t subst rest
                 (MetaVar _, _) -> tryMeta t u subst rest
                 (_, MetaVar _) -> tryMeta t u subst rest
                 (Variable v1, Variable v2)
                     | isRefinableVar context impVars v1 && isRefinableVar context impVars v2 ->
                         if Set.member v1 impVars && Set.notMember v2 impVars
-                            then bindVar v1 (Variable v2) subst rest
+                            then bindVar members v1 (Variable v2) subst rest
                             else
                                 if Set.member v2 impVars && Set.notMember v1 impVars
-                                    then bindVar v2 (Variable v1) subst rest
-                                    else bindVar v1 (Variable v2) subst rest
+                                    then bindVar members v2 (Variable v1) subst rest
+                                    else bindVar members v1 (Variable v2) subst rest
                 (Variable v, _)
-                    | isRefinableVar context impVars v -> bindVar v u subst rest
+                    | isRefinableVar context impVars v -> bindVar members v u subst rest
                 (_, Variable v)
-                    | isRefinableVar context impVars v -> bindVar v t subst rest
+                    | isRefinableVar context impVars v -> bindVar members v t subst rest
                 _ -> do
-                    proofs <- interchangeableProofs context t u
-                    if proofs then go subst rest else decomposeHeads t u subst rest
+                    proofs <- if members == Types then pure False else interchangeableProofs context t u
+                    if proofs then go subst rest else decomposeHeads members t u subst rest
 
     tryMeta t u subst rest = do
         ok <- catchElab (unify context t u >> pure True) (const (pure False))
@@ -633,23 +665,23 @@ unifyDependentIndices context impVars = go []
             then go subst rest
             else pure (StuckUnify t u)
 
-    bindVar v term subst rest
+    bindVar members v term subst rest
         | Set.member v (freeVariables term) =
-            if occursRigidlyUnderConstructor context v term
+            if members == Values && occursRigidlyUnderConstructor context v term
                 then pure AbsurdClash
                 else pure (StuckUnify (Variable v) term)
         | otherwise =
             let subst' = [(k, substitute v term val) | (k, val) <- subst] ++ [(v, term)]
              in go subst' rest
 
-    decomposeHeads t u subst rest =
+    decomposeHeads members t u subst rest =
         let (h1, args1) = unfoldApp t
             (h2, args2) = unfoldApp u
          in case (h1, h2) of
                 (MetaVar _, _) -> tryMeta t u subst rest
                 (_, MetaVar _) -> tryMeta t u subst rest
                 _
-                    | isTypeFormer context h1 || isTypeFormer context h2 ->
+                    | members == Types || isTypeFormer context members h1 || isTypeFormer context members h2 ->
                         settleTypeFormers t u subst rest
                 (Literal (LitString text), Variable c)
                     | isListConstructor context c -> takeApart (textEquations text (resolveAlias context c) args2) t u subst rest
@@ -663,26 +695,26 @@ unifyDependentIndices context impVars = go []
                     | otherwise -> pure AbsurdClash
                 (Reflexivity, Reflexivity)
                     | length args1 == length args2 ->
-                        go subst (zip (map snd args1) (map snd args2) ++ rest)
+                        go subst (zipWith3 IndexEquation (Just (Universe TypeLevel) : map (Just . snd) args1) (map snd args1) (map snd args2) ++ rest)
                 (Variable c1, Variable c2)
                     | isDataConstructor context c1
                     , isDataConstructor context c2 ->
-                        decomposeConstructors (resolveAlias context c1 == resolveAlias context c2) (args1, args2) t u subst rest
+                        decomposeConstructors (resolveAlias context c1 == resolveAlias context c2) (Map.lookup c1 (contextTypes context)) (args1, args2) t u subst rest
                 _
                     | definitionallyEqual context t u -> go subst rest
                     | otherwise -> pure (StuckUnify t u)
 
     -- two constructors of data clash when they differ. one constructor with two forms of arguments shows nothing.
-    decomposeConstructors sameConstructor (args1, args2) t u subst rest
+    decomposeConstructors sameConstructor constructorType (args1, args2) t u subst rest
         | sameConstructor && map fst args1 == map fst args2 = if isProofHead context t then decomposeCautiously t u subst pairs rest else go subst (pairs ++ rest)
         | sameConstructor || isProofHead context t || isProofHead context u = pure (StuckUnify t u)
         | otherwise = pure AbsurdClash
       where
-        pairs = zip (map snd args1) (map snd args2)
+        pairs = argumentEquations context constructorType args1 (map snd args2)
 
     -- the equations between the parts of two sides, when both have the same form.
     takeApart outcome t u subst rest = case outcome of
-        Equations pairs -> go subst (pairs ++ rest)
+        Equations pairs -> go subst (map (uncurry (IndexEquation Nothing)) pairs ++ rest)
         DifferentForms -> pure AbsurdClash
         UnknownForm -> pure (StuckUnify t u)
 
@@ -717,7 +749,7 @@ indices of a family.
 unifyIdentityEnds :: Context -> Expression -> Expression -> Expression -> Elab IndexUnifyResult
 unifyIdentityEnds context typeA lhs rhs
     | isProposition context typeA = pure (Unified [])
-    | otherwise = unifyDependentIndices context Set.empty [(lhs, rhs)]
+    | otherwise = unifyDependentIndices context Set.empty [IndexEquation (Just typeA) lhs rhs]
 
 isIdentityReflPossible :: Context -> Expression -> Expression -> Expression -> Elab Bool
 isIdentityReflPossible context typeA lhs rhs = do
@@ -844,7 +876,7 @@ checkIdentityCaseBranches synthesizeElab' checkElab' checkWheres' context elabTa
                         let unifiedA = applyRefinements refinements typeA
                             unifiedX = applyRefinements refinements lhs
                             conApp = Application Explicit (Application Explicit Reflexivity unifiedA) unifiedX
-                        kindA <- catchElab (snd <$> synthesizeElab' context unifiedA) (const (pure (Universe TypeLevel)))
+                        kindA <- catchElab (snd <$> synthesizeElab' (typeConstructorContext context) unifiedA) (const (pure (Universe TypeLevel)))
                         (extCtx, checkedFields) <- case argPatterns of
                             [pA, pX] -> do
                                 (ctx1, _, checkedA) <- bindReflexivityField context kindA unifiedA pA
@@ -904,7 +936,7 @@ isConNonAbsurd context dataInfo paramArgs indexArgs dataTypeName cName = do
     res <- case conRetArgs of
         Just cargs
             | length cargs == length allTargetArgs -> do
-                unifyRes <- unifyDependentIndices context Set.empty (zip cargs allTargetArgs)
+                unifyRes <- unifyDependentIndices context Set.empty (argumentEquations context (Just (dataKind dataInfo)) (map ((,) Explicit) cargs) allTargetArgs)
                 pure $ case unifyRes of
                     AbsurdClash -> False
                     _ -> True
@@ -1043,7 +1075,7 @@ checkConstructorBranch synthesizeElab' checkElab' checkWheres' context elabTarge
     refinements <-
         if length conReturnArgs == length targetTypeArgs
             then do
-                res <- unifyDependentIndices extContext impSet (zip (map snd conReturnArgs) (map snd targetTypeArgs))
+                res <- unifyDependentIndices extContext impSet (argumentEquations extContext (Just (dataKind dataInfo)) conReturnArgs (map snd targetTypeArgs))
                 case res of
                     AbsurdClash -> throwError (TypeMismatch conReturnType whnfTargetType)
                     StuckUnify l r -> throwError (DependentEliminationFailed l r)
@@ -1168,7 +1200,7 @@ bindNestedPattern context pattern ty = case normalizePattern pattern of
         refs <-
             if length conReturnArgs == length typeArgs
                 then do
-                    res <- unifyDependentIndices extContext impSet (zip (map snd conReturnArgs) (map snd typeArgs))
+                    res <- unifyDependentIndices extContext impSet (argumentEquations extContext (Just (dataKind dataInfo)) conReturnArgs (map snd typeArgs))
                     case res of
                         AbsurdClash -> throwError (TypeMismatch conReturnType wTy)
                         StuckUnify l r -> throwError (DependentEliminationFailed l r)

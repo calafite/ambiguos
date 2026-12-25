@@ -72,6 +72,7 @@ import CoreGateTests (testCoreGate)
 import OperatorMeaningTests (testOperatorMeaning)
 import PrimitiveQuoteTests (testPrimitiveQuotes)
 import ReaderAgreementTests (testReaderAgreement)
+import SharedNameTests (testSharedNames)
 import PropGuardTests (testPropGuard)
 import PropextTests (testPropext)
 import QuotientTests (testQuotients)
@@ -167,6 +168,7 @@ main = do
     testCoreConversionOperations preludeContext
     testOperatorMeaning preludeContext
     testReaderAgreement preludeContext
+    testSharedNames preludeContext
     testIrrelevance preludeContext
     testIdentity preludeContext
     testInjectivity preludeContext

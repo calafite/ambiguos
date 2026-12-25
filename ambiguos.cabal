@@ -260,6 +260,7 @@ test-suite ambiguos-test
                     , ProofErasureTests
                     , OperatorMeaningTests
                     , ReaderAgreementTests
+                    , SharedNameTests
                     , PrimitiveQuoteTests
                     , PropertyTests
                     , Regressions

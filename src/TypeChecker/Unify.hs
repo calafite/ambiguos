@@ -2,7 +2,7 @@
 
 -- author: Walter Linhares
 -- created: 2026-11-16
--- modified: 2026-12-24
+-- modified: 2026-12-25
 
 module TypeChecker.Unify
     ( unify
@@ -54,6 +54,7 @@ import TypeChecker.Types
     , freshLocal
     , openBinder
     , throwError
+    , typeConstructorContext
     , weakHeadNormalType
     , tryElab
     , catchElab
@@ -329,7 +330,9 @@ proofs of the same proposition are definitionally equal. the first expression's
 type is read from the context and must live in the proposition sort, and the
 second expression's type must unify with it. the unification runs on a copy of
 the state, so a failed or successful comparison leaves no trace. anything the
-elaborator cannot read, or any unsolved metavariable, answers no.
+elaborator cannot read, or any unsolved metavariable, answers no. in the two
+types a name that a proposition shares with its proof is the proposition: read
+as the proof it would ask for its own type again without an end.
 -}
 interchangeableProofs :: Context -> Expression -> Expression -> Elab Bool
 interchangeableProofs context left right = do
@@ -339,7 +342,7 @@ interchangeableProofs context left right = do
         Nothing -> pure False
         Just (leftType, rightType) -> do
             saved <- get
-            agreed <- catchElab (unify context leftType rightType >> pure True) (const (pure False))
+            agreed <- catchElab (unify (typeConstructorContext context) leftType rightType >> pure True) (const (pure False))
             put saved
             pure agreed
 
