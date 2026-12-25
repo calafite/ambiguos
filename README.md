@@ -481,6 +481,7 @@ The test suite (`test/Main.hs`) exercises:
 - **Alpha Equivalence Tests** (`test/AlphaEquivalenceTests.hs`): every form that binds two variables at once, compared and substituted with every choice of small numbers for them, and the fields of a pair in the elaborator.
 - **Bounded Arithmetic Tests** (`test/BoundedArithmeticTests.hs`): products, powers and folds that are too large for one step, in the kernel, in the Core, in a run and in programs.
 - **Branch Order Tests** (`test/BranchOrderTests.hs`): matches where an earlier branch fits as well, read by the elaborator, by `byRun`, by the lowering alone and by the rules of the Core alone.
+- **Primitive Quote Tests** (`test/PrimitiveQuoteTests.hs`): every primitive operation, whole and partly applied, written back from its value with the hidden arguments of its type.
 - **Core Text Tests** (`test/CoreTextTests.hs`): matches on a text by the constructors of lists and comparisons of texts with cells, by the rules of the Core alone and by both checkers.
 - **Text Index Tests** (`test/TextIndexTests.hs`): a text as an index of a family or an end of an identity, against cells with known and unknown parts, each with a time limit.
 - **Stuck Match Tests** (`test/StuckMatchTests.hs`): every form of pattern against every kind of value that is not known yet, in a match, in a guard and in a run, and the equations that would follow from taking the wildcard.

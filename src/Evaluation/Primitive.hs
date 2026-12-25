@@ -5,6 +5,7 @@
 -- modified: 2026-12-25
 module Evaluation.Primitive
     ( primitiveArity
+    , primitiveVisibilities
     , applyPrimOp
     , valueToText
     , maxReferenceArrayLength
@@ -77,6 +78,17 @@ primitiveArity operation = case operation of
     IOPure -> 2
     IOWriteFile -> 2
     IOBind -> 4
+
+{- | how the arguments of an operation are written, in order.
+the type arguments come first and are hidden, and a value of the kernel does not keep that.
+-}
+primitiveVisibilities :: PrimOp -> [Visibility]
+primitiveVisibilities operation = replicate typeArguments Implicit ++ repeat Explicit
+  where
+    typeArguments = case operation of
+        IOBind -> 2
+        _ | operation `elem` [IOPure, IntFold, ArrayNew, ArrayLength, ArrayGet, ArraySet] -> 1
+        _ -> 0
 
 {- | the largest number of rounds of a fold that a check runs.
 a longer fold stays as it is, since the kernel counts no steps. a run has its own budget.
@@ -183,7 +195,8 @@ applyPrimOp applyValue operation args = case (operation, map unwrapGlued args) o
                 [n] -> (+ 1) <$> natToInteger n
                 _ -> Nothing
         _ -> Nothing
-    textToList = Text.foldr (\c rest -> VCon (Identifier ":") [(Explicit, VLit (LitChar c)), (Explicit, rest)]) (VCon (Identifier "[]") [])
+    textToList = Text.foldr (\c rest -> VCon (Identifier ":") [items, (Explicit, VLit (LitChar c)), (Explicit, rest)]) (VCon (Identifier "[]") [items])
+    items = (Implicit, VPrimType PTChar)
 
 -- | Arrays are kept as their constructing primitive applications and only
 -- observed through these views, so building one allocates nothing. A new array

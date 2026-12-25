@@ -14,14 +14,14 @@ module Evaluation.Quote (
     normalize,
 ) where
 
-import AST (CaseBranch (..), Clause (..), Expression (..), Guard (..), GuardedRhs (..), Identifier (..), QuotientConstant (..), Statement (..), Visibility (..))
+import AST (CaseBranch (..), Clause (..), Expression (..), Guard (..), GuardedRhs (..), Identifier (..), PrimOp, QuotientConstant (..), Statement (..), Visibility (..))
 import Data.Map.Strict (Map)
 import qualified Data.Map.Strict as Map
 import Data.Set (Set)
 import qualified Data.Set as Set
 import qualified Data.Text as Text
 import Evaluation.Eval (evaluate, instantiateClosure)
-import Evaluation.Primitive (primitiveArity)
+import Evaluation.Primitive (primitiveArity, primitiveVisibilities)
 import Evaluation.Value (Closure (..), Environment, Neutral (..), Value (..), environmentEntries, environmentLookup, environmentNames, unwrapGlued)
 import SourceResolution (resolveExpression)
 import Substitution (freeVariables, freshIdentifier, patternBindings, statementBindings, substitute, substituteAll)
@@ -52,6 +52,11 @@ combineQR f r1 r2 =
 foldAppExplicit :: Expression -> [QuoteResult] -> QuoteResult
 foldAppExplicit headExpr =
     foldl (combineQR (Application Explicit)) (pureQR headExpr)
+
+-- | builds the application of a primitive operation, whose type arguments are hidden.
+foldPrimitive :: PrimOp -> [QuoteResult] -> QuoteResult
+foldPrimitive operation args =
+    foldl (\function (visibility, argument) -> combineQR (Application visibility) function argument) (pureQR (PrimOp operation)) (zip (primitiveVisibilities operation) args)
 
 -- | quotes a semantic value and resolves every binder in the output expression.
 quote :: Set Identifier -> Value -> Expression
@@ -98,7 +103,7 @@ quoteAt depth val = case val of
     VPrimReflexivity args ->
         foldAppExplicit Reflexivity (map (quoteAt depth) args)
     VPrimOp operation args ->
-        foldAppExplicit (PrimOp operation) (map (quoteAt depth) args)
+        foldPrimitive operation (map (quoteAt depth) args)
     VLit lit -> pureQR (Literal lit)
     VPrimType pt -> pureQR (PrimType pt)
     VVoidType -> pureQR VoidType
@@ -195,7 +200,7 @@ quoteNeutralRes depth neutralTerm = case neutralTerm of
             (quoteNeutralRes depth v)
     NStuck v -> quoteAt depth v
     NPrimOp operation args ->
-        foldAppExplicit (PrimOp operation) (map (quoteAt depth) args)
+        foldPrimitive operation (map (quoteAt depth) args)
     NByRun inner ->
         mapQR ByRun (quoteAt depth inner)
 
@@ -445,7 +450,7 @@ quoteWeakHeadSub outerEnv val = case val of
     VPrimReflexivity args ->
         foldl (Application Explicit) Reflexivity (map (quoteWeakHeadSub outerEnv) args)
     VPrimOp operation args ->
-        foldl (Application Explicit) (PrimOp operation) (map (quoteWeakHeadSub outerEnv) args)
+        foldl (\function (visibility, argument) -> Application visibility function (quoteWeakHeadSub outerEnv argument)) (PrimOp operation) (zip (primitiveVisibilities operation) args)
     VLit lit -> Literal lit
     VPrimType pt -> PrimType pt
     VVoidType -> VoidType
@@ -534,7 +539,7 @@ quoteWeakHeadNeutral outerEnv neutralTerm = case neutralTerm of
         Application Explicit (Application Explicit Abort (quoteWeakHeadSub outerEnv ty)) (quoteWeakHeadNeutral outerEnv v)
     NStuck v -> quoteWeakHeadSub outerEnv v
     NPrimOp operation args ->
-        foldl (Application Explicit) (PrimOp operation) (map (quoteWeakHeadSub outerEnv) args)
+        foldl (\function (visibility, argument) -> Application visibility function (quoteWeakHeadSub outerEnv argument)) (PrimOp operation) (zip (primitiveVisibilities operation) args)
     NByRun inner ->
         ByRun (quoteWeakHeadSub outerEnv inner)
 
