@@ -18,6 +18,7 @@ import Core.Check (convertible, infer)
 import Core.Error (CoreError (..))
 import Core.Gate (verifyCoreContext)
 import Core.Syntax (CaseAlt (..), Term (..), emptyGlobalEnv)
+import qualified Data.List as List
 import qualified Data.Map.Strict as Map
 import Data.Text (Text)
 import qualified Data.Text as Text
@@ -31,6 +32,7 @@ testBranchOrder :: Context -> IO ()
 testBranchOrder preludeContext = do
     assertProbes preludeContext acceptedProbes refusedProbes
     _ <- checkText "a guarded wildcard before the constructors" preludeContext guardedFirst
+    mapM_ (testStored preludeContext) matches
     mapM_ (testLowering preludeContext) loweredMatches
     testDefaultPosition
 
@@ -105,6 +107,17 @@ guardedFirst =
 -- | the matches whose branches the lowering has to order by itself.
 loweredMatches :: [Match]
 loweredMatches = [match | match <- matches, matchInput match `elem` ["Bool", "Int"], matchLabel match `notElem` ["two branches for one constructor", "two branches for one literal"]]
+
+{- | the elaborator keeps no branch that can never run. the number of a hidden branch occurs nowhere else in
+the match, so it is not found in the stored definition.
+-}
+testStored :: Context -> Match -> IO ()
+testStored preludeContext match = do
+    checked <- checkText (matchLabel match) preludeContext (definition match)
+    let stored = maybe "" show (Map.lookup (Identifier "pick") (contextValues checked))
+        number value = "LitInt " ++ Text.unpack value ++ ")"
+    assert (number (matchResult match) `List.isInfixOf` stored || matchResult match == "1") (matchLabel match ++ ": the branch that runs is not stored")
+    assert (not (number (matchLater match) `List.isInfixOf` stored)) (matchLabel match ++ ": a branch that never runs is stored")
 
 {- | the core reads a stored match in the written order when the elaborator did not cut it. the body of a
 checked definition is replaced by the text of the match, and the equation is judged by the core alone.

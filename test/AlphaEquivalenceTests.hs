@@ -28,6 +28,7 @@ testAlphaEquivalence :: Context -> IO ()
 testAlphaEquivalence preludeContext = do
     mapM_ testPlace places
     mapM_ testSubstitution places
+    mapM_ testHiding places
     testFreeAgainstBound
     testSeveralAtOnce
     testCompiledRows
@@ -93,6 +94,13 @@ testSubstitution (label, place) =
     far = (numbered 70, numbered 71)
     replacements (first, second) = [Variable first, Variable second, Application Explicit (Variable first) (Variable second)]
     substituted names chosen replacement = substitute target replacement (place names (Application Explicit (Variable (chosen names)) (Variable target)))
+
+-- | a binder hides an outer variable of its name, so nothing is put in for its own uses.
+testHiding :: (String, Place) -> IO ()
+testHiding (label, place) =
+    assert (and [substitute (chosen names) (Variable (numbered 9)) (bound names chosen) == bound names chosen | names <- pairs, chosen <- [fst, snd]]) (label ++ ": a bound variable is replaced")
+  where
+    bound names chosen = place names (Variable (chosen names))
 
 -- | a free variable is never the bound one of the other side, also when they have one name.
 testFreeAgainstBound :: IO ()
