@@ -2,7 +2,7 @@
 
 -- author: Walter Linhares
 -- created: 2026-11-29
--- modified: 2026-12-24
+-- modified: 2026-12-25
 module Evaluation.Equality
     ( areConvertible
     , areDefinitionallyEqual
@@ -184,10 +184,15 @@ equalNeutral scope (NPrimOp o1 as1) (NPrimOp o2 as2) =
 equalNeutral scope (NByRun v1) (NByRun v2) =
     equalVal scope v1 v2
 equalNeutral scope c1@(NCase t1 _ _) c2@(NCase t2 _ _) =
-    equalNeutral scope t1 t2
-        && let (e1, e2) = quoteNeutralPair (scopeDepth scope) c1 c2
-            in alphaEquivalent e1 e2
+    equalNeutral scope t1 t2 && equalWritten scope c1 c2
+equalNeutral scope local1@NLocal{} local2@NLocal{} = equalWritten scope local1 local2
 equalNeutral _ _ _ = False
+
+{- | compare two stuck terms that hold unevaluated branches or definitions, by writing both out.
+the values that they captured are put in for their names, so terms with other captured values differ.
+-}
+equalWritten :: TypeScope -> Neutral -> Neutral -> Bool
+equalWritten scope left right = uncurry alphaEquivalent (quoteNeutralPair (scopeDepth scope) left right)
 
 equalPackedCons :: TypeScope -> Text -> [(Visibility, Value)] -> Bool
 equalPackedCons scope s args =

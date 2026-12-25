@@ -13,13 +13,15 @@ module Evaluation.Eval (
     vApp,
 ) where
 
-import AST (CaseBranch (..), Clause (..), Expression (..), Guard (..), GuardedRhs (..), Identifier (..), Literal (..), Pattern (..), PrimOp (..), QuotientConstant (..), Statement (..), Visibility (..), explicitPatterns, hiddenPatternNames, quotientArity)
+import AST (CaseBranch (..), Expression (..), Guard (..), GuardedRhs (..), Identifier (..), Literal (..), Pattern (..), PrimOp (..), QuotientConstant (..), Statement (..), Visibility (..), explicitPatterns, hiddenPatternNames, quotientArity)
+import Data.Maybe (mapMaybe)
+import qualified Data.Set as Set
 import qualified Data.Text as Text
 import qualified Data.Text.IO as TextIO
+import Evaluation.LocalBlock (LocalDefinition (..), localDefinition, recursiveNames, statementsBehind)
 import Evaluation.Primitive (applyPrimOp, primitiveArity, valueToText)
 import Evaluation.Value (Closure (..), Environment, Neutral (..), Value (..), castsAreErased, insertVar, lookupVar, blockedOnSkippedField, proofConstructorArity, skippedFieldMessage, skippedFieldValue, unwrapGlued)
 import LiteralSemantics (literalPatternMatches)
-import PatternMatch (compileClauses)
 import System.IO (hFlush, stdout)
 
 instantiateClosure :: Closure -> Value -> Value
@@ -122,22 +124,28 @@ matchBranches env value (CaseBranch pat rhss wheres : branches) =
         MatchFailed -> matchBranches env value branches
         MatchStuck -> MatchStuck
 
+{- | brings a block of local definitions into scope.
+
+the value of a definition that is partial or that calls itself is folded: it keeps the block and the
+values around it, so two of them are equal only when what they captured is equal. a partial one has no other
+value, since the checker never unfolds it. every other definition is its body, and a run, which compares
+nothing, takes every definition as its body.
+-}
 insertWheres :: Environment -> [Statement] -> Environment
-insertWheres env [] = env
-insertWheres env statements = env'
+insertWheres env statements = inner
   where
-    env' = foldl insertOne env statements
-    insertOne acc (Definition True name _ _) =
-        insertVar name (VNeutral (NVar name)) acc
-    insertOne acc (Definition False name _ defExpr) =
-        insertVar name (evaluate env' defExpr) acc
-    insertOne acc (FunctionDefinition True name _ _) =
-        insertVar name (VNeutral (NVar name)) acc
-    insertOne acc (FunctionDefinition False name mType clauses) =
-        insertVar name (evaluate env' (compileClauses mType clauses)) acc
-    insertOne acc (FunctionClause clause) =
-        insertVar (clauseName clause) (evaluate env' (compileClauses Nothing [clause])) acc
-    insertOne acc _ = acc
+    inner = foldl insertOne env (mapMaybe localDefinition statements)
+    insertOne scope definition = insertVar (localName definition) (localValue definition) scope
+    localValue definition
+        | castsAreErased env = value
+        | localIsPartial definition = VNeutral folded
+        | Set.member name recursive = VGlued folded value
+        | otherwise = value
+      where
+        name = localName definition
+        value = evaluate inner (localBody definition)
+        folded = NLocal name (statementsBehind name statements) env
+    recursive = recursiveNames statements
 
 evalGuards :: Environment -> [GuardedRhs] -> MatchResult Value
 evalGuards _ [] = MatchFailed

@@ -32,6 +32,7 @@ import System.Exit (exitFailure)
 import TypeChecker (Context (..), TypeDiagnostic (..), checkStatements, emptyContext, synthesize)
 import TypeChecker.Declarations.Data (checkDataDeclaration)
 import TypeChecker.Meta (orderedMetaIds)
+import TypeChecker.RunEnvironment (runtimeEnvironment)
 import TypeChecker.Types (TypeError (..), UnivConstraint (..))
 import TypeChecker.Universe (checkConstraints)
 
@@ -52,13 +53,13 @@ tryDefine context source = case parseProgramWith (contextFixities context) sourc
         Left err -> Left ("type error: " ++ show err)
         Right (updated, _, _) -> Right updated
 
--- | parses, elaborates, and evaluates an expression in the given context.
+-- | parses, elaborates, and evaluates an expression as a run in the given context does.
 tryEval :: Context -> Text -> Either String Value
 tryEval context source = case parseExpressionWith (contextFixities context) source of
     Left err -> Left ("parse error: " ++ show err)
     Right expression -> case synthesize context expression of
         Left err -> Left ("type error: " ++ show err)
-        Right (elaborated, _, _) -> Right (evaluate (contextRuntimeEnv context) elaborated)
+        Right (elaborated, _, _) -> Right (evaluate (runtimeEnvironment context) elaborated)
 
 -- | runs one regression probe and returns all failures it observes.
 runProbe :: Context -> Probe -> IO [String]

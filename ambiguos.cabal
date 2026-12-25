@@ -89,6 +89,7 @@ library
                     , Evaluation.Value
                     , Evaluation.Primitive
                     , Evaluation.Eval
+                    , Evaluation.LocalBlock
                     , Evaluation.Quote
                     , Evaluation.TypeSort
                     , Evaluation.Equality
@@ -233,6 +234,7 @@ test-suite ambiguos-test
                     , CoreBudgetTests
                     , CoreExplainTests
                     , CoreTermTests
+                    , LocalDefinitionTests
                     , MetavariableScopeTests
                     , PreludeTrustTests
                     , UnsolvedImplicitTests

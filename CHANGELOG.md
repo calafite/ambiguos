@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+- **Breaking:** Compare a local definition with the values that it captured. A `partial` constant or a recursive function in a `where` block was compared by its name, so `f n = p where { partial p :: Nat; p = n }` gave `f Zero` and `f (Succ Zero)` as equal, which is a closed `Void` that only the Core refused. The value of such a definition now keeps its block and the values around it, and a term that mentions it writes both out. An equation between two such functions holds when what they captured is equal by computation, and a definition of the block that is not used does not count.
+- Accept a type that computes to one with a local function in it, such as `F n = Unit -> Id Nat (go Zero) Zero where go _ = n`.
 - **Breaking:** Never store a declaration with a metavariable that nothing determined, and never let one leave its place. Five faults of the elaborator, each a closed `Void` that only the Core refused, had this in common, and one exit of every elaboration now excludes them:
   - a hole in a datatype, a record, an alias, a class, an instance or a class default was not reported, and stood for any term. It is an error now, unless a definition reports it as a goal.
   - the kind of a record parameter was stored before its metavariable was replaced, so `record Box (a :: _) :: Type` took a type of any size.

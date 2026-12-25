@@ -2,7 +2,7 @@
 
 -- author: Walter Linhares
 -- created: 2026-11-29
--- modified: 2026-12-23
+-- modified: 2026-12-25
 
 module Evaluation.Value (
     Environment,
@@ -30,7 +30,7 @@ module Evaluation.Value (
     unwrapGlued,
 ) where
 
-import AST (BindingKey, CaseBranch (..), Expression (..), Identifier (..), Literal (..), PrimOp (..), PrimType (..), AxiomConstant, QuotientConstant, UniverseLevel (..), Visibility (..), bindingKey, identifierForBindingKey, isSourceIdentifier)
+import AST (BindingKey, CaseBranch (..), Expression (..), Identifier (..), Literal (..), PrimOp (..), PrimType (..), AxiomConstant, QuotientConstant, Statement, UniverseLevel (..), Visibility (..), bindingKey, identifierForBindingKey, isSourceIdentifier)
 import qualified Data.Map.Lazy as Map
 import Data.Set (Set)
 import qualified Data.Set as Set
@@ -84,6 +84,8 @@ data Neutral
     | NStuck !Value
     | NPrimOp !PrimOp ![Value]
     | NByRun Value
+    | NLocal !Identifier ![Statement] !Environment
+    -- ^ a local definition that cannot be written out: its name, the definitions of its block that it needs, and the values around the block.
     deriving (Eq, Show)
 
 -- | creates an empty lexical environment for expression evaluation.

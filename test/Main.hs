@@ -67,6 +67,7 @@ import InferenceTests (testInference)
 import IdentityTests (testIdentity)
 import InjectivityTests (testInjectivity)
 import IrrelevanceTests (testIrrelevance)
+import LocalDefinitionTests (testLocalDefinitions)
 import MetavariableScopeTests (testMetavariableScope)
 import ModuleMergeTests (testModuleMerge)
 import PreludeTrustTests (testPreludeTrust)
@@ -194,6 +195,7 @@ main = do
     testCoreBudget preludeContext
     testUnsolvedImplicit preludeContext
     testMetavariableScope preludeContext
+    testLocalDefinitions preludeContext
     testRegressions preludeContext
     testProperties preludeContext
     putStrLn "ok"

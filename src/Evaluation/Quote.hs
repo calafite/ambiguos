@@ -14,7 +14,7 @@ module Evaluation.Quote (
     normalize,
 ) where
 
-import AST (CaseBranch (..), Clause (..), Expression (..), Guard (..), GuardedRhs (..), Identifier (..), PrimOp, QuotientConstant (..), Statement (..), Visibility (..))
+import AST (CaseBranch (..), Clause (..), Expression (..), Guard (..), GuardedRhs (..), Identifier (..), Literal (..), Pattern (..), PrimOp, QuotientConstant (..), Statement (..), Visibility (..))
 import Data.Map.Strict (Map)
 import qualified Data.Map.Strict as Map
 import Data.Set (Set)
@@ -22,7 +22,7 @@ import qualified Data.Set as Set
 import qualified Data.Text as Text
 import Evaluation.Eval (evaluate, instantiateClosure)
 import Evaluation.Primitive (primitiveArity, primitiveVisibilities)
-import Evaluation.Value (Closure (..), Environment, Neutral (..), Value (..), environmentEntries, environmentLookup, environmentNames, unwrapGlued)
+import Evaluation.Value (Closure (..), Environment, Neutral (..), Value (..), castsAreErased, environmentEntries, environmentLookup, environmentNames, unwrapGlued)
 import SourceResolution (resolveExpression)
 import Substitution (freeVariables, freshIdentifier, patternBindings, statementBindings, substitute, substituteAll)
 
@@ -109,7 +109,7 @@ quoteAt depth val = case val of
     VVoidType -> pureQR VoidType
     VNeutral neu -> quoteNeutralRes depth neu
     VGlued neu unfolded ->
-        if isBlockedOnEliminator unfolded
+        if isLocalName neu || isBlockedOnEliminator unfolded
             then quoteNeutralRes depth neu
             else quoteAt depth unfolded
     VMetaVar _ -> pureQR (Hole Nothing)
@@ -203,6 +203,25 @@ quoteNeutralRes depth neutralTerm = case neutralTerm of
         foldPrimitive operation (map (quoteAt depth) args)
     NByRun inner ->
         mapQR ByRun (quoteAt depth inner)
+    NLocal name statements env ->
+        quoteNeutralCase depth blockTarget (blockBranches name statements) env
+
+{- | what a local definition is matched on when it is written out.
+a block has no form of its own outside of a branch, so it is written as a match on a number whose one
+branch fits always, holds the block and returns the name. that evaluates to the same definition again.
+-}
+blockTarget :: Neutral
+blockTarget = NStuck (VLit (LitInt 0))
+
+-- | the one branch of the match described above.
+blockBranches :: Identifier -> [Statement] -> [CaseBranch]
+blockBranches name statements = [CaseBranch PatWild [GuardedRhs [] (Variable name)] statements]
+
+-- | tells whether a stuck term is a local definition itself, which must stay folded, since its body mentions it again.
+isLocalName :: Neutral -> Bool
+isLocalName neutral = case neutral of
+    NLocal{} -> True
+    _ -> False
 
 -- | quotes case branches while closing over variables from the environment.
 quoteNeutralCase :: Int -> Neutral -> [CaseBranch] -> Environment -> QuoteResult
@@ -381,6 +400,7 @@ isEliminatorNeutral neu = case neu of
     NPrimOp{} -> True
     NApp fn _ _ -> isEliminatorNeutral fn
     NStuck inner -> isBlockedOnEliminator inner
+    NLocal{} -> True
     _ -> False
 
 -- | detects an environment binding that evaluates back to its own variable.
@@ -389,9 +409,19 @@ isSelfBinding name value = case value of
     VNeutral (NVar other) -> other == name
     _ -> False
 
--- | detects a recursive definition before unfolding it during quotation.
+{- | detects a definition whose name stays when a term is written out, since its body mentions it again.
+only a definition of the module may stay a name, because it captured nothing. a run has no folded
+values, so there every definition that calls itself stays a name, and a run compares nothing.
+-}
 isRecursiveDefinition :: Identifier -> Value -> Bool
-isRecursiveDefinition name value = case unwrapGlued value of
+isRecursiveDefinition name value = case value of
+    VGlued (NVar other) unfolded -> other == name && callsItself name unfolded
+    VLambda _ _ _ closure -> castsAreErased (closureEnv closure) && callsItself name value
+    _ -> False
+
+-- | tells whether the environment of a function gives its name the same function.
+callsItself :: Identifier -> Value -> Bool
+callsItself name value = case unwrapGlued value of
     VLambda _ param _ (Closure closureParameter body closureEnvironment) ->
         case fmap unwrapGlued (environmentLookup name closureEnvironment) of
             Just (VLambda _ param' _ (Closure closureParameter' body' _)) ->
@@ -483,12 +513,7 @@ quoteWeakHeadClosure outerEnv _param (Closure cParam cBody cEnv) =
 isWeakHeadRecursive :: Identifier -> Value -> Bool
 isWeakHeadRecursive name value = case value of
     VGlued (NVar other) _ -> other == name
-    VLambda _ param _ (Closure closureParameter body closureEnvironment) ->
-        case environmentLookup name closureEnvironment of
-            Just (VLambda _ param' _ (Closure closureParameter' body' _)) ->
-                param == param' && closureParameter == closureParameter' && body == body'
-            Just (VGlued (NVar other) _) -> other == name
-            _ -> False
+    VLambda _ _ _ closure -> castsAreErased (closureEnv closure) && callsItself name value
     _ -> False
 
 -- | quotes a neutral value and closes over required case-branch variables.
@@ -542,6 +567,8 @@ quoteWeakHeadNeutral outerEnv neutralTerm = case neutralTerm of
         foldl (\function (visibility, argument) -> Application visibility function (quoteWeakHeadSub outerEnv argument)) (PrimOp operation) (zip (primitiveVisibilities operation) args)
     NByRun inner ->
         ByRun (quoteWeakHeadSub outerEnv inner)
+    NLocal name statements env ->
+        quoteWeakHeadNeutral outerEnv (NCase blockTarget (blockBranches name statements) env)
 
 -- | fully normalizes an expression by evaluating under binders.
 normalize :: Environment -> Expression -> Expression

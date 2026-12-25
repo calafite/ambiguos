@@ -1,6 +1,6 @@
 -- author: Walter Linhares
 -- created: 2026-12-24
--- modified: 2026-12-24
+-- modified: 2026-12-25
 
 {- | whether a type, given as a value, is a proposition.
 
@@ -23,6 +23,7 @@ module Evaluation.TypeSort (
 import AST (CaseBranch (..), GuardedRhs (..), Identifier, QuotientConstant (..), UniverseLevel (..), Visibility (..))
 import Data.Maybe (listToMaybe)
 import Evaluation.Eval (evaluate, insertWheres, instantiateClosure, vApp)
+import Evaluation.LocalBlock (typeInBlock)
 import Evaluation.Value (Environment, Neutral (..), Value (..), insertVar, unwrapGlued)
 import Substitution (patternBindings)
 
@@ -109,4 +110,5 @@ neutralType scope neutral = case neutral of
     NJ _ _ motive _ right proof -> Just (vApp Explicit (vApp Explicit motive right) (VNeutral proof))
     NQuotLift _ _ target _ _ _ -> Just target
     NAbort target _ -> Just target
+    NLocal name statements environment -> evaluate (insertWheres environment statements) <$> typeInBlock name statements
     _ -> Nothing
