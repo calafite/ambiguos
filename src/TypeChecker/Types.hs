@@ -139,6 +139,7 @@ data DataInfo = DataInfo
 
 data TypeError
     = UnboundVariable Identifier
+    | SolutionsNotChecked
     | VariableOutOfScope Identifier
     | QualifiedImportClash Identifier [Identifier]
     | TypeMismatch
@@ -241,6 +242,8 @@ data Context = Context
     -}
     , contextRunFacts :: [(Identifier, Expression, Integer)]
     , contextActiveDefinitions :: Set Identifier
+    , contextNextMeta :: !Int
+    {- ^ the number of the next metavariable. it only grows, so no two of a program share a number. -}
     , contextCoreBudget :: Maybe Int
     {- ^ the steps that one comparison of the core may take, when the user asked for more than usual. -}
     , contextTrustedNames :: Set Identifier
@@ -322,6 +325,7 @@ emptyContext =
         , contextRunFacts = []
         , contextEscaped = []
         , contextActiveDefinitions = Set.empty
+        , contextNextMeta = 0
         , contextCoreBudget = Nothing
         , contextTrustedNames = Set.empty
         }
@@ -608,6 +612,10 @@ data ElabState = ElabState
     , univSolved :: !Bool
     , pendingInstances :: ![(Expression, Context, Expression)]
     , elabRunFacts :: ![(Identifier, Expression, Integer)]
+    , foreignSolutions :: !(Set Int)
+    -- ^ the metavariables that were solved where a variable of theirs has another type or value than where they were made.
+    , solutionsChecked :: !Bool
+    -- ^ whether every solution so far was compared with the type of its metavariable.
     , nextAddedNumber :: !Integer
     -- ^ the odd number that the next binder added by the elaborator gets.
     , enteredNumbers :: !(Set LocalId)
@@ -630,6 +638,8 @@ initialElabState =
         , univSolved = False
         , pendingInstances = []
         , elabRunFacts = []
+        , foreignSolutions = Set.empty
+        , solutionsChecked = True
         , nextAddedNumber = 1
         , enteredNumbers = Set.empty
         }
@@ -704,15 +714,29 @@ mergeRunFacts facts ctx =
 meta nothing determined. every declaration, definition, instance, run fact and
 repl expression leaves the checker through this function, so a hole cannot be
 stored in a context: a stored meta would stand for any term of its type.
-metas that came from a written hole stay legal, since they are reported as
-goals. the result is scanned only when the final state has such a meta.
+only a written hole that the result reports as a goal stays legal, and a program with a goal is not accepted.
+
+numbers of metas go on from those of the given context and are handed on with the new one, so a meta
+that an earlier declaration left as a goal is never taken for one of this declaration.
 -}
-runElab :: StoredResult a => Elab a -> Either TypeDiagnostic a
-runElab action = do
-    (result, finalState) <- runStateT action initialElabState
-    requireNoLeftoverMetas finalState (storedExpressions result)
+runElab :: StoredResult a => Context -> Elab a -> Either TypeDiagnostic a
+runElab context action = do
+    (result, finalState) <- runStateT action initialElabState{nextMetaId = contextNextMeta context}
+    let added = concatMap orderedMetaIds (storedExpressions context result)
+    requireNoLeftoverMetas (contextNextMeta context) finalState (reportedGoals result) added
+    requireCheckedSolutions finalState result
     requireClosed (escapedVariables result)
-    pure result
+    pure (continueMetas (nextMetaId finalState) result)
+
+{- | refuses to store a declaration whose solved metas were not compared with their types.
+the comparison is a step of the elaboration, since it can still decide a universe level, so a
+declaration that leaves it out is a fault of the checker. it must stop the program: a type could hide a
+level in a meta, and a proof found in a branch could be stored where it proves something else.
+-}
+requireCheckedSolutions :: StoredResult a => ElabState -> a -> Either TypeDiagnostic ()
+requireCheckedSolutions finalState result
+    | solutionsChecked finalState || not (keepsDeclarations result) = Right ()
+    | otherwise = Left (plainDiagnostic SolutionsNotChecked){diagTrace = elabTrace finalState}
 
 {- | refuses a result that stores a global name with an unbound variable.
 the checker binds every variable where it brings it into scope, so this finds a fault of the checker
@@ -729,24 +753,19 @@ requireClosed escaped = case escaped of
 requireScoped :: Context -> Expression -> Elab ()
 requireScoped context expression = mapM_ (throwError . VariableOutOfScope) (unboundVariables (contextLocals context) expression)
 
-{- | decides whether stored expressions keep an implicit argument or an
-instance that nothing determined, and builds the error for the first one.
-a leftover instance is reported as a missing instance, any other meta as
-an implicit argument that cannot be synthesized.
+{- | refuses a stored meta that nothing determined, and builds the error for the first one.
+a leftover instance is reported as a missing instance, any other meta as an implicit argument that cannot
+be synthesized. the metas are those of the expressions as they are stored, so one that has a solution
+which was not put in its place is refused as well. a meta with a number below the first one of
+this elaboration belongs to a goal that an earlier declaration reported.
 -}
-requireNoLeftoverMetas :: ElabState -> [Expression] -> Either TypeDiagnostic ()
-requireNoLeftoverMetas finalState stored
-    | Map.null leftovers = Right ()
-    | otherwise = case [(mId, info) | mId <- storedIds, Just info <- [Map.lookup mId leftovers]] of
-        [] -> Right ()
-        (mId, info) : _ -> Left (leftoverDiagnostic finalState mId info)
+requireNoLeftoverMetas :: Int -> ElabState -> [Goal] -> [Int] -> Either TypeDiagnostic ()
+requireNoLeftoverMetas firstNumber finalState goals stored = case filter isLeftover stored of
+    [] -> Right ()
+    mId : _ -> Left (maybe (plainDiagnostic (CannotSynthesizeImplicit Nothing (MetaVar mId))) (leftoverDiagnostic finalState mId) (Map.lookup mId (metaRegistry finalState)))
   where
-    substitutions = metaSubst finalState
-    leftovers =
-        Map.filterWithKey
-            (\mId info -> not (metaIsUserHole info) && Map.notMember mId substitutions)
-            (metaRegistry finalState)
-    storedIds = concatMap (orderedMetaIds . zonkExpr substitutions) stored
+    reported = Set.fromList (map goalId goals)
+    isLeftover mId = mId >= firstNumber && Set.notMember mId reported
 
 {- | builds the diagnostic for one leftover meta at the place it was created. -}
 leftoverDiagnostic :: ElabState -> Int -> MetaInfo -> TypeDiagnostic
@@ -767,69 +786,101 @@ leftoverDiagnostic finalState mId info =
         constraint : _ -> NoInstanceFound constraint
         [] -> CannotSynthesizeImplicit (metaInfoName info) expected
 
-{- | the expressions a checked declaration keeps, listed so the runner can look
-for metas that nothing determined. a context lists everything it stores, and
-the entries already present were scanned when they were added.
+{- | what a result of an elaboration keeps, so the runner can look for metas that nothing determined.
+the entries that the context had before were scanned when they were added.
 -}
 class StoredResult a where
-    storedExpressions :: a -> [Expression]
+    -- | the expressions that the result adds to the given context.
+    storedExpressions :: Context -> a -> [Expression]
 
     -- | the global names of a result with a variable they leave unbound.
     escapedVariables :: a -> [(Identifier, Identifier)]
     escapedVariables _ = []
 
+    -- | the goals that the result reports to the user.
+    reportedGoals :: a -> [Goal]
+    reportedGoals _ = []
+
+    -- | whether the result is a context with new declarations.
+    keepsDeclarations :: a -> Bool
+    keepsDeclarations _ = False
+
+    -- | hands the number of the next meta on to the context of the result.
+    continueMetas :: Int -> a -> a
+    continueMetas _ = id
+
 instance StoredResult Expression where
-    storedExpressions expression = [expression]
+    storedExpressions _ expression = [expression]
 
 instance StoredResult Bool where
-    storedExpressions _ = []
+    storedExpressions _ _ = []
 
 instance StoredResult () where
-    storedExpressions _ = []
+    storedExpressions _ _ = []
 
 instance StoredResult Identifier where
-    storedExpressions _ = []
+    storedExpressions _ _ = []
 
 instance StoredResult Goal where
-    storedExpressions _ = []
+    storedExpressions _ _ = []
+    reportedGoals goal = [goal]
 
 instance StoredResult Visibility where
-    storedExpressions _ = []
+    storedExpressions _ _ = []
 
 instance StoredResult RecordField where
-    storedExpressions field = [recordFieldType field]
+    storedExpressions _ field = [recordFieldType field]
 
 instance StoredResult a => StoredResult [a] where
-    storedExpressions = concatMap storedExpressions
+    storedExpressions base = concatMap (storedExpressions base)
     escapedVariables = concatMap escapedVariables
+    reportedGoals = concatMap reportedGoals
+    keepsDeclarations = any keepsDeclarations
+    continueMetas number = map (continueMetas number)
 
 instance StoredResult a => StoredResult (Maybe a) where
-    storedExpressions = concatMap storedExpressions
+    storedExpressions base = concatMap (storedExpressions base)
     escapedVariables = concatMap escapedVariables
+    reportedGoals = concatMap reportedGoals
+    keepsDeclarations = any keepsDeclarations
+    continueMetas number = fmap (continueMetas number)
 
 instance (StoredResult a, StoredResult b) => StoredResult (a, b) where
-    storedExpressions (first, second) = storedExpressions first ++ storedExpressions second
+    storedExpressions base (first, second) = storedExpressions base first ++ storedExpressions base second
     escapedVariables (first, second) = escapedVariables first ++ escapedVariables second
+    reportedGoals (first, second) = reportedGoals first ++ reportedGoals second
+    keepsDeclarations (first, second) = keepsDeclarations first || keepsDeclarations second
+    continueMetas number (first, second) = (continueMetas number first, continueMetas number second)
 
 instance (StoredResult a, StoredResult b, StoredResult c) => StoredResult (a, b, c) where
-    storedExpressions (first, second, third) = storedExpressions first ++ storedExpressions second ++ storedExpressions third
-    escapedVariables (first, second, third) = escapedVariables first ++ escapedVariables second ++ escapedVariables third
+    storedExpressions base (first, second, third) = storedExpressions base (first, (second, third))
+    escapedVariables (first, second, third) = escapedVariables (first, (second, third))
+    reportedGoals (first, second, third) = reportedGoals (first, (second, third))
+    keepsDeclarations (first, second, third) = keepsDeclarations (first, (second, third))
+    continueMetas number (first, second, third) = (continueMetas number first, continueMetas number second, continueMetas number third)
 
 instance (StoredResult a, StoredResult b, StoredResult c, StoredResult d) => StoredResult (a, b, c, d) where
-    storedExpressions (first, second, third, fourth) = storedExpressions (first, second, third) ++ storedExpressions fourth
-    escapedVariables (first, second, third, fourth) = escapedVariables (first, second, third) ++ escapedVariables fourth
+    storedExpressions base (first, second, third, fourth) = storedExpressions base ((first, second), (third, fourth))
+    escapedVariables (first, second, third, fourth) = escapedVariables ((first, second), (third, fourth))
+    reportedGoals (first, second, third, fourth) = reportedGoals ((first, second), (third, fourth))
+    keepsDeclarations (first, second, third, fourth) = keepsDeclarations ((first, second), (third, fourth))
+    continueMetas number (first, second, third, fourth) = (continueMetas number first, continueMetas number second, continueMetas number third, continueMetas number fourth)
 
 instance StoredResult Context where
     escapedVariables = contextEscaped
-    storedExpressions context =
-        Map.elems (contextTypes context)
-            ++ Map.elems (contextValues context)
-            ++ Map.elems (contextPartialWitnesses context)
-            ++ concatMap dataExpressions (Map.elems (contextData context))
-            ++ concatMap recordExpressions (Map.elems (contextRecords context))
-            ++ concatMap (map snd) (Map.elems (contextClassDefaults context))
-            ++ [expression | (_, expression, _) <- contextRunFacts context]
+    keepsDeclarations _ = True
+    continueMetas number context = context{contextNextMeta = max number (contextNextMeta context)}
+    storedExpressions base context =
+        added contextTypes
+            ++ added contextValues
+            ++ added contextPartialWitnesses
+            ++ concatMap dataExpressions (added contextData)
+            ++ concatMap recordExpressions (added contextRecords)
+            ++ concatMap (map snd) (added contextClassDefaults)
+            ++ [expression | (_, expression, _) <- drop (length (contextRunFacts base)) (contextRunFacts context)]
       where
+        added :: (Context -> Map Identifier entry) -> [entry]
+        added table = Map.elems (Map.difference (table context) (table base))
         dataExpressions info =
             [ty | (_, _, ty) <- dataParams info ++ dataIndices info]
                 ++ dataUniverse info

@@ -483,6 +483,7 @@ The test suite (`test/Main.hs`) exercises:
 - **Shared Name Tests** (`test/SharedNameTests.hs`): datatypes that share their name with a constructor, in equations between types and between values.
 - **Run Fact Tests** (`test/RunFactTests.hs`): runs in a branch that assumes something about a global, and recorded runs that nobody made, which the Core has to repeat.
 - **Core Budget Tests** (`test/CoreBudgetTests.hs`): the option that raises the step budget of the Core, in the gate and across an import, and a false statement that stays refused with it.
+- **Metavariable Scope Tests** (`test/MetavariableScopeTests.hs`): holes and implicit arguments that would leave the branch or the declaration they were made in, through the elaborator alone.
 - **Core Term Tests** (`test/CoreTermTests.hs`): substitution in the Core against the textbook definition, on a few thousand open terms.
 - **Reader Agreement Tests** (`test/ReaderAgreementTests.hs`): random closed terms with values at the edges of each type, whose value the kernel, the Core and a run have to share with a small semantics that is written apart from them.
 - **Operator Meaning Tests** (`test/OperatorMeaningTests.hs`): operators that a program declares itself, as functions and as methods, in every way to write a use, by computation and by a run.

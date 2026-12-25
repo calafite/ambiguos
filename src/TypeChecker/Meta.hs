@@ -2,7 +2,7 @@
 
 -- author: Walter Linhares
 -- created: 2026-11-16
--- modified: 2026-12-24
+-- modified: 2026-12-25
 
 module TypeChecker.Meta (
     freshMetaId,
@@ -19,6 +19,8 @@ module TypeChecker.Meta (
     isLinear,
     pruneMetas,
     solvePattern,
+    recordSolution,
+    readsDifferently,
     applyCodomain,
     nameSignatureParameters,
     generalizeInference,
@@ -462,7 +464,7 @@ pruneMetas rootMetaId validVars expr = case expr of
                                             recordMeta (metaIsUserHole info) k'Id (metaInfoName info) prunedCtx zPrunedExp
                                             when (metaIsDeclared info) (markMetaDeclared k'Id)
                                             let k'Expr = MetaVar k'Id
-                                            modify (\s -> s{metaSubst = Map.insert k k'Expr (metaSubst s)})
+                                            recordSolution False k k'Expr
                                             pure k'Expr
                     Nothing -> pure (MetaVar k)
     Application vis f a -> Application vis <$> pruneMetas rootMetaId validVars f <*> pruneMetas rootMetaId validVars a
@@ -555,8 +557,30 @@ solvePattern ctx mId spine rhs = do
                     if occursIn mId reZonkedRhs
                         then throwError (OccursCheckFailed mId reZonkedRhs)
                         else do
-                            let solution = foldr abstractParameter reZonkedRhs spine
-                            modify (\s -> s{metaSubst = Map.insert mId solution (metaSubst s)})
+                            let origin = maybe ctx metaInfoContext (Map.lookup mId reg)
+                            recordSolution (readsDifferently ctx origin) mId (foldr abstractParameter reZonkedRhs spine)
+
+{- | stores the solution of a metavariable. the flag tells that it was found where a variable of the metavariable
+has another type or value, as in a branch of a match, so its type there says nothing about the place
+where the metavariable stands. such a solution is compared with the type later, when both are known.
+-}
+recordSolution :: Bool -> Int -> Expression -> Elab ()
+recordSolution isForeign metaId solution =
+    modify
+        ( \s ->
+            s
+                { metaSubst = Map.insert metaId solution (metaSubst s)
+                , solutionsChecked = False
+                , foreignSolutions = if isForeign then Set.insert metaId (foreignSolutions s) else foreignSolutions s
+                }
+        )
+
+-- | tell whether a scope gives a variable of another scope a different type or value, or does not have it.
+readsDifferently :: Context -> Context -> Bool
+readsDifferently scope origin = any differs (contextLocals origin)
+  where
+    differs name = differsIn contextValues name || differsIn contextTypes name
+    differsIn table name = Map.lookup name (table scope) /= Map.lookup name (table origin)
 
 {- | a function of one variable of the scope, whose parameter has a number of its own.
 the variable stays in scope, so the parameter must differ from it, or an expression that mentions the
@@ -595,7 +619,7 @@ forgetVariable name metaId = do
                 replacement <- freshMetaId
                 recordMeta (metaIsUserHole info) replacement (metaInfoName info) context{contextTypes = Map.delete name (contextTypes context), contextLocals = filter (/= name) (contextLocals context)} expected
                 when (metaIsDeclared info) (markMetaDeclared replacement)
-                modify (\s -> s{metaSubst = Map.insert metaId (MetaVar replacement) (metaSubst s)})
+                recordSolution False metaId (MetaVar replacement)
         _ -> pure ()
 
 {- | reads the names that a body takes from its signature.

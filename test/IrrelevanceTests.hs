@@ -2,7 +2,7 @@
 
 -- author: Walter Linhares
 -- created: 2026-12-23
--- modified: 2026-12-24
+-- modified: 2026-12-25
 module IrrelevanceTests (testIrrelevance, sharedTrees) where
 
 import AST (CaseBranch (..), Expression (..), Guard (..), GuardedRhs (..), Identifier (..), Pattern (..), Visibility (..))
@@ -243,12 +243,12 @@ assertAttackRejected base (label, source, expected) = do
 testUnifier :: Context -> IO ()
 testUnifier base = do
     let name = Variable . Identifier
-        unifies left right = isRight (runElab (unify base left right))
+        unifies left right = isRight (runElab base (unify base left right))
     assert (unifies (name "LeftChoice") (name "RightChoice")) "two proofs of one proposition unify"
     assert (not (unifies (name "LeftChoice") (name "OnlyOther"))) "proofs of different propositions do not unify"
     assert (not (unifies (name "Choice") (name "Other"))) "two propositions do not unify"
     assert (not (unifies (name "Zero") (Application Explicit (name "Succ") (name "Zero")))) "different numbers do not unify"
-    assert (isLeft (runElab (unify base (name "Zero") (name "LeftChoice")))) "a number and a proof do not unify"
+    assert (isLeft (runElab base (unify base (name "Zero") (name "LeftChoice")))) "a number and a proof do not unify"
 
 -- | variables bound by a case pattern are never read as proofs, even when the fresh
 -- name chosen for one of them collides with a proof that is in scope.
@@ -259,7 +259,7 @@ testPatternBinders base = do
         branch body = CaseBranch (PatCon (Identifier "Succ") [PatVar (Identifier "c")]) [GuardedRhs [] body] []
         caseOf body = Case (name "s") Nothing [branch body]
         caseWith body = Case (name "s") Nothing [CaseBranch (PatCon (Identifier "Succ") [PatWild]) [GuardedRhs [] body] []]
-        unifies left right = isRight (runElab (unify scoped left right))
+        unifies left right = isRight (runElab scoped (unify scoped left right))
     assert (unifies (caseOf (name "c")) (caseOf (name "c"))) "two equal cases unify"
     assert (not (unifies (caseOf (name "c")) (caseOf (name "RightChoice")))) "a pattern variable is not a proof"
     assert (not (unifies (caseOf (name "RightChoice")) (caseOf (name "c")))) "a pattern variable is not a proof on the right either"

@@ -3,7 +3,7 @@
 {-
 author: Walter Linhares
 created: 2026-11-29
-modified: 2026-12-24
+modified: 2026-12-25
 -}
 
 module TypeChecker.Declarations.Definition (
@@ -35,7 +35,9 @@ import TypeChecker.Mutual (
     ElabOps (..),
     checkMutualDefinitionsElab,
     checkPartialWitness,
+    settledPartialWitness,
     elaborateDeclaredTypeWith,
+    elaborateSignatureWith,
     finishElaborationStrictWith,
     finishElaborationWith,
     freeTypeVariables,
@@ -61,8 +63,8 @@ import TypeChecker.Types (
     reserveNumbers,
     runElab,
  )
-import TypeChecker.Unify (requireNoPendingInstances, solvePendingInstances, unify)
-import TypeChecker.Universe (extractUniverseLevel, freshUnivVar, solveUnivConstraints)
+import TypeChecker.Unify (unify)
+import TypeChecker.Universe (freshUnivVar, solveUnivConstraints)
 
 -- | provides expression operations to shared declaration elaboration.
 elabOps :: ElabOps
@@ -78,7 +80,7 @@ checkMutualDefinitions ::
 checkMutualDefinitions context sourceItems = do
     _ <- claimGlobalNames [name | (_, name, _, _) <- sourceItems] context
     items <- resolveDefinitionItems sourceItems
-    runElab $ do
+    runElab context $ do
         (updatedContext, defs) <- checkMutualDefinitionsElab elabOps context items
         goals <- collectUnsolvedGoals
         solveUnivConstraints
@@ -117,6 +119,7 @@ free names are translated only against the current local telescope.
 synthesize :: Context -> Expression -> Either TypeDiagnostic (Expression, Expression, [Goal])
 synthesize context rawExpr =
     runElab
+        context
         ( do
             reserveNumbers (contextLocals context)
             let sourceExpression = resolveExpressionIn (contextLocals context) rawExpr
@@ -141,6 +144,7 @@ check context rawExpr expType =
     let (resolvedExpected, resolvedExpr) =
             resolveExpressionPairIn (contextLocals context) expType rawExpr
      in runElab
+            context
             ( do
                 reserveNumbers (contextLocals context)
                 (elabExpected, _) <- synthesizeElab context resolvedExpected
@@ -168,45 +172,41 @@ checkDefinition isPartial context name maybeDeclaredType bodyTerm = do
     _ <- claimGlobalNames [name] context
     case maybeDeclaredType of
         Nothing ->
-            checkDefinitionWith True isPartial context name Nothing (resolveExpressionIn (contextLocals context) bodyTerm)
+            checkDefinitionWith isPartial context name Nothing (const (resolveExpressionIn (contextLocals context) bodyTerm))
         Just declaredType ->
             let (resolvedType, resolvedBody) =
                     resolveExpressionPairIn (contextLocals context) declaredType bodyTerm
-             in checkDefinitionWith True isPartial context name (Just resolvedType) resolvedBody
+             in checkDefinitionWith isPartial context name (Just resolvedType) (const resolvedBody)
 
 {- | checks a definition body and updates its context.
-recursive references use the declared type while values remain unevaluated.
+recursive references use the declared type while values remain unevaluated. the body is given as a function of
+the elaborated type, since clauses are compiled by it. the type and the body are elaborated in one run, so
+a hole of the type is still known when the body is checked.
 -}
 checkDefinitionWith ::
-    Bool ->
     Bool ->
     Context ->
     Identifier ->
     Maybe Expression ->
-    Expression ->
+    (Maybe Expression -> Expression) ->
     Either TypeDiagnostic (Context, Expression, [Goal])
-checkDefinitionWith generalizeDecl isPartial context name maybeDeclaredType bodyTerm =
+checkDefinitionWith isPartial context name maybeDeclaredType bodyFor =
     let traceMsg = "while checking definition '" <> prettyIdentifier name <> "'"
      in runElab
+            context
             ( localTrace traceMsg $
                 do
-                    reserveNumbers (concatMap expressionIdentifiers (bodyTerm : maybe [] pure maybeDeclaredType))
+                    reserveNumbers (concatMap expressionIdentifiers (bodyFor Nothing : maybe [] pure maybeDeclaredType))
                     (zonkedBody, finalType) <-
                         case maybeDeclaredType of
                             Just declaredType -> do
-                                elabDeclType <-
-                                    if generalizeDecl
-                                        then elaborateDeclaredType context declaredType
-                                        else do
-                                            (elabTy, typeUniverse) <- checkIsType context declaredType
-                                            _ <- extractUniverseLevel context typeUniverse
-                                            zonk elabTy
+                                elabDeclType <- elaborateSignatureWith elabOps context (resolveExpressionIn (contextLocals context) declaredType)
                                 -- the name stays neutral during checking so recursive references cannot diverge.
                                 let recursiveContext =
                                         (extendContextType name elabDeclType context)
                                             { contextActiveDefinitions = Set.insert name (contextActiveDefinitions context)
                                             }
-                                elabBody <- checkElab recursiveContext (nameSignatureParameters recursiveContext elabDeclType bodyTerm) elabDeclType
+                                elabBody <- checkElab recursiveContext (nameSignatureParameters recursiveContext elabDeclType (bodyFor (Just elabDeclType))) elabDeclType
                                 finishElaborationStrict
                                 zonkedBodyTerm <- zonk elabBody
                                 zonkedFinalType <- zonk elabDeclType
@@ -220,7 +220,7 @@ checkDefinitionWith generalizeDecl isPartial context name maybeDeclaredType body
                                         (extendContextType name inferredType context)
                                             { contextActiveDefinitions = Set.insert name (contextActiveDefinitions context)
                                             }
-                                (elabBody, rawType) <- synthesizeElab recursiveContext bodyTerm
+                                (elabBody, rawType) <- synthesizeElab recursiveContext (bodyFor Nothing)
                                 unify recursiveContext inferredType rawType
                                 finishElaboration
                                 zonkedType <- zonk rawType
@@ -240,11 +240,8 @@ checkDefinitionWith generalizeDecl isPartial context name maybeDeclaredType body
                     witnessedContext <-
                         if isPartial
                             then do
-                                rawWitness <- checkPartialWitness elabOps context name resolvedType
-                                solvePendingInstances
-                                requireNoPendingInstances
-                                finalWitness <- zonk rawWitness
-                                pure (recordPartialWitness name finalWitness context)
+                                witness <- settledPartialWitness elabOps context name resolvedType
+                                pure (recordPartialWitness name witness context)
                             else pure context
                     rawFacts <- gets elabRunFacts
                     zonkedFacts <- traverse (\(factName, factExpr, steps) -> (,,) factName <$> zonk factExpr <*> pure steps) rawFacts
@@ -278,9 +275,7 @@ checkFunctionDefinitionResolved isPartial context name maybeDeclaredType clauses
         firstClause : _
             | Just clause <- List.find ((/= length (clausePats firstClause)) . length . clausePats) clauses ->
                 Left (plainDiagnostic (ArityMismatch name (length (clausePats firstClause)) (length (clausePats clause))))
-            | otherwise -> do
-                elabDeclared <- traverse (runElab . (\ty -> elaborateDeclaredType context ty >>= \e -> solveUnivConstraints >> zonk e)) maybeDeclaredType
-                checkDefinitionWith False isPartial context name elabDeclared (compileClauses elabDeclared clauses)
+            | otherwise -> checkDefinitionWith isPartial context name maybeDeclaredType (`compileClauses` clauses)
 
 {- | elaborates a declared type using the context's local telescope.
 source references are resolved before universe and meta constraints are created.
@@ -306,6 +301,7 @@ dependent parameter types are checked in order under the accumulated context.
 checkTypeAliasResolved :: Context -> Identifier -> [(Visibility, Identifier, Expression)] -> Expression -> Either TypeDiagnostic Context
 checkTypeAliasResolved context name params body =
     runElab
+        context
         ( localTrace ("while checking type alias '" <> prettyIdentifier name <> "'") $ do
             (elabParams, paramContext) <- elaborateParameters context params
             (elabBody, bodyKind) <- checkIsType paramContext body

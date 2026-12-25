@@ -3,7 +3,7 @@
 {-
 author: Walter Linhares
 created: 2026-12-18
-modified: 2026-12-24
+modified: 2026-12-25
 -}
 
 module Main (main) where
@@ -664,7 +664,7 @@ verifyDirectDataElabClaim = do
             (context, _, _) <- case checkStatements emptyContext [declaration] of
                 Left diagnostic -> fail (show diagnostic)
                 Right result -> pure result
-            case runElab (checkMutualDataDeclarationsElab context [(name, parameters, universe, constructors)]) of
+            case runElab context (checkMutualDataDeclarationsElab context [(name, parameters, universe, constructors)]) of
                 Left diagnostic -> assertCondition (diagError diagnostic == CannotRedefineName name) "direct data elaborator rejects global replacement"
                 Right _ -> fail "the direct data elaborator must not replace an existing global"
         _ -> fail "the direct data elaborator fixture parses as one declaration"
@@ -798,7 +798,7 @@ verifyDirectMutualElabClaim = do
         context = extendContextType name (PrimType PTInt) emptyContext
         operations = ElabOps synthesizeElab checkElab checkIsType
         item = (False, name, Just (PrimType PTInt), Left (Literal (LitInt 2)))
-    case runElab (checkMutualDefinitionsElab operations context [item]) of
+    case runElab context (checkMutualDefinitionsElab operations context [item]) of
         Left diagnostic -> assertCondition (diagError diagnostic == CannotRedefineName name) "direct mutual elaborator rejects global replacement"
         Right _ -> fail "the direct mutual elaborator must not replace an existing global"
 
@@ -813,7 +813,7 @@ verifyDirectMutualElabBinderIdentity = do
         body = Lambda Explicit binder Nothing (Variable binder)
         operations = ElabOps synthesizeElab checkElab checkIsType
         item = (False, name, Just declaredType, Left body)
-    case runElab (checkMutualDefinitionsElab operations emptyContext [item]) of
+    case runElab emptyContext (checkMutualDefinitionsElab operations emptyContext [item]) of
         Right (_, [(_, _, _, Lambda _ resolvedBinder _ (Variable reference))]) -> do
             assertCondition (isJust (identifierLocalId resolvedBinder)) "direct mutual elaborator resolves source binder"
             assertCondition (resolvedBinder == reference) "direct mutual elaborator resolves the binder reference"

@@ -352,6 +352,7 @@ mergeContexts a b = do
                 , contextRunFacts = mergeRunFactLists (contextRunFacts contextA) (contextRunFacts contextB)
                 , contextEscaped = contextEscaped contextA ++ contextEscaped contextB
                 , contextActiveDefinitions = Set.union (contextActiveDefinitions contextA) (contextActiveDefinitions contextB)
+                , contextNextMeta = max (contextNextMeta contextA) (contextNextMeta contextB)
                 , contextCoreBudget = contextCoreBudget contextA
                 , contextTrustedNames = Set.union (contextTrustedNames contextA) (contextTrustedNames contextB)
                 }

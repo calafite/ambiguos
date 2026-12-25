@@ -21,6 +21,7 @@ import Pretty (prettyIdentifier)
 import SourceResolution (resolveStatements)
 import Substitution (freeVariables)
 import TypeChecker.BuiltinData (checkListConstructors)
+import TypeChecker.Declarations.Definition (finishElaborationStrict)
 import TypeChecker.Elaboration (checkElab, checkIsType, synthesizeElab)
 import TypeChecker.Meta (unfoldApp, zonk)
 import TypeChecker.Mutual (ElabOps (..), elaborateDeclaredTypeWith, freeTypeVariables)
@@ -69,8 +70,9 @@ checkMutualDataDeclarations context decls = do
                 ++ concat [map fst constructors | (_, _, _, constructors) <- decls]
             )
             context
-    runElab $ do
+    runElab context $ do
         finalContext <- checkMutualDataDeclarationsElab context decls
+        finishElaborationStrict
         solveUnivConstraints
         zonkDeclared finalContext
   where

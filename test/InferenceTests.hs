@@ -2,7 +2,7 @@
 
 -- author: Walter Linhares
 -- created: 2026-11-29
--- modified: 2026-12-23
+-- modified: 2026-12-25
 
 module InferenceTests (
     testInference,
@@ -31,7 +31,7 @@ testInference = do
     assert (propType == Universe TypeLevel && null propGoals) "Prop inhabits Type"
     ambiguousLevels <- orFail "universe solver defaults to Type, not Prop" (solveConstraints [ULeq (UVar 91) (UVar 91)])
     assert (Map.lookup 91 ambiguousLevels /= Just propRank) "ambiguous universe levels never solve to Prop"
-    case runElab (unify emptyContext (Universe PropLevel) (Universe TypeLevel)) of
+    case runElab emptyContext (unify emptyContext (Universe PropLevel) (Universe TypeLevel)) of
         Left _ -> pure ()
         Right _ -> assert False "Prop and Type do not unify"
     invalidPropSort <- parseOrDie "Prop :: Prop"

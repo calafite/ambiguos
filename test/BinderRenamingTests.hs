@@ -2,7 +2,7 @@
 
 -- author: Walter Linhares
 -- created: 2026-12-24
--- modified: 2026-12-24
+-- modified: 2026-12-25
 
 {- | the rules that keep the numbers of variables apart, each tested on terms built by hand.
 
@@ -158,10 +158,10 @@ testDependentMetavariables :: IO ()
 testDependentMetavariables = do
     assert (numbersFrom (opened emptyContext) == Right [3]) "a binder that a metavariable can mention gets another number"
     assert (numbersFrom (opened inner) == Right [1]) "a binder that a metavariable can mention takes the number of a variable in scope"
-    assert (isRight (runElab (below >>= solvedByBinder))) "a metavariable cannot be solved by the binder above it"
-    assert (isLeft (runElab (below >>= applyCodomain (numbered 3) (Universe TypeLevel) >>= solvedByBinder))) "a codomain keeps a metavariable that mentions the parameter after it was replaced"
-    assert (isLeft (runElab (below >>= asSolution >>= solvedByBinder))) "a solution keeps a metavariable that mentions its parameter"
-    assert (isLeft (runElab (below >>= \body -> unify inner (arrow 3 body) (arrow 5 (variable 5))))) "a metavariable is solved by the variable of two binders below which it was not made"
+    assert (isRight (runElab emptyContext (below >>= solvedByBinder))) "a metavariable cannot be solved by the binder above it"
+    assert (isLeft (runElab emptyContext (below >>= applyCodomain (numbered 3) (Universe TypeLevel) >>= solvedByBinder))) "a codomain keeps a metavariable that mentions the parameter after it was replaced"
+    assert (isLeft (runElab emptyContext (below >>= asSolution >>= solvedByBinder))) "a solution keeps a metavariable that mentions its parameter"
+    assert (isLeft (runElab emptyContext (below >>= \body -> unify inner (arrow 3 body) (arrow 5 (variable 5))))) "a metavariable is solved by the variable of two binders below which it was not made"
   where
     inner = extendContextType (numbered 3) (Universe TypeLevel) emptyContext
     below = freshMeta inner (Universe TypeLevel)
@@ -177,7 +177,7 @@ the binders of a stored definition have negative numbers, and one in scope could
 -}
 testIndexNames :: IO ()
 testIndexNames =
-    assert (either (const False) ((== [(1, Universe TypeLevel), (3, Variable (numbered 1))]) . map index) (runElab (fst <$> peelIndexTelescope context (Variable (Identifier "Family"))))) "an index of a stored kind keeps the number it has there"
+    assert (either (const False) ((== [(1, Universe TypeLevel), (3, Variable (numbered 1))]) . map index) (runElab emptyContext (fst <$> peelIndexTelescope context (Variable (Identifier "Family"))))) "an index of a stored kind keeps the number it has there"
   where
     context = extendContextDefinition (Identifier "Family") (Universe TypeLevel) (Pi Explicit (numbered 2) (Universe TypeLevel) (Pi Explicit (numbered 4) (variable 2) (Universe TypeLevel))) emptyContext
     index (_, name, domain) = (numberOf name, domain)
@@ -185,9 +185,9 @@ testIndexNames =
 -- | no elaboration returns a context in which the stored form of a global name leaves a variable unbound.
 testUnboundVariables :: IO ()
 testUnboundVariables = do
-    mapM_ (\(label, store) -> assert (isLeft (runElab (pure (store (variable 3))))) (label ++ " is stored with an unbound variable")) stores
-    mapM_ (\(label, store) -> assert (isRight (runElab (pure (store (arrow 3 (variable 3)))))) (label ++ " is refused without an unbound variable")) stores
-    assert (isRight (runElab (pure (extendContextType (numbered 5) (variable 3) emptyContext)))) "a local variable may not depend on another"
+    mapM_ (\(label, store) -> assert (isLeft (runElab emptyContext (pure (store (variable 3))))) (label ++ " is stored with an unbound variable")) stores
+    mapM_ (\(label, store) -> assert (isRight (runElab emptyContext (pure (store (arrow 3 (variable 3)))))) (label ++ " is refused without an unbound variable")) stores
+    assert (isRight (runElab emptyContext (pure (extendContextType (numbered 5) (variable 3) emptyContext)))) "a local variable may not depend on another"
   where
     name = Identifier "stored"
     closedType = Universe TypeLevel
@@ -225,7 +225,7 @@ testHiddenFields = do
 
 -- | the numbers of the names that an elaboration gives.
 numbersFrom :: Elab [Identifier] -> Either () [Integer]
-numbersFrom action = either (const (Left ())) (Right . map numberOf) (runElab action)
+numbersFrom action = either (const (Left ())) (Right . map numberOf) (runElab emptyContext action)
 
 -- | the numbers of every name in an expression, where it is bound and where it is used.
 numbersOf :: Expression -> [Integer]

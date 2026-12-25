@@ -291,7 +291,8 @@ synthesizeMetaVariable context i = do
                     pure (MetaVar i, tMeta)
 synthesizeHole :: Context -> Maybe Identifier -> Elab (Expression, Expression)
 synthesizeHole context mName = do
-    tMeta <- freshMeta context (Universe TypeLevel)
+    level <- freshUnivVar
+    tMeta <- freshMeta context (Universe (UVar level))
     mId <- freshMetaId
     recordMeta True mId mName context tMeta
     pure (MetaVar mId, tMeta)

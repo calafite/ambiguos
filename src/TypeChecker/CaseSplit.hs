@@ -64,7 +64,7 @@ caseSplitGoal context goal targetVar = do
     case headExpr of
         Identity
             | [(_, typeA), (_, lhs), (_, rhs)] <- typeArgs ->
-                case runElab (reserveNumbers (contextLocals goalCtx) >> isIdentityReflPossible goalCtx typeA lhs rhs) of
+                case runElab goalCtx (reserveNumbers (contextLocals goalCtx) >> isIdentityReflPossible goalCtx typeA lhs rhs) of
                     Left diag -> Left (renderTypeDiagnostic Nothing Nothing diag)
                     Right True ->
                         Right
@@ -140,6 +140,7 @@ splitDataType goalCtx usedNames targetVar varType dataTypeName typeArgs =
                 constructors = dataConstructors dataInfo
             nonAbsurd <-
                 case runElab
+                    goalCtx
                     ( reserveNumbers (contextLocals goalCtx)
                         >> filterM
                             (\(cName, _) -> isConNonAbsurd goalCtx dataInfo paramExprs indexExprs dataTypeName cName)

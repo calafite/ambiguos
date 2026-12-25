@@ -2,7 +2,7 @@
 
 -- author: Walter Linhares
 -- created: 2026-12-24
--- modified: 2026-12-24
+-- modified: 2026-12-25
 
 {- | recursion as the elaborator accepts it: an argument gets smaller only when the recursor of a
 datatype says so. the refused programs recurse on a value whose type is a variable, or on a field
@@ -18,7 +18,7 @@ import ProbeSupport (assertProbes, checkText)
 import Support (assert)
 import TypeChecker (Context)
 import TypeChecker.Termination (checkMutualTerminationElab, checkTerminationElab)
-import TypeChecker.Types (runElab)
+import TypeChecker.Types (emptyContext, runElab)
 
 -- | run every probe against a context that already has the prelude.
 testTermination :: Context -> IO ()
@@ -56,7 +56,7 @@ testAnalysisAlone context = do
     branch pattern wheres body = CaseBranch pattern [GuardedRhs [] body] wheres
     matching constructor wheres body = Lambda Explicit (Identifier "whole") Nothing (Case (Variable (Identifier "whole")) Nothing [branch (PatCon constructor [PatVar k]) wheres body])
     overNat = matching (Identifier "Succ") []
-    isLoop = either (const True) (const False) . runElab
+    isLoop = either (const True) (const False) . runElab emptyContext
     accepted label definition = assert (not (isLoop (checkTerminationElab context f (function nat nat) definition))) label
     refusedAlone label definition = assert (isLoop (checkTerminationElab context f (function nat nat) definition)) label
 

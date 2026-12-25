@@ -2,6 +2,14 @@
 
 ## [Unreleased]
 
+- **Breaking:** Never store a declaration with a metavariable that nothing determined, and never let one leave its place. Five faults of the elaborator, each a closed `Void` that only the Core refused, had this in common, and one exit of every elaboration now excludes them:
+  - a hole in a datatype, a record, an alias, a class, an instance or a class default was not reported, and stood for any term. It is an error now, unless a definition reports it as a goal.
+  - the kind of a record parameter was stored before its metavariable was replaced, so `record Box (a :: _) :: Type` took a type of any size.
+  - a metavariable of a signature shared its number with one of the body, because the two were elaborated apart. They are elaborated together, and the numbers of a session come from one supply.
+  - a proof that was found in a branch of a match was taken outside of the branch: with an implicit argument made outside, `Refl Bool b` in the branch `True` proved `Id Bool b True` for every `b`. Every such solution is checked against its type where the metavariable was made.
+  - the level behind a hole in a constructor or record field was not compared, so a small type could hold `Type`, which gives Russell's paradox. The witness of a `partial` definition had the same gap.
+- **Breaking:** A signature has to determine its own holes and implicit arguments, as in Lean. `x :: Id Bool _ True; x = Refl Bool True` let the proof choose the statement.
+- Accept a hole for the kind of a record or alias parameter that the declaration determines (`record Big (a :: _) :: Type where element :: a -> Nat`, `type Fam (a :: _) = a -> Nat`).
 - **Breaking:** Refuse a definition that the Core cannot read, and a check that uses up its step budget, in every command. Both were limits that `check`, the REPL, `run` and `compile` passed in silence for a program without propositions, so in such a definition the elaborator was the only check, and a program could reach both on purpose. `check` and `check --core` now refuse the same programs. What is lost until the Core reads it: a recursive `where` or `let` function, a match whose guards may all fail, a match without branches on an equation that needs an induction (`Id Nat n (Succ n)`), and statements that hold by computing with floats or arrays. `core limits` is gone from the output of `check --trust`.
 - Add `--core-steps <n>`, for every command that checks a program, which raises the number of steps that the Core may spend on one comparison. It never accepts what the Core has not finished. `paper/benchmarks/bench_prime_kernel.amb` needs it.
 - Compute an integer operation on literals before it is passed to a function in the Core. A counter was handed on as `((25012 - 1) - 1) - 1`, so every round of a loop computed all earlier rounds again, and `paper/benchmarks/bench_prime_kernel.amb` did not end within 40 million steps. It takes less than 800000 now.
