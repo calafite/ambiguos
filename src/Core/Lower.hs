@@ -588,7 +588,7 @@ lowerCheckedTermWith allowAmbiguous coreEnv mode0 context0 locals0 coreLocals0 e
         lowerLetCase context locals coreLocals expectedCore expression target motive branches = do
             coreScrutinee <- go ValueMode context locals coreLocals Nothing target
             scrutineeType <- case inferCore coreEnv coreLocals coreScrutinee of
-                Just ty -> Right (maybe ty id (whnfMaybe coreEnv ty))
+                Just ty -> Right (withReducedEnds coreEnv (fromMaybe ty (whnfMaybe coreEnv ty)))
                 Nothing -> Left (UnsupportedCaseTarget target)
             let taken = Set.unions [Set.fromList (contextLocals context ++ locals), Map.keysSet (contextTypes context), freeVariables target, maybe Set.empty (freeVariables . snd) motive]
                 scrutVar = freshLocalIdentifier (Identifier "_scrut") taken
@@ -1233,6 +1233,15 @@ defaultPatternBinder pat = case pat of
 
 whnfMaybe :: GlobalEnv -> Term -> Maybe Term
 whnfMaybe env term = either (const Nothing) Just (Core.weakHeadNormalize env term)
+
+{- | the type of an equation with both of its ends in weak head normal form, and any other type as it is.
+the ends decide how a match on the equation is read, and the source form of a stuck match does not tell
+which of its variables are hidden, so they are reduced before they become source terms.
+-}
+withReducedEnds :: GlobalEnv -> Term -> Term
+withReducedEnds env ty = case Core.applicationSpine ty of
+    (Core.Identity, [domain, left, right]) -> Core.applyMany Core.Identity (domain : map (\(visibility, end) -> (visibility, fromMaybe end (whnfMaybe env end))) [left, right])
+    _ -> ty
 
 -- | the definitions that a term mentions.
 coreDefRefs :: Term -> Set Identifier

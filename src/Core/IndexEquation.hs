@@ -23,7 +23,7 @@ module Core.IndexEquation (
 import AST (CaseBranch (..), Expression (..), GuardedRhs (..), Identifier (..), Literal (..), Pattern (..), Visibility (..))
 import Data.Set (Set)
 import qualified Data.Set as Set
-import Substitution (alphaEquivalent, freeVariables, freshLocalIdentifier, freshLocalIdentifiers, substitute)
+import Substitution (alphaEquivalent, freshLocalIdentifier, freshLocalIdentifiers, substitute)
 
 -- | a proof that two values of a type are equal.
 data Equation = Equation
@@ -56,8 +56,7 @@ are matched one below the other, since one of them may be impossible only after 
 simplerMatch :: (Identifier -> Maybe ConstructorShape) -> Set Identifier -> Set Identifier -> Equation -> [CaseBranch] -> Maybe Expression
 simplerMatch shapeOf replaceable names equation branches
     | isReplaceable left
-    , not (isReplaceable right)
-    , Set.disjoint (freeVariables left) (freeVariables right) =
+    , not (isReplaceable right) =
         Just (matchOn (flipped names equation))
     | Literal leftLiteral <- left
     , Literal rightLiteral <- right
@@ -106,7 +105,8 @@ refuted names pattern equation = eliminated (Set.insert unused names) equation m
     motive end = Case end Nothing [CaseBranch pattern [GuardedRhs [] (Pi Explicit unused VoidType VoidType)] [], CaseBranch PatWild [GuardedRhs [] VoidType] []]
 
 {- | the proofs that the fields of two values of one constructor are equal, for the fields that differ.
-each is read off the equation between the values by a function that takes the field out.
+each is read off the equation between the values by a function that takes the field out. fields that agree
+need no equation, and leaving them out keeps the terms short.
 -}
 fieldEquations :: Set Identifier -> Identifier -> ConstructorShape -> [(Visibility, Expression)] -> [(Visibility, Expression)] -> Equation -> [Expression]
 fieldEquations names constructor shape leftArguments rightArguments equation =

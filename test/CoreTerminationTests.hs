@@ -292,10 +292,13 @@ testFunctionsInPlace = do
         call argument = apply (definition "inside") [argument]
         inside body = ("inside", function nat nat, matching nat nat [alternative "Nat" "Zero" 0 zero, alternative "Nat" "Succ" 1 body])
         matched result next = matching nat (function nat nat) [alternative "Nat" "Zero" 0 (lambda nat zero), alternative "Nat" "Succ" 1 (lambda nat (result next))]
+        passing used = [alternative "Nat" "Zero" 0 (lambda nat (call used)), alternative "Nat" "Succ" 1 (lambda nat (call used))]
         whole argument = ("inside", function nat nat, lambda nat (apply (matched call argument) [Bound 0, zero]))
     accepts "a smaller argument of a function in place" (environment [] [inside (apply (lambda nat (call (Bound 0))) [Bound 0])])
     accepts "the smaller one of two arguments" (environment [] [inside (apply (lambda nat (lambda nat (call (Bound 0)))) [Bound 1, Bound 0])])
     accepts "a match inside a function in place that takes more arguments" (environment [] [whole (Bound 1)])
+    accepts "a smaller argument that a match passes on" (environment [] [inside (apply (matching nat (function nat nat) (passing (Bound 0))) [Bound 0, Bound 0])])
+    refuses "a larger argument that a match passes on" "inside" (environment [] [inside (apply (matching nat (function nat nat) (passing (Bound 0))) [Bound 0, Bound 1])])
     refuses "an argument that is not smaller" "inside" (environment [] [inside (apply (lambda nat (call (Bound 0))) [Bound 1])])
     refuses "the other one of two arguments" "inside" (environment [] [inside (apply (lambda nat (lambda nat (call (Bound 1)))) [Bound 1, Bound 0])])
     refuses "the argument beside the match" "inside" (environment [] [whole (Bound 0)])

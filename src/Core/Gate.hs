@@ -110,12 +110,11 @@ verifyExpression goals context expression expressionType = case reported protect
   where
     protected = contextUsesProp context || mentionsProp (propositionNames context) expression
     (_, coreEnvironment) = lowerCheckedContextCollecting context
-    findings = case (lowerCheckedTermWithType context [] (Just expressionType) expression, lowerCheckedType context [] expressionType) of
-        (Right coreTerm, Right coreType) -> judged (Core.inferSort coreEnvironment [] coreType >> Core.check coreEnvironment [] coreTerm coreType)
-        (Right coreTerm, Left failure) -> unread failure : judged (Core.infer coreEnvironment [] coreTerm)
-        (Left failure, _) -> [unread failure]
-    unread = lowerFinding (goalIdentifiers goals) Nothing
-    judged = either (pure . coreErrorFinding) (const [])
+    lowered = (,) <$> lowerCheckedTermWithType context [] (Just expressionType) expression <*> lowerCheckedType context [] expressionType
+    findings = case lowered of
+        Left failure -> [lowerFinding (goalIdentifiers goals) Nothing failure]
+        Right (coreTerm, coreType) ->
+            either (pure . coreErrorFinding) (const []) (Core.inferSort coreEnvironment [] coreType >> Core.check coreEnvironment [] coreTerm coreType)
 
 -- | render a failure from the lowering adapter as a sentence.
 renderLowering :: Either LowerError result -> Either Text result

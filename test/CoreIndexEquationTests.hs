@@ -57,6 +57,9 @@ families =
         , "    CodeOne :: Coded 1"
         , "    CodeTwo :: Coded 2"
         , ""
+        , "data Hidden :: Type where"
+        , "    Hide :: {a b :: Nat} -> Hidden"
+        , ""
         , "data Two :: Type where"
         , "    MkTwo :: Nat -> Nat -> Two"
         ]
@@ -83,6 +86,8 @@ readPrograms =
     , ("a difference that follows from the first field", "noTwo :: (m :: Nat) -> Id Two (MkTwo m m) (MkTwo Zero (Succ Zero)) -> Void\nnoTwo m h = case h of {}\n")
     , ("two numbers are different", "noNumber :: Id Int 1 2 -> Void\nnoNumber h = case h of {}\n")
     , ("two characters are different", "noCharacter :: Id Char 'a' 'b' -> Void\nnoCharacter h = case h of {}\n")
+    , ("hidden fields", "sameHidden :: (a b c d :: Nat) -> Id Hidden (Hide {a} {b}) (Hide {c} {d}) -> Id Two (MkTwo a b) (MkTwo c d)\nsameHidden a b c d h = case h of { Refl -> Refl Two (MkTwo a b) }\n")
+    , ("a default that names the value", "renew :: {n :: Nat} -> Fin (Succ n) -> Fin (Succ n)\nrenew x = case x of { FS i -> FS i; other -> other }\n")
     , ("a variable on the left of a constant", "atZero :: (n :: Nat) -> Id Nat n Zero -> Vec Nat n -> Vec Nat Zero\natZero n h v = case h of { Refl -> v }\n")
     , ("a variable on the left of a constructor", "atNext :: (n m :: Nat) -> Id Nat n (Succ m) -> Vec Nat n -> Vec Nat (Succ m)\natNext n m h v = case h of { Refl -> v }\n")
     ]
