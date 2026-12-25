@@ -31,7 +31,7 @@ import AST (AxiomConstant (..), CaseBranch (..), Clause (..), Expression (..), G
 import qualified Core.Check as Core
 import Core.Explain (explainLowerError, explainValidationError)
 import Core.Finding (CoreFinding (..), coreErrorFinding, explainUnread, lowerFinding, renderFinding, validationFinding)
-import Core.Lower (LowerError, lowerCheckedContext, lowerCheckedContextCollecting, lowerCheckedTermWithType)
+import Core.Lower (LowerError, lowerCheckedContext, lowerCheckedContextCollecting, lowerCheckedTermWithType, lowerCheckedType)
 import Core.Validate (collectClosedGlobalEnvErrors, validateClosedGlobalEnv)
 import Data.Bifunctor (first)
 import qualified Data.Map.Strict as Map
@@ -95,9 +95,9 @@ verifyCoreContext context = do
     coreEnvironment <- renderLowering (lowerCheckedContext context)
     first explainValidationError (validateClosedGlobalEnv coreEnvironment)
 
-{- | verify one elaborated expression, given its inferred type, in a context.
+{- | verify one elaborated expression against the type that the elaborator gives it, in a context.
 
-the core runs on every expression. the failures of the definitions of the
+the core runs on every expression and on its type, and the two have to agree, as for a definition. the failures of the definitions of the
 context were reported when they were added, so only the expression is judged.
 an expression that uses propositions, itself or through a name of the context,
 or one in a context that does, is refused for every failure; any other passes
@@ -110,9 +110,12 @@ verifyExpression goals context expression expressionType = case reported protect
   where
     protected = contextUsesProp context || mentionsProp (propositionNames context) expression
     (_, coreEnvironment) = lowerCheckedContextCollecting context
-    findings = case lowerCheckedTermWithType context [] (Just expressionType) expression of
-        Left failure -> [lowerFinding (goalIdentifiers goals) Nothing failure]
-        Right coreTerm -> either (pure . coreErrorFinding) (const []) (Core.infer coreEnvironment [] coreTerm)
+    findings = case (lowerCheckedTermWithType context [] (Just expressionType) expression, lowerCheckedType context [] expressionType) of
+        (Right coreTerm, Right coreType) -> judged (Core.inferSort coreEnvironment [] coreType >> Core.check coreEnvironment [] coreTerm coreType)
+        (Right coreTerm, Left failure) -> unread failure : judged (Core.infer coreEnvironment [] coreTerm)
+        (Left failure, _) -> [unread failure]
+    unread = lowerFinding (goalIdentifiers goals) Nothing
+    judged = either (pure . coreErrorFinding) (const [])
 
 -- | render a failure from the lowering adapter as a sentence.
 renderLowering :: Either LowerError result -> Either Text result

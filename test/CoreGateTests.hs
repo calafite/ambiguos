@@ -99,7 +99,13 @@ testExpressionGate preludeContext = do
         typeOfTypes = Universe TypeLevel
     assert (verifyExpression [] preludeContext (Variable (Identifier "Zero")) natType == Right ()) "a well typed expression passes the gate"
     let binder = Identifier "x"
+        identityOfNumbers = AST.Lambda Explicit binder (Just natType) (Variable binder)
         wrongArgument = AST.Application Explicit (AST.Lambda Explicit binder (Just typeOfTypes) (Variable binder)) typeOfTypes
+    assert (isLeft (verifyExpression [] preludeContext (Variable (Identifier "Zero")) (Variable (Identifier "Bool")))) "an expression whose stated type is another one stops the gate"
+    assert (isLeft (verifyExpression [] preludeContext identityOfNumbers (AST.Pi Explicit (Identifier "n") natType (Variable (Identifier "Bool"))))) "a function whose stated type has another result stops the gate"
+    assert (verifyExpression [] preludeContext identityOfNumbers (AST.Pi Explicit (Identifier "n") natType natType) == Right ()) "a function with its own type passes the gate"
+    assert (isLeft (verifyExpression [] preludeContext (Variable (Identifier "Zero")) (MetaVar 5))) "an unsolved metavariable in the type of an expression stops the gate"
+    assert (verifyExpression [reportedGoal 5] preludeContext (Variable (Identifier "Zero")) (MetaVar 5) == Right ()) "a reported goal in the type of an expression does not"
     assert (isLeft (verifyExpression [] preludeContext wrongArgument typeOfTypes)) "an application wrong only in a universe stops the gate"
     assert (isLeft (verifyExpression [] preludeContext (AST.Application Explicit (Variable (Identifier "Succ")) (Variable (Identifier "True"))) natType)) "an application to an argument of another type stops the gate"
     assert (isLeft (verifyExpression [] preludeContext (MetaVar 5) natType)) "an unsolved metavariable in an expression stops the gate"

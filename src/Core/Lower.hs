@@ -15,6 +15,7 @@ module Core.Lower (
     lowerContextTerm,
     lowerCheckedTerm,
     lowerCheckedTermWithType,
+    lowerCheckedType,
     lowerCaseEnvironment,
     lowerCheckedContext,
     lowerCheckedContextCollecting,
@@ -225,6 +226,12 @@ lowerCheckedTermWithType context locals expected expression = do
     let coreLocals = initialCoreLocalsWith True env context locals
     expectedCore <- traverse (lowerCheckedTermWith True env TypeMode context locals coreLocals Nothing) expected
     lowerCheckedTermWith True env ValueMode context locals coreLocals expectedCore expression
+
+-- | lowers a type in the same way, where a name that a datatype shares with a constructor is the datatype.
+lowerCheckedType :: Context -> [Identifier] -> Expression -> Either LowerError Term
+lowerCheckedType context locals expression = do
+    env <- lowerCaseEnvironment context locals
+    lowerCheckedTermWith True env TypeMode context locals (initialCoreLocalsWith True env context locals) Nothing expression
 
 {- | builds the environment used to check one case in the middle of
 elaboration: every datatype declaration plus the types of the global names that
