@@ -71,16 +71,25 @@ data Member = Member
     , memberBody :: !Term
     }
 
--- | what is known of a variable: how it compares with a parameter, or that it is a function whose results are smaller than one.
+-- | what is known of a variable: how it compares with some parameters, or that it is a function whose results are smaller than some.
 data Knowledge
-    = Sized !Int !SizeRelation
-    | SmallerResults !Int
+    = Sized !(Map Int SizeRelation)
+    | SmallerResults !(Set Int)
+
+{- | how a tree is built, as far as the matches around a place show it: a variable of which nothing is known, or a
+constructor over the shapes of its recursive fields. the other fields are left out. two trees with one shape have the same
+immediate subtrees, by induction on the shape, and so the same size, whatever their other fields are.
+-}
+data Shape
+    = Unmatched !Int
+    | Built !GlobalRef ![Shape]
+    deriving (Eq)
 
 -- | the facts at one place of a body. variables are named by their level, counted from the outermost binder.
 data Scope = Scope
     { scopeDepth :: !Int
     , scopeKnowledge :: !(Map Int Knowledge)
-    , scopeRebuilt :: !(Map (GlobalRef, [Int]) Knowledge)
+    , scopeShapes :: !(Map Int Shape)
     , scopeBounded :: !(Set Int)
     , scopeGuards :: !(Map Int (Int, Identifier))
     }
@@ -200,8 +209,8 @@ memberCalls env sizes arities caller =
     initialScope =
         Scope
             { scopeDepth = length measures
-            , scopeKnowledge = Map.fromList [(level, Sized level NotLarger) | (level, Just _) <- zip [0 ..] measures]
-            , scopeRebuilt = Map.empty
+            , scopeKnowledge = Map.fromList [(level, Sized (Map.singleton level NotLarger)) | (level, Just _) <- zip [0 ..] measures]
+            , scopeShapes = Map.empty
             , scopeBounded = Set.empty
             , scopeGuards = Map.empty
             }
@@ -257,7 +266,8 @@ callTo reading scope function arguments =
     , let entries =
             [ ((origin, position), relation)
             | (position, Just target, argument) <- zip3 [0 ..] parameters arguments
-            , Just (Sized origin relation) <- [knowledgeOf reading scope argument]
+            , Just (Sized relations) <- [knowledgeOf reading scope argument]
+            , (origin, relation) <- Map.toList relations
             , (Just source : _) <- [drop origin (readingCaller reading)]
             , source == target
             ]
@@ -301,18 +311,18 @@ bindValue reading value scope =
     source = boundLevel scope value
 
 {- | the scope of an alternative.
-the fields of a constructor are bound with what the declaration says of them, and the constructor
-applied to exactly these fields is remembered as the value that was matched. the outcome of an
-integer comparison tells whether the integer is above a literal.
+the fields of a constructor are bound with what the declaration says of them, and the constructor over
+its recursive fields is remembered as the shape of the value that was matched. the outcome of an integer
+comparison tells whether the integer is above a literal.
 -}
 alternativeScope :: Reading -> Term -> CaseAlt -> Scope -> Scope
 alternativeScope reading scrutinee alternative scope = case alternative of
     ConstructorAlt constructor count _ ->
         let roles = fieldRoles (readingSizes reading) constructor count
-            fields = [scopeDepth scope .. scopeDepth scope + count - 1]
+            recursive = [level | (level, role) <- zip [scopeDepth scope ..] roles, role /= OtherField]
             bound = foldl (\current role -> bind (matched >>= fieldKnowledge role) current) scope roles
          in bound
-                { scopeRebuilt = foldr (Map.insert (constructor, fields)) (scopeRebuilt scope) matched
+                { scopeShapes = Map.union (matchedShapes (shapeOf reading scope scrutinee) constructor recursive) (scopeShapes scope)
                 , scopeBounded = Set.union (Set.fromList [level | Just (level, outcome) <- [guardOf scope scrutinee], constructor == ConstructorRef (Identifier "Bool") outcome]) (scopeBounded scope)
                 }
     _ -> scope
@@ -328,14 +338,49 @@ fieldRoles sizes constructor count = case Map.lookup constructor (constructorRol
 -- | what is known of a field, from its role and from what is known of the value that holds it.
 fieldKnowledge :: FieldRole -> Knowledge -> Maybe Knowledge
 fieldKnowledge role matched = case (role, matched) of
-    (Subtree, Sized origin _) -> Just (Sized origin StrictlySmaller)
-    (FunctionToSubtrees, Sized origin _) -> Just (SmallerResults origin)
+    (Subtree, Sized relations) -> Just (Sized (allSmaller relations))
+    (FunctionToSubtrees, Sized relations) -> Just (SmallerResults (Map.keysSet relations))
     _ -> Nothing
+
+-- | the relations of something that is smaller than what has the given ones.
+allSmaller :: Map Int SizeRelation -> Map Int SizeRelation
+allSmaller = Map.map (const StrictlySmaller)
+
+{- | the shapes that a match adds, from the shape of the matched value, the constructor and the levels of its recursive fields.
+a variable of which nothing was known is built from these fields. when the same constructor was already seen in
+the value, the new fields are the old ones.
+-}
+matchedShapes :: Maybe Shape -> GlobalRef -> [Int] -> Map Int Shape
+matchedShapes matched constructor recursive = case matched of
+    Just (Unmatched level) -> Map.singleton level (Built constructor (map Unmatched recursive))
+    Just (Built known parts) | known == constructor && length parts == length recursive -> Map.fromList (zip recursive parts)
+    _ -> Map.empty
+
+{- | the shape of a term that consists of variables and constructors, or nothing for any other term.
+a constructor counts only with all of its fields, and only its recursive fields are read.
+-}
+shapeOf :: Reading -> Scope -> Term -> Maybe Shape
+shapeOf reading scope term = case applicationSpine term of
+    (Bound _, []) -> variableShape scope <$> boundLevel scope term
+    (Global constructor@(ConstructorRef owner _), arguments)
+        | Just parameterCount <- Map.lookup owner (readingParameterCounts reading)
+        , Just roles <- Map.lookup constructor (constructorRoles (readingSizes reading))
+        , length arguments == parameterCount + length roles ->
+            Built constructor <$> traverse (shapeOf reading scope) [field | (role, (_, field)) <- zip roles (drop parameterCount arguments), role /= OtherField]
+    _ -> Nothing
+
+-- | the shape of a variable with everything that the matches show of its parts.
+variableShape :: Scope -> Int -> Shape
+variableShape scope = expand . Unmatched
+  where
+    expand shape = case shape of
+        Unmatched level -> maybe shape expand (Map.lookup level (scopeShapes scope))
+        Built constructor parts -> Built constructor (map expand parts)
 
 {- | what is known of the size of a term.
 a variable keeps what its binder gave it, a function field applied to arguments returns a subtree, an
-integer above a literal gets smaller by a positive literal, and a constructor applied to exactly the
-fields it was matched into has the size of the value that was matched.
+integer above a literal gets smaller by a positive literal, and a constructor over its fields has the size
+of every variable with the same shape.
 -}
 knowledgeOf :: Reading -> Scope -> Term -> Maybe Knowledge
 knowledgeOf reading scope term = case term of
@@ -343,16 +388,14 @@ knowledgeOf reading scope term = case term of
     Application Explicit (Application Explicit (PrimitiveOp IntSub) minuend) (Literal (LitInt decrement))
         | decrement >= 1
         , any (`Set.member` scopeBounded scope) (boundLevel scope minuend)
-        , Just (Sized origin _) <- known minuend ->
-            Just (Sized origin StrictlySmaller)
+        , Just (Sized relations) <- known minuend ->
+            Just (Sized (allSmaller relations))
     _ -> case applicationSpine term of
-        (function@(Bound _), _ : _) | Just (SmallerResults origin) <- known function -> Just (Sized origin StrictlySmaller)
-        (Global constructor@(ConstructorRef owner _), arguments)
-            | Just parameterCount <- Map.lookup owner (readingParameterCounts reading)
-            , Just fields <- traverse (boundLevel scope . snd) (drop parameterCount arguments) ->
-                Map.lookup (constructor, fields) (scopeRebuilt scope)
+        (function@(Bound _), _ : _) | Just (SmallerResults origins) <- known function -> Just (Sized (Map.fromSet (const StrictlySmaller) origins))
+        (Global (ConstructorRef _ _), _) | Just shape <- shapeOf reading scope term, relations@(_ : _) <- relationsOf shape -> Just (Sized (Map.unionsWith min relations))
         _ -> Nothing
   where
+    relationsOf shape = [relations | (level, Sized relations) <- Map.toList (scopeKnowledge scope), variableShape scope level == shape]
     known variable = boundLevel scope variable >>= \level -> Map.lookup level (scopeKnowledge scope)
 
 -- | the level of a term that is a variable.

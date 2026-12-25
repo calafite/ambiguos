@@ -2,6 +2,7 @@
 
 ## [Unreleased]
 
+- Accept again a recursion after a branch with a nested pattern, such as `total (x : (y : [])) = 0` followed by `total (x : xs) = total xs`. The Core reads the variable `xs` as a constructor over constructors in the branches that it makes, and did not see that this is still the tail of the list. Plain `check` refused such programs since it reports what the Core refuses.
 - Compute a power of zero, one or minus one at once. The check, the Core and a run took a step for each binary digit of the exponent, so `primIntPow 0 (primIntPow 10 1114111)` did not end.
 - **Breaking:** Read a name that a datatype shares with its constructor as the type when an equation is between types. In a match on `Id Type (Box a) (Box b)`, where `data Box a = Box a`, the type was taken for the constructor, so types counted as injective and disjoint: `Id Type Unit (Pair Nat Nat) -> Void` was accepted, and the paradox of an injective type gave a closed `Void` that only the Core stopped. Two propositions that share their names with their proofs, such as `data P :: Prop where P :: P`, no longer make the check run forever. An equation between two values of such a type, `Id (Box Nat) (Box m) (Box n)`, can now be matched; it was refused.
 - Compute `primStringLength`, `primStringAppend`, `primStringEq` and `primStringToList` in types also when a text is a list of known characters, such as `append "y" "z"`. The Core and a run did so already, while the elaborator left the operation as it was and refused a valid equation.

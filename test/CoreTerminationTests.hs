@@ -221,12 +221,28 @@ testAcceptedRecursion = do
                             ]
                     ]
             )
+        zero = constructor "Nat" "Zero"
+        onNumber target whenZero whenSucc = Case target (lambda nat nat) [alternative "Nat" "Zero" 0 whenZero, alternative "Nat" "Succ" 1 whenSucc]
+        nested shallow deep other =
+            ( "nested"
+            , function nat (function nat nat)
+            , lambda nat . lambda nat $
+                onNumber (Bound 1) zero $
+                    onNumber (Bound 0) zero $
+                        onNumber (Bound 0) (onNumber (Bound 2) (apply (definition "nested") [shallow, Bound 2]) zero) $
+                            onNumber (Bound 3) (apply (definition "nested") [deep, Bound 3]) (apply (definition "nested") [other, Bound 4])
+            )
     accepts "recursion on the predecessor" (environment [] [down])
     accepts "recursion across a mutual group" (environment [] [sizeForest, sizeRose])
     accepts "a rebuilt constructor beside a decrease" (environment [] [rebuilt (Bound 0)])
     accepts "a rebuilt number beside a smaller tree" (environment [] [refilled (Bound 2)])
     refuses "a constructor applied to another field than the matched one" "refilled" (environment [] [refilled (Bound 3)])
     refuses "a rebuilt constructor without a decrease" "rebuilt" (environment [] [rebuilt (Bound 2)])
+    accepts "a smaller number rebuilt from the parts of its part" (environment [] [nested zero (succOf (succOf (Bound 0))) (Bound 2)])
+    accepts "a smaller number rebuilt down to zero, beside another zero" (environment [] [nested (succOf zero) (Bound 1) (Bound 2)])
+    refuses "the whole number rebuilt from the parts of its part" "nested" (environment [] [nested zero (succOf (succOf (succOf (Bound 0)))) (Bound 2)])
+    refuses "the whole number rebuilt down to zero" "nested" (environment [] [nested (succOf (succOf zero)) (Bound 1) (Bound 2)])
+    refuses "a number rebuilt over a part of another one" "nested" (environment [] [nested zero (Bound 1) (succOf (succOf (Bound 0)))])
 
 -- | an integer decreases only where a comparison shows that it is above a literal, and only at the type of the integers.
 testIntegers :: IO ()

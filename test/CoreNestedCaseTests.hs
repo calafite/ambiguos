@@ -27,8 +27,9 @@ import TypeChecker (Context (..))
 -- | run the checks of both checkers, of what stays unread and of the core alone.
 testCoreNestedCase :: Context -> IO ()
 testCoreNestedCase preludeContext = do
-    assertProbes preludeContext (map accepted matches) (map refused matches)
-    mapM_ (testRead preludeContext) matches
+    assertProbes preludeContext (map accepted matches ++ recursions) (map refused matches)
+    mapM_ (testRead preludeContext) [(matchLabel match, program match (matchResult match)) | match <- matches]
+    mapM_ (testRead preludeContext) recursions
     mapM_ (testCoreAlone preludeContext) matches
     testUnread preludeContext
 
@@ -97,11 +98,27 @@ unread preludeContext label source = do
     updated <- checkText label preludeContext source
     pure [limit | limit <- coreLimits updated, limit `notElem` coreLimits preludeContext]
 
--- | the core reads the match.
-testRead :: Context -> Match -> IO ()
-testRead preludeContext match = do
-    limits <- unread preludeContext (matchLabel match) (program match (matchResult match))
-    assert (null limits) (matchLabel match ++ ": " ++ show limits)
+-- | the core reads the program.
+testRead :: Context -> (String, Text) -> IO ()
+testRead preludeContext (label, source) = do
+    limits <- unread preludeContext label source
+    assert (null limits) (label ++ ": " ++ show limits)
+
+{- | recursion on a variable that nested patterns of an earlier branch take apart. the core puts the variable
+together again from its parts, over one or more constructors, and has to see that it is still smaller.
+-}
+recursions :: [(String, Text)]
+recursions =
+    [ ("a list of two before the recursion", "total :: List Nat -> Int\ntotal (x : (y : [])) = 0\ntotal (x : xs) = primIntAdd 2 (total xs)\ntotal _ = 3\n")
+    , ("a list of three before the recursion", "total :: List Nat -> Int\ntotal (x : (y : (z : []))) = 0\ntotal (x : xs) = primIntAdd 2 (total xs)\ntotal _ = 3\n")
+    , ("a number in the list before the recursion", "total :: List Int -> Int\ntotal (x : (0 : [])) = 0\ntotal (x : xs) = primIntAdd 2 (total xs)\ntotal _ = 3\n")
+    , ("a text before the recursion", "total :: List Char -> Int\ntotal \"ab\" = 0\ntotal (x : xs) = primIntAdd 2 (total xs)\ntotal _ = 3\n")
+    , ("a constructor in the list before the recursion", "total :: List (Maybe Nat) -> Int\ntotal (x : (Just Zero : [])) = 0\ntotal (x : xs) = primIntAdd 2 (total xs)\ntotal _ = 3\n")
+    , ("two lists before the recursion on one", "total :: List Nat -> List Nat -> Int\ntotal (x : (y : [])) (z : []) = 0\ntotal (x : xs) ys = primIntAdd 2 (total xs ys)\ntotal _ _ = 3\n")
+    , ("a tree with two subtrees", "data Tree = Leaf | Node Tree Nat Tree\n\ntotal :: Tree -> Int\ntotal (Node (Node Leaf Zero b) n Leaf) = 0\ntotal (Node l n r) = primIntAdd (total l) (total r)\ntotal Leaf = 1\n")
+    , ("a vector, whose hidden length is written anew", "data Vec (a :: Type) :: Nat -> Type where\n    VNil :: Vec a Zero\n    VCons :: {n :: Nat} -> a -> Vec a n -> Vec a (Succ n)\n\ntotal :: {n :: Nat} -> Vec Nat n -> Int\ntotal (VCons Zero (VCons x VNil)) = 0\ntotal (VCons x xs) = primIntAdd 2 (total xs)\ntotal _ = 3\n")
+    , ("a list in a match", "total :: List Nat -> Int\ntotal xs = case xs of { (x : (y : [])) -> 0; (x : ys) -> primIntAdd 1 (total ys); [] -> 1 }\n")
+    ]
 
 {- | the core alone computes the match and finds its errors. the body of the checked function is replaced by
 that of another function, whose match gives another value for the input, and by a match with a result of
