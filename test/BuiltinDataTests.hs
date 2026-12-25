@@ -53,6 +53,11 @@ acceptedProbes =
 refusedProbes :: [(String, Text, Text)]
 refusedProbes =
     [ ("a string where a list is never empty", neverEmpty <> "noList :: List Char -> Void\nnoList l = case l of { x : xs -> noList xs }\n\nboom :: Void\nboom = noList \"\"\n", notStandard "List")
+    , ("a hidden field before a character", "data Nat = Zero | Succ Nat\n\ndata List (a :: Type) :: Type where\n    [] :: List a\n    (:) :: {h :: Nat} -> a -> List a -> List a\n\nsame :: Id (List Char) ((:) {Char} {Zero} 'a' []) ((:) {Char} {Succ Zero} 'a' [])\nsame = Refl (List Char) ((:) {Char} {Zero} 'a' [])\n", notStandard "List")
+    , ("truth values with a parameter", "data Bool (a :: Type) = False | True\n\nsame = primIntEq 1 1\n", notStandard "Bool")
+    , ("optional values over propositions", lists <> "data Maybe (a :: Prop) :: Type where\n    Nothing :: Maybe a\n    Just :: a -> Maybe a\n\nfirst = primStringIndex \"a\" 0\n", notStandard "Maybe")
+    , ("numbers whose successor holds another type", "data Nat = Zero | Succ Int\n\ncount :: Int\ncount = primNatToInt Zero\n", notStandard "Nat")
+    , ("a string for an empty type of lists", "data List (a :: Type) :: Type where {}\n\nword :: List Char\nword = \"a\"\n", notStandard "List")
     , ("a string made by a primitive where a list is never empty", neverEmpty <> "word :: List Char\nword = primIntToString 1\n", notStandard "List")
     , ("a string where the empty list takes a proof", "data List (a :: Type) :: Type where\n    [] :: Void -> List a\n    (:) :: a -> List a -> List a\n\nword :: List Char\nword = \"\"\n", notStandard "List")
     , ("a string where lists have one more constructor", "data List a = [] | (:) a (List a) | Other\n\nword :: List Char\nword = \"\"\n", notStandard "List")
