@@ -2,7 +2,7 @@
 
 -- author: Walter Linhares
 -- created: 2026-12-23
--- modified: 2026-12-23
+-- modified: 2026-12-25
 
 module PropGuardTests (testPropGuard) where
 
@@ -159,11 +159,17 @@ testApplicationProbes choiceContext = do
         Right (elaborated, expressionType, _) ->
             assert (verifyExpression [] choiceContext elaborated expressionType == Right ()) "the core gate accepts a case that returns proofs"
         Left diagnostic -> assert False ("a case that returns proofs checks: " ++ show diagnostic)
-    unverifiable <- orFail "applied proof lambda parse" (parseExpression "(\\c -> case c of { LeftChoice -> RightChoice; RightChoice -> LeftChoice }) LeftChoice")
+    applied <- orFail "applied proof lambda parse" (parseExpression "(\\c -> case c of { LeftChoice -> RightChoice; RightChoice -> LeftChoice }) LeftChoice")
+    case synthesize choiceContext applied of
+        Right (elaborated, expressionType, _) -> do
+            assert (verifyExpression [] choiceContext elaborated expressionType == Right ()) "the core gate reads an applied lambda that returns proofs"
+            assert (isLeft (verifyExpression [] choiceContext elaborated (Variable (Identifier "Nat")))) "the core gate accepts an applied lambda at another type"
+        Left diagnostic -> assert False ("a lambda that returns proofs checks: " ++ show diagnostic)
+    unverifiable <- orFail "nested case parse" (parseExpression "case (case Just Zero of { Just n -> Just n; Nothing -> Nothing }) of { Just _ -> LeftChoice; Nothing -> RightChoice }")
     case synthesize choiceContext unverifiable of
         Right (elaborated, expressionType, _) ->
             assert (isLeft (verifyExpression [] choiceContext elaborated expressionType)) "the core gate fails closed on a case it cannot lower"
-        Left diagnostic -> assert False ("a lambda that returns proofs checks: " ++ show diagnostic)
+        Left diagnostic -> assert False ("a case over a case checks: " ++ show diagnostic)
 
 -- | expressions without a case that the repl must reject as readably as a declaration.
 testExpressionProbes :: Context -> IO ()

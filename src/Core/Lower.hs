@@ -521,14 +521,12 @@ lowerCheckedTermWith allowAmbiguous coreEnv mode0 context0 locals0 coreLocals0 e
                             coreBody <- go ValueMode extContext (name : locals) (Just coreDomain : coreLocals) (Just coreCodom) body
                             pure (Core.Lambda visibility coreDomain coreBody)
                     AST.Lambda _ name Nothing _ -> Left (MissingLambdaDomain name)
-                    AST.Application visibility function argument -> do
-                        let fnMode = if effMode == TypeMode && isDataHead function then TypeMode else ValueMode
-                        coreFunction <- go fnMode context locals coreLocals Nothing function
-                        let (argMode, argExpected) = case inferCore coreEnv coreLocals coreFunction >>= whnfMaybe coreEnv of
-                                Just (Core.Pi _ coreDom _) -> (ValueMode, Just coreDom)
-                                _ -> (if allowAmbiguous then effMode else ValueMode, Nothing)
-                        coreArgument <- go argMode context locals coreLocals argExpected argument
-                        pure (Core.Application visibility coreFunction coreArgument)
+                    AST.Application visibility function argument
+                        | allowAmbiguous && needsResultType expression ->
+                            maybe (Left (MissingCaseMotive expression)) (lowerInPlace context locals coreLocals expression) expectedCore
+                        | otherwise -> do
+                            coreFunction <- go (if effMode == TypeMode && isDataHead function then TypeMode else ValueMode) context locals coreLocals Nothing function
+                            lowerArgument effMode context locals coreLocals coreFunction visibility argument
                     AST.Pi visibility name domain codomain -> do
                         coreDomain <- typeTerm context locals coreLocals domain
                         let extContext = extendContextType name domain context
@@ -575,6 +573,28 @@ lowerCheckedTermWith allowAmbiguous coreEnv mode0 context0 locals0 coreLocals0 e
                     AST.RecordLiteral{} -> Left (UnsupportedExpression expression)
                     AST.Tuple _ -> Left (UnsupportedExpression expression)
 
+        -- the application of a lowered function, whose type says what is expected of the argument.
+        lowerArgument mode context locals coreLocals coreFunction visibility argument =
+            Core.Application visibility coreFunction <$> case inferCore coreEnv coreLocals coreFunction >>= whnfMaybe coreEnv of
+                Just (Core.Pi _ coreDomain _) -> go ValueMode context locals coreLocals (Just coreDomain) argument
+                _ -> go (if allowAmbiguous then mode else ValueMode) context locals coreLocals Nothing argument
+
+        -- a function that is applied where it is written, whose body has the type that is expected of the
+        -- application. a term that the core does not accept is dropped and counts as unread.
+        lowerInPlace context locals coreLocals expression expected = do
+            let (function, arguments) = visibleSpine expression
+            coreFunction <- lowerWithResult context locals coreLocals expected (length arguments) function
+            built <- foldM (\applied (visibility, argument) -> lowerArgument ValueMode context locals coreLocals applied visibility argument) coreFunction arguments
+            if needsIndexEquation coreEnv coreLocals built then Left (MissingCaseMotive expression) else Right built
+
+        -- a function whose result after the given number of arguments has a known type.
+        lowerWithResult context locals coreLocals result count function = case stripLocations function of
+            body | count == 0 -> go ValueMode context locals coreLocals (Just result) body
+            AST.Lambda visibility name (Just domain) body -> do
+                coreDomain <- typeTerm context locals coreLocals domain
+                Core.Lambda visibility coreDomain <$> lowerWithResult (extendContextType name domain context) (name : locals) (Just coreDomain : coreLocals) (Core.shift 1 0 result) (count - 1) body
+            other -> go ValueMode context locals coreLocals Nothing other
+
         lowerCaseEntry context locals coreLocals expectedCore expression target motive branches =
             case stripLocations target of
                 AST.Variable name
@@ -586,7 +606,7 @@ lowerCheckedTermWith allowAmbiguous coreEnv mode0 context0 locals0 coreLocals0 e
                 _ -> Left (UnsupportedCaseTarget target)
 
         lowerLetCase context locals coreLocals expectedCore expression target motive branches = do
-            coreScrutinee <- go ValueMode context locals coreLocals Nothing target
+            coreScrutinee <- go ValueMode context locals coreLocals (if needsResultType target then typeOfPatterns branches else Nothing) target
             scrutineeType <- case inferCore coreEnv coreLocals coreScrutinee of
                 Just ty -> Right (withReducedEnds coreEnv (fromMaybe ty (whnfMaybe coreEnv ty)))
                 Nothing -> Left (UnsupportedCaseTarget target)
@@ -599,6 +619,20 @@ lowerCheckedTermWith allowAmbiguous coreEnv mode0 context0 locals0 coreLocals0 e
                 expectedCore' = fmap (Core.shift 1 0) expectedCore
             innerCase <- lowerDirectCase context' locals' coreLocals' expectedCore' expression scrutVar (AST.Variable scrutVar) motive branches
             pure (Core.Let scrutineeType coreScrutinee innerCase)
+
+        -- the type that the patterns of a match tell, when it is a primitive one or a datatype without parameters.
+        typeOfPatterns branches = listToMaybe [matched | branch <- branches, Just matched <- [typeOfPattern (branchPattern branch)]]
+        typeOfPattern pattern = case pattern of
+            PatAs _ inner -> typeOfPattern inner
+            PatLit (AST.LitInt _) -> Just (Core.PrimitiveType AST.PTInt)
+            PatLit (AST.LitChar _) -> Just (Core.PrimitiveType AST.PTChar)
+            PatLit (AST.LitFloat _) -> Just (Core.PrimitiveType AST.PTFloat)
+            PatCon constructor _
+                | [owner] <- owners constructor
+                , Just declaration <- Map.lookup owner (Core.globalDataDeclarations coreEnv)
+                , Core.Sort _ <- Core.coreDataType declaration ->
+                    Just (Core.Global (Core.DataRef owner))
+            _ -> Nothing
 
         lowerDirectCase context locals coreLocals expectedCore expression targetName target motive branches
             | unread : _ <- filter (not . isFlatBranch) branches
@@ -1388,6 +1422,21 @@ stripLocations :: Expression -> Expression
 stripLocations expression = case expression of
     AST.Located _ inner -> stripLocations inner
     _ -> expression
+
+{- | tell whether the type of a term is only known from its place: a match without a written type, also below a
+definition or in a function that is applied where it is written.
+-}
+needsResultType :: Expression -> Bool
+needsResultType expression = case visibleSpine expression of
+    (AST.Case _ Nothing _, []) -> True
+    (AST.Let _ _ _ body, []) -> needsResultType body
+    (function@AST.Lambda{}, arguments@(_ : _)) -> maybe False needsResultType (bodyAfter (length arguments) function)
+    _ -> False
+  where
+    bodyAfter count function = case stripLocations function of
+        body | count == 0 -> Just body
+        AST.Lambda _ _ _ body -> bodyAfter (count - 1) body
+        _ -> Nothing
 
 visibleSpine :: Expression -> (Expression, [(Visibility, Expression)])
 visibleSpine expression = case stripLocations expression of
