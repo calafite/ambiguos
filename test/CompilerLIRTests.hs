@@ -2,7 +2,7 @@
 
 -- author: Walter Linhares
 -- created: 2026-12-07
--- modified: 2026-12-18
+-- modified: 2026-12-25
 
 module CompilerLIRTests (testCompilerLIR) where
 
@@ -148,6 +148,7 @@ testEvaluator = do
     assert (evaluates (prim IntPow [int 2, int (-1)]) == lit (LitInt 0)) "negative exponent"
     assert (evaluates (prim IntPow [int 2, int 10]) == lit (LitInt 1024)) "power"
     assert (evaluates (prim IntToChar [int (-1)]) == lit (LitChar '\0')) "invalid char"
+    assert (evaluates (prim IntToChar [int 0xD800]) == lit (LitChar '\0')) "a surrogate is not a character"
     assert (evaluates (prim FloatToInt [LLit (LitFloat (1 / 0))]) == lit (LitInt 0)) "infinite float to int"
 
     assert (evaluates (prim StringAppend [str "ab", str "c"]) == lit (LitString "abc")) "string append"

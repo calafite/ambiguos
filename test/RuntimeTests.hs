@@ -1,3 +1,6 @@
+-- author: Walter Linhares
+-- created: 2026-12-08
+-- modified: 2026-12-25
 module RuntimeTests (testRuntimeABI) where
 
 import Control.Exception (finally)
@@ -54,6 +57,7 @@ testRuntimeABI = do
                     , ("char-to-int-wrong-kind", "expected a Char")
                     , ("int-to-char-negative", "character code point out of range")
                     , ("int-to-char-high", "character code point out of range")
+                    , ("int-to-char-surrogate", "character code point out of range")
                     , ("int-to-char-bigint", "character code point out of range")
                     , ("int-to-char-wrong-kind", "expected an integer")
                     ]

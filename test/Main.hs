@@ -41,6 +41,7 @@ import BinderRenamingTests (testBinderRenaming)
 import BinderSeparationTests (testBinderSeparation)
 import BranchOrderTests (testBranchOrder)
 import BuiltinDataTests (testBuiltinData)
+import CharacterTests (testCharacters)
 import DatatypeGroupTests (testDatatypeGroups)
 import CoreIrrelevanceTests (testCoreIrrelevance)
 import CorePropTests (testCoreProp)
@@ -141,6 +142,7 @@ main = do
     testDatatypeGroups preludeContext
     testBuiltinData
     testBranchOrder preludeContext
+    testCharacters preludeContext
     testIrrelevance preludeContext
     testIdentity preludeContext
     testInjectivity preludeContext

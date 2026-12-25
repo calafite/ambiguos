@@ -1,7 +1,7 @@
 /*
  * author: Walter Linhares
  * created: 2026-12-08
- * modified: 2026-12-18
+ * modified: 2026-12-25
  */
 #include "amb_rts.h"
 
@@ -966,6 +966,8 @@ static int abort_mode(const char *mode) {
         amb_int_to_char(amb_fixnum(-1));
     } else if (strcmp(mode, "int-to-char-high") == 0) {
         amb_int_to_char(amb_fixnum(0x110000));
+    } else if (strcmp(mode, "int-to-char-surrogate") == 0) {
+        amb_int_to_char(amb_fixnum(0xD800));
     } else if (strcmp(mode, "int-to-char-bigint") == 0) {
         amb_int_to_char(amb_int_from_decimal("4611686018427387904", 19));
     } else if (strcmp(mode, "int-to-char-wrong-kind") == 0) {

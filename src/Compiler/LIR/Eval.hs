@@ -2,7 +2,7 @@
 
 -- author: Walter Linhares
 -- created: 2026-12-07
--- modified: 2026-12-18
+-- modified: 2026-12-25
 
 {- | a pure call-by-value reference evaluator for 'Compiler.LIR'. it is
 independent of "Evaluation" and shares total primitive semantics. io primitives
@@ -26,12 +26,12 @@ import Compiler.LIR (
     LPrimOp (..),
     LVar (..),
  )
-import Data.Char (chr)
 import qualified Data.Map.Lazy as Lazy
 import qualified Data.Map.Strict as Map
+import Data.Maybe (fromMaybe)
 import Data.Text (Text)
 import qualified Data.Text as Text
-import LiteralSemantics (literalPatternMatches)
+import LiteralSemantics (characterFromCode, literalPatternMatches)
 
 type Env = Lazy.Map LVar LValue
 
@@ -239,7 +239,7 @@ applyPrimitive lmodule primitive values = case primitive of
         (FloatTruncate, [LValLit (LitFloat a)]) -> literal (LitInt (if finite a then truncate a else 0))
         (CharEq, [LValLit (LitChar a), LValLit (LitChar b)]) -> boolean (a == b)
         (CharToInt, [LValLit (LitChar c)]) -> literal (LitInt (fromIntegral (fromEnum c)))
-        (IntToChar, [LValLit (LitInt n)]) -> literal (LitChar (if n >= 0 && n <= 0x10FFFF then chr (fromInteger n) else '\0'))
+        (IntToChar, [LValLit (LitInt n)]) -> literal (LitChar (fromMaybe '\0' (characterFromCode n)))
         (IntToString, [LValLit (LitInt n)]) -> text (Text.pack (show n))
         (FloatToString, [LValLit (LitFloat n)]) -> text (Text.pack (show n))
         (CharToString, [LValLit (LitChar c)]) -> text (Text.singleton c)

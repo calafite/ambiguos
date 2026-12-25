@@ -213,6 +213,7 @@ test-suite ambiguos-test
                     , BinderSeparationTests
                     , BranchOrderTests
                     , BuiltinDataTests
+                    , CharacterTests
                     , StandardData
                     , DatatypeGroupTests
                     , CorePropTests

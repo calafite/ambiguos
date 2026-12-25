@@ -37,4 +37,5 @@ data CoreError
     | ByRunNotClosed !Term
     | UnrecordedByRunFact !Term
     | NonstandardData !Identifier
+    | InvalidCharacter !Int
     deriving (Eq, Show)

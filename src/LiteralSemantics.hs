@@ -1,7 +1,8 @@
 -- author: Walter Linhares
 -- created: 2026-12-18
--- modified: 2026-12-18
+-- modified: 2026-12-25
 module LiteralSemantics (
+    characterFromCode,
     literalPatternMatches,
     literalPatternsEquivalent,
     literalPatternsOverlap,
@@ -9,7 +10,18 @@ module LiteralSemantics (
 ) where
 
 import AST (Literal (..))
+import Data.Char (chr)
 import GHC.Float (castDoubleToWord64)
+
+{- | the character with a code point, or nothing when no character has it.
+a character is a unicode scalar value. the surrogate code points are left out: a text cannot hold
+them, so a list with one would become another list when it is kept as a text.
+-}
+characterFromCode :: Integer -> Maybe Char
+characterFromCode code
+    | code < 0 || code > 0x10FFFF = Nothing
+    | code >= 0xD800 && code <= 0xDFFF = Nothing
+    | otherwise = Just (chr (fromInteger code))
 
 {- | compares float terms according to core conversion semantics.
 NaNs convert to NaNs, while signed zeros remain distinct.

@@ -25,6 +25,7 @@ import Core.Check.Primitive (PrimitiveValue (..), integerArity, integerOperation
 import Core.Error (CoreError (..))
 import Core.Syntax (CaseAlt (..), DataDecl (coreDataConstructors, coreDataParameterCount), GlobalEnv (..), GlobalRef (..), Term (..), alternativeBody, globalTypeOf, typeSort)
 import Core.Term (applicationSpine, applyMany, isClosedCore, shift, substituteTop)
+import Data.Char (GeneralCategory (Surrogate), generalCategory, ord)
 import qualified Data.Map.Strict as Map
 import Data.Maybe (fromMaybe)
 import Data.Set (Set)
@@ -592,7 +593,9 @@ infer env locals term = case term of
     Literal literal -> case literal of
         LitInt _ -> Right (PrimitiveType PTInt)
         LitFloat _ -> Right (PrimitiveType PTFloat)
-        LitChar _ -> Right (PrimitiveType PTChar)
+        LitChar character
+            | generalCategory character == Surrogate -> Left (InvalidCharacter (ord character))
+            | otherwise -> Right (PrimitiveType PTChar)
         LitString _ -> do
             checkBuiltinData env (Identifier "List")
             Right charList

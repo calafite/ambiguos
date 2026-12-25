@@ -3,7 +3,7 @@
 
 -- author: Walter Linhares
 -- created: 2026-10-31
--- modified: 2026-12-23
+-- modified: 2026-12-25
 
 module Lexer (
     SourcePos (..),
@@ -22,9 +22,10 @@ import AST (AxiomConstant, Identifier (..), QuotientConstant, axiomConstants, ax
 import Automata.DFA (compileNFAToDFA, matchPrefixDFA)
 import Automata.NFA (compileRegexToNFA)
 import Automata.Types (DFA, Regex (..), matchAny)
-import Data.Char (chr, digitToInt, isAlpha, isAlphaNum, isHexDigit, isSpace, isUpper)
+import Data.Char (digitToInt, isAlpha, isAlphaNum, isHexDigit, isSpace, isUpper)
 import Data.Maybe (listToMaybe, mapMaybe)
 import Data.Text (Text)
+import LiteralSemantics (characterFromCode)
 import qualified Data.Text as Text
 import Diagnostics (SourcePos (..))
 
@@ -186,6 +187,8 @@ data LexError
     | UnterminatedBlockComment !SourcePos
     | UnterminatedString !SourcePos
     | InvalidEscape !SourcePos !Char
+    | -- | the escape of a code point that is not a character, with its digits.
+      SurrogateEscape !SourcePos !Text
     | InvalidCharLiteral !SourcePos
     deriving (Eq, Show)
 
@@ -476,7 +479,9 @@ tokenizeWithEnd sourceText = do
     numericEscape pos count base chars =
         let (digits, rest) = splitAt count chars
          in if length digits == count && all isHexDigit digits
-                then Right (chr (foldl (\n c -> n * base + digitToInt c) 0 digits), advancePosString pos ('\\' : take 1 chars <> digits), rest)
+                then case characterFromCode (foldl (\n c -> n * base + toInteger (digitToInt c)) 0 digits) of
+                    Just character -> Right (character, advancePosString pos ('\\' : take 1 chars <> digits), rest)
+                    Nothing -> Left (SurrogateEscape pos (Text.pack digits))
                 else Left (InvalidEscape pos (case chars of (c : _) -> c; [] -> '\\'))
 
 -- | extends a module qualifier (an identifier starting with an upper-case
@@ -531,5 +536,7 @@ renderLexError err = case err of
         "Lexical error at line " <> Text.pack (show (posLine pos)) <> ", col " <> Text.pack (show (posColumn pos)) <> ": Unterminated string or character literal"
     InvalidEscape pos c ->
         "Lexical error at line " <> Text.pack (show (posLine pos)) <> ", col " <> Text.pack (show (posColumn pos)) <> ": Invalid escape '\\" <> Text.singleton c <> "'"
+    SurrogateEscape pos digits ->
+        "Lexical error at line " <> Text.pack (show (posLine pos)) <> ", col " <> Text.pack (show (posColumn pos)) <> ": The code point " <> digits <> " is a surrogate and not a character"
     InvalidCharLiteral pos ->
         "Lexical error at line " <> Text.pack (show (posLine pos)) <> ", col " <> Text.pack (show (posColumn pos)) <> ": Invalid character literal"

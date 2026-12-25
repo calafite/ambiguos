@@ -1,5 +1,8 @@
 {-# LANGUAGE OverloadedStrings #-}
 
+-- author: Walter Linhares
+-- created: 2026-11-29
+-- modified: 2026-12-25
 module Evaluation.Primitive
     ( primitiveArity
     , applyPrimOp
@@ -9,8 +12,8 @@ module Evaluation.Primitive
     ) where
 
 import AST (Identifier (..), Literal (..), PrimOp (..), PrimType (..), Visibility (..))
-import Data.Char (chr)
 import Data.Text (Text)
+import LiteralSemantics (characterFromCode)
 import qualified Data.Text as Text
 import Evaluation.Value (Value (..), unwrapGlued)
 
@@ -126,7 +129,7 @@ applyPrimOp applyValue operation args = case (operation, map unwrapGlued args) o
     (CharToString, [VLit (LitChar c)]) -> VLit (LitString (Text.singleton c))
     (StringLength, [VLit (LitString s)]) -> VLit (LitInt (fromIntegral (Text.length s)))
     (CharToInt, [VLit (LitChar c)]) -> VLit (LitInt (fromIntegral (fromEnum c)))
-    (IntToChar, [VLit (LitInt n)]) | n >= 0 && n <= 0x10FFFF -> VLit (LitChar (chr (fromInteger n)))
+    (IntToChar, [VLit (LitInt n)]) | Just character <- characterFromCode n -> VLit (LitChar character)
     (StringToList, [VLit (LitString s)]) -> textToList s
     (ListToString, [str])
         | Just s <- valueToText str -> VLit (LitString s)

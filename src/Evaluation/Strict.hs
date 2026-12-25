@@ -2,7 +2,7 @@
 
 -- author: Walter Linhares
 -- created: 2026-12-16
--- modified: 2026-12-24
+-- modified: 2026-12-25
 
 module Evaluation.Strict (
     StrictValue (..),
@@ -44,7 +44,6 @@ import Control.Monad (foldM)
 import Control.Monad.Reader (ReaderT (..), ask, asks, runReaderT)
 import Control.Monad.State.Strict (StateT (..), gets, modify', runStateT)
 import Control.Monad.Trans (lift)
-import Data.Char (chr)
 import Data.Map.Strict (Map)
 import qualified Data.Map.Lazy as LazyMap
 import qualified Data.Map.Strict as Map
@@ -53,7 +52,7 @@ import qualified Data.Set as Set
 import Data.Text (Text)
 import qualified Data.Text as Text
 import Evaluation.Primitive (isIOPrimOp, maxReferenceArrayLength, primitiveArity)
-import LiteralSemantics (literalPatternMatches)
+import LiteralSemantics (characterFromCode, literalPatternMatches)
 import PatternMatch (compileClauses)
 
 data StrictValue
@@ -795,7 +794,7 @@ applyStrictPrimOp operation args
         (CharEq, [SValLit (LitChar a), SValLit (LitChar b)]) -> pure (boolVal (a == b))
         (CharToInt, [SValLit (LitChar c)]) -> pure (SValLit (LitInt (fromIntegral (fromEnum c))))
         (IntToChar, [SValLit (LitInt n)])
-            | n >= 0 && n <= 0x10FFFF -> pure (SValLit (LitChar (chr (fromInteger n))))
+            | Just character <- characterFromCode n -> pure (SValLit (LitChar character))
             | otherwise -> throwStrict (StrictRuntimeError "primIntToChar: code point out of range")
         (IntToString, [SValLit (LitInt n)]) -> pure (SValLit (LitString (Text.pack (show n))))
         (FloatToString, [SValLit (LitFloat n)]) -> pure (SValLit (LitString (Text.pack (show n))))
