@@ -8,7 +8,7 @@ modified: 2026-12-24
 
 module Main (main) where
 
-import AST (CaseBranch (..), Clause (..), Expression (..), Guard (..), GuardedRhs (..), Identifier (..), Literal (..), LocalId (..), Pattern (..), PrimOp (..), PrimType (..), RecordField (..), RecordInfo (..), Statement (..), UniverseLevel (..), Visibility (..), typeLevelAt, identifierForBindingKey, identifierLocalId, localIdentifier, unIdentifier)
+import AST (CaseBranch (..), Clause (..), Expression (..), Guard (..), GuardedRhs (..), Identifier (..), Literal (..), LocalId (..), Pattern (..), PrimOp (..), PrimType (..), RecordField (..), RecordInfo (..), Statement (..), Visibility (..), typeLevelAt, identifierForBindingKey, identifierLocalId, localIdentifier, unIdentifier)
 import Core.Lower (lowerTerm)
 import qualified Core.Syntax as Core
 import qualified Data.Map.Strict as Map
