@@ -52,6 +52,7 @@ import Substitution.FreeVariables (freeVariablesStmt)
 import TypeChecker.Meta (
     freshMeta,
     generalizedKind,
+    nameSignatureParameters,
     orderedMetaIds,
     solvePattern,
     zonk,
@@ -72,6 +73,7 @@ import TypeChecker.Types (
     extendContextMutualDefinitions,
     extendContextPartialDefinition,
     extendContextType,
+    freshLocal,
     liftEither,
     localTrace,
     mergeRunFacts,
@@ -475,7 +477,7 @@ checkMutualCore ops isTopLevel excludedMetas context items = do
     elaborateItem recCtx (isPartial, name, mDecl, _, prepType, bodyExpr) =
         localTrace ("while checking definition '" <> prettyIdentifier name <> "'") $ do
             elabBody <- case mDecl of
-                Just _ -> opCheck ops recCtx bodyExpr prepType
+                Just _ -> opCheck ops recCtx (nameSignatureParameters recCtx prepType bodyExpr) prepType
                 Nothing -> do
                     (b, rawTy) <- opSynthesize ops recCtx bodyExpr
                     unify recCtx prepType rawTy
@@ -516,18 +518,8 @@ checkPartialWitness ops baseContext name defType = do
         z <- zonk expr
         case weakHeadNormalType ctx z of
             Pi vis p dom codom -> do
-                let used =
-                        Set.unions
-                            [ Map.keysSet (contextTypes ctx)
-                            , Set.fromList [Identifier "Inhabited", Identifier "default"]
-                            , freeVariables codom
-                            ]
-                    baseName = if p == Identifier "_" then Identifier "x" else p
-                    p' =
-                        if p == Identifier "_" || Set.member baseName used
-                            then freshLocalIdentifier baseName used
-                            else baseName
-                    codom' = if p' == p then codom else substitute p (Variable p') codom
+                p' <- freshLocal (if p == Identifier "_" then Identifier "x" else p)
+                let codom' = substitute p (Variable p') codom
                     ctx' = extendContextType p' dom ctx
                 peelBinders ctx' ((vis, p', dom) : binders) codom'
             codomain -> pure (reverse binders, ctx, codomain)
@@ -830,16 +822,16 @@ replaceMetas replacements expression = case expression of
     other -> other
 
 elaborateDeclaredTypeWith :: ElabOps -> Context -> Expression -> Elab Expression
-elaborateDeclaredTypeWith ops context declaredType = do
-    let freeVars = freeTypeVariables context declaredType
-    (wrappedPairs, _) <-
+elaborateDeclaredTypeWith ops context sourceType = do
+    (declaredType, wrappedPairs, _) <-
         foldM
-            ( \(acc, ctx) ident -> do
+            ( \(source, acc, ctx) spelling -> do
+                ident <- freshLocal spelling
                 kMeta <- freshMeta ctx (Universe (typeLevelAt 1))
-                pure (acc ++ [(ident, kMeta)], extendContextType ident kMeta ctx)
+                pure (substitute spelling (Variable ident) source, acc ++ [(ident, kMeta)], extendContextType ident kMeta ctx)
             )
-            ([], context)
-            freeVars
+            (sourceType, [], context)
+            (freeTypeVariables context sourceType)
     let kindMetas = map snd wrappedPairs
         wrapped =
             foldr

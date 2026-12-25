@@ -27,9 +27,9 @@ import qualified Data.List as List
 import qualified Data.Set as Set
 import PatternMatch (compileClauses)
 import Pretty (prettyIdentifier)
-import SourceResolution (resolveExpressionIn, resolveExpressionPairIn, resolveStatement, resolveStatements)
+import SourceResolution (expressionIdentifiers, resolveExpressionIn, resolveExpressionPairIn, resolveStatement, resolveStatements)
 import TypeChecker.Elaboration (checkElab, checkIsType, synthesizeElab)
-import TypeChecker.Meta (collectUnsolvedGoals, freshMeta, generalizeInference, generalizeRecursiveInference, zonk)
+import TypeChecker.Meta (collectUnsolvedGoals, freshMeta, generalizeInference, generalizeRecursiveInference, nameSignatureParameters, zonk)
 import TypeChecker.Mutual (
     DefinitionItem,
     ElabOps (..),
@@ -57,6 +57,8 @@ import TypeChecker.Types (
     mergeRunFacts,
     plainDiagnostic,
     recordPartialWitness,
+    requireScoped,
+    reserveNumbers,
     runElab,
  )
 import TypeChecker.Unify (requireNoPendingInstances, solvePendingInstances, unify)
@@ -116,6 +118,7 @@ synthesize :: Context -> Expression -> Either TypeDiagnostic (Expression, Expres
 synthesize context rawExpr =
     runElab
         ( do
+            reserveNumbers (contextLocals context)
             let sourceExpression = resolveExpressionIn (contextLocals context) rawExpr
             (elabExpr, rawType) <- synthesizeElab context sourceExpression
             finishElaboration
@@ -125,6 +128,7 @@ synthesize context rawExpr =
             solveUnivConstraints
             finalExpression <- zonk finalExpr
             resolvedType <- zonk finalType
+            mapM_ (requireScoped context) [finalExpression, resolvedType]
             goals <- collectUnsolvedGoals
             pure (finalExpression, resolvedType, goals)
         )
@@ -138,12 +142,14 @@ check context rawExpr expType =
             resolveExpressionPairIn (contextLocals context) expType rawExpr
      in runElab
             ( do
+                reserveNumbers (contextLocals context)
                 (elabExpected, _) <- synthesizeElab context resolvedExpected
                 zonkedExpected <- zonk elabExpected
                 elabExpr <- checkElab context resolvedExpr zonkedExpected
                 finishElaborationStrict
                 solveUnivConstraints
                 zonkedExpr <- zonk elabExpr
+                requireScoped context zonkedExpr
                 goals <- collectUnsolvedGoals
                 pure (zonkedExpr, goals)
             )
@@ -184,6 +190,7 @@ checkDefinitionWith generalizeDecl isPartial context name maybeDeclaredType body
      in runElab
             ( localTrace traceMsg $
                 do
+                    reserveNumbers (concatMap expressionIdentifiers (bodyTerm : maybe [] pure maybeDeclaredType))
                     (zonkedBody, finalType) <-
                         case maybeDeclaredType of
                             Just declaredType -> do
@@ -199,7 +206,7 @@ checkDefinitionWith generalizeDecl isPartial context name maybeDeclaredType body
                                         (extendContextType name elabDeclType context)
                                             { contextActiveDefinitions = Set.insert name (contextActiveDefinitions context)
                                             }
-                                elabBody <- checkElab recursiveContext bodyTerm elabDeclType
+                                elabBody <- checkElab recursiveContext (nameSignatureParameters recursiveContext elabDeclType bodyTerm) elabDeclType
                                 finishElaborationStrict
                                 zonkedBodyTerm <- zonk elabBody
                                 zonkedFinalType <- zonk elabDeclType

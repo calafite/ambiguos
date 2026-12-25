@@ -2,7 +2,7 @@
 
 -- author: Walter Linhares
 -- created: 2026-11-29
--- modified: 2026-12-23
+-- modified: 2026-12-24
 
 module Substitution.Substitute
     ( substitute
@@ -33,7 +33,7 @@ substitute targetVariable replacementExpression sourceExpression =
         Abort -> Abort
         ByRun e -> ByRun (substitute targetVariable replacementExpression e)
         Projection term field -> Projection (substitute targetVariable replacementExpression term) field
-        RecordLiteral name fields -> RecordLiteral name [(f, substitute targetVariable replacementExpression e) | (f, e) <- fields]
+        RecordLiteral name fields -> substituteRecordSubject targetVariable replacementExpression name [(f, substitute targetVariable replacementExpression e) | (f, e) <- fields]
         Tuple elements -> Tuple (map (substitute targetVariable replacementExpression) elements)
         Literal literal -> Literal literal
         PrimType primitiveType -> PrimType primitiveType
@@ -82,6 +82,21 @@ substitute targetVariable replacementExpression sourceExpression =
             let substitutedDomain = substitute targetVariable replacementExpression domain
              in substituteUnderBinder targetVariable replacementExpression parameter Set.empty codomain
                     (\name newCodomain -> Pi vis name substitutedDomain newCodomain)
+
+{- | replaces the record that an update starts from. the fields are already substituted.
+the syntax has room for a name only, so any other expression gets a name around the update.
+-}
+substituteRecordSubject :: Identifier -> Expression -> Identifier -> [(Identifier, Expression)] -> Expression
+substituteRecordSubject target replacement subject fields
+    | subject /= target = RecordLiteral subject fields
+    | otherwise = case replacement of
+        Variable name -> RecordLiteral name fields
+        Located _ inner -> substituteRecordSubject target inner subject fields
+        _ -> Let bound Nothing replacement (RecordLiteral bound fields)
+  where
+    bound = freshIdentifier subject (Set.unions (freeVariables replacement : map (freeVariables . snd) fields))
+
+-- | substitutes in what a binder scopes over, renaming the binder when it would capture a free name of the replacement.
 substituteUnderBinder ::
     Identifier ->
     Expression ->
@@ -285,3 +300,4 @@ renamePattern old new pat = case pat of
     PatCon con ps -> PatCon con (map (renamePattern old new) ps)
     PatTuple ps -> PatTuple (map (renamePattern old new) ps)
     PatList ps -> PatList (map (renamePattern old new) ps)
+    PatHidden name -> PatHidden (if name == old then new else name)

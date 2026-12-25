@@ -2,7 +2,7 @@
 
 -- author: Walter Linhares
 -- created: 2026-12-16
--- modified: 2026-12-23
+-- modified: 2026-12-24
 
 module Evaluation.Strict (
     StrictValue (..),
@@ -35,6 +35,8 @@ import AST (
     Statement (..),
     Visibility (..),
     bindingKey,
+    explicitPatterns,
+    hiddenPatternNames,
     quotientArity,
     quotientName,
  )
@@ -659,6 +661,10 @@ tryMatchStrict erasure pat value = case pat of
         _ | isAbsent value -> Left strictErasedMatchError
         SValLit actualLit | literalPatternMatches lit actualLit -> pure (Just [])
         _ -> pure Nothing
+    PatHidden name -> pure (Just [(name, SValErased)])
+    PatCon con arguments | hidden@(_ : _) <- hiddenPatternNames arguments -> do
+        matched <- tryMatchStrict erasure (PatCon con (explicitPatterns arguments)) value
+        pure (([(name, SValErased) | name <- hidden] ++) <$> matched)
     PatCon con pats -> case (con, pats, value) of
         (_, _, SValErased) -> Left strictErasedMatchError
         (_, _, SValFixedField) -> Left strictErasedMatchError

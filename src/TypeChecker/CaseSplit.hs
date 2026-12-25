@@ -3,7 +3,7 @@
 {-
 author: Walter Linhares
 created: 2026-11-29
-modified: 2026-12-23
+modified: 2026-12-24
 -}
 
 module TypeChecker.CaseSplit (
@@ -42,6 +42,7 @@ import TypeChecker.Types (
     extendContextDefinition,
     extendContextType,
     resolveAlias,
+    reserveNumbers,
     runElab,
     weakHeadNormalType,
  )
@@ -63,7 +64,7 @@ caseSplitGoal context goal targetVar = do
     case headExpr of
         Identity
             | [(_, typeA), (_, lhs), (_, rhs)] <- typeArgs ->
-                case runElab (isIdentityReflPossible goalCtx typeA lhs rhs) of
+                case runElab (reserveNumbers (contextLocals goalCtx) >> isIdentityReflPossible goalCtx typeA lhs rhs) of
                     Left diag -> Left (renderTypeDiagnostic Nothing Nothing diag)
                     Right True ->
                         Right
@@ -139,9 +140,10 @@ splitDataType goalCtx usedNames targetVar varType dataTypeName typeArgs =
                 constructors = dataConstructors dataInfo
             nonAbsurd <-
                 case runElab
-                    ( filterM
-                        (\(cName, _) -> isConNonAbsurd goalCtx dataInfo paramExprs indexExprs dataTypeName cName)
-                        constructors
+                    ( reserveNumbers (contextLocals goalCtx)
+                        >> filterM
+                            (\(cName, _) -> isConNonAbsurd goalCtx dataInfo paramExprs indexExprs dataTypeName cName)
+                            constructors
                     ) of
                     Left diag -> Left (renderTypeDiagnostic Nothing Nothing diag)
                     Right cons -> pure cons

@@ -9,6 +9,7 @@ module ProbeSupport (
     assertRejected,
     assertProbes,
     assertProbesWithin,
+    probeFailures,
     constructorNames,
     strictNat,
 ) where
@@ -49,7 +50,11 @@ assertProbes :: Context -> [(String, Text)] -> [(String, Text, Text)] -> IO ()
 assertProbes base accepted refused =
     assert (null failures) (unlines failures)
   where
-    failures = concatMap (acceptedFailure base) accepted ++ concatMap (refusedFailure base) refused
+    failures = probeFailures base accepted refused
+
+-- | every probe of the two tables with another outcome, one text each.
+probeFailures :: Context -> [(String, Text)] -> [(String, Text, Text)] -> [String]
+probeFailures base accepted refused = concatMap (acceptedFailure base) accepted ++ concatMap (refusedFailure base) refused
 
 {- | the same check for programs that a faulty checker would never finish.
 each probe has the given number of microseconds, and one that is still running then is a failure of its own.

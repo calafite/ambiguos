@@ -3,7 +3,7 @@
 
 -- author: Walter Linhares
 -- created: 2026-11-29
--- modified: 2026-12-23
+-- modified: 2026-12-24
 
 module Evaluation.Eval (
     instantiateClosure,
@@ -13,7 +13,7 @@ module Evaluation.Eval (
     vApp,
 ) where
 
-import AST (CaseBranch (..), Clause (..), Expression (..), Guard (..), GuardedRhs (..), Identifier (..), Literal (..), Pattern (..), PrimOp (..), QuotientConstant (..), Statement (..), Visibility (..), quotientArity)
+import AST (CaseBranch (..), Clause (..), Expression (..), Guard (..), GuardedRhs (..), Identifier (..), Literal (..), Pattern (..), PrimOp (..), QuotientConstant (..), Statement (..), Visibility (..), explicitPatterns, hiddenPatternNames, quotientArity)
 import qualified Data.Text as Text
 import qualified Data.Text.IO as TextIO
 import Evaluation.Primitive (applyPrimOp, primitiveArity, valueToText)
@@ -180,9 +180,10 @@ tryMatch _ (PatLit literal) value = case unwrapGlued value of
         | otherwise -> MatchFailed
     VNeutral _ -> MatchStuck
     _ -> MatchFailed
-tryMatch env (PatCon constructor patterns) value
+tryMatch env (PatHidden name) value = tryMatch env (PatVar name) value
+tryMatch env (PatCon constructor arguments) value
     | Just arity <- skippedProofArity env constructor patterns =
-        matchSkippedProof env patterns arity
+        withHiddenFields hidden (map (const skippedFieldValue) hidden) (matchSkippedProof env patterns arity)
     | otherwise = case (constructor, patterns, unwrapGlued value) of
         (Identifier "[]", [], VLit (LitString stringValue))
             | Text.null stringValue -> Matched []
@@ -202,11 +203,14 @@ tryMatch env (PatCon constructor patterns) value
             | actualConstructor == constructor ->
                 let explicitArgs = [argument | (Explicit, argument) <- args]
                  in if length explicitArgs == length patterns
-                        then zipWithMatched (tryMatch env) patterns explicitArgs
+                        then withHiddenFields hidden [argument | (visibility, argument) <- args, visibility /= Explicit] (zipWithMatched (tryMatch env) patterns explicitArgs)
                         else MatchFailed
             | otherwise -> MatchFailed
         (_, _, VNeutral _) -> MatchStuck
         _ -> MatchFailed
+  where
+    patterns = explicitPatterns arguments
+    hidden = hiddenPatternNames arguments
 tryMatch _ (PatTuple []) value = case unwrapGlued value of
     VCon (Identifier "Unit") [] -> Matched []
     VNeutral _ -> MatchStuck
@@ -227,6 +231,20 @@ tryMatch env (PatTuple (pat : patterns)) value =
 tryMatch env (PatList []) value = tryMatch env (PatCon (Identifier "[]") []) value
 tryMatch env (PatList (pat : patterns)) value =
     tryMatch env (PatCon (Identifier ":") [pat, PatList patterns]) value
+
+{- | adds the hidden fields of a constructor to what its other fields bind.
+the hidden arguments of a value start with the parameters of the datatype, which a pattern does not
+name, so the names stand for the last ones. a value without them cannot be read by the branch: the
+match is stuck, and no name is left free for another match to bind.
+-}
+withHiddenFields :: [Identifier] -> [Value] -> MatchResult [(Identifier, Value)] -> MatchResult [(Identifier, Value)]
+withHiddenFields names values matched = case matched of
+    Matched bindings
+        | parameterCount < 0 -> MatchStuck
+        | otherwise -> Matched (zip names (drop parameterCount values) ++ bindings)
+    _ -> matched
+  where
+    parameterCount = length values - length names
 
 {- | tells how many fields a pattern has when a run skips the proof it is matched against.
 a run never evaluates a proof, so the match on reflexivity and on the only constructor of a

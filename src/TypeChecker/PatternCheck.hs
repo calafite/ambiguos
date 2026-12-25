@@ -25,17 +25,22 @@ import AST (
     Statement (..),
     UniverseLevel (..),
     Visibility (..),
+    explicitPatterns,
+    hiddenPatternNames,
  )
-import Control.Monad (filterM, foldM)
+import Control.Monad (filterM, foldM, join)
 import Control.Monad.State.Strict (get, put)
+import qualified Data.List as List
 import qualified Data.Map.Strict as Map
+import Data.Maybe (listToMaybe)
 import qualified Data.Set as Set
 import qualified Data.Text as Text
 import Evaluation (Environment, Neutral (..), Value (..), evaluate, insertWheres, unwrapGlued)
 import Evaluation.Value (insertVar)
 import PatternMatch (normalizePattern)
 import Pretty (prettyPrimType)
-import Substitution (alphaEquivalent, freeVariables, freshLocalIdentifier, patternBindings, statementBindings, substitute, substituteBranch)
+import SourceResolution (renameBranchBinders)
+import Substitution (alphaEquivalent, freeVariables, patternBindings, statementBindings, substitute, substituteBranch)
 import TypeChecker.Irrelevance (isPropConstructor, isProposition)
 import TypeChecker.Meta (freshNamedMeta, orderedMetaIds, stripLocated, unfoldApp, zonk)
 import TypeChecker.Types (
@@ -45,8 +50,10 @@ import TypeChecker.Types (
     TypeError (..),
     catchElab,
     definitionallyEqual,
+    enterBinder,
     extendContextDefinition,
     extendContextType,
+    freshLocal,
     resolveAlias,
     throwError,
     weakHeadNormalType,
@@ -65,7 +72,7 @@ checkCaseBranches ::
     [CaseBranch] ->
     Elab [CaseBranch]
 checkCaseBranches synthesizeElab' checkElab' checkWheres' context elabTarget whnfTargetType expType mMotive sourceBranches = do
-    let branches = map (resolveBranchAliases context) sourceBranches
+    branches <- traverse (enterBranch context . resolveBranchAliases context) sourceBranches
     zonkedTargetType <- zonk whnfTargetType
     inferredTargetType <- inferMetaTargetType context zonkedTargetType branches
     let targetType = weakHeadNormalType context inferredTargetType
@@ -78,6 +85,26 @@ checkCaseBranches synthesizeElab' checkElab' checkWheres' context elabTarget whn
                 checkClassCaseBranches synthesizeElab' checkElab' checkWheres' context elabTarget targetType expType mMotive branches
             | otherwise ->
                 checkDataCaseBranches synthesizeElab' checkElab' checkWheres' context elabTarget targetType expType mMotive branches
+
+{- | brings every variable that a branch binds into scope under a number of its own.
+these are the variables of its pattern, those of the patterns of its guards, and its local
+definitions. all are entered before any type is read, so the fields that a pattern leaves out, which
+get their numbers later, differ from all of them.
+-}
+enterBranch :: Context -> CaseBranch -> Elab CaseBranch
+enterBranch context branch = do
+    entered <- traverse enterName (List.nub (branchBindings branch))
+    let renamed = Map.fromList [(name, new) | (name, new) <- entered, name /= new]
+    pure (if Map.null renamed then branch else renameBranchBinders renamed branch)
+  where
+    enterName name = (,) name <$> enterBinder context name []
+
+-- | the variables that a branch binds for its own guards, bodies and local definitions.
+branchBindings :: CaseBranch -> [Identifier]
+branchBindings (CaseBranch pattern rhss wheres) =
+    patternBindings pattern
+        ++ concat [patternBindings guardPattern | GuardedRhs guards _ <- rhss, PatGuard guardPattern _ <- guards]
+        ++ concatMap statementBindings wheres
 
 {- | constructors are matched by their canonical name at run time, so a
 qualified constructor in a pattern is replaced by its canonical name before
@@ -157,6 +184,7 @@ hasDefaultPattern context = any isDefault
 isIrrefutableInContext :: Context -> Pattern -> Bool
 isIrrefutableInContext _ PatWild = True
 isIrrefutableInContext _ (PatVar _) = True
+isIrrefutableInContext _ (PatHidden _) = True
 isIrrefutableInContext context (PatAs _ inner) = isIrrefutableInContext context inner
 isIrrefutableInContext context (PatCon constructor subPatterns) =
     case findConstructorType constructor (Map.toList (contextData context)) of
@@ -379,11 +407,15 @@ data IndexUnifyResult
     | StuckUnify !Expression !Expression
     deriving (Eq, Show)
 
+-- | the type of a constructor with the parameters of its datatype, which are hidden arguments.
 constructorFullType :: DataInfo -> Expression -> Expression
 constructorFullType dataInfo localConType =
-    foldr (\(_, p, ty) codom -> Pi Implicit p ty codom) localConType usedParams
+    foldr (\(_, p, ty) codom -> Pi Implicit p ty codom) localConType (usedDataParameters dataInfo localConType)
+
+-- | the parameters of a datatype that the type of a constructor depends on, which its full type binds first.
+usedDataParameters :: DataInfo -> Expression -> [(Visibility, Identifier, Expression)]
+usedDataParameters dataInfo localConType = snd (foldr step (freeVariables localConType, []) (dataParams dataInfo))
   where
-    usedParams = snd (foldr step (freeVariables localConType, []) (dataParams dataInfo))
     step param@(_, p, ty) (needed, acc)
         | Set.member p needed = (Set.union needed (freeVariables ty), param : acc)
         | otherwise = (needed, acc)
@@ -779,15 +811,12 @@ checkIdentityCaseBranches synthesizeElab' checkElab' checkWheres' context elabTa
                             unifiedX = applyRefinements refinements lhs
                             conApp = Application Explicit (Application Explicit Reflexivity unifiedA) unifiedX
                         kindA <- catchElab (snd <$> synthesizeElab' context unifiedA) (const (pure (Universe TypeLevel)))
-                        extCtx <- case argPatterns of
+                        (extCtx, checkedFields) <- case argPatterns of
                             [pA, pX] -> do
-                                ctx1 <- case pA of
-                                    PatVar vA -> pure (extendContextDefinition vA kindA unifiedA context)
-                                    _ -> fst <$> bindNestedPattern context pA kindA
-                                case pX of
-                                    PatVar vX -> pure (extendContextDefinition vX unifiedA unifiedX ctx1)
-                                    _ -> fst <$> bindNestedPattern ctx1 pX unifiedA
-                            _ -> pure context
+                                (ctx1, _, checkedA) <- bindReflexivityField context kindA unifiedA pA
+                                (ctx2, _, checkedX) <- bindReflexivityField ctx1 unifiedA unifiedX pX
+                                pure (ctx2, [checkedA, checkedX])
+                            _ -> pure (context, [])
                         let refinedCtx = applyRefinementsToContext refinements extCtx
                             (refContext, branchExpected) =
                                 case (elabTarget, mMotive) of
@@ -803,7 +832,7 @@ checkIdentityCaseBranches synthesizeElab' checkElab' checkWheres' context elabTa
                                         (refinedCtx, substitute mv conApp (applyRefinements refinements mtype))
                                     _ ->
                                         (refinedCtx, applyRefinements refinements expType)
-                        rebuilt <- rebuildWith origPat refContext branchExpected rhss wheres
+                        rebuilt <- rebuildWith (PatCon (Identifier "Refl") checkedFields) refContext branchExpected rhss wheres
                         pure (bindReflexivityFields argPatterns unifiedA unifiedX rebuilt)
         PatCon other _ ->
             throwError (UnknownConstructor (Identifier "Id") other)
@@ -866,6 +895,7 @@ extractConReturnArgs context expr dataTypeName = do
                         | dt == dataTypeName -> pure (Just (map snd allArgs))
                     _ -> pure Nothing
 
+-- | checks one branch of a match on a datatype, with the pattern that the checked branch keeps.
 checkBranch ::
     (Context -> Expression -> Elab (Expression, Expression)) ->
     (Context -> Expression -> Expression -> Elab Expression) ->
@@ -881,45 +911,49 @@ checkBranch ::
     Expression ->
     CaseBranch ->
     Elab CaseBranch
-checkBranch synthesizeElab' checkElab' checkWheres' context elabTarget dataInfo paramArgs indexArgs dataTypeName whnfTargetType mMotive expType (CaseBranch pat rhss wheres) = do
-    let (con, argPatterns, vars) = branchPatternInfo context pat
-    if con == Identifier "_"
-        then case pat of
-            PatAs name inner -> do
-                let context' = extendContextType name whnfTargetType context
-                branch <- checkBranch synthesizeElab' checkElab' checkWheres' context' elabTarget dataInfo paramArgs indexArgs dataTypeName whnfTargetType mMotive expType (CaseBranch inner rhss wheres)
-                pure branch{branchPattern = pat}
-            _ -> do
-                case pat of
-                    PatLit literal -> checkLiteralPattern context literal whnfTargetType
-                    _ -> pure ()
-                let extContext = case pat of
-                        PatVar v -> extendContextType v whnfTargetType context
-                        _ -> context
-                    branchExpected = case mMotive of
-                        Just (mv, mtype) -> substitute mv elabTarget mtype
-                        Nothing -> expType
-                checkAndRebuildBranch synthesizeElab' checkElab' checkWheres' extContext branchExpected pat rhss wheres
-        else do
-            checked <- checkConstructorBranch synthesizeElab' checkElab' checkWheres' context elabTarget dataInfo paramArgs indexArgs dataTypeName whnfTargetType mMotive expType con argPatterns vars rhss wheres
-            pure checked{branchPattern = pat}
-
-branchPatternInfo :: Context -> Pattern -> (Identifier, [Pattern], [Identifier])
-branchPatternInfo context pattern = case pattern of
-    PatCon constructor patterns ->
-        let used = Set.fromList (contextLocals context ++ concatMap patternBindings patterns)
-         in (constructor, patterns, allocateArgs used 0 patterns)
-    PatVar _ -> (Identifier "_", [], [])
-    PatAs _ _ -> (Identifier "_", [], [])
-    _ -> (Identifier "_", [], [])
+checkBranch synthesizeElab' checkElab' checkWheres' context elabTarget dataInfo paramArgs indexArgs dataTypeName whnfTargetType mMotive expType (CaseBranch pat rhss wheres) =
+    case pat of
+        PatCon con arguments ->
+            checkConstructorBranch synthesizeElab' checkElab' checkWheres' context elabTarget dataInfo paramArgs indexArgs dataTypeName whnfTargetType mMotive expType con arguments rhss wheres
+        PatAs name inner -> do
+            let context' = extendContextType name whnfTargetType context
+            branch <- checkBranch synthesizeElab' checkElab' checkWheres' context' elabTarget dataInfo paramArgs indexArgs dataTypeName whnfTargetType mMotive expType (CaseBranch inner rhss wheres)
+            pure branch{branchPattern = PatAs name (branchPattern branch)}
+        PatLit literal -> do
+            checkLiteralPattern context literal whnfTargetType
+            checkBody context
+        PatVar name -> checkBody (extendContextType name whnfTargetType context)
+        _ -> checkBody context
   where
-    allocateArgs :: Set.Set Identifier -> Int -> [Pattern] -> [Identifier]
-    allocateArgs _ _ [] = []
-    allocateArgs used index (child : rest) =
-        let name = case child of
-                PatVar sourceName -> sourceName
-                _ -> freshLocalIdentifier (Identifier ("_pat" <> Text.pack (show index))) used
-         in name : allocateArgs (Set.insert name used) (index + 1) rest
+    checkBody bodyContext = checkAndRebuildBranch synthesizeElab' checkElab' checkWheres' bodyContext branchExpected pat rhss wheres
+    branchExpected = case mMotive of
+        Just (mv, mtype) -> substitute mv elabTarget mtype
+        Nothing -> expType
+
+-- | a variable for each argument of a constructor pattern, whose spelling starts with the given text when the program gives none.
+argumentVariables :: Text.Text -> [Pattern] -> Elab [Identifier]
+argumentVariables spelling arguments = traverse argumentVariable (zip [0 :: Int ..] arguments)
+  where
+    argumentVariable (index, argument) = case argument of
+        PatVar sourceName -> pure sourceName
+        _ -> freshLocal (Identifier (spelling <> Text.pack (show index)))
+
+{- | the pattern a checked branch keeps, which binds every variable that its body can mention.
+the types of the later fields may mention a field that the program leaves out, and an argument found
+by unification then mentions it too. so a hidden field gets its name in the pattern, a wildcard
+becomes the variable of its field, and a field matched further keeps its variable beside the match.
+a name missing here would be free in the stored definition, where another variable could take it.
+-}
+checkedPattern :: Identifier -> Int -> [(Visibility, Identifier, Expression)] -> [Pattern] -> Pattern
+checkedPattern constructor parameterCount binders arguments =
+    PatCon constructor (map PatHidden (drop parameterCount hiddenNames) ++ zipWith named explicitNames arguments)
+  where
+    hiddenNames = [name | (visibility, name, _) <- binders, visibility /= Explicit]
+    explicitNames = [name | (Explicit, name, _) <- binders]
+    named name argument = case argument of
+        PatVar _ -> argument
+        PatWild -> PatVar name
+        _ -> PatAs name argument
 
 checkLiteralPattern :: Context -> Literal -> Expression -> Elab ()
 checkLiteralPattern context literal targetTy = do
@@ -935,6 +969,9 @@ checkLiteralPattern context literal targetTy = do
             | otherwise -> throwError (TypeMismatch wTy (literalExpressionType literal))
         _ -> throwError (TypeMismatch wTy (literalExpressionType literal))
 
+{- | checks a branch for one constructor. its fields come into scope, and what the indices of the matched
+value show about them is used in their types and in the result.
+-}
 checkConstructorBranch ::
     (Context -> Expression -> Elab (Expression, Expression)) ->
     (Context -> Expression -> Expression -> Elab Expression) ->
@@ -950,17 +987,19 @@ checkConstructorBranch ::
     Expression ->
     Identifier ->
     [Pattern] ->
-    [Identifier] ->
     [GuardedRhs] ->
     [Statement] ->
     Elab CaseBranch
-checkConstructorBranch synthesizeElab' checkElab' checkWheres' context elabTarget dataInfo _paramArgs _indexArgs dataTypeName whnfTargetType mMotive expType con argPatterns vars rhss wheres = do
+checkConstructorBranch synthesizeElab' checkElab' checkWheres' context elabTarget dataInfo _paramArgs _indexArgs dataTypeName whnfTargetType mMotive expType con allPatterns rhss wheres = do
     localConType <-
         case lookup con (dataConstructors dataInfo) of
             Just ty -> pure ty
             Nothing -> throwError (UnknownConstructor dataTypeName con)
     let fullConType = constructorFullType dataInfo localConType
-    (binders, impBinders, conReturnType) <- peelConstructorBranchArgs context con vars fullConType
+        parameterCount = length (usedDataParameters dataInfo localConType)
+        argPatterns = explicitPatterns allPatterns
+    vars <- argumentVariables "_pat" argPatterns
+    (binders, impBinders, conReturnType) <- peelConstructorBranchArgs context con (replicate parameterCount Nothing ++ map Just (hiddenPatternNames allPatterns)) vars fullConType
     let explicitBinders = [(v, ty) | (Explicit, v, ty) <- binders]
         extContext =
             foldr (\(v, ty) ctx -> extendContextType v ty ctx) context (impBinders ++ explicitBinders)
@@ -978,14 +1017,7 @@ checkConstructorBranch synthesizeElab' checkElab' checkWheres' context elabTarge
             else pure []
     let refinedExtContext = applyRefinementsToContext refinements extContext
         refinedExplicitTypes = [applyRefinements refinements ty | (_, ty) <- explicitBinders]
-    (nestedContext, nestedRefs) <-
-        foldM
-            ( \(ctx, accRefs) (pat, ty) -> do
-                (ctx', refs') <- bindNestedPattern ctx pat (applyRefinements accRefs ty)
-                pure (ctx', accRefs ++ refs')
-            )
-            (refinedExtContext, [])
-            (zip argPatterns refinedExplicitTypes)
+    (nestedContext, nestedRefs, nestedPatterns) <- bindNestedPatterns refinedExtContext [] argPatterns refinedExplicitTypes
     let allRefs = refinements ++ nestedRefs
         conApp =
             foldl
@@ -1007,7 +1039,7 @@ checkConstructorBranch synthesizeElab' checkElab' checkWheres' context elabTarge
                 (_, Just (mv, mtype)) ->
                     (nestedContext, substitute mv conApp (applyRefinements allRefs mtype))
                 _ -> (nestedContext, refinedExp)
-    checkAndRebuildBranch synthesizeElab' checkElab' checkWheres' refContext branchExpected (PatCon con (map PatVar vars)) rhss wheres
+    checkAndRebuildBranch synthesizeElab' checkElab' checkWheres' refContext branchExpected (checkedPattern con parameterCount binders nestedPatterns) rhss wheres
 
 checkGuardedRhss ::
     (Context -> Expression -> Elab (Expression, Expression)) ->
@@ -1044,16 +1076,22 @@ checkGuard _ checkElab' (guards, guardContext) (BoolGuard expression) = do
     pure (guards ++ [BoolGuard elaboratedGuard], guardContext)
 checkGuard synthesizeElab' _ (guards, guardContext) (PatGuard pattern expression) = do
     (elaboratedExpression, expressionType) <- synthesizeElab' guardContext expression
-    (patternContext, _) <- bindNestedPattern guardContext pattern expressionType
-    pure (guards ++ [PatGuard pattern elaboratedExpression], patternContext)
+    (patternContext, _, checked) <- bindNestedPattern guardContext pattern expressionType
+    pure (guards ++ [PatGuard checked elaboratedExpression], patternContext)
 
-bindNestedPattern :: Context -> Pattern -> Expression -> Elab (Context, [(Identifier, Expression)])
+{- | brings the variables of a pattern for a field or for a guard into scope.
+returns what the match shows about the variables of the indices, and the pattern with a variable for
+every field, see checkedPattern.
+-}
+bindNestedPattern :: Context -> Pattern -> Expression -> Elab (Context, [(Identifier, Expression)], Pattern)
 bindNestedPattern context pattern ty = case normalizePattern pattern of
-    PatVar name -> pure (extendContextType name ty context, [])
-    PatAs name inner -> bindNestedPattern (extendContextType name ty context) inner ty
+    PatVar name -> pure (extendContextType name ty context, [], PatVar name)
+    PatAs name inner -> do
+        (innerContext, refinements, checked) <- bindNestedPattern (extendContextType name ty context) inner ty
+        pure (innerContext, refinements, PatAs name checked)
     PatLit literal -> do
         checkLiteralPattern context literal ty
-        pure (context, [])
+        pure (context, [], PatLit literal)
     PatCon (Identifier "Refl") children -> do
         let wTy = weakHeadNormalType context ty
         case unfoldApp wTy of
@@ -1066,22 +1104,19 @@ bindNestedPattern context pattern ty = case normalizePattern pattern of
                         Unified refs -> do
                             let unifiedA = applyRefinements refs typeA
                                 unifiedX = applyRefinements refs lhs
-                            (ctx1, refs1) <- case children of
+                            (ctx1, refs1, checked) <- case children of
                                 [pA, pX] -> do
-                                    (c1, r1) <- case pA of
-                                        PatVar vA -> pure (extendContextDefinition vA (Universe TypeLevel) unifiedA context, [])
-                                        _ -> bindNestedPattern context pA (Universe TypeLevel)
-                                    (c2, r2) <- case pX of
-                                        PatVar vX -> pure (extendContextDefinition vX unifiedA unifiedX c1, [])
-                                        _ -> bindNestedPattern c1 pX unifiedA
-                                    pure (c2, r1 ++ r2)
-                                _ -> pure (context, [])
-                            pure (applyRefinementsToContext refs ctx1, refs ++ refs1)
+                                    (c1, r1, checkedA) <- bindReflexivityField context (Universe TypeLevel) unifiedA pA
+                                    (c2, r2, checkedX) <- bindReflexivityField c1 unifiedA unifiedX pX
+                                    pure (c2, r1 ++ r2, [checkedA, checkedX])
+                                _ -> pure (context, [], [])
+                            pure (applyRefinementsToContext refs ctx1, refs ++ refs1, PatCon (Identifier "Refl") checked)
                 | otherwise ->
                     throwError (ArityMismatch (Identifier "Refl") 2 (length children))
             _ -> throwError (CannotMatchOnNonDataType ty)
-    PatCon con children -> do
-        let wTy = weakHeadNormalType context ty
+    PatCon con allChildren -> do
+        let children = explicitPatterns allChildren
+            wTy = weakHeadNormalType context ty
             (typeHead, typeArgs) = unfoldApp wTy
         dataName <- case typeHead of
             Variable name -> pure name
@@ -1089,8 +1124,9 @@ bindNestedPattern context pattern ty = case normalizePattern pattern of
         dataInfo <- maybe (throwError (CannotMatchOnNonDataType ty)) pure (Map.lookup dataName (contextData context))
         localConType <- maybe (throwError (UnknownConstructor dataName con)) pure (lookup con (dataConstructors dataInfo))
         let fullConType = constructorFullType dataInfo localConType
-            names = allocateNestedNames context children
-        (binders, impBinders, conReturnType) <- peelConstructorBranchArgs context con names fullConType
+            parameterCount = length (usedDataParameters dataInfo localConType)
+        names <- argumentVariables "_nested" children
+        (binders, impBinders, conReturnType) <- peelConstructorBranchArgs context con (replicate parameterCount Nothing ++ map Just (hiddenPatternNames allChildren)) names fullConType
         let explicitBinders = [(v, cty) | (Explicit, v, cty) <- binders]
             extContext = foldr (\(v, cty) ctx -> extendContextType v cty ctx) context (impBinders ++ explicitBinders)
             (_, conReturnArgs) = unfoldApp conReturnType
@@ -1106,53 +1142,47 @@ bindNestedPattern context pattern ty = case normalizePattern pattern of
                 else pure []
         let refinedExt = applyRefinementsToContext refs extContext
             refinedChildTypes = [applyRefinements refs cty | (_, cty) <- explicitBinders]
-        (finalCtx, childRefs) <-
-            foldM
-                ( \(ctx, accRefs) (child, childType) -> do
-                    (ctx', r') <- bindNestedPattern ctx child (applyRefinements accRefs childType)
-                    pure (ctx', accRefs ++ r')
-                )
-                (refinedExt, refs)
-                (zip children refinedChildTypes)
-        pure (finalCtx, childRefs)
-    PatWild -> pure (context, [])
-    _ -> pure (context, [])
+        (finalCtx, childRefs, checkedChildren) <- bindNestedPatterns refinedExt refs children refinedChildTypes
+        pure (finalCtx, childRefs, checkedPattern con parameterCount binders checkedChildren)
+    other -> pure (context, [], other)
 
--- | allocates typed identities distinct from context and source-pattern binders.
-allocateNestedNames :: Context -> [Pattern] -> [Identifier]
-allocateNestedNames context children = go used 0
+-- | binds the patterns of several fields from left to right. what a match shows is used in the types of the later fields.
+bindNestedPatterns :: Context -> [(Identifier, Expression)] -> [Pattern] -> [Expression] -> Elab (Context, [(Identifier, Expression)], [Pattern])
+bindNestedPatterns context known patterns types = foldM bindOne (context, known, []) (zip patterns types)
   where
-    count = length children
-    used = Set.fromList (contextLocals context ++ concatMap patternBindings children)
-    go _ index | index >= count = []
-    go currentUsed index =
-        let name = freshLocalIdentifier (Identifier ("_nested" <> Text.pack (show index))) currentUsed
-         in name : go (Set.insert name currentUsed) (index + 1)
+    bindOne (current, refinements, earlier) (pattern, ty) = do
+        (extended, found, checked) <- bindNestedPattern current pattern (applyRefinements refinements ty)
+        pure (extended, refinements ++ found, earlier ++ [checked])
 
--- | peels constructor arguments and gives hidden binders fresh local identities.
+-- | binds the pattern of a field of reflexivity, whose value is known: a variable stands for that value.
+bindReflexivityField :: Context -> Expression -> Expression -> Pattern -> Elab (Context, [(Identifier, Expression)], Pattern)
+bindReflexivityField context fieldType value pattern = case pattern of
+    PatVar name -> pure (extendContextDefinition name fieldType value context, [], pattern)
+    _ -> bindNestedPattern context pattern fieldType
+
+{- | peels constructor arguments and gives every hidden binder a variable of its own.
+a pattern that was checked before has names for its hidden fields already, which are given in the
+order of the binders; nothing stands for a binder without one.
+-}
 peelConstructorBranchArgs ::
     Context ->
     Identifier ->
+    [Maybe Identifier] ->
     [Identifier] ->
     Expression ->
     Elab ([(Visibility, Identifier, Expression)], [(Identifier, Expression)], Expression)
-peelConstructorBranchArgs ctx conName explicitVars conExpr =
-    go (Set.fromList (contextLocals ctx ++ explicitVars)) [] [] explicitVars conExpr
+peelConstructorBranchArgs ctx conName givenNames explicitVars conExpr =
+    go [] [] givenNames explicitVars conExpr
   where
-    go used binders impBinders vars expr = do
+    go binders impBinders given vars expr = do
         let wTy = weakHeadNormalType ctx expr
         case (wTy, vars) of
-            (Pi Implicit param dom codom, _) ->
-                let impVar = freshLocalIdentifier param used
-                    used' = Set.insert impVar used
-                 in go used' ((Implicit, impVar, dom) : binders) ((impVar, dom) : impBinders) vars (substitute param (Variable impVar) codom)
-            (Pi Instance param dom codom, _) ->
-                let instVar = freshLocalIdentifier param used
-                    used' = Set.insert instVar used
-                 in go used' ((Instance, instVar, dom) : binders) ((instVar, dom) : impBinders) vars (substitute param (Variable instVar) codom)
-            (Pi Explicit param dom codom, v : vs) ->
-                go used ((Explicit, v, dom) : binders) impBinders vs (substitute param (Variable v) codom)
-            (Pi Explicit _ _ _, []) ->
+            (Pi visibility param dom codom, _) | visibility /= Explicit -> do
+                hidden <- maybe (freshLocal param) pure (join (listToMaybe given))
+                go ((visibility, hidden, dom) : binders) ((hidden, dom) : impBinders) (drop 1 given) vars (substitute param (Variable hidden) codom)
+            (Pi _ param dom codom, v : vs) ->
+                go ((Explicit, v, dom) : binders) impBinders given vs (substitute param (Variable v) codom)
+            (Pi{}, []) ->
                 let extra = countExplicitPi wTy
                  in throwError (ArityMismatch conName (length explicitVars + extra) (length explicitVars))
             (_, []) ->

@@ -132,8 +132,8 @@ library
                     , TypeChecker.Declarations.Definition
                     , Module
                     , PatternMatch
-    other-modules:    Paths_ambiguos
                     , SourceResolution
+    other-modules:    Paths_ambiguos
     autogen-modules:  Paths_ambiguos
     build-depends:    base ^>=4.20.2.0
                     , text
@@ -203,6 +203,8 @@ test-suite ambiguos-test
                     , CoreTerminationTests
                     , CoreProofConversionTests
                     , CoreReadingTests
+                    , BinderRenamingTests
+                    , BinderSeparationTests
                     , CorePropTests
                     , CoreIdentityTests
                     , CoreDictionaryTests

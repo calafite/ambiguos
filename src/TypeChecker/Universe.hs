@@ -2,7 +2,7 @@
 
 -- author: Walter Linhares
 -- created: 2026-11-16
--- modified: 2026-12-23
+-- modified: 2026-12-24
 
 module TypeChecker.Universe
     ( freshUnivVar
@@ -34,6 +34,7 @@ import qualified Data.Map.Strict as Map
 import qualified Data.Set as Set
 import Data.Text (Text)
 import qualified Data.Text as Text
+import Substitution (substitute)
 import TypeChecker.Meta (solvePattern, zonk)
 import TypeChecker.Types
     ( Context (..)
@@ -41,6 +42,7 @@ import TypeChecker.Types
     , ElabState (..)
     , TypeError (..)
     , UnivConstraint (..)
+    , freshLocal
     , throwError
     , weakHeadNormalType
     )
@@ -162,7 +164,9 @@ peelIndexTelescope ctx expr = go expr []
     go e acc = do
         let w = weakHeadNormalType ctx e
         case w of
-            Pi vis p ty codom -> go codom ((vis, p, ty) : acc)
+            Pi vis p ty codom -> do
+                index <- freshLocal p
+                go (substitute p (Variable index) codom) ((vis, index, ty) : acc)
             Universe lvl -> pure (reverse acc, lvl)
             other -> throwError (ExpectedUniverse other)
 

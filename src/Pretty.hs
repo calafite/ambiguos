@@ -2,7 +2,7 @@
 
 -- author: Walter Linhares
 -- created: 2026-10-31
--- modified: 2026-12-23
+-- modified: 2026-12-24
 
 module Pretty
     ( PrettyConfig (..)
@@ -38,6 +38,7 @@ import AST
     , UniverseLevel (..)
     , typeRank
     , Visibility (..)
+    , explicitPatterns
     , fieldOfFieldFunction
     , quotientName
     , axiomName
@@ -498,13 +499,14 @@ prettyPattern pattern = case pattern of
     PatVar n -> prettyIdentifier n
     PatAs n p -> prettyIdentifier n <> "@" <> prettyPatternAtom p
     PatLit n -> prettyLiteral n
-    PatCon op@(Identifier opText) [x, xs]
-        | isConstructorOperator op -> prettyPatternConsLeft x <> " " <> opText <> " " <> prettyPattern xs
-    PatCon n xs -> Text.unwords (prettyIdentifier n : map prettyPatternAtom xs)
+    PatHidden n -> "{" <> prettyIdentifier n <> "}"
+    PatCon op@(Identifier opText) arguments
+        | isConstructorOperator op, [x, xs] <- explicitPatterns arguments -> prettyPatternConsLeft x <> " " <> opText <> " " <> prettyPattern xs
+    PatCon n arguments -> Text.unwords (prettyIdentifier n : map prettyPatternAtom (explicitPatterns arguments))
     PatTuple xs -> tupleTextPattern xs
     PatList xs -> "[" <> Text.intercalate ", " (map prettyPattern xs) <> "]"
   where
-    prettyPatternConsLeft p@(PatCon op [_, _]) | isConstructorOperator op = "(" <> prettyPattern p <> ")"
+    prettyPatternConsLeft p@(PatCon op arguments) | isConstructorOperator op, [_, _] <- explicitPatterns arguments = "(" <> prettyPattern p <> ")"
     prettyPatternConsLeft p@(PatAs _ _) = "(" <> prettyPattern p <> ")"
     prettyPatternConsLeft p = prettyPattern p
 
@@ -515,7 +517,7 @@ prettyPatternAtom pattern = case pattern of
     PatLit n
         | isNegativeLiteral n -> "(" <> prettyLiteral n <> ")"
         | otherwise -> prettyLiteral n
-    PatCon _ [] -> prettyPattern pattern
+    PatCon _ arguments | null (explicitPatterns arguments) -> prettyPattern pattern
     PatTuple xs -> tupleTextPattern xs
     PatList xs -> "[" <> Text.intercalate ", " (map prettyPattern xs) <> "]"
     _ -> "(" <> prettyPattern pattern <> ")"

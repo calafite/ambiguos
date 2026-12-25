@@ -3,7 +3,7 @@
 {-
 author: Walter Linhares
 created: 2026-10-31
-modified: 2026-12-23
+modified: 2026-12-24
 -}
 
 module AST (
@@ -27,6 +27,8 @@ module AST (
     Guard (..),
     GuardedRhs (..),
     Pattern (..),
+    explicitPatterns,
+    hiddenPatternNames,
     CaseBranch (..),
     Clause (..),
     Expression (..),
@@ -270,7 +272,24 @@ data Pattern
     | PatCon !Identifier ![Pattern]
     | PatTuple ![Pattern]
     | PatList ![Pattern]
+    | -- | the name of a hidden field. only the checker writes it, among the arguments of a constructor,
+      -- since no program can name such a field in a pattern.
+      PatHidden !Identifier
     deriving (Eq, Show)
+
+-- | the arguments of a constructor pattern that a program writes.
+explicitPatterns :: [Pattern] -> [Pattern]
+explicitPatterns arguments = [argument | argument <- arguments, isWritten argument]
+  where
+    isWritten argument = case argument of
+        PatHidden _ -> False
+        _ -> True
+
+{- | the names of the hidden fields among the arguments of a constructor pattern, in their order.
+the parameters of the datatype are not among them: the type of the matched value fixes those.
+-}
+hiddenPatternNames :: [Pattern] -> [Identifier]
+hiddenPatternNames arguments = [name | PatHidden name <- arguments]
 
 -- | a case branch with optional guards and where bindings.
 data CaseBranch = CaseBranch

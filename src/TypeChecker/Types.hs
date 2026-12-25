@@ -33,6 +33,16 @@ module TypeChecker.Types (
     StoredResult (..),
     runElab,
     orderedMetaIds,
+    freshLocal,
+    enterBinder,
+    openBinder,
+    reserveNumbers,
+    storedExpression,
+    requireScoped,
+    storeGlobalType,
+    storeConstructor,
+    storeData,
+    storeRecord,
     plainDiagnostic,
     zonkExpr,
     zonkUnivInExpr,
@@ -53,6 +63,7 @@ import AST (
     Guard (..),
     GuardedRhs (..),
     Identifier (..),
+    LocalId (..),
     PrimOp (..),
     RecordField (..),
     RecordInfo (..),
@@ -61,6 +72,8 @@ import AST (
     typeRank,
     Visibility (..),
     isInternalName,
+    isSourceIdentifier,
+    localIdentifier,
  )
 import Control.Monad.State.Strict (StateT (..), gets, modify)
 import Control.Monad.Trans (lift)
@@ -86,6 +99,8 @@ import Evaluation (
     insertVar,
  )
 import Parser (defaultFixityEnv)
+import SourceResolution (separateBinders, separateTelescope)
+import Substitution (freeVariables)
 import TypeChecker.Primitives (primitiveTypes, primitiveValues)
 import TypeChecker.RecursionFailure (RecursionFailure)
 
@@ -122,6 +137,7 @@ data DataInfo = DataInfo
 
 data TypeError
     = UnboundVariable Identifier
+    | VariableOutOfScope Identifier
     | QualifiedImportClash Identifier [Identifier]
     | TypeMismatch
         { expectedType :: Expression
@@ -221,6 +237,11 @@ data Context = Context
     proposition sort, so a program is checked by the core only when it brings
     propositions of its own.
     -}
+    , contextEscaped :: [(Identifier, Identifier)]
+    {- ^ global names with a variable that their stored form leaves unbound.
+    such a variable would be read as another one with its number, so no
+    elaboration may return a context that lists one, see requireClosed.
+    -}
     }
     deriving (Eq, Show)
 
@@ -287,6 +308,7 @@ emptyContext =
         , contextAliases = Map.empty
         , contextHidden = Set.empty
         , contextRunFacts = []
+        , contextEscaped = []
         , contextActiveDefinitions = Set.empty
         , contextTrustedNames = Set.empty
         }
@@ -337,10 +359,82 @@ definitionallyEqual context =
   where
     typesInScope = typeConstructorContext context
 
+{- | the form in which a context keeps an expression of a global name.
+
+every binder gets a negative number, so no binder of a stored type, value or declaration has the
+number of a variable that an elaboration has in scope, and a solution put below it is never captured.
+an expression that still has a metavariable is kept as it is, see separateBinders.
+-}
+storedExpression :: Expression -> Expression
+storedExpression expression
+    | null (orderedMetaIds expression) = separateBinders expression
+    | otherwise = expression
+
+-- | the form in which a context keeps an expression of a name: a global name has no variable of its own around it, a local one may.
+storedUnder :: Identifier -> Expression -> Expression
+storedUnder name
+    | isSourceIdentifier name = storedExpression
+    | otherwise = id
+
+-- | the variables with a number that an expression leaves free and that are not in a list.
+unboundVariables :: [Identifier] -> Expression -> [Identifier]
+unboundVariables bound expression = [name | name <- Set.toList (freeVariables expression), not (isSourceIdentifier name), name `notElem` bound]
+
+-- | lists the variables that the stored form of a global name leaves unbound. a local name may mention those around it.
+noteEscaped :: Identifier -> [Expression] -> Context -> Context
+noteEscaped name stored context
+    | not (isSourceIdentifier name) || null escaped = context
+    | otherwise = context{contextEscaped = escaped ++ contextEscaped context}
+  where
+    escaped = [(name, variable) | expression <- stored, variable <- unboundVariables (contextLocals context) expression]
+
+-- | record the type of a global name and nothing else about it.
+storeGlobalType :: Identifier -> Expression -> Context -> Context
+storeGlobalType name expressionType context =
+    noteEscaped name [expressionType] context{contextTypes = Map.insert name (storedExpression expressionType) (contextTypes context)}
+
+-- | record a constructor, which stands for itself in every environment.
+storeConstructor :: Identifier -> Expression -> Context -> Context
+storeConstructor name constructorType context =
+    (storeGlobalType name constructorType context)
+        { contextValues = Map.insert name (Variable name) (contextValues context)
+        , contextEnv = insertVar name (VCon name []) (contextEnv context)
+        , contextRuntimeEnv = insertVar name (VCon name []) (contextRuntimeEnv context)
+        }
+
+{- | record a datatype. its parameters are renamed together with their uses, since the arguments of
+the type replace them one after another and must not mention a parameter that is still to be replaced.
+-}
+storeData :: Identifier -> DataInfo -> Context -> Context
+storeData name info context = noteEscaped name [closed] context{contextData = Map.insert name stored (contextData context)}
+  where
+    closed = foldr (\(visibility, parameter, domain) body -> Pi visibility parameter domain body) (Tuple (dataUniverse info : map snd (dataConstructors info))) telescope
+    telescope = dataParams info ++ dataIndices info
+    everything = dataUniverse info : [domain | (_, _, domain) <- telescope] ++ map snd (dataConstructors info)
+    (separated, rename) = separateTelescope telescope
+    (parameters, indices) = splitAt (length (dataParams info)) separated
+    stored
+        | null (concatMap orderedMetaIds everything) =
+            DataInfo parameters indices (rename (dataUniverse info)) [(constructor, rename constructorType) | (constructor, constructorType) <- dataConstructors info]
+        | otherwise = info
+
+-- | record a record or a class, with its parameters renamed as those of a datatype.
+storeRecord :: Identifier -> RecordInfo -> Context -> Context
+storeRecord name info context = noteEscaped name [closed] context{contextRecords = Map.insert name stored (contextRecords context)}
+  where
+    closed = foldr (\(visibility, parameter, domain) body -> Pi visibility parameter domain body) (Tuple (recordUniverse info : map recordFieldType (recordFields info))) (recordParams info)
+    (parameters, rename) = separateTelescope (recordParams info)
+    everything = recordUniverse info : [domain | (_, _, domain) <- recordParams info] ++ map recordFieldType (recordFields info)
+    stored
+        | null (concatMap orderedMetaIds everything) =
+            info{recordParams = parameters, recordUniverse = rename (recordUniverse info), recordFields = [field{recordFieldType = rename (recordFieldType field)} | field <- recordFields info]}
+        | otherwise = info
+
+-- | bring a name with its type into scope, and forget any value that the name had.
 extendContextType :: Identifier -> Expression -> Context -> Context
 extendContextType identifier expressionType context =
-    context
-        { contextTypes = Map.insert identifier expressionType (contextTypes context)
+    noteEscaped identifier [expressionType] context
+        { contextTypes = Map.insert identifier (storedUnder identifier expressionType) (contextTypes context)
         , contextValues = Map.delete identifier (contextValues context)
         , contextPartialWitnesses = Map.delete identifier (contextPartialWitnesses context)
         , contextEnv = deleteVar identifier (contextEnv context)
@@ -355,9 +449,12 @@ extendContextDefinition = extendContextDefWith True
 extendContextLet :: Identifier -> Expression -> Expression -> Context -> Context
 extendContextLet = extendContextDefWith False
 
+-- | bring a name with its type and value into scope. a definition, unlike a let, may use its own name.
 extendContextDefWith :: Bool -> Identifier -> Expression -> Expression -> Context -> Context
-extendContextDefWith allowSelfRecursion identifier expressionType expressionValue context =
-    let oldEnv = contextEnv context
+extendContextDefWith allowSelfRecursion identifier givenType givenValue context =
+    let expressionType = storedUnder identifier givenType
+        expressionValue = storedUnder identifier givenValue
+        oldEnv = contextEnv context
         unfoldedValue =
             if allowSelfRecursion && isFunctionExpression expressionValue
                 then evaluate recursiveEnv expressionValue
@@ -370,7 +467,7 @@ extendContextDefWith allowSelfRecursion identifier expressionType expressionValu
                 then evaluate recursiveRuntimeEnv expressionValue
                 else evaluate oldRuntimeEnv expressionValue
         recursiveRuntimeEnv = insertVar identifier runtimeValue oldRuntimeEnv
-     in context
+     in noteEscaped identifier [givenType, givenValue] context
             { contextTypes = Map.insert identifier expressionType (contextTypes context)
             , contextValues = Map.insert identifier expressionValue (contextValues context)
             , contextPartialWitnesses = Map.delete identifier (contextPartialWitnesses context)
@@ -379,15 +476,18 @@ extendContextDefWith allowSelfRecursion identifier expressionType expressionValu
             , contextHidden = Set.delete identifier (contextHidden context)
             }
 
+-- | record a partial definition, which the checker never unfolds and a run does.
 extendContextPartialDefinition :: Identifier -> Expression -> Expression -> Context -> Context
-extendContextPartialDefinition identifier expressionType expressionValue context =
-    let oldRuntimeEnv = contextRuntimeEnv context
+extendContextPartialDefinition identifier givenType givenValue context =
+    let expressionType = storedUnder identifier givenType
+        expressionValue = storedUnder identifier givenValue
+        oldRuntimeEnv = contextRuntimeEnv context
         runtimeValue =
             if isFunctionExpression expressionValue
                 then evaluate recursiveRuntimeEnv expressionValue
                 else evaluate oldRuntimeEnv expressionValue
         recursiveRuntimeEnv = insertVar identifier (evaluate recursiveRuntimeEnv expressionValue) oldRuntimeEnv
-     in context
+     in noteEscaped identifier [givenType, givenValue] context
             { contextTypes = Map.insert identifier expressionType (contextTypes context)
             , contextValues = Map.insert identifier expressionValue (contextValues context)
             , contextEnv = insertVar identifier (VNeutral (NVar identifier)) (contextEnv context)
@@ -395,9 +495,11 @@ extendContextPartialDefinition identifier expressionType expressionValue context
             , contextHidden = Set.delete identifier (contextHidden context)
             }
 
+-- | record the members of a group, each with its type and value, and let every value use all of them.
 extendContextMutualDefinitions :: [(Bool, Identifier, Expression, Expression)] -> Context -> Context
-extendContextMutualDefinitions defs context =
-    let compileEnv' =
+extendContextMutualDefinitions givenDefinitions context =
+    let defs = [(isPartial, name, storedUnder name ty, storedUnder name body) | (isPartial, name, ty, body) <- givenDefinitions]
+        compileEnv' =
             foldr
                 ( \(isPartial, name, _, body) acc ->
                     let val =
@@ -432,7 +534,8 @@ extendContextMutualDefinitions defs context =
                 )
                 (contextPartialWitnesses context)
                 defs
-     in context
+        noted = foldr (\(_, name, ty, body) -> noteEscaped name [ty, body]) context givenDefinitions
+     in noted
             { contextTypes = types'
             , contextValues = values'
             , contextPartialWitnesses = witnesses'
@@ -441,9 +544,10 @@ extendContextMutualDefinitions defs context =
             , contextHidden = foldr (\(_, name, _, _) acc -> Set.delete name acc) (contextHidden context) defs
             }
 
+-- | record the term that shows that the type of a partial definition has a member.
 recordPartialWitness :: Identifier -> Expression -> Context -> Context
 recordPartialWitness identifier witness context =
-    context{contextPartialWitnesses = Map.insert identifier witness (contextPartialWitnesses context)}
+    noteEscaped identifier [witness] context{contextPartialWitnesses = Map.insert identifier (storedUnder identifier witness) (contextPartialWitnesses context)}
 
 -- recursive definitions use closures whose environments contain their binding.
 -- only lambda definitions tie this knot so values read the existing environment.
@@ -487,6 +591,10 @@ data ElabState = ElabState
     , univSolved :: !Bool
     , pendingInstances :: ![(Expression, Context, Expression)]
     , elabRunFacts :: ![(Identifier, Expression, Integer)]
+    , nextAddedNumber :: !Integer
+    -- ^ the odd number that the next binder added by the elaborator gets.
+    , enteredNumbers :: !(Set LocalId)
+    -- ^ the even numbers of the source binders that were already brought into scope.
     }
 
 type Elab a = StateT ElabState (Either TypeDiagnostic) a
@@ -505,7 +613,67 @@ initialElabState =
         , univSolved = False
         , pendingInstances = []
         , elabRunFacts = []
+        , nextAddedNumber = 1
+        , enteredNumbers = Set.empty
         }
+
+{- | a variable that this elaboration never had before, with the given spelling.
+its number is odd and higher than those given earlier, so it differs from every binder of the source
+text, from every binder that is stored or was renamed, and from every other variable added here.
+-}
+freshLocal :: Identifier -> Elab Identifier
+freshLocal spelling = do
+    number <- gets nextAddedNumber
+    modify (\s -> s{nextAddedNumber = number + 2})
+    pure (localIdentifier (LocalId number) spelling)
+
+{- | brings a binder of a term into scope under a number that no other variable of this elaboration has.
+the expressions given are those that the binder scopes over. a binder of the source text keeps its
+number the first time. one that comes a second time, because the checker copied the text, and one that
+the checker made are opened like the binder of a type. the caller renames the uses of the binder.
+-}
+enterBinder :: Context -> Identifier -> [Expression] -> Elab Identifier
+enterBinder context binder scoped = do
+    entered <- gets enteredNumbers
+    case identifierLocalId binder of
+        Just number@(LocalId value)
+            | value >= 0, even value, Set.notMember number entered -> do
+                modify (\s -> s{enteredNumbers = Set.insert number entered})
+                pure binder
+        _ -> openBinder context binder scoped
+
+{- | brings the binder of a type into scope as a new variable, and the caller renames its uses.
+there is one exception. an expression of this elaboration may hold a metavariable that was made below
+the binder, whose solution can mention it. a new number would cut the two apart, so such a binder
+keeps its number, while no variable in scope has it.
+-}
+openBinder :: Context -> Identifier -> [Expression] -> Elab Identifier
+openBinder context binder scoped
+    | Map.member binder (contextTypes context) = freshLocal binder
+    | otherwise = do
+        dependent <- anyMention (concatMap orderedMetaIds scoped)
+        if dependent then pure binder else freshLocal binder
+  where
+    anyMention metaIds = case metaIds of
+        [] -> pure False
+        metaId : rest -> mayMention binder metaId >>= \found -> if found then pure True else anyMention rest
+
+{- | keeps the numbers of some names from being given again.
+an elaboration that starts from the result of another one, or in a scope that another one left,
+meets variables that were added there.
+-}
+reserveNumbers :: [Identifier] -> Elab ()
+reserveNumbers names = modify (\s -> s{nextAddedNumber = maximum (nextAddedNumber s : [value + 2 | Just (LocalId value) <- map identifierLocalId names, odd value])})
+
+-- | tell whether an unsolved metavariable was made where a variable was in scope.
+mayMention :: Identifier -> Int -> Elab Bool
+mayMention name metaId = do
+    solutions <- gets metaSubst
+    registry <- gets metaRegistry
+    case (Map.lookup metaId solutions, Map.lookup metaId registry) of
+        (Just solution, _) -> or <$> traverse (mayMention name) (orderedMetaIds solution)
+        (Nothing, Just info) -> pure (Map.member name (contextTypes (metaInfoContext info)))
+        (Nothing, Nothing) -> pure False
 
 recordRunFact :: Identifier -> Expression -> Integer -> Elab ()
 recordRunFact name expr steps =
@@ -513,7 +681,7 @@ recordRunFact name expr steps =
 
 mergeRunFacts :: [(Identifier, Expression, Integer)] -> Context -> Context
 mergeRunFacts facts ctx =
-    ctx{contextRunFacts = contextRunFacts ctx ++ facts}
+    ctx{contextRunFacts = contextRunFacts ctx ++ [(name, storedExpression expression, steps) | (name, expression, steps) <- facts]}
 
 {- | runs an elaboration and refuses to hand back a result that keeps a
 meta nothing determined. every declaration, definition, instance, run fact and
@@ -526,7 +694,23 @@ runElab :: StoredResult a => Elab a -> Either TypeDiagnostic a
 runElab action = do
     (result, finalState) <- runStateT action initialElabState
     requireNoLeftoverMetas finalState (storedExpressions result)
+    requireClosed (escapedVariables result)
     pure result
+
+{- | refuses a result that stores a global name with an unbound variable.
+the checker binds every variable where it brings it into scope, so this finds a fault of the checker
+and not one of the program. it must still stop the program: a later elaboration can have another
+variable with that number, and the two would be taken for one.
+-}
+requireClosed :: [(Identifier, Identifier)] -> Either TypeDiagnostic ()
+requireClosed escaped = case escaped of
+    [] -> Right ()
+    (name, variable) : _ ->
+        Left (plainDiagnostic (VariableOutOfScope variable)){diagTrace = ["while storing '" <> unIdentifier name <> "'"]}
+
+-- | refuses an expression that mentions a variable with a number that a context does not have.
+requireScoped :: Context -> Expression -> Elab ()
+requireScoped context expression = mapM_ (throwError . VariableOutOfScope) (unboundVariables (contextLocals context) expression)
 
 {- | decides whether stored expressions keep an implicit argument or an
 instance that nothing determined, and builds the error for the first one.
@@ -573,6 +757,10 @@ the entries already present were scanned when they were added.
 class StoredResult a where
     storedExpressions :: a -> [Expression]
 
+    -- | the global names of a result with a variable they leave unbound.
+    escapedVariables :: a -> [(Identifier, Identifier)]
+    escapedVariables _ = []
+
 instance StoredResult Expression where
     storedExpressions expression = [expression]
 
@@ -596,17 +784,26 @@ instance StoredResult RecordField where
 
 instance StoredResult a => StoredResult [a] where
     storedExpressions = concatMap storedExpressions
+    escapedVariables = concatMap escapedVariables
 
 instance StoredResult a => StoredResult (Maybe a) where
     storedExpressions = concatMap storedExpressions
+    escapedVariables = concatMap escapedVariables
 
 instance (StoredResult a, StoredResult b) => StoredResult (a, b) where
     storedExpressions (first, second) = storedExpressions first ++ storedExpressions second
+    escapedVariables (first, second) = escapedVariables first ++ escapedVariables second
 
 instance (StoredResult a, StoredResult b, StoredResult c) => StoredResult (a, b, c) where
     storedExpressions (first, second, third) = storedExpressions first ++ storedExpressions second ++ storedExpressions third
+    escapedVariables (first, second, third) = escapedVariables first ++ escapedVariables second ++ escapedVariables third
+
+instance (StoredResult a, StoredResult b, StoredResult c, StoredResult d) => StoredResult (a, b, c, d) where
+    storedExpressions (first, second, third, fourth) = storedExpressions (first, second, third) ++ storedExpressions fourth
+    escapedVariables (first, second, third, fourth) = escapedVariables (first, second, third) ++ escapedVariables fourth
 
 instance StoredResult Context where
+    escapedVariables = contextEscaped
     storedExpressions context =
         Map.elems (contextTypes context)
             ++ Map.elems (contextValues context)

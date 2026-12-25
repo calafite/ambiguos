@@ -2,7 +2,7 @@
 
 -- author: Walter Linhares
 -- created: 2026-11-16
--- modified: 2026-12-23
+-- modified: 2026-12-24
 
 module TypeChecker.Meta (
     freshMetaId,
@@ -19,6 +19,8 @@ module TypeChecker.Meta (
     isLinear,
     pruneMetas,
     solvePattern,
+    applyCodomain,
+    nameSignatureParameters,
     generalizeInference,
     generalizeRecursiveInference,
     rewriteSelfReferences,
@@ -45,7 +47,7 @@ import qualified Data.List as List
 import qualified Data.Map.Strict as Map
 import qualified Data.Set as Set
 import qualified Data.Text as Text
-import Substitution (alphaEquivalent, freeVariables, freshLocalIdentifier, patternBindings, statementBindings)
+import Substitution (alphaEquivalent, freeVariables, freshLocalIdentifier, patternBindings, statementBindings, substitute)
 import TypeChecker.Types (
     Context (..),
     DataInfo (..),
@@ -525,6 +527,11 @@ pruneMetas rootMetaId validVars expr = case expr of
     Tuple elems -> Tuple <$> traverse (pruneMetas rootMetaId validVars) elems
     other -> pure other
 
+{- | solve a metavariable that is applied to distinct variables by a function of those variables.
+the right side may only mention them and what the metavariable had in scope. a metavariable inside it
+must not depend on one of the applied variables: it becomes a parameter of the solution, which every
+use replaces by another argument.
+-}
 solvePattern :: Context -> Int -> [(Visibility, Identifier)] -> Expression -> Elab ()
 solvePattern ctx mId spine rhs = do
     zonkedRhs <- zonk rhs
@@ -543,13 +550,70 @@ solvePattern ctx mId spine rhs = do
                 Just escaped ->
                     throwError (ScopeEscapeFailed mId escaped zonkedRhs)
                 Nothing -> do
-                    prunedRhs <- pruneMetas mId validVars zonkedRhs
+                    prunedRhs <- pruneMetas mId allowedVars zonkedRhs
                     reZonkedRhs <- zonk prunedRhs
                     if occursIn mId reZonkedRhs
                         then throwError (OccursCheckFailed mId reZonkedRhs)
                         else do
-                            let solution = foldr (\(vis, param) body -> Lambda vis param Nothing body) reZonkedRhs spine
+                            let solution = foldr abstractParameter reZonkedRhs spine
                             modify (\s -> s{metaSubst = Map.insert mId solution (metaSubst s)})
+
+{- | a function of one variable of the scope, whose parameter has a number of its own.
+the variable stays in scope, so the parameter must differ from it, or an expression that mentions the
+variable could be captured when it is put below the function.
+-}
+abstractParameter :: (Visibility, Identifier) -> Expression -> Expression
+abstractParameter (visibility, name) body = Lambda visibility parameter Nothing (substitute name (Variable parameter) body)
+  where
+    parameter = freshLocalIdentifier name (freeVariables body)
+
+{- | the type of an application: the codomain of the function with the argument in the place of the parameter.
+
+an unsolved metavariable of the codomain that was made where the parameter was in scope could later
+be solved by an expression that mentions the parameter, and the argument would not be put there. two
+applications to different arguments would then have one type. such a metavariable is first replaced
+by one that cannot mention the parameter.
+-}
+applyCodomain :: Identifier -> Expression -> Expression -> Elab Expression
+applyCodomain parameter argument codomain
+    | null (orderedMetaIds codomain) = pure (substitute parameter argument codomain)
+    | otherwise = do
+        settled <- zonk codomain
+        mapM_ (forgetVariable parameter) (List.nub (orderedMetaIds settled))
+        substitute parameter argument <$> zonk settled
+
+-- | replaces an unsolved metavariable by one that was made without a variable, when it was made where that variable was in scope.
+forgetVariable :: Identifier -> Int -> Elab ()
+forgetVariable name metaId = do
+    registry <- gets metaRegistry
+    case Map.lookup metaId registry of
+        Just info
+            | context <- metaInfoContext info
+            , Map.member name (contextTypes context) -> do
+                expected <- zonk (metaInfoExpected info)
+                when (Set.member name (freeVariables expected)) (throwError (ScopeEscapeFailed metaId name expected))
+                replacement <- freshMetaId
+                recordMeta (metaIsUserHole info) replacement (metaInfoName info) context{contextTypes = Map.delete name (contextTypes context), contextLocals = filter (/= name) (contextLocals context)} expected
+                when (metaIsDeclared info) (markMetaDeclared replacement)
+                modify (\s -> s{metaSubst = Map.insert metaId (MetaVar replacement) (metaSubst s)})
+        _ -> pure ()
+
+{- | reads the names that a body takes from its signature.
+a type variable that a signature mentions and does not bind is bound by the checker, so the body
+knows it by its spelling alone. an inner parameter hides an outer one with the same spelling, and a
+name that the context has is not one of them.
+-}
+nameSignatureParameters :: Context -> Expression -> Expression -> Expression
+nameSignatureParameters context signature body = foldl nameParameter body (reverse (implicitParameters signature))
+  where
+    nameParameter current parameter
+        | Map.member spelling (contextTypes context) = current
+        | otherwise = substitute spelling (Variable parameter) current
+      where
+        spelling = Identifier (unIdentifier parameter)
+    implicitParameters expression = case stripLocated expression of
+        Pi visibility parameter _ codomain -> [parameter | visibility /= Explicit] ++ implicitParameters codomain
+        _ -> []
 
 -- | replaces every free occurrence of a name, respecting shadowing binders.
 rewriteSelfReferences :: Identifier -> Expression -> Expression -> Expression

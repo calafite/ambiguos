@@ -37,6 +37,8 @@ import CorePropextTests (testCorePropext)
 import CorePrimitiveTests (testCorePrimitives)
 import CoreProofConversionTests (testCoreProofConversion)
 import CoreReadingTests (testCoreReading)
+import BinderRenamingTests (testBinderRenaming)
+import BinderSeparationTests (testBinderSeparation)
 import CoreIrrelevanceTests (testCoreIrrelevance)
 import CorePropTests (testCoreProp)
 import CoreSpecialCaseTests (testCoreSpecialCase)
@@ -131,6 +133,8 @@ main = do
     testPropGuard preludeContext
     testCoreGate preludeContext
     testCoreReading preludeContext
+    testBinderRenaming
+    testBinderSeparation preludeContext
     testIrrelevance preludeContext
     testIdentity preludeContext
     testInjectivity preludeContext

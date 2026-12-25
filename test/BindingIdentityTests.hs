@@ -3,7 +3,7 @@
 {-
 author: Walter Linhares
 created: 2026-12-18
-modified: 2026-12-23
+modified: 2026-12-24
 -}
 
 module Main (main) where
@@ -82,7 +82,7 @@ main = do
     verifyFreshLocalIdentity
     verifyFreshLocalAvoidsBase
     verifyGeneratedLocalIdentity
-    verifyFreshLocalIdentityUsesHighWatermark
+    verifyFreshLocalIdentityIsBelowEveryId
     verifyGeneratedPatternIdentity
     verifyGeneratedConstructorIdentity
     verifyGeneratedBindersAvoidSignatureIds
@@ -300,21 +300,23 @@ verifyGeneratedLocalIdentity = do
     let base = Identifier "_arg0"
         existing = localIdentifier (LocalId 0) base
         generated = freshLocalIdentifier base (Set.singleton existing)
-    assertCondition (identifierLocalId generated == Just (LocalId 1)) "fresh generated binder uses a new local id"
+    assertCondition (identifierLocalId generated == Just (LocalId (-1))) "fresh generated binder uses a new local id"
 
-{- | verifies fresh local ids advance beyond all known declaration identities.
-reusing a lower gap could collide with an identity from another declaration.
+{- | verifies fresh local ids stay apart from those of a source text, also the ones that are not listed.
+the ids of a source text and of the elaborator start at zero and go up, so a generated id is negative
+and below every known one. the next id above the known ones could belong to a later source binder.
 -}
-verifyFreshLocalIdentityUsesHighWatermark :: IO ()
-verifyFreshLocalIdentityUsesHighWatermark = do
+verifyFreshLocalIdentityIsBelowEveryId :: IO ()
+verifyFreshLocalIdentityIsBelowEveryId = do
     let base = Identifier "_pat"
         used =
             Set.fromList
                 [ localIdentifier (LocalId 3) (Identifier "tail")
                 , localIdentifier (LocalId 770) (Identifier "b")
+                , localIdentifier (LocalId (-4)) (Identifier "c")
                 ]
         generated = freshLocalIdentifier base used
-    assertCondition (identifierLocalId generated == Just (LocalId 771)) "fresh local identity advances past the highest known id"
+    assertCondition (identifierLocalId generated == Just (LocalId (-5))) "fresh local identity is below every known id"
     assertCondition (unIdentifier generated == unIdentifier base) "fresh generated binder retains its display spelling"
 
 {- | verifies pattern compilation resolves its synthetic argument binder.

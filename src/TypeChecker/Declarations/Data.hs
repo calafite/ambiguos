@@ -3,7 +3,7 @@
 {-
 author: Walter Linhares
 created: 2026-11-29
-modified: 2026-12-23
+modified: 2026-12-24
 -}
 
 module TypeChecker.Declarations.Data (
@@ -17,8 +17,6 @@ import Control.Monad (foldM, when)
 import qualified Data.Map.Strict as Map
 import qualified Data.Set as Set
 import Data.Text (Text)
-import Evaluation (Value (..))
-import Evaluation.Value (insertVar)
 import Pretty (prettyIdentifier)
 import SourceResolution (resolveStatements)
 import Substitution (freeVariables)
@@ -37,6 +35,9 @@ import TypeChecker.Types (
     liftEither,
     localTrace,
     runElab,
+    storeConstructor,
+    storeData,
+    storeGlobalType,
     throwError,
     weakHeadNormalType,
  )
@@ -79,7 +80,7 @@ checkMutualDataDeclarations context decls = do
         Nothing -> pure ctx
         Just ty -> do
             zTy <- zonk ty
-            pure ctx{contextTypes = Map.insert name zTy (contextTypes ctx)}
+            pure (storeGlobalType name zTy ctx)
 
     zonkDataEntry ctx name = case Map.lookup name (contextData ctx) of
         Nothing -> pure ctx
@@ -89,7 +90,7 @@ checkMutualDataDeclarations context decls = do
             zUniv <- zonk (dataUniverse info)
             zCons <- traverse (\(cName, cTy) -> (,) cName <$> zonk cTy) (dataConstructors info)
             let zInfo = DataInfo zParams zIndices zUniv zCons
-            pure ctx{contextData = Map.insert name zInfo (contextData ctx)}
+            pure (storeData name zInfo ctx)
 
 {- | checks a mutual data group after claiming its types and constructors.
 the guard protects direct elaboration callers as well as the public wrapper.
@@ -197,17 +198,9 @@ checkMutualDataDeclarationsResolved context decls = do
 
     applyChecked (dataName, dataInfo, fullConstructors) ctx =
         foldr
-            addConstructor
-            (ctx{contextData = Map.insert dataName dataInfo (contextData ctx)})
+            (uncurry storeConstructor)
+            (storeData dataName dataInfo ctx)
             fullConstructors
-
-    addConstructor (cName, cType) ctx =
-        ctx
-            { contextTypes = Map.insert cName cType (contextTypes ctx)
-            , contextValues = Map.insert cName (Variable cName) (contextValues ctx)
-            , contextEnv = insertVar cName (VCon cName []) (contextEnv ctx)
-            , contextRuntimeEnv = insertVar cName (VCon cName []) (contextRuntimeEnv ctx)
-            }
 
 {- | the parameters a constructor type mentions, directly or through the types
 of other mentioned parameters, in declaration order. these are the parameters

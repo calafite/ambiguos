@@ -25,11 +25,12 @@ import Control.Monad.State.Strict (get, gets, modify, put)
 import Control.Monad (foldM, when)
 import qualified Data.Map.Strict as Map
 import qualified Data.Set as Set
-import Substitution (alphaEquivalent, freeVariables, freshIdentifier, substitute)
+import Substitution (alphaEquivalent, freeVariables, substitute)
 import TypeChecker.CaseCongruence (AlignedBranch (..), alignBranches)
 import TypeChecker.Irrelevance (proofTypes, withUnknownBinders)
 import TypeChecker.Meta
-    ( checkPatternSpine
+    ( applyCodomain
+    , checkPatternSpine
     , freshMeta
     , freshDeclaredMeta
     , markMetaDeclared
@@ -50,6 +51,8 @@ import TypeChecker.Types
     , UnivConstraint (..)
     , definitionallyEqual
     , extendContextType
+    , freshLocal
+    , openBinder
     , throwError
     , weakHeadNormalType
     , tryElab
@@ -211,8 +214,8 @@ arguments. the comparison goes under the binder of the lambda and so ends.
 -}
 unifyEta :: Context -> Visibility -> Identifier -> Expression -> Expression -> Expression -> Bool -> Elab ()
 unifyEta context visibility param domain body other lambdaIsSecond = do
-    let fresh = freshIdentifier param (Set.union (freeVariables body) (freeVariables other))
-        innerContext = extendContextType fresh domain context
+    fresh <- freshLocal param
+    let innerContext = extendContextType fresh domain context
         renamedBody = substitute param (Variable fresh) body
         applied = Application visibility other (Variable fresh)
     if lambdaIsSecond
@@ -227,17 +230,26 @@ isLambdaExpression expression = case stripLocated expression of
 
 {- | unify the bodies of two binders over one domain.
 
-the bound names may differ, so both bodies are renamed to one fresh name.
+both bodies are read over one new variable, whatever the names of the two binders are.
 -}
 unifyUnderBinder :: Context -> Expression -> (Identifier, Expression) -> (Identifier, Expression) -> Elab ()
-unifyUnderBinder context domain (leftName, leftBody) (rightName, rightBody)
-    | leftName == rightName = unify (extendContextType leftName domain context) leftBody rightBody
-    | otherwise = do
-        let fresh = freshIdentifier leftName (Set.union (freeVariables leftBody) (freeVariables rightBody))
-        unify
-            (extendContextType fresh domain context)
-            (substitute leftName (Variable fresh) leftBody)
-            (substitute rightName (Variable fresh) rightBody)
+unifyUnderBinder context domain leftBinder rightBinder = do
+    (opened, left, right) <- openTogether context leftBinder rightBinder
+    unify (extendContextType opened domain context) left right
+
+{- | brings two binders into scope as one new variable and returns both bodies over it.
+the variable differs from everything in the context and from everything a metavariable of the bodies
+can mention, so a solution never takes it for another one. two copies of one binder may hold a
+metavariable that was made below it, and those keep their number, see openBinder.
+-}
+openTogether :: Context -> (Identifier, Expression) -> (Identifier, Expression) -> Elab (Identifier, Expression, Expression)
+openTogether context (leftName, leftBody) (rightName, rightBody) = do
+    opened <- if leftName == rightName then openBinder context leftName [leftBody, rightBody] else freshLocal leftName
+    pure (opened, renamed leftName opened leftBody, renamed rightName opened rightBody)
+  where
+    renamed old new body
+        | old == new = body
+        | otherwise = substitute old (Variable new) body
 
 {- | tell whether two expressions are equal once proofs are taken as interchangeable.
 
@@ -288,14 +300,9 @@ agreeInParts context left right = case (left, right) of
 
 -- | tell whether the bodies of two binders over one domain agree under one shared name.
 agreeUnderBinder :: Context -> Expression -> (Identifier, Expression) -> (Identifier, Expression) -> Elab Bool
-agreeUnderBinder context domain (leftName, leftBody) (rightName, rightBody)
-    | leftName == rightName = agreeUpToProofs (extendContextType leftName domain context) leftBody rightBody
-    | otherwise = do
-        let fresh = freshIdentifier leftName (Set.union (freeVariables leftBody) (freeVariables rightBody))
-        agreeUpToProofs
-            (extendContextType fresh domain context)
-            (substitute leftName (Variable fresh) leftBody)
-            (substitute rightName (Variable fresh) rightBody)
+agreeUnderBinder context domain leftBinder rightBinder = do
+    (opened, left, right) <- openTogether context leftBinder rightBinder
+    agreeUpToProofs (extendContextType opened domain context) left right
 
 -- | run comparisons in order and stop at the first one that does not agree.
 allAgree :: [Elab Bool] -> Elab Bool
@@ -362,12 +369,12 @@ instantiateLeadingImplicits context expr exprType = do
         Pi Implicit param domain codomain -> do
             meta <- freshDeclaredMeta (Just param) context domain
             let newExpr = Application Implicit expr meta
-                newType = substitute param meta codomain
+            newType <- applyCodomain param meta codomain
             instantiateLeadingImplicits context newExpr newType
         Pi Instance param domain codomain -> do
             instanceExpr <- resolveOrDeferInstance context domain
             let newExpr = Application Instance expr instanceExpr
-                newType = substitute param instanceExpr codomain
+            newType <- applyCodomain param instanceExpr codomain
             instantiateLeadingImplicits context newExpr newType
         _ ->
             pure (expr, zonkedType)

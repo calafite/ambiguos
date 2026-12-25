@@ -3,7 +3,7 @@
 {-
 author: Walter Linhares
 created: 2026-11-29
-modified: 2026-12-23
+modified: 2026-12-24
 -}
 
 module Substitution.FreeVariables (
@@ -40,7 +40,7 @@ freeVariables expression = case expression of
     MetaVar _ -> Set.empty
     Located _ e -> freeVariables e
     Projection term _ -> freeVariables term
-    RecordLiteral _ fields -> Set.unions (map (freeVariables . snd) fields)
+    RecordLiteral subject fields -> Set.insert subject (Set.unions (map (freeVariables . snd) fields))
     Tuple elements -> Set.unions (map freeVariables elements)
     Literal _ -> Set.empty
     PrimType _ -> Set.empty
@@ -113,11 +113,11 @@ freeVariablesRhs (GuardedRhs guards body) = go guards
 
 {- | creates a fresh identifier without changing its identity namespace.
 source identifiers receive an unused display spelling; local identifiers
-receive a typed id above the used high-water mark and retain their spelling.
+receive a number that no used name has and retain their spelling.
 -}
 freshIdentifier :: Identifier -> Set Identifier -> Identifier
 freshIdentifier base usedIdentifiers = case identifierLocalId base of
-    Just _ -> findLocal (nextLocalIndex usedLocalIds)
+    Just _ -> freshLocalIdentifier base usedIdentifiers
     Nothing -> findSource candidateIdentifiers
   where
     baseName = unIdentifier base
@@ -127,42 +127,25 @@ freshIdentifier base usedIdentifiers = case identifierLocalId base of
               | index <- [(1 :: Integer) ..]
               ]
 
-    usedLocalIds = Set.union baseLocalIds (Set.fromList [localId | identifier <- Set.toList usedIdentifiers, Just localId <- [identifierLocalId identifier]])
-    baseLocalIds = maybe Set.empty Set.singleton (identifierLocalId base)
-
     -- \| selects the first source spelling absent from the used-name set.
     findSource (candidate : remaining)
         | Set.notMember candidate usedIdentifiers = candidate
         | otherwise = findSource remaining
     findSource [] = Identifier (baseName <> "_fresh")
 
-    -- \| selects the first local number absent from the used-id set.
-    findLocal index
-        | Set.member (LocalId index) usedLocalIds = findLocal (index + 1)
-        | otherwise = localIdentifier (LocalId index) base
-
-{- | allocates a fresh typed identity for a generated local binder.
-the display spelling is retained, and allocation advances beyond known ids.
+{- | gives a generated binder a number below every number the used names have, and always below zero.
+the binders of a source text and those that the elaborator adds have numbers from zero up, so a
+renamed binder never meets a variable that an elaboration has in scope, also when that variable is
+not among the used names. the display spelling is retained.
 -}
 freshLocalIdentifier :: Identifier -> Set Identifier -> Identifier
-freshLocalIdentifier base usedIdentifiers = findLocal (nextLocalIndex usedLocalIds)
+freshLocalIdentifier base usedIdentifiers = localIdentifier (LocalId (lowest - 1)) base
   where
-    usedLocalIds =
-        maybe Set.empty Set.singleton (identifierLocalId base)
-            `Set.union` Set.fromList [localId | identifier <- Set.toList usedIdentifiers, Just localId <- [identifierLocalId identifier]]
+    lowest = minimum (0 : [value | Just (LocalId value) <- map identifierLocalId (base : maybe [] pure (firstNumbered usedIdentifiers))])
 
-    -- \| selects the first local number absent from the used-id set.
-    findLocal index
-        | Set.member localId usedLocalIds = findLocal (index + 1)
-        | otherwise = localIdentifier localId base
-      where
-        localId = LocalId index
-
--- | returns the next local index after every known identity.
-nextLocalIndex :: Set LocalId -> Integer
-nextLocalIndex usedLocalIds = case Set.lookupMax usedLocalIds of
-    Nothing -> 0
-    Just (LocalId maximumIndex) -> maximumIndex + 1
+-- | the used name with the lowest number, when any has one. names without a number come first in the order of names.
+firstNumbered :: Set Identifier -> Maybe Identifier
+firstNumbered = Set.lookupMin . Set.dropWhileAntitone (null . identifierLocalId)
 
 -- | returns the identifiers bound by a pattern in source order.
 patternBindings :: Pattern -> [Identifier]
@@ -173,3 +156,4 @@ patternBindings (PatLit _) = []
 patternBindings (PatCon _ ps) = concatMap patternBindings ps
 patternBindings (PatTuple ps) = concatMap patternBindings ps
 patternBindings (PatList ps) = concatMap patternBindings ps
+patternBindings (PatHidden v) = [v]

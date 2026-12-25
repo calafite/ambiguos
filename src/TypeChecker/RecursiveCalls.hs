@@ -33,6 +33,7 @@ import AST (
     PrimOp (..),
     Statement (..),
     Visibility (..),
+    explicitPatterns,
  )
 import qualified Data.Map.Strict as Map
 import Data.Maybe (fromMaybe)
@@ -286,11 +287,12 @@ patternShape sizes pattern = case pattern of
     PatAs variable _ -> Just (Variable variable)
     PatCon constructor arguments
         | hidesRecursiveField sizes constructor -> Nothing
-        | otherwise -> foldl (Application Explicit) (Variable constructor) <$> traverse (patternShape sizes) arguments
+        | otherwise -> foldl (Application Explicit) (Variable constructor) <$> traverse (patternShape sizes) (explicitPatterns arguments)
     PatLit literal -> Just (Literal literal)
     PatWild -> Nothing
     PatTuple _ -> Nothing
     PatList _ -> Nothing
+    PatHidden _ -> Nothing
 
 -- | the calls of one branch: its local definitions, its guards and its results.
 branchCalls :: Scope -> Expression -> CaseBranch -> [CallSite]
@@ -343,11 +345,12 @@ patternKnowledge sizes matched pattern = case pattern of
     PatAs variable inner -> (variable, matched) : patternKnowledge sizes matched inner
     PatCon constructor arguments ->
         let roles = explicitRoles sizes constructor ++ repeat UnrelatedField
-         in concat (zipWith (\role argument -> patternKnowledge sizes (fieldKnowledge constructor role matched) argument) roles arguments)
+         in concat (zipWith (\role argument -> patternKnowledge sizes (fieldKnowledge constructor role matched) argument) roles (explicitPatterns arguments))
     PatWild -> []
     PatLit _ -> []
     PatTuple _ -> []
     PatList _ -> []
+    PatHidden _ -> []
 
 -- | what is known of a field, from its role and what is known of the value that holds it.
 fieldKnowledge :: Identifier -> FieldRole -> Knowledge -> Knowledge

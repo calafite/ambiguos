@@ -2,7 +2,7 @@
 
 -- author: Walter Linhares
 -- created: 2026-12-07
--- modified: 2026-12-23
+-- modified: 2026-12-24
 
 {- | erasure from checked expressions into the low-level intermediate form.
 this module decides runtime relevance and lowers supported terms; unsupported
@@ -23,11 +23,11 @@ module Compiler.LIR.Erase (
     reachableDefinitions,
 ) where
 
-import AST (CaseBranch (..), Expression (..), GuardedRhs (..), Identifier (..), Literal (..), Pattern (..), PrimOp (..), PrimType (..), QuotientConstant (..), Statement (..), UniverseLevel (..), Visibility (..))
+import AST (CaseBranch (..), Expression (..), GuardedRhs (..), Identifier (..), Literal (..), Pattern (..), PrimOp (..), PrimType (..), QuotientConstant (..), Statement (..), UniverseLevel (..), Visibility (..), explicitPatterns, hiddenPatternNames)
 import Compiler.LIR (LAlt (..), LConTag (..), LDecl (..), LExpr (..), LModule (..), LPrimOp (..), LVar (..))
 import Compiler.LIR.DesugarCase (caseNeedsDesugaring, desugarCaseBranches)
 import Compiler.LIR.Lint (primRuntimeArity)
-import Control.Monad (foldM)
+import Control.Monad (foldM, join)
 import Control.Monad.Reader (ReaderT, ask, runReaderT)
 import Control.Monad.State.Strict (StateT, evalStateT, get, lift, put, runStateT)
 import Data.Either (lefts)
@@ -35,7 +35,7 @@ import Data.Graph (SCC (..), stronglyConnComp)
 import Data.List (sortOn, (\\))
 import Data.Map.Strict (Map)
 import qualified Data.Map.Strict as Map
-import Data.Maybe (catMaybes)
+import Data.Maybe (catMaybes, fromMaybe, listToMaybe)
 import qualified Data.Set as Set
 import Data.Text (Text)
 import qualified Data.Text as Text
@@ -431,6 +431,7 @@ typeOfStructural context expression = case unlocated expression of
       where
         isSimpleChild child = case child of
             PatVar _ -> True
+            PatHidden _ -> True
             PatWild -> True
             _ -> False
     PrimOp operation -> pure (primitiveOpType operation)
@@ -930,6 +931,7 @@ eraseSimpleCase context locals outerExpected target targetType motive branches =
         _ -> failWith (UnsupportedErasurePattern pattern)
     checkChild _ child = case child of
         PatVar _ -> pure ()
+        PatHidden _ -> pure ()
         PatWild -> pure ()
         _ -> failWith (UnsupportedErasurePattern child)
     checkDefaultLast simple =
@@ -1011,7 +1013,7 @@ anything in the branch body.
 -}
 bindFields :: Pattern -> Expression -> Context -> Locals -> Expression -> [Pattern] -> EraseM ([LVar], Context, Locals, [(Visibility, Expression)], [(Identifier, Expression)])
 bindFields pattern targetType context0 locals0 ty0 children0 = do
-    (binders, recorded, resultType, locals', neutralContext, applied) <- go [] [] [] initialUsed context0 locals0 ty0 children0
+    (binders, recorded, resultType, locals', neutralContext, applied) <- go [] [] [] initialUsed hiddenNames context0 locals0 ty0 (explicitPatterns children0)
     let names = map fst recorded
         resultArguments = snd (applicationSpine (unlocated (weakHeadNormalType neutralContext resultType)))
         targetArguments = snd (applicationSpine (unlocated (weakHeadNormalType context0 targetType)))
@@ -1067,11 +1069,14 @@ bindFields pattern targetType context0 locals0 ty0 children0 = do
         instantiated = foldl (\ctx (n, domain) -> extendContextType n (instantiate domain) ctx) context0 recorded
     pure (binders, instantiated, locals', [(visibility, instantiate argument) | (visibility, argument) <- applied], refinements)
   where
-    -- the checker names a branch's implicit constructor binders freshly
-    -- against the locals and the pattern variables; elaborated bodies refer to
-    -- those names, so the same names are reproduced here.
-    explicitNames = [case child of PatVar n -> n; _ -> Identifier (Text.pack ("_pat" ++ show index)) | (index, child) <- zip [0 :: Int ..] children0]
-    initialUsed = Set.fromList (contextLocals context0 ++ explicitNames)
+    explicitNames = [case child of PatVar n -> n; _ -> Identifier (Text.pack ("_pat" ++ show index)) | (index, child) <- zip [0 :: Int ..] (explicitPatterns children0)]
+    initialUsed = Set.fromList (contextLocals context0 ++ hiddenPatternNames children0 ++ explicitNames)
+    -- the checker names the hidden fields in the pattern. the parameters of the datatype come before
+    -- them and have no name there.
+    hiddenNames = replicate (countHidden context0 ty0 - length (hiddenPatternNames children0)) Nothing ++ map Just (hiddenPatternNames children0)
+    countHidden ctx ty = case unlocated (weakHeadNormalType ctx ty) of
+        Pi visibility binder domain codomain -> (if visibility /= Explicit then 1 else 0) + countHidden (extendContextType binder domain ctx) codomain
+        _ -> 0 :: Int
     applicationSpine term = collect term []
       where
         collect expression arguments = case unlocated expression of
@@ -1080,12 +1085,12 @@ bindFields pattern targetType context0 locals0 ty0 children0 = do
     -- the neutral context decides runtime retention; the recorded neutral
     -- domains are re-typed against the scrutinee's actual type arguments for
     -- the branch body.
-    go binders recorded applied used ctx locals ty children = case unlocated (weakHeadNormalType ctx ty) of
+    go binders recorded applied used hidden ctx locals ty children = case unlocated (weakHeadNormalType ctx ty) of
         Pi visibility binder domain codomain
             | visibility /= Explicit -> do
-                let impVar = freshLocalIdentifier binder used
+                let impVar = fromMaybe (freshLocalIdentifier binder used) (join (listToMaybe hidden))
                     binding = if classifyType ctx domain == Computational then GhostLocal (GhostConstructor impVar) else ErasedLocal
-                go binders (recorded ++ [(impVar, domain)]) (applied ++ [(visibility, Variable impVar)]) (Set.insert impVar used) (extendContextType impVar domain ctx) (Map.insert impVar binding locals) (substitute binder (Variable impVar) codomain) children
+                go binders (recorded ++ [(impVar, domain)]) (applied ++ [(visibility, Variable impVar)]) (Set.insert impVar used) (drop 1 hidden) (extendContextType impVar domain ctx) (Map.insert impVar binding locals) (substitute binder (Variable impVar) codomain) children
             | otherwise -> case children of
                 [] -> failWith (UnsupportedErasurePattern pattern)
                 child : rest -> do
@@ -1099,8 +1104,8 @@ bindFields pattern targetType context0 locals0 ty0 children0 = do
                             if computational
                                 then do
                                     v <- fresh
-                                    go (binders ++ [v]) recorded' applied' used ctx' (Map.insert name (RuntimeLocal v) locals) codomain' rest
-                                else go binders recorded' applied' used ctx' (Map.insert name ErasedLocal locals) codomain' rest
+                                    go (binders ++ [v]) recorded' applied' used hidden ctx' (Map.insert name (RuntimeLocal v) locals) codomain' rest
+                                else go binders recorded' applied' used hidden ctx' (Map.insert name ErasedLocal locals) codomain' rest
                         PatWild -> do
                             let name = Identifier (Text.pack ("_pat" ++ show (length explicitNames - length children)))
                                 ctx' = extendContextType name domain ctx
@@ -1110,8 +1115,8 @@ bindFields pattern targetType context0 locals0 ty0 children0 = do
                             if computational
                                 then do
                                     v <- fresh
-                                    go (binders ++ [v]) recorded' applied' used ctx' locals codomain' rest
-                                else go binders recorded' applied' used ctx' locals codomain' rest
+                                    go (binders ++ [v]) recorded' applied' used hidden ctx' locals codomain' rest
+                                else go binders recorded' applied' used hidden ctx' locals codomain' rest
                         _ -> failWith (UnsupportedErasurePattern child)
         _
             | null children -> pure (binders, recorded, ty, locals, ctx, applied)

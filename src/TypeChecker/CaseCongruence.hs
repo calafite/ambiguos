@@ -2,7 +2,7 @@
 
 -- author: Walter Linhares
 -- created: 2026-12-23
--- modified: 2026-12-23
+-- modified: 2026-12-24
 
 {- | pairing the branches of two case expressions so they can be compared.
 
@@ -90,6 +90,7 @@ patternShape pattern = case pattern of
     PatCon name inner -> PatCon name (map patternShape inner)
     PatTuple inner -> PatTuple (map patternShape inner)
     PatList inner -> PatList (map patternShape inner)
+    PatHidden _ -> PatHidden placeholder
     other -> other
   where
     placeholder = Identifier "_"

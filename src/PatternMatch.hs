@@ -3,7 +3,7 @@
 {-
 author: Walter Linhares
 created: 2026-11-15
-modified: 2026-12-23
+modified: 2026-12-24
 -}
 
 module PatternMatch (compileCaseBranches, compileClauses, normalizePattern) where
@@ -374,9 +374,13 @@ freeVariablesStmt statement = case statement of
     FunctionClause clause -> Set.unions (map freeVariablesRhs (clauseRhss clause))
     _ -> Set.empty
 
--- | replaces a constructor's children with the allocated branch binders.
+-- | replaces a constructor's children with the allocated branch binders. a hidden field stays hidden.
 branchShape :: Pattern -> [Identifier] -> Pattern
-branchShape (PatCon constructor _) names = PatCon constructor (map PatVar names)
+branchShape (PatCon constructor patterns) names = PatCon constructor (zipWith named patterns names)
+  where
+    named pattern name = case pattern of
+        PatHidden _ -> PatHidden name
+        _ -> PatVar name
 branchShape pattern _ = pattern
 
 -- | compiles guarded rows and local declarations in source order.
@@ -429,7 +433,11 @@ wrapWhere wheres body =
 -- | removes binder names and children to compare constructor shapes.
 patternShape :: Pattern -> Pattern
 patternShape (PatAs _ pat) = patternShape pat
-patternShape (PatCon constructor patterns) = PatCon constructor (replicate (length patterns) PatWild)
+patternShape (PatCon constructor patterns) = PatCon constructor (map childShape patterns)
+  where
+    childShape child = case child of
+        PatHidden _ -> PatHidden (Identifier "_")
+        _ -> PatWild
 patternShape pattern = pattern
 
 -- | returns the immediate child patterns of a constructor.
@@ -455,6 +463,8 @@ specialize wanted childArgs (pat : rest, rhss, wheres) scrutinee =
             Nothing -> Nothing
     specializeHead PatWild remaining currentRhss currentWheres =
         Just (replicate (length childArgs) PatWild ++ remaining, currentRhss, currentWheres)
+    specializeHead (PatHidden name) remaining currentRhss currentWheres =
+        specializeHead (PatVar name) remaining currentRhss currentWheres
     specializeHead (PatVar name) remaining currentRhss currentWheres =
         Just
             ( replicate (length childArgs) PatWild ++ remaining
@@ -477,6 +487,7 @@ substInto scrutinee (PatVar name) rhss wheres =
 substInto scrutinee (PatAs name inner) rhss wheres =
     let (updatedRhss, updatedWheres) = substInto scrutinee inner rhss wheres
      in (map (substituteRhs name scrutinee) updatedRhss, map (substituteStmt name scrutinee) updatedWheres)
+substInto scrutinee (PatHidden name) rhss wheres = substInto scrutinee (PatVar name) rhss wheres
 substInto _ _ rhss wheres = (rhss, wheres)
 
 -- | substitutes through a guarded body unless an earlier guard shadows it.
@@ -537,6 +548,7 @@ dropFirstPattern (_ : patterns) = patterns
 isVariablePattern :: Pattern -> Bool
 isVariablePattern (PatVar _) = True
 isVariablePattern PatWild = True
+isVariablePattern (PatHidden _) = True
 isVariablePattern (PatAs _ p) = isVariablePattern p
 isVariablePattern _ = False
 
@@ -544,6 +556,7 @@ isVariablePattern _ = False
 isFallback :: Pattern -> Bool
 isFallback (PatVar _) = True
 isFallback PatWild = True
+isFallback (PatHidden _) = True
 isFallback (PatAs _ p) = isFallback p
 isFallback _ = False
 

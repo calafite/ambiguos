@@ -3,7 +3,7 @@
 {-
 author: Walter Linhares
 created: 2026-11-29
-modified: 2026-12-23
+modified: 2026-12-24
 -}
 
 module Substitution.AlphaEquivalence (
@@ -34,6 +34,7 @@ alphaPattern p1 p2 =
     shape (PatList xs) (PatList ys) = length xs == length ys && and (zipWith shapeOnly xs ys)
     shape _ _ = False
     shapeOnly (PatVar _) (PatVar _) = True
+    shapeOnly (PatHidden _) (PatHidden _) = True
     shapeOnly PatWild PatWild = True
     shapeOnly (PatAs _ x) (PatAs _ y) = shapeOnly x y
     shapeOnly (PatLit x) (PatLit y) = sameLiteral x y

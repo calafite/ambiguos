@@ -376,6 +376,8 @@ renderTypeError rawMetaNames typeError =
                     <> " := "
                     <> exprText term
                     <> " because it was bound outside the metavariable's scope."
+            VariableOutOfScope (Identifier var) ->
+                "The variable '" <> var <> "' is used where nothing binds it. This is a fault of the checker, not of the program"
             UnsolvedMetavariable i ->
                 "Unsolved metavariable: " <> renderMeta resolvedNames i
             CannotSynthesizeImplicit (Just (Identifier name)) expected ->

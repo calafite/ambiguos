@@ -1,5 +1,9 @@
--- | Normalization of source cases into the flat shape the eraser lowers
--- directly. The matrix compiler is shared with function clauses, so nested
+-- author: Walter Linhares
+-- created: 2026-12-07
+-- modified: 2026-12-24
+
+-- | normalization of source cases into the flat shape the eraser lowers
+-- directly. the matrix compiler is shared with function clauses, so nested
 -- patterns, guards and fallthrough follow the same semantics.
 module Compiler.LIR.DesugarCase
     ( caseNeedsDesugaring
@@ -9,8 +13,8 @@ module Compiler.LIR.DesugarCase
 import AST (CaseBranch (..), Expression, GuardedRhs (..), Identifier, Literal (..), Pattern (..))
 import PatternMatch (compileCaseBranches)
 
--- | True when a branch has several or guarded right-hand sides or a pattern
--- that is not a flat constructor, literal, variable or wildcard. Where blocks
+-- | true when a branch has several or guarded right-hand sides or a pattern
+-- that is not a flat constructor, literal, variable or wildcard. where blocks
 -- are not handled here.
 caseNeedsDesugaring :: [CaseBranch] -> Bool
 caseNeedsDesugaring = any needsDesugaring
@@ -27,9 +31,10 @@ caseNeedsDesugaring = any needsDesugaring
         _ -> False
     flatChild child = case child of
         PatVar _ -> True
+        PatHidden _ -> True
         PatWild -> True
         _ -> False
 
--- | Rewrite the branches as nested flat cases on the given scrutinee name.
+-- | rewrite the branches as nested flat cases on the given scrutinee name.
 desugarCaseBranches :: Identifier -> [CaseBranch] -> Expression
 desugarCaseBranches = compileCaseBranches

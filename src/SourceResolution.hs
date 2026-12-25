@@ -3,9 +3,19 @@
 {-
 author: Walter Linhares
 created: 2026-12-18
-modified: 2026-12-23
+modified: 2026-12-24
 -}
 
+{- | gives every bound variable a number of its own.
+
+a variable is known by its number and the spelling is only for display, so two variables must never
+share one while both can be seen. the numbers come from three ranges that never meet. the binders of
+a source text get even numbers here. the binders that the elaborator adds get odd numbers from a
+supply that only grows (typechecker.types). everything else gets negative numbers: a binder that pure
+code renames, one that evaluation makes, and every binder of an expression that a context stores. a
+local variable of an elaboration is therefore even or odd, and no binder of a stored type, of an
+unfolded definition or of a renamed term can capture it.
+-}
 module SourceResolution (
     resolveExpression,
     resolveExpressionIn,
@@ -13,6 +23,10 @@ module SourceResolution (
     resolveExpressionPairIn,
     resolveStatement,
     resolveStatements,
+    separateBinders,
+    separateTelescope,
+    renameBranchBinders,
+    expressionIdentifiers,
 ) where
 
 import AST (
@@ -21,14 +35,13 @@ import AST (
     Expression (..),
     Guard (..),
     GuardedRhs (..),
-    Identifier,
+    Identifier (..),
     LocalId (..),
     Pattern (..),
     RecordField (..),
     Statement (..),
     Visibility (..),
     identifierLocalId,
-    isSourceIdentifier,
     localIdentifier,
     unIdentifier,
  )
@@ -36,23 +49,53 @@ import Control.Monad.State.Strict (State, evalState, get, put)
 import Data.Map.Strict (Map)
 import qualified Data.Map.Strict as Map
 import Data.Maybe (maybeToList)
-import Data.Text (Text)
 
-{- | resolves expression binders to local identities without changing spelling.
-lexical maps are used only to translate source references at this boundary;
-subsequent equality and lookup use typed local identities.
+{- | gives the binders of a generated expression that have no number a negative one.
+the expression is made by the checker and not read from a source text, so its numbers must not be
+even. binders that have a number keep it.
 -}
 resolveExpression :: Expression -> Expression
-resolveExpression = resolveExpressionIn []
+resolveExpression expression = evalState (resolveIn Map.empty expression) (generatedNumbers (expressionIdentifiers expression))
+
+{- | gives every binder of an expression a new negative number, which is what a context stores.
+free variables stay as they are, and no two binders get the same number. the expression must have no
+unsolved metavariable: a solution may mention a variable that a binder around the metavariable binds,
+and renaming that binder would cut the two apart.
+-}
+separateBinders :: Expression -> Expression
+separateBinders = separateIn Map.empty []
+
+{- | gives the parameters of a declaration new negative numbers, with the function that renames them in what they bind.
+the function also renames every binder of the expression it is given.
+-}
+separateTelescope :: [(visibility, Identifier, Expression)] -> ([(visibility, Identifier, Expression)], Expression -> Expression)
+separateTelescope parameters = (zipWith3 renameParameter scopes fresh parameters, separateIn (Map.fromList bindings) fresh)
+  where
+    names = [name | (_, name, _) <- parameters]
+    highest = lowestNumber (names ++ concat [expressionIdentifiers domain | (_, _, domain) <- parameters])
+    fresh = [localIdentifier (LocalId (highest - position)) name | (position, name) <- zip [1 ..] names]
+    bindings = zip names fresh
+    scopes = [Map.fromList (take position bindings) | position <- [0 .. length bindings]]
+    renameParameter scope new (visibility, _, domain) = (visibility, new, separateIn scope fresh domain)
+
+{- | renames binders of a branch, with all their uses, to the names given for them.
+no other binder changes. the new names must not occur in the branch.
+-}
+renameBranchBinders :: Map Identifier Identifier -> CaseBranch -> CaseBranch
+renameBranchBinders chosen branch = evalState (resolveBranch Map.empty branch) numbers{chosenNames = chosen}
+  where
+    numbers = generatedNumbers (expressionIdentifiers (Case (Tuple []) Nothing [branch]))
+
+-- | gives every binder a new negative number and renames the free variables of a scope. the numbers given avoid the listed names.
+separateIn :: Scope -> [Identifier] -> Expression -> Expression
+separateIn scope avoided expression = evalState (resolveIn scope expression) (storedNumbers (expressionIdentifiers expression ++ avoided))
 
 {- | resolves an expression against the current local telescope.
 the nearest local with a given spelling seeds name translation at ingress.
 -}
 resolveExpressionIn :: [Identifier] -> Expression -> Expression
 resolveExpressionIn locals expression =
-    evalState (resolveIn scope expression) (max (maximumLocalId expression) (maximumIdentifierId locals) + 1)
-  where
-    scope = Map.fromList [(unIdentifier name, name) | name <- reverse locals]
+    evalState (resolveIn (scopeOf locals) expression) (sourceNumbers (expressionIdentifiers expression ++ locals))
 
 {- | resolves a type and term with one id supply but independent scopes.
 separate root scopes prevent one expression's binder from capturing the other.
@@ -67,9 +110,13 @@ resolveExpressionPairIn :: [Identifier] -> Expression -> Expression -> (Expressi
 resolveExpressionPairIn locals expected source =
     evalState
         ((,) <$> resolveIn scope expected <*> resolveIn scope source)
-        (maximum [maximumLocalId expected, maximumLocalId source, maximumIdentifierId locals] + 1)
+        (sourceNumbers (expressionIdentifiers expected ++ expressionIdentifiers source ++ locals))
   where
-    scope = Map.fromList [(unIdentifier name, name) | name <- reverse locals]
+    scope = scopeOf locals
+
+-- | the scope in which each local variable is read by its spelling, the innermost first.
+scopeOf :: [Identifier] -> Scope
+scopeOf locals = Map.fromList [(Identifier (unIdentifier name), name) | name <- reverse locals]
 
 {- | resolves local binders in a top-level statement batch.
 global declaration names remain source identifiers; binder ids are shared
@@ -77,7 +124,7 @@ across the batch so generated and parsed declarations use one allocation.
 -}
 resolveStatements :: [Statement] -> [Statement]
 resolveStatements statements =
-    evalState resolveBatch (maximumStatementId statements + 1)
+    evalState resolveBatch (sourceNumbers (concatMap statementIdentifiers statements))
   where
     sourceSignatures =
         Map.fromList [(name, signature) | TypeSignature name signature <- statements]
@@ -88,11 +135,38 @@ resolveStatements statements =
 -- | resolves one source statement through the same top-level boundary.
 resolveStatement :: Statement -> Statement
 resolveStatement statement =
-    evalState (resolveTopLevelStatement statement) (maximumStatementId [statement] + 1)
+    evalState (resolveTopLevelStatement statement) (sourceNumbers (statementIdentifiers statement))
 
-type Scope = Map Text Identifier
+-- | the name that each name in scope stands for.
+type Scope = Map Identifier Identifier
 
-type Resolver = State Integer
+-- | the numbers that are still to be given, whether a binder that has a number gets a new one, and the names chosen for some binders.
+data Numbers = Numbers
+    { nextNumber :: !Integer
+    , numberStep :: !Integer
+    , renumbersAll :: !Bool
+    , chosenNames :: !(Map Identifier Identifier)
+    }
+
+type Resolver = State Numbers
+
+-- | the numbers for a source text: even, and above every number that the given names have.
+sourceNumbers :: [Identifier] -> Numbers
+sourceNumbers names = Numbers (if even highest then highest + 2 else highest + 1) 2 False Map.empty
+  where
+    highest = maximum (-2 : [value | Just (LocalId value) <- map identifierLocalId names])
+
+-- | the numbers for an expression that the checker makes: negative, and below every number that the given names have.
+generatedNumbers :: [Identifier] -> Numbers
+generatedNumbers names = Numbers (lowestNumber names - 1) (-1) False Map.empty
+
+-- | the same numbers, given to every binder.
+storedNumbers :: [Identifier] -> Numbers
+storedNumbers names = (generatedNumbers names){renumbersAll = True}
+
+-- | the lowest number that the given names have, or zero when none is negative.
+lowestNumber :: [Identifier] -> Integer
+lowestNumber names = minimum (0 : [value | Just (LocalId value) <- map identifierLocalId names])
 
 {- | resolves names under the lexical scope and allocates identities for binders.
 scope updates are immutable, so nested shadowing cannot rewrite an outer id.
@@ -146,27 +220,27 @@ resolveIn scope expression = case expression of
         resolvedType <- resolveIn motiveScope motiveType
         pure (resolvedBinder, resolvedType)
 
-{- | resolves a source variable through the nearest lexical binding.
-resolved names bypass spelling lookup so identity never depends on display.
+{- | reads a name through the nearest binding of it in scope.
+a name that has a number is found by that number, never by its spelling.
 -}
 resolveName :: Scope -> Identifier -> Identifier
-resolveName scope name
-    | not (isSourceIdentifier name) = name
-    | otherwise = Map.findWithDefault name (unIdentifier name) scope
+resolveName scope name = Map.findWithDefault name name scope
 
-{- | allocates or preserves a binder id and returns its extended scope.
-an existing local id is retained; a source binder receives the next id.
+{- | gives a binder its number and returns the scope with it.
+a binder that has a number keeps it, unless every binder is to get a new one or a name was chosen for
+it. such a binder is only found by its number. it is never found by its spelling: a name without a
+number below it is a global one, which may be spelled the same.
 -}
 resolveBinder :: Scope -> Identifier -> Resolver (Identifier, Scope)
 resolveBinder scope binder = do
-    resolvedBinder <- case identifierLocalId binder of
-        Just _ -> pure binder
-        Nothing -> do
-            nextId <- get
-            put (nextId + 1)
-            pure (localIdentifier (LocalId nextId) binder)
-    let extendedScope = Map.insert (unIdentifier binder) resolvedBinder scope
-    pure (resolvedBinder, extendedScope)
+    numbers <- get
+    case (Map.lookup binder (chosenNames numbers), identifierLocalId binder) of
+        (Just chosen, _) -> pure (chosen, Map.insert binder chosen scope)
+        (Nothing, Just _) | not (renumbersAll numbers) -> pure (binder, Map.delete binder scope)
+        _ -> do
+            put numbers{nextNumber = nextNumber numbers + numberStep numbers}
+            let resolvedBinder = localIdentifier (LocalId (nextNumber numbers)) binder
+            pure (resolvedBinder, Map.insert binder resolvedBinder scope)
 
 {- | resolves pattern binders and all expressions scoped by one case branch.
 each branch starts from the same outer scope and receives fresh local ids.
@@ -208,12 +282,15 @@ therefore never decides which argument a clause reads.
 resolvePattern :: Scope -> Pattern -> Resolver (Pattern, Scope)
 resolvePattern scope pattern = case pattern of
     PatVar name -> do
-        (resolvedName, extendedScope) <- bindPatternName scope name
+        (resolvedName, extendedScope) <- resolveBinder scope name
         pure (PatVar resolvedName, extendedScope)
     PatAs name inner -> do
-        (resolvedName, nameScope) <- bindPatternName scope name
+        (resolvedName, nameScope) <- resolveBinder scope name
         (resolvedInner, innerScope) <- resolvePattern nameScope inner
         pure (PatAs resolvedName resolvedInner, innerScope)
+    PatHidden name -> do
+        (resolvedName, extendedScope) <- resolveBinder scope name
+        pure (PatHidden resolvedName, extendedScope)
     PatCon constructor arguments -> do
         (resolvedArguments, extendedScope) <- resolvePatterns scope arguments
         pure (PatCon constructor resolvedArguments, extendedScope)
@@ -233,12 +310,6 @@ resolvePatterns scope (pattern : remaining) = do
     (resolvedRemaining, finalScope) <- resolvePatterns patternScope remaining
     pure (resolvedPattern : resolvedRemaining, finalScope)
 
--- | gives each pattern variable a distinct id unless it already has one.
-bindPatternName :: Scope -> Identifier -> Resolver (Identifier, Scope)
-bindPatternName scope name = case identifierLocalId name of
-    Just _ -> pure (name, Map.insert (unIdentifier name) name scope)
-    Nothing -> resolveBinder scope name
-
 {- | resolves mutually visible local declarations before their use sites.
 all names are allocated first so recursive definitions share stable ids.
 -}
@@ -248,17 +319,15 @@ resolveLocalStatements scope statements = do
     resolvedStatements <- traverse (resolveLocalStatement extendedScope) statements
     pure (resolvedStatements, extendedScope)
 
--- | allocates one identity per distinct local declaration spelling.
-allocateStatementNames :: Scope -> Map Text Identifier -> [Identifier] -> Resolver (Scope, Map Text Identifier)
+-- | allocates one identity per distinct local declaration name.
+allocateStatementNames :: Scope -> Map Identifier Identifier -> [Identifier] -> Resolver (Scope, Map Identifier Identifier)
 allocateStatementNames scope allocated [] = pure (scope, allocated)
 allocateStatementNames scope allocated (name : remaining) =
-    case Map.lookup spelling allocated of
+    case Map.lookup name allocated of
         Just _ -> allocateStatementNames scope allocated remaining
         Nothing -> do
             (resolvedName, extendedScope) <- resolveBinder scope name
-            allocateStatementNames extendedScope (Map.insert spelling resolvedName allocated) remaining
-  where
-    spelling = unIdentifier name
+            allocateStatementNames extendedScope (Map.insert name resolvedName allocated) remaining
 
 -- | returns names introduced by local definitions and function clauses.
 localStatementNames :: Statement -> [Identifier]
@@ -387,7 +456,7 @@ implicitSignatureScope scope (Just expression) = collect scope expression
     collect current (Pi visibility binder _ codomain) =
         let bodyScope
                 | visibility == Explicit = current
-                | otherwise = Map.insert (unIdentifier binder) binder current
+                | otherwise = Map.insert (Identifier (unIdentifier binder)) binder current
          in collect bodyScope codomain
     collect current _ = current
 
@@ -410,23 +479,6 @@ resolveClassParams scope ((visibility, name, maybeType) : remaining) = do
     (resolvedName, extendedScope) <- resolveBinder scope name
     (resolvedRemaining, finalScope) <- resolveClassParams extendedScope remaining
     pure ((visibility, resolvedName, resolvedType) : resolvedRemaining, finalScope)
-
--- | finds all existing local ids in a statement batch.
-maximumStatementId :: [Statement] -> Integer
-maximumStatementId statements =
-    maximum (-1 : [value | Just (LocalId value) <- map identifierLocalId (concatMap statementIdentifiers statements)])
-
-{- | finds the highest local id already present in an expression.
-starting above it prevents a repeated pass from colliding with prior ids.
--}
-maximumLocalId :: Expression -> Integer
-maximumLocalId expression =
-    maximum (-1 : [value | Just (LocalId value) <- map identifierLocalId (expressionIdentifiers expression)])
-
--- | finds the largest local id in a telescope to keep future ids distinct.
-maximumIdentifierId :: [Identifier] -> Integer
-maximumIdentifierId names =
-    maximum (-1 : [value | Just (LocalId value) <- map identifierLocalId names])
 
 {- | collects identifiers from an expression and its nested syntax.
 the traversal includes binders and hidden branches so allocation avoids ids
@@ -465,6 +517,7 @@ patternIdentifiers pattern = case pattern of
     PatCon constructor arguments -> constructor : concatMap patternIdentifiers arguments
     PatTuple elements -> concatMap patternIdentifiers elements
     PatList elements -> concatMap patternIdentifiers elements
+    PatHidden name -> [name]
     _ -> []
 
 -- | collects names from guards and the guarded body.

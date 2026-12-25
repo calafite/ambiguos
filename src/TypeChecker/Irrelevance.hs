@@ -21,7 +21,7 @@ module TypeChecker.Irrelevance (
 
 import AST (Expression (..), Identifier, QuotientConstant (..), Visibility (..))
 import qualified Data.Map.Strict as Map
-import Substitution (substitute)
+import Substitution (freshLocalIdentifier, substitute)
 import TypeChecker.Meta (orderedMetaIds, stripLocated, unfoldApp)
 import TypeChecker.Primitives (axiomSignature, lowestTypeSort, pathSignature)
 import TypeChecker.Types (Context (..), DataInfo (..), extendContextType, resolveAlias, typeConstructorContext, weakHeadNormalType)
@@ -96,9 +96,21 @@ knownType context expression = case stripLocated expression of
         functionType <- knownType context function
         instantiate context visibility argument functionType
     Lambda visibility parameter (Just domain) body -> do
-        bodyType <- knownType (extendContextType parameter domain context) body
-        pure (Pi visibility parameter domain bodyType)
+        let (opened, renamedBody) = openApart context parameter body
+        bodyType <- knownType (extendContextType opened domain context) renamedBody
+        pure (Pi visibility opened domain bodyType)
     _ -> Nothing
+
+{- | the variable that stands for a binder in a context, with what the binder scopes over renamed to it.
+a binder with the number of a variable in scope is renamed: the types of other variables may mention
+that variable, and they would be read as mentioning the binder.
+-}
+openApart :: Context -> Identifier -> Expression -> (Identifier, Expression)
+openApart context binder body
+    | Map.member binder (contextTypes context) = (opened, substitute binder (Variable opened) body)
+    | otherwise = (binder, body)
+  where
+    opened = freshLocalIdentifier binder (Map.keysSet (contextTypes context))
 
 -- | tell whether a type is the identity type applied to its type and both ends.
 isIdentityType :: Expression -> Bool
@@ -153,7 +165,9 @@ context that ends in the proposition sort.
 -}
 isProposition :: Context -> Expression -> Bool
 isProposition context ty = case weakHeadNormalType context ty of
-    Pi _ parameter domain codomain -> isProposition (extendContextType parameter domain context) codomain
+    Pi _ parameter domain codomain ->
+        let (opened, renamedCodomain) = openApart context parameter codomain
+         in isProposition (extendContextType opened domain context) renamedCodomain
     other | isIdentityType other -> True
     other | (Quotient QuotientType, [(Explicit, carrier), _]) <- unfoldApp other -> isProposition context carrier
     other -> case knownKind context other of

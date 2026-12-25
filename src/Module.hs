@@ -2,7 +2,7 @@
 
 -- author: Walter Linhares
 -- created: 2026-11-14
--- modified: 2026-12-23
+-- modified: 2026-12-24
 
 module Module (
     ModuleError (..),
@@ -341,6 +341,7 @@ mergeContexts a b = do
                 , contextAliases = Map.union (contextAliases contextA) (contextAliases contextB)
                 , contextHidden = Set.difference (Set.union (contextHidden contextA) (contextHidden contextB)) (Set.union (visible contextA) (visible contextB))
                 , contextRunFacts = mergeRunFactLists (contextRunFacts contextA) (contextRunFacts contextB)
+                , contextEscaped = contextEscaped contextA ++ contextEscaped contextB
                 , contextActiveDefinitions = Set.union (contextActiveDefinitions contextA) (contextActiveDefinitions contextB)
                 , contextTrustedNames = Set.union (contextTrustedNames contextA) (contextTrustedNames contextB)
                 }

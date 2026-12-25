@@ -24,7 +24,7 @@ module Core.Lower (
     coreDefRefs,
 ) where
 
-import AST (CaseBranch (..), Expression, GuardedRhs (..), Identifier (..), Pattern (..), PrimType (..), Statement (..), UniverseLevel (..), Visibility (..), typeRank)
+import AST (CaseBranch (..), Expression, GuardedRhs (..), Identifier (..), Pattern (..), PrimType (..), Statement (..), UniverseLevel (..), Visibility (..), explicitPatterns, hiddenPatternNames, typeRank)
 import qualified AST
 import Control.Monad (unless, when, zipWithM)
 import qualified Core.Check as Core
@@ -35,6 +35,7 @@ import qualified Core.Term as Core
 import Data.Either (partitionEithers)
 import Data.Graph (SCC (..), stronglyConnComp)
 import Data.List (elemIndex, sort)
+import qualified Data.List as List
 import Data.Map.Strict (Map)
 import qualified Data.Map.Strict as Map
 import Data.Maybe (fromMaybe, isJust, isNothing, maybeToList)
@@ -876,9 +877,10 @@ lowerCheckedTermWith allowAmbiguous coreEnv mode0 context0 locals0 coreLocals0 e
 
         constructorAlternative context locals coreLocals expectedCore motive loweredMotive dataName info effectiveParamCount indexBindersInfo indexModes parameterArguments loweredParams maybeIndexSources targetName depVars abstractTarget branch = case branch of
             CaseBranch (PatCon constructor patterns) [GuardedRhs [] body] wheres
-                | Just maybeVars <- mapM patternBinder patterns -> do
+                | Just maybeVars <- mapM patternBinder (explicitPatterns patterns) -> do
                     unless (constructor `elem` map fst (dataConstructors info) && [dataName] == owners constructor) (Left (CaseConstructorMismatch dataName constructor))
-                    let explicitTaken0 = Set.fromList (contextLocals context ++ locals ++ [v | Just v <- maybeVars] ++ [s | Just s <- maybeIndexSources])
+                    let hiddenNames = hiddenPatternNames patterns
+                        explicitTaken0 = Set.fromList (contextLocals context ++ locals ++ hiddenNames ++ [v | Just v <- maybeVars] ++ [s | Just s <- maybeIndexSources])
                         (variables, _) =
                             foldr
                                 ( \mv (acc, taken) -> case mv of
@@ -897,8 +899,8 @@ lowerCheckedTermWith allowAmbiguous coreEnv mode0 context0 locals0 coreLocals0 e
                     (paramVisibilities, remaining) <- maybe (Left (UnsupportedConstructorBinders constructor)) Right (peelLeadingParameters parameterArguments constructorType)
                     let localType = maybe (AST.Variable dataName) id (lookup constructor (dataConstructors info))
                         usedParameters = snd (foldr (\parameter@(_, name, domain) (needed, found) -> if Set.member name needed then (Set.union needed (freeVariables domain), parameter : found) else (needed, found)) (freeVariables localType, []) (dataParams info))
-                        reserved = foldl (\taken (_, name, _) -> Set.insert (freshLocalIdentifier name taken) taken) (Set.fromList (contextLocals context ++ locals ++ variablesOrdered)) usedParameters
-                    (binders, result) <- replayBinders context constructor reserved variablesOrdered remaining
+                        reserved = foldl (\taken (_, name, _) -> Set.insert (freshLocalIdentifier name taken) taken) (Set.fromList (contextLocals context ++ locals ++ hiddenNames ++ variablesOrdered)) usedParameters
+                    (binders, result) <- replayBinders context constructor reserved hiddenNames variablesOrdered remaining
                     let (_, resultArguments) = applicationSpine result
                         refinements = [(source, refinement) | (Just source, refinement) <- zip maybeIndexSources (drop effectiveParamCount resultArguments)]
                         conWithParams = foldl (\fn (vis, arg) -> AST.Application vis fn arg) (AST.Variable constructor) (zip paramVisibilities parameterArguments)
@@ -995,13 +997,15 @@ lowerCheckedTermWith allowAmbiguous coreEnv mode0 context0 locals0 coreLocals0 e
                         pure (Core.Let coreAnn coreVal coreRest)
                 _ -> Left (UnsupportedCaseBranch branch)
 
-        replayBinders context constructor taken variables expression = case (weakHeadNormalType context expression, variables) of
+        -- the checker names the hidden fields in the pattern. a pattern without those names was not checked
+        -- yet, and its body cannot mention such a field.
+        replayBinders context constructor taken hiddenNames variables expression = case (weakHeadNormalType context expression, variables) of
             (AST.Pi visibility binder domain codomain, _)
                 | visibility /= Explicit ->
-                    let name = freshLocalIdentifier binder taken
-                     in prepend (visibility, name, domain) <$> replayBinders context constructor (Set.insert name taken) variables (substitute binder (AST.Variable name) codomain)
+                    let (name, laterHidden) = fromMaybe (freshLocalIdentifier binder taken, []) (List.uncons hiddenNames)
+                     in prepend (visibility, name, domain) <$> replayBinders context constructor (Set.insert name taken) laterHidden variables (substitute binder (AST.Variable name) codomain)
             (AST.Pi _ binder domain codomain, name : rest) ->
-                prepend (Explicit, name, domain) <$> replayBinders context constructor taken rest (substitute binder (AST.Variable name) codomain)
+                prepend (Explicit, name, domain) <$> replayBinders context constructor taken hiddenNames rest (substitute binder (AST.Variable name) codomain)
             (AST.Pi{}, []) -> Left (UnsupportedConstructorBinders constructor)
             (_, _ : _) -> Left (UnsupportedConstructorBinders constructor)
             (result, []) -> Right ([], result)
