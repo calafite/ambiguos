@@ -259,6 +259,7 @@ test-suite ambiguos-test
                     , ModuleMergeTests
                     , ProofErasureTests
                     , OperatorMeaningTests
+                    , ReaderAgreementTests
                     , PrimitiveQuoteTests
                     , PropertyTests
                     , Regressions

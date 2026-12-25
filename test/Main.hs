@@ -71,6 +71,7 @@ import UnsolvedImplicitTests (testUnsolvedImplicit)
 import CoreGateTests (testCoreGate)
 import OperatorMeaningTests (testOperatorMeaning)
 import PrimitiveQuoteTests (testPrimitiveQuotes)
+import ReaderAgreementTests (testReaderAgreement)
 import PropGuardTests (testPropGuard)
 import PropextTests (testPropext)
 import QuotientTests (testQuotients)
@@ -165,6 +166,7 @@ main = do
     testCoreIndexEquations preludeContext
     testCoreConversionOperations preludeContext
     testOperatorMeaning preludeContext
+    testReaderAgreement preludeContext
     testIrrelevance preludeContext
     testIdentity preludeContext
     testInjectivity preludeContext

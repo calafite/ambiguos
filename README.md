@@ -481,6 +481,7 @@ The test suite (`test/Main.hs`) exercises:
 - **Alpha Equivalence Tests** (`test/AlphaEquivalenceTests.hs`): every form that binds two variables at once, compared and substituted with every choice of small numbers for them, and the fields of a pair in the elaborator.
 - **Bounded Arithmetic Tests** (`test/BoundedArithmeticTests.hs`): products, powers and folds that are too large for one step, in the kernel, in the Core, in a run and in programs.
 - **Branch Order Tests** (`test/BranchOrderTests.hs`): matches where an earlier branch fits as well, read by the elaborator, by `byRun`, by the lowering alone and by the rules of the Core alone.
+- **Reader Agreement Tests** (`test/ReaderAgreementTests.hs`): random closed terms with values at the edges of each type, whose value the kernel, the Core and a run have to share with a small semantics that is written apart from them.
 - **Operator Meaning Tests** (`test/OperatorMeaningTests.hs`): operators that a program declares itself, as functions and as methods, in every way to write a use, by computation and by a run.
 - **Primitive Quote Tests** (`test/PrimitiveQuoteTests.hs`): every primitive operation, whole and partly applied, written back from its value with the hidden arguments of its type.
 - **Core Conversion Operation Tests** (`test/CoreConversionOperationTests.hs`): operations on characters, texts, truth values and natural numbers, with one value for the kernel, the Core and a run.
