@@ -105,7 +105,12 @@ evalCase :: Environment -> Value -> [CaseBranch] -> Value
 evalCase env targetVal branches =
     case matchBranches env targetVal branches of
         Matched res -> res
-        _ -> VNeutral (NCase (stuckNeutral targetVal) branches env)
+        _ -> VNeutral (NCase (caseScrutinee targetVal) branches env)
+
+-- | preserves glued unfoldings on stuck case scrutinees so conversion can inspect them.
+caseScrutinee :: Value -> Neutral
+caseScrutinee (VNeutral neu) = neu
+caseScrutinee other = NStuck other
 
 stuckNeutral :: Value -> Neutral
 stuckNeutral (VNeutral neu) = neu

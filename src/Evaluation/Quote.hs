@@ -174,7 +174,10 @@ quoteNeutralRes depth neutralTerm = case neutralTerm of
     NApp neu vis arg ->
         combineQR (Application vis) (quoteNeutralRes depth neu) (quoteAt depth arg)
     NCase target branches env ->
-        quoteNeutralCase depth target branches env
+        let printedTarget = case target of
+                NStuck (VGlued neu _) -> neu
+                _ -> target
+         in quoteNeutralCase depth printedTarget branches env
     NJ a x p d y prf ->
         foldAppExplicit
             J

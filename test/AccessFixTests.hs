@@ -193,6 +193,20 @@ acceptedProbes =
             , "halfFourProof = transitivity stepFour (cong Succ (transitivity stepTwo (cong Succ stepZero)))"
             ]
       )
+    , ( "Acc.fix functional matching on recursive result"
+      , Text.unlines
+            [ "notHalfStep :: (x :: Nat) -> ((y :: Nat) -> NatLt y x -> Bool) -> Bool"
+            , "notHalfStep Zero _ = True"
+            , "notHalfStep (Succ Zero) _ = False"
+            , "notHalfStep (Succ (Succ k)) rec = not (rec k (twoAbove k))"
+            , ""
+            , "notHalfFix :: Nat -> Bool"
+            , "notHalfFix x = Acc.fix Nat NatLt (\\_ -> Bool) notHalfStep x (natAcc x)"
+            , ""
+            , "notHalfStepTwo :: Id Bool (notHalfFix two) (not (notHalfFix Zero))"
+            , "notHalfStepTwo = Acc.fixEq Nat NatLt (\\_ -> Bool) notHalfStep two (natAcc two) (ltStep (Succ Zero) (natAcc (Succ Zero)))"
+            ]
+      )
     ]
 
 -- | probes that must be refused: stuckness controls, sort violations, and wrong Acc.fixEq argument orders.

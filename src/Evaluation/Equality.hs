@@ -14,16 +14,15 @@ import Data.Text (Text)
 import qualified Data.Text as Text
 import Evaluation.Eval (evaluate, instantiateClosure, vApp)
 import Evaluation.Quote (quoteNeutralPair)
-import Evaluation.TypeSort (TypeScope, TypeSort (..), enterBinder, nextVariable, outerScope, scopeDepth, typeSort)
+import Evaluation.TypeSort (TypeScope, TypeSort (..), enterBinder, nextVariable, outerScope, scopeDepth, typeSort, valueType)
 import Evaluation.Value (Closure, Environment, Neutral (..), Value (..))
 import Substitution (alphaEquivalent)
 
 {- | tell whether two expressions have one value, given the declared types of the names in scope.
 
-the comparison follows the computation rules and eta for functions. it does not
-know when two terms are proofs of one proposition, which is for the caller to
-ask, but it never contracts a path eliminator that returns a proof, because
-such a contraction may never end.
+the comparison follows the computation rules, eta for functions, and proof irrelevance when both
+values have a known type in the proposition sort that agrees. it never contracts a path eliminator
+that returns a proof, because such a contraction may never end.
 -}
 areConvertible :: (Identifier -> Maybe Expression) -> Environment -> Expression -> Expression -> Bool
 areConvertible declaredType env e1 e2 =
@@ -33,12 +32,22 @@ areConvertible declaredType env e1 e2 =
 areDefinitionallyEqual :: Environment -> Expression -> Expression -> Bool
 areDefinitionallyEqual = areConvertible (const Nothing)
 
--- | compare two values, first contracting a path eliminator stuck on a proof between equal ends.
+-- | compare two values, checking proof irrelevance and contracting path eliminators on equal ends.
 equalVal :: TypeScope -> Value -> Value -> Bool
 equalVal scope v1 v2
+    | equalProofs scope v1 v2 = True
     | Just reduced <- contractPath scope v1 = equalVal scope reduced v2
     | Just reduced <- contractPath scope v2 = equalVal scope v1 reduced
     | otherwise = equalStructure scope v1 v2
+
+-- | tells whether two values are proofs of the same proposition.
+equalProofs :: TypeScope -> Value -> Value -> Bool
+equalProofs scope v1 v2 = case (valueType scope v1, valueType scope v2) of
+    (Just ty1, Just ty2) ->
+        typeSort scope ty1 == Proposition
+            && typeSort scope ty2 == Proposition
+            && equalVal scope ty1 ty2
+    _ -> False
 
 {- | contract a path eliminator whose proof is stuck, when its two ends are equal and its result is not a proof.
 
@@ -180,12 +189,15 @@ equalNeutral scope (NAccessFix a1 r1 c1 f1 x1 _) (NAccessFix a2 r2 c2 f2 x2 _) =
 equalNeutral scope (NAbort t1 v1) (NAbort t2 v2) =
     equalVal scope t1 t2 && equalNeutral scope v1 v2
 equalNeutral scope (NStuck x) (NStuck y) = equalVal scope x y
+equalNeutral scope (NStuck x) y = equalVal scope x (VNeutral y)
+equalNeutral scope x (NStuck y) = equalVal scope (VNeutral x) y
 equalNeutral scope (NPrimOp o1 as1) (NPrimOp o2 as2) =
     o1 == o2 && equalValList scope as1 as2
 equalNeutral scope (NByRun v1) (NByRun v2) =
     equalVal scope v1 v2
-equalNeutral scope c1@(NCase t1 _ _) c2@(NCase t2 _ _) =
-    equalNeutral scope t1 t2 && equalWritten scope c1 c2
+equalNeutral scope (NCase t1 branches1 env1) (NCase t2 branches2 env2) =
+    equalVal scope (VNeutral t1) (VNeutral t2)
+        && equalWritten scope (NCase (NHole Nothing) branches1 env1) (NCase (NHole Nothing) branches2 env2)
 equalNeutral scope local1@NLocal{} local2@NLocal{} = equalWritten scope local1 local2
 equalNeutral _ _ _ = False
 

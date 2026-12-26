@@ -18,6 +18,7 @@ module Evaluation.TypeSort (
     nextVariable,
     scopeDepth,
     typeSort,
+    valueType,
 ) where
 
 import AST (CaseBranch (..), GuardedRhs (..), Identifier, QuotientConstant (..), UniverseLevel (..), Visibility (..))
@@ -99,17 +100,39 @@ branchBodies environment (CaseBranch pattern results wheres) = [evaluate inner b
 neutralType :: TypeScope -> Neutral -> Maybe Value
 neutralType scope neutral = case neutral of
     NVar name -> scopeDeclared scope name
-    NLevel level -> case drop (scopeDepth scope - 1 - level) (scopeBound scope) of
-        domain : _ | level < scopeDepth scope -> domain
-        _ -> Nothing
-    NApp function _ argument -> do
+    NLevel level
+        | level >= 0 && level < scopeDepth scope ->
+            case drop (scopeDepth scope - 1 - level) (scopeBound scope) of
+                domain : _ -> domain
+                _ -> Nothing
+        | otherwise -> Nothing
+    NApp function vis argument -> do
         functionType <- neutralType scope function
         case unwrapGlued functionType of
-            VPi _ _ _ codomain -> Just (instantiateClosure codomain argument)
+            VPi expectedVis _ _ codomain | expectedVis == vis -> Just (instantiateClosure codomain argument)
             _ -> Nothing
     NJ _ _ motive _ right proof -> Just (vApp Explicit (vApp Explicit motive right) (VNeutral proof))
     NQuotLift _ _ target _ _ _ -> Just target
     NAccessFix _ _ motive _ point _ -> Just (vApp Explicit motive point)
     NAbort target _ -> Just target
     NLocal name statements environment -> evaluate (insertWheres environment statements) <$> typeInBlock name statements
+    NStuck value -> valueType scope value
     _ -> Nothing
+
+-- | the type of a semantic value, when it can be read from its head, constructor, or reflexivity.
+valueType :: TypeScope -> Value -> Maybe Value
+valueType scope value = case value of
+    VNeutral neutral -> neutralType scope neutral
+    VGlued neutral _ -> neutralType scope neutral
+    VCon constructor args -> applyTypeArgs (scopeDeclared scope constructor) args
+    VRefl domain endpoint -> Just (VId domain endpoint endpoint)
+    _ -> Nothing
+
+-- | instantiates a function type with the arguments applied to a constructor.
+applyTypeArgs :: Maybe Value -> [(Visibility, Value)] -> Maybe Value
+applyTypeArgs mType [] = mType
+applyTypeArgs (Just fnType) ((vis, arg) : rest) = case unwrapGlued fnType of
+    VPi expectedVis _ _ codomain | expectedVis == vis ->
+        applyTypeArgs (Just (instantiateClosure codomain arg)) rest
+    _ -> Nothing
+applyTypeArgs Nothing _ = Nothing
