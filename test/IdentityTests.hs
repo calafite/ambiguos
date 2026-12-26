@@ -2,7 +2,7 @@
 
 -- author: Walter Linhares
 -- created: 2026-12-23
--- modified: 2026-12-23
+-- modified: 2026-12-26
 module IdentityTests (testIdentity) where
 
 import AST (CaseBranch (..), Expression (..), GuardedRhs (..), Identifier (..), Literal (..), Pattern (..))
@@ -10,21 +10,23 @@ import Compiler.LIR (LAlt (..), LDecl (..), LExpr (..), LModule (..))
 import Compiler.LIR.Erase (eraseSelectedDefinitions)
 import Compiler.LIR.Eval (LValue (..), evalExpression)
 import Compiler.LIR.Lint (lintModule)
+import Control.Exception (evaluate)
 import Core.Gate (verifyCoreContext)
-import Data.Text (Text)
-import qualified Data.Text as Text
 import qualified Data.Map.Strict as Map
 import qualified Data.Set as Set
+import Data.Text (Text)
+import qualified Data.Text as Text
 import Evaluation.Strict (StrictValue (..), evalStrictClosedErased)
+import qualified Module
 import Parser (parseProgram)
 import Support (assert, orFail)
 import System.Timeout (timeout)
-import Control.Exception (evaluate)
 import TypeChecker (Context, checkStatements, renderTypeDiagnostic)
 import TypeChecker.ProofErasure (strictErasure)
 
--- | the declarations the probes build on: two propositions with several proofs, a number
--- helper, partial functions that loop and a lift of a proposition into a type.
+{- | the declarations the probes build on: two propositions with several proofs, a number
+helper, partial functions that loop and a lift of a proposition into a type.
+-}
 preamble :: Text
 preamble =
     Text.unlines
@@ -122,6 +124,50 @@ rejectedProbes =
     , ("an identity between two numbers needs a proof of equal numbers", "badUniqueness :: (p :: Id Nat Zero Zero) -> Id (Id Nat Zero Zero) p (Refl Nat (Succ Zero))\nbadUniqueness p = Refl (Id Nat Zero Zero) p\n", "Type mismatch")
     ]
 
+{- | written reflexivity fields must remain subject to equality of the identity's ends.
+module loading distinguishes an elaborator refusal from a core-only refusal.
+-}
+testWrittenReflexivityPatterns :: IO ()
+testWrittenReflexivityPatterns = do
+    failures <- concat <$> mapM writtenRefusalFailures probes
+    assert (null failures) (unlines failures)
+  where
+    probes =
+        [ ("wild reflexivity fields", "test/fixtures/reflexivity/WrittenReflWild.amb")
+        , ("named reflexivity fields used in a branch", "test/fixtures/reflexivity/WrittenReflNamed.amb")
+        ]
+
+{- | equal-end written reflexivity patterns remain usable by modules and compiled code.
+the fixture also records byRun facts for the no-field and both-field spellings.
+-}
+testWrittenReflexivityControls :: IO ()
+testWrittenReflexivityControls = do
+    result <- Module.loadModule "test/fixtures/reflexivity/WrittenReflControls.amb"
+    case result of
+        Left errorValue -> assert False ("written reflexivity controls failed to load: " ++ show errorValue)
+        Right context -> do
+            lmodule <- orFail "written reflexivity controls erase" (eraseSelectedDefinitions context (map Identifier ["identityAt", "bareField", "wildFields", "namedFields"]))
+            assert (lintModule lmodule == Right ()) ("written reflexivity controls lint: " ++ show (lintModule lmodule))
+            let call name = evalExpression lmodule (LApp (LGlobal (Identifier name)) LUnitErased)
+                expected = Right (LValLit (LitInt 7))
+            mapM_ (\name -> assert (call name == expected) (Text.unpack name ++ " computes through compiled code")) ["bareField", "wildFields", "namedFields"]
+
+{- | reports a probe unless its module is refused by the elaborator.
+the core gate has a distinct error constructor and cannot satisfy this check.
+-}
+writtenRefusalFailures :: (String, FilePath) -> IO [String]
+writtenRefusalFailures (label, path) = do
+    result <- Module.loadModule path
+    pure $ case result of
+        Left (Module.ModuleTypeError errorPath diagnostic)
+            | Text.pack path `Text.isSuffixOf` Text.pack errorPath
+            , "type mismatch" `Text.isInfixOf` Text.toLower (renderTypeDiagnostic Nothing Nothing diagnostic) ->
+                []
+            | otherwise -> [label ++ ": wrong elaborator error: " ++ show errorPath ++ ": " ++ Text.unpack (renderTypeDiagnostic Nothing Nothing diagnostic)]
+        Left (Module.ModuleCoreValidationError _ message) -> [label ++ ": refused only by the core: " ++ Text.unpack message]
+        Left errorValue -> [label ++ ": failed for an unrelated reason: " ++ show errorValue]
+        Right _ -> [label ++ ": the elaborator accepted the program"]
+
 -- | run every probe against a context that already has the prelude.
 testIdentity :: Context -> IO ()
 testIdentity preludeContext = do
@@ -129,6 +175,8 @@ testIdentity preludeContext = do
     mapM_ (assertAccepted base) acceptedProbes
     mapM_ (assertElaborated base) elaboratorOnlyProbes
     mapM_ (assertRejected base) rejectedProbes
+    testWrittenReflexivityPatterns
+    testWrittenReflexivityControls
     testConversionCost base
     testStrictMatches base
     testCompiledMatches base
