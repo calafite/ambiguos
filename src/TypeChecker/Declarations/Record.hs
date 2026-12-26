@@ -2,18 +2,19 @@
 
 -- author: Walter Linhares
 -- created: 2026-11-29
--- modified: 2026-12-25
+-- modified: 2026-12-26
 
 module TypeChecker.Declarations.Record (
     checkRecordDeclaration,
     stripRecordParameters,
     checkClassDeclaration,
+    checkClassDefaults,
     checkInstanceDeclaration,
     instancesOverlap,
 ) where
 
 import AST
-import Control.Monad (forM_, when)
+import Control.Monad (foldM, forM, forM_, when)
 import Control.Monad.State.Strict (get, gets, lift, put)
 import qualified Data.Map.Strict as Map
 import Data.Maybe (fromMaybe)
@@ -26,7 +27,7 @@ import SourceResolution (expressionIdentifiers, resolveStatement)
 import Substitution (freeVariables, freshLocalIdentifier, substitute, substituteAll)
 import TypeChecker.Declarations.Definition (elaborateDeclaredType, finishElaborationStrict)
 import TypeChecker.Elaboration (checkElab, checkIsType, synthesizeElab)
-import TypeChecker.Meta (freshMeta, nameSignatureParameters, solvePattern, unfoldApp, zonk)
+import TypeChecker.Meta (applyCodomain, freshMeta, nameSignatureParameters, solvePattern, unfoldApp, zonk)
 import TypeChecker.Operators (requirePrimitiveNegation)
 import TypeChecker.Termination (checkInstanceTerminationElab, checkPositive, checkTerminationElab)
 import TypeChecker.Types (
@@ -250,6 +251,77 @@ projectedFieldTypes :: [Expression] -> Expression -> [Expression]
 projectedFieldTypes (projection : laterProjections) (Pi _ field fieldType rest) =
     fieldType : projectedFieldTypes laterProjections (substitute field projection rest)
 projectedFieldTypes _ _ = []
+
+{- | validates class defaults when the class declaration is checked.
+the checked expressions are not stored; instances continue checking defaults independently.
+-}
+checkClassDefaults :: Context -> Identifier -> [(Identifier, Expression)] -> Either TypeDiagnostic ()
+checkClassDefaults _ _ [] = Right ()
+checkClassDefaults context className defaults = do
+    info <- maybe (Left (plainDiagnostic (UnboundVariable className))) Right (Map.lookup className (contextRecords context))
+    _ <-
+        runElab context $
+            localTrace ("while checking defaults for class '" <> prettyIdentifier className <> "'") $ do
+                let parameters = recordParams info
+                    parameterContext = foldl extendParameter context parameters
+                    classType = foldl applyClassParameter (Variable className) parameters
+                    localNames = Set.fromList (contextLocals parameterContext ++ map recordFieldName (recordFields info))
+                    superclassFields = Set.fromList (Map.findWithDefault [] className (contextClassSuperclasses context))
+                    dictionaryName = freshLocalIdentifier (Identifier "classDefault") localNames
+                    dictionaryContext = extendContextType dictionaryName classType parameterContext
+                defaultContext <- foldM (specializeField parameterContext parameters dictionaryName superclassFields) dictionaryContext (recordFields info)
+                checkedBodies <-
+                    forM defaults $ \(method, body) -> do
+                        when (method `Set.notMember` Set.fromList (map recordFieldName (recordFields info))) (throwError (UnknownField method className))
+                        methodExpected <- maybe (throwError (UnknownField method className)) pure (Map.lookup method (contextTypes defaultContext))
+                        checkElab defaultContext body methodExpected
+                finishElaborationStrict
+                pure checkedBodies
+    pure ()
+  where
+    {- \| adds a class parameter as an unknown local value.
+    earlier parameters stay in scope for dependent parameter types.
+    -}
+    extendParameter current (_, parameter, parameterType) = extendContextType parameter parameterType current
+
+    {- \| applies a class parameter to the class type constructor.
+    class dictionary types use explicit type-constructor applications.
+    -}
+    applyClassParameter applied (_, parameter, _) = Application Explicit applied (Variable parameter)
+
+    {- \| instantiates one implicit class parameter in a field selector type.
+    substitution follows the selector's binder identity, not its spelling.
+    -}
+    applyParameter currentContext methodType (_, parameter, _) = do
+        zonkedType <- zonk methodType
+        case weakHeadNormalType currentContext zonkedType of
+            Pi Implicit binder _ codomain -> applyCodomain binder (Variable parameter) codomain
+            other -> throwError (ExpectedFunctionType other)
+
+    {- \| applies the unknown local class dictionary to a selector type.
+    a selector without its instance binder is rejected.
+    -}
+    applyDictionary currentContext dictionaryName methodType = do
+        zonkedType <- zonk methodType
+        case weakHeadNormalType currentContext zonkedType of
+            Pi Instance binder _ codomain -> applyCodomain binder (Variable dictionaryName) codomain
+            other -> throwError (ExpectedFunctionType other)
+
+    {- \| specializes a method selector to the local unknown dictionary.
+    superclass selectors stay intact so ordinary superclass search can use them.
+    -}
+    specializeField parameterContext parameters dictionaryName superclassFields currentContext field = do
+        let fieldName = recordFieldName field
+        if Set.member fieldName superclassFields
+            then pure currentContext
+            else do
+                fieldType <- maybe (throwError (UnknownField fieldName className)) pure (Map.lookup fieldName (contextTypes context))
+                parameterizedType <- foldM (applyParameter parameterContext) fieldType parameters
+                methodType <- applyDictionary parameterContext dictionaryName parameterizedType
+                let parameterArguments = [Variable parameter | (_, parameter, _) <- parameters]
+                    selector = foldl (Application Implicit) (Variable fieldName) parameterArguments
+                    methodValue = Application Instance selector (Variable dictionaryName)
+                pure (extendContextDefinition fieldName methodType methodValue currentContext)
 
 stripRecordParameters :: [Identifier] -> Context -> Context -> Context
 stripRecordParameters parameters outer inner =
