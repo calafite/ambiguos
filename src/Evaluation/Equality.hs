@@ -130,6 +130,14 @@ equalStructure scope v1 v2 = case (v1, v2) of
         length args1 == length args2 && equalValList scope (take 5 args1) (take 5 args2)
     (VPrimAccess constant1 args1, VPrimAccess constant2 args2) ->
         constant1 == constant2 && equalValList scope args1 args2
+    (VPrimAccessRun args1, VPrimAccessRun args2) ->
+        equalValList scope args1 args2
+    (VPrimAccessRec a1 r1 c1 f1 args1, VPrimAccessRec a2 r2 c2 f2 args2) ->
+        equalVal scope a1 a2
+            && equalVal scope r1 r2
+            && equalVal scope c1 c2
+            && equalVal scope f1 f2
+            && equalValList scope args1 args2
     (VAxiom constant1, VAxiom constant2) -> constant1 == constant2
     (VNeutral n1, VNeutral n2) -> equalNeutral scope n1 n2
     _ -> False

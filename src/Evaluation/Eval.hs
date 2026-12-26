@@ -71,6 +71,9 @@ evaluate env expression = case expression of
         VPrimQuotient constant []
     Axiom constant ->
         VAxiom constant
+    Access AccessFix
+        | castsAreErased env -> VPrimAccessRun []
+        | otherwise -> VPrimAccess AccessFix []
     Access constant ->
         VPrimAccess constant []
     VoidType ->
@@ -326,6 +329,8 @@ vApp visibility function argument = case function of
         appendAndApply 2 VPrimAbort applyAbort args argument
     VPrimQuotient constant args -> applyQuotient constant args argument
     VPrimAccess constant args -> applyAccess constant args argument
+    VPrimAccessRun args -> applyAccessRun args argument
+    VPrimAccessRec carrier relation motive functional args -> applyAccessRec carrier relation motive functional args argument
     VNeutral neutral -> VNeutral (NApp neutral visibility argument)
     other -> VNeutral (NApp (NStuck other) visibility argument)
   where
@@ -378,6 +383,38 @@ applyAccess constant args argument
     | length args >= accessArity constant = VNeutral (NApp (NStuck (VPrimAccess constant args)) Explicit argument)
     | constant == AccessFix, [a, r, c, f, x] <- args = VNeutral (NAccessFix a r c f x argument)
     | otherwise = VPrimAccess constant (args ++ [argument])
+
+{- | applies the runtime accessibility recursor to one more argument.
+
+the accessibility proof in the sixth position is never forced or inspected; once
+all six arguments are present, evaluation invokes the functional on the point
+with a fresh recursive callback.
+-}
+applyAccessRun :: [Value] -> Value -> Value
+applyAccessRun [carrier, relation, motive, functional, point] _proof =
+    runAccessFix carrier relation motive functional point
+applyAccessRun args argument = VPrimAccessRun (args ++ [argument])
+
+{- | applies the recursive callback of the runtime accessibility recursor.
+
+the relation proof in the second position is never forced or inspected; once a
+smaller point and its proof are supplied, evaluation steps again through the
+functional.
+-}
+applyAccessRec :: Value -> Value -> Value -> Value -> [Value] -> Value -> Value
+applyAccessRec carrier relation motive functional [] point =
+    VPrimAccessRec carrier relation motive functional [point]
+applyAccessRec carrier relation motive functional [point] _relationProof =
+    runAccessFix carrier relation motive functional point
+applyAccessRec carrier relation motive functional args argument =
+    VNeutral (NApp (NStuck (VPrimAccessRec carrier relation motive functional args)) Explicit argument)
+
+{- | steps the runtime accessibility recursor once by applying the functional
+to the point and a fresh recursive callback.
+-}
+runAccessFix :: Value -> Value -> Value -> Value -> Value -> Value
+runAccessFix carrier relation motive functional point =
+    vApp Explicit (vApp Explicit functional point) (VPrimAccessRec carrier relation motive functional [])
 
 fuseListConstructor :: Identifier -> [(Visibility, Value)] -> Maybe Value
 fuseListConstructor (Identifier ":") args =

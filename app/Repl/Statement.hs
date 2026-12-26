@@ -3,11 +3,13 @@
 
 -- author: Walter Linhares
 -- created: 2026-11-29
--- modified: 2026-12-24
+-- modified: 2026-12-26
 
 module Repl.Statement (
     processStatement,
-    statementIdentifier
+    statementIdentifier,
+    displayIOResult,
+    functionResultNotice
   ) where
 
 import AST (Clause (..), Expression (..), Identifier (..), PrimType (..), Statement (..), Visibility (..))
@@ -20,7 +22,7 @@ import qualified Data.Set as Set
 import Data.Text (Text)
 import qualified Data.Text as Text
 import Evaluation (evaluate, evaluateWeakHeadNormalForm, executeIO, normalize, quote)
-import Evaluation.Value (skippedFieldMessage, skippedFieldName)
+import Evaluation.Value (Value, blockedOnSkippedField, skippedFieldMessage, skippedFieldName)
 import Parser (parseProgramWith, renderParseErrorWithSource)
 import Pretty (PrettyConfig (prettyFixities), prettyExpressionWith, prettyIdentifier)
 import Repl.Display (
@@ -46,7 +48,7 @@ import TypeChecker (
     renderTypeDiagnostic,
     synthesize
   )
-import TypeChecker.RunEnvironment (resultEnvironment, runtimeEnvironment)
+import TypeChecker.RunEnvironment (normalizeResult, reachesAccessFix, runtimeEnvironment, valueHoldsFunction)
 
 processStatement :: IORef ReplState -> Text -> InputT IO ()
 processStatement contextRef input
@@ -133,8 +135,9 @@ processEvaluation contextRef ctx cfg input expression =
                                     outputError ("IO exception: " <> Text.pack (show ex))
                                 Right resultVal ->
                                     unless (normInner == Variable (Identifier "Unit")) $
-                                        let quotedVal = quote Set.empty resultVal
-                                         in outputResult cfg quotedVal
+                                        case displayIOResult ctx cfg elaboratedExpr resultVal of
+                                            Left message -> outputError message
+                                            Right line -> outputText line
                             outputGoals warningGoalsHeading goals
                             liftIO (modifyIORef' contextRef (withLastGoals goals))
                 _ -> do
@@ -143,7 +146,7 @@ processEvaluation contextRef ctx cfg input expression =
                             Exception.try $
                                 Exception.evaluate
                                     ( normalize typeEnv inferredType
-                                    , normalize (resultEnvironment ctx inferredType) elaboratedExpr
+                                    , normalizeResult ctx inferredType elaboratedExpr
                                     )
                     case evalResult of
                         Left (ex :: Exception.SomeException) ->
@@ -153,6 +156,27 @@ processEvaluation contextRef ctx cfg input expression =
                             outputResult cfg normExpr
                             outputGoals warningGoalsHeading goals
                             liftIO (modifyIORef' contextRef (withLastGoals goals))
+
+{- | prepares the display of the value returned by an io action.
+a value waiting on a field of a skipped proof is reported as an error; a value
+holding a function from an action that reaches accessibility recursion is
+replaced by a plain notice instead of being quoted; every other value is quoted
+and formatted.
+-}
+displayIOResult :: Context -> PrettyConfig -> Expression -> Value -> Either Text Text
+displayIOResult ctx cfg elaboratedExpr resultVal
+    | blockedOnSkippedField resultVal = Left (Text.pack skippedFieldMessage)
+    | reachesAccessFix ctx elaboratedExpr && valueHoldsFunction ctx resultVal =
+        Right ("  " <> dim "=" <> " " <> dim functionResultNotice)
+    | otherwise =
+        let quotedVal = quote Set.empty resultVal
+         in if Set.member skippedFieldName (freeVariables quotedVal)
+                then Left (Text.pack skippedFieldMessage)
+                else Right ("  " <> dim "=" <> " " <> bold (green (prettyExpressionWith cfg quotedVal)))
+
+-- | plain notice printed when an io action reaching accessibility recursion returns a function.
+functionResultNotice :: Text
+functionResultNotice = "The result holds a function and is not shown."
 
 {- | prints the result of a run, or the error of a result that waits on a field of a skipped proof.
 a result that mentions such a field was never computed from data, so it is never shown as a value.

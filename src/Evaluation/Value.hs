@@ -66,6 +66,8 @@ data Value
     | VPrimAbort ![Value]
     | VPrimQuotient !QuotientConstant ![Value]
     | VPrimAccess !AccessConstant ![Value]
+    | VPrimAccessRun ![Value]
+    | VPrimAccessRec !Value !Value !Value !Value ![Value]
     | VAxiom !AxiomConstant
     | VNeutral !Neutral
     | VGlued !Neutral Value
@@ -193,6 +195,8 @@ blockedOnSkippedField value = case value of
     VGlued neutral inner -> neutralBlocked neutral || blockedOnSkippedField inner
     VCon _ arguments -> any (blockedOnSkippedField . snd) arguments
     VPrimOp _ arguments -> any blockedOnSkippedField arguments
+    VPrimAccessRun arguments -> any blockedOnSkippedField arguments
+    VPrimAccessRec _ _ _ _ arguments -> any blockedOnSkippedField arguments
     _ -> False
 
 -- | tells whether a stuck term waits on a field of a skipped proof, as described for values.

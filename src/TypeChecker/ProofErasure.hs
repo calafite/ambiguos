@@ -2,7 +2,7 @@
 
 -- author: Walter Linhares
 -- created: 2026-12-23
--- modified: 2026-12-25
+-- modified: 2026-12-26
 
 {- | what the strict evaluator may leave unevaluated, decided by sort.
 
@@ -76,13 +76,22 @@ soleProofConstructors context =
         ]
 
 {- | tells whether a global name stands for a proof.
-its declared type must be a proposition, so a function into a proposition and a
-constructor of a proposition are proofs, while data and types are not.
+its declared type must be a proposition and it must be backed by a definition
+or partial witness, so an unjustified assumption is never erased as a proof.
 -}
 nameIsProof :: Context -> Identifier -> Bool
 nameIsProof context name = case Map.lookup name (contextTypes context) of
-    Just declared -> isProposition context declared
+    Just declared -> isProposition context declared && hasProofJustification context name
     Nothing -> False
+
+{- | tells whether a global proposition name has a definition or partial witness
+backing it in the checked context.
+-}
+hasProofJustification :: Context -> Identifier -> Bool
+hasProofJustification context name =
+    let canonical = resolveAlias context name
+     in Map.member canonical (contextValues context)
+            || Map.member canonical (contextPartialWitnesses context)
 
 {- | pairs each constructor of a datatype with its declared type.
 a constructor with no recorded type is left out, so it has no proof fields.

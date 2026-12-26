@@ -99,6 +99,10 @@ quoteAt depth val = case val of
         foldAppExplicit (Quotient constant) (map (quoteAt depth) args)
     VPrimAccess constant args ->
         foldAppExplicit (Access constant) (map (quoteAt depth) args)
+    VPrimAccessRun args ->
+        foldAppExplicit (Access AccessFix) (map (quoteAt depth) args)
+    VPrimAccessRec carrier relation motive functional args ->
+        foldAppExplicit (Access AccessFix) (map (quoteAt depth) ([carrier, relation, motive, functional] ++ args))
     VAxiom constant -> pureQR (Axiom constant)
     VPrimIdentity args ->
         foldAppExplicit Identity (map (quoteAt depth) args)
@@ -484,6 +488,10 @@ quoteWeakHeadSub outerEnv val = case val of
         foldl (Application Explicit) (Quotient constant) (map (quoteWeakHeadSub outerEnv) args)
     VPrimAccess constant args ->
         foldl (Application Explicit) (Access constant) (map (quoteWeakHeadSub outerEnv) args)
+    VPrimAccessRun args ->
+        foldl (Application Explicit) (Access AccessFix) (map (quoteWeakHeadSub outerEnv) args)
+    VPrimAccessRec carrier relation motive functional args ->
+        foldl (Application Explicit) (Access AccessFix) (map (quoteWeakHeadSub outerEnv) ([carrier, relation, motive, functional] ++ args))
     VAxiom constant -> Axiom constant
     VPrimIdentity args ->
         foldl (Application Explicit) Identity (map (quoteWeakHeadSub outerEnv) args)
