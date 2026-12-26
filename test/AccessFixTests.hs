@@ -63,6 +63,7 @@ testAccessFix preludeContext = do
     testInconsistentContextAndCycle replBase
     testByRunErasedTypeAndSingleProofMatch replBase
     testReplProofFieldsAndSkippedError replBase
+    testQualifiedPreludeAccessFix
 
 -- | extra declarations shared by accepted and refused surface probes.
 accessFixPreamble :: Text
@@ -1210,6 +1211,55 @@ testReplProofFieldsAndSkippedError replBase = do
         case outcome of
             Just res -> pure res
             Nothing -> assert False (label ++ " IO display timed out") >> pure (Left "timeout")
+
+{- | importing the prelude qualified allows Acc.fix, P.AccIntro, byRun, and
+imported signatures whose canonical types name hidden prelude types, while
+keeping unqualified source uses of Acc refused.
+-}
+testQualifiedPreludeAccessFix :: IO ()
+testQualifiedPreludeAccessFix = do
+    preludeSource <- TextIO.readFile "prelude.amb"
+    withScratchDir "qualified-prelude-accfix" $ \directory -> do
+        TextIO.writeFile (directory ++ "/prelude.amb") preludeSource
+        let okPath = directory ++ "/UseQual.amb"
+            badPath = directory ++ "/BadUnqual.amb"
+        TextIO.writeFile okPath $
+            Text.unlines
+                [ "import qualified prelude as P"
+                , ""
+                , "data Rel (x :: P.Bool) (y :: P.Bool) :: Prop where {}"
+                , ""
+                , "useIt :: P.Bool"
+                , "useIt = Acc.fix P.Bool Rel (\\_ -> P.Bool) (\\x rec -> P.True) P.False (P.AccIntro {P.Bool} {Rel} P.False (\\y h -> case h of {}))"
+                , ""
+                , "useItByRun :: Id P.Bool useIt P.True"
+                , "useItByRun = byRun useIt"
+                , ""
+                , "emptyToNot :: Rel P.False P.False -> P.Bool"
+                , "emptyToNot h = P.not (case h of {})"
+                , ""
+                , "lamBuiltin :: P.Bool"
+                , "lamBuiltin = (\\(x :: P.Bool) -> primIntEq 1 1) P.True"
+                ]
+        loaded <- Module.loadModule okPath
+        ctx <- orFail "qualified prelude Acc.fix load" loaded
+        assert (factFailure ctx (Variable (Identifier "useIt")) == Nothing) "qualified prelude Acc.fix byRun fact must pass Core.RunFact"
+        TextIO.writeFile badPath $
+            Text.unlines
+                [ "import qualified prelude as P"
+                , ""
+                , "data Rel (x :: P.Bool) (y :: P.Bool) :: Prop where {}"
+                , ""
+                , "badUnqual :: Acc P.Bool Rel P.False"
+                , "badUnqual = P.AccIntro {P.Bool} {Rel} P.False (\\y h -> case h of {})"
+                ]
+        badLoaded <- Module.loadModule badPath
+        case badLoaded of
+            Left err ->
+                assert
+                    ("UnboundVariable (Identifier \"Acc\")" `Text.isInfixOf` Text.pack (show err))
+                    ("unqualified Acc under qualified prelude gave unexpected error: " ++ show err)
+            Right _ -> assert False "unqualified Acc under qualified prelude must remain refused"
 
 -- | run an action inside a clean temporary directory under the system temp directory.
 withScratchDir :: String -> (FilePath -> IO a) -> IO a

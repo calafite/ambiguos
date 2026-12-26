@@ -784,7 +784,7 @@ synthesizeLambda context vis parameter (Just parameterType) body = do
     let body' = renameVariable parameter targetParameter body
         extendedContext = extendContextType targetParameter elabParamType context
     (bodyExpr, bodyType) <- synthesizeElab extendedContext body'
-    (bodyTypeExpr, _) <- checkIsType extendedContext bodyType
+    (bodyTypeExpr, _) <- checkIsType (withInternalVisibility extendedContext) bodyType
     pure (Lambda vis targetParameter (Just elabParamType) bodyExpr, Pi vis targetParameter elabParamType bodyTypeExpr)
 synthesizeLambda context vis parameter Nothing body = do
     -- the binder type may itself be a universe, as with polymorphic type input.
@@ -988,10 +988,16 @@ checkPropCase context targetType expected caseExpression = do
     case proposition of
         Nothing -> pure ()
         Just dataName -> do
-            (_, resultSort) <- checkIsType context expected
+            (_, resultSort) <- checkIsType (withInternalVisibility context) expected
             resultUniverse <- extractUniverse context resultSort
             when (resultUniverse /= PropLevel && inspectsConstructors context caseExpression) (guardPropElimination context dataName)
             verifyPropCase context expected caseExpression
+
+{- | exposes hidden canonical names when re-checking an already-elaborated type
+that came from an imported or built-in signature.
+-}
+withInternalVisibility :: Context -> Context
+withInternalVisibility context = context{contextHidden = Set.empty}
 
 -- | check a local definition against an expected type, which cannot mention its variable.
 checkLet :: Context -> Identifier -> Maybe Expression -> Expression -> Expression -> Expression -> Elab Expression
