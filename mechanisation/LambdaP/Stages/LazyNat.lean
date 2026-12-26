@@ -1,7 +1,7 @@
 /-
 author: Walter Linhares
 created: 2026-12-23
-modified: 2026-12-23
+modified: 2026-12-25
 -/
 
 import LambdaP.Stages.Remarks
@@ -575,23 +575,33 @@ theorem formed : base.Formed where
   booleans := rfl
   tables := fun _ _ _ h => by cases h
 
-/-- the test and the partial constant are well-formed. -/
-theorem common_formed : WellFormed strict base common := by
-  have nat := families_in []
-  have after : WellFormed strict base [.total 0 testFun testBody] :=
-    .total (.base formed) ⟨rfl, rfl⟩ ⟨⟨0, (nat.fun_form []).source rfl⟩,
-      (nat.body_typed []).source rfl⟩ ⟨by simp [Erasable, Tm.shift, Tm.rename], rfl⟩
-  have nat₁ := families_in [.total 0 testFun testBody]
-  have nat₂ := families_in common
+/-- the code of a term of the signature is read in the families of the base. -/
+theorem code_in_base (r : Stages) (t : Tm) : sourceCode base r t =
+    eraseWith base.program.sig (runtimeName r) .openVars .term t :=
+  eraseWith_families (load_tables base r).1 _ _ _
+
+/-- the partial constant is well-formed after every signature which does not use its name. -/
+theorem block_formed {r : Stages} (after : WellFormed strict base r) (fresh : Fresh base r 1) :
+    WellFormed strict base (.partials block :: r) := by
+  have nat₁ := families_in r
+  have nat₂ := families_in (.partials block :: r)
   refine .partials after (by simp [block]) ?_ ?_ ?_ ?_ <;> intro d m <;>
     simp only [block, List.mem_singleton] at m <;> subst m
-  · exact ⟨rfl, rfl⟩
+  · exact fresh
   · exact ⟨⟨0, (nat₁.thunk_form []).source rfl⟩, (Judg.lam (nat₁.unit_form []) (nat₁.lazy_form _)
       (nat₁.lz_typed _)).source rfl⟩
   · exact .lam ((nat₂.unit_form _).source rfl) ((nat₂.lazy_form _).source rfl)
       (.con (F := lazyFamily) (C := ⟨[.recursive true [(true, unitType)] 0 .nil], .nil⟩) nat₂.lazy
-        rfl rfl .nil (.cons (partial_typed 0 _) .nil) ((nat₂.lazy_form _).source rfl))
-  · exact ⟨⟨by simp [Erasable], rfl⟩, ⟨by simp [Erasable], rfl⟩⟩
+        rfl rfl .nil (.cons (.partialConst (d := ⟨1, thunkType, witness, body nonstandard⟩) rfl)
+          .nil) ((nat₂.lazy_form _).source rfl))
+  · exact ⟨⟨by simp [Erasable], by rw [code_in_base]; rfl⟩,
+      ⟨by simp [Erasable], by rw [code_in_base]; rfl⟩⟩
+
+/-- the test and the partial constant are well-formed. -/
+theorem common_formed : WellFormed strict base common := by
+  have nat := families_in []
+  exact block_formed (.total (.base formed) ⟨rfl, rfl⟩ ⟨⟨0, (nat.fun_form []).source rfl⟩,
+    (nat.body_typed []).source rfl⟩ ⟨by simp [Erasable, Tm.shift, Tm.rename], rfl⟩) ⟨rfl, rfl⟩
 
 /-! ## the runs -/
 

@@ -25,10 +25,9 @@ of references is a bound.
 
 set_option autoImplicit false
 
-namespace LambdaP.Full.Stages.References
+namespace LambdaP.Full.Stages
 
 open LambdaP.Full.PlainExamples
-open LambdaP.Full.Stages.Tight
 
 /-! ## the translation of a run fact at one depth -/
 
@@ -83,6 +82,10 @@ two numbers, and it is the only such run. -/
 def Refers (B : Base) (r : Stages) (b : Tm) (unfoldings references : Nat) : Prop :=
   ∃ e, sourceCode B r b = some e ∧
     MakesReferences (machine B r) e unfoldings references trueValue
+
+namespace References
+
+open LambdaP.Full.Stages.Tight
 
 /-! ## the chain -/
 
@@ -513,4 +516,6 @@ theorem counting_references :
   exact ⟨formed, fact_proof (d := 2) (by omega) 1, refers, (depth 3).2 (by omega), runs,
     (depth 4).1 (by omega)⟩
 
-end LambdaP.Full.Stages.References
+end References
+
+end LambdaP.Full.Stages

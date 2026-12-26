@@ -1,7 +1,7 @@
 /-
 author: Walter Linhares
 created: 2026-12-23
-modified: 2026-12-23
+modified: 2026-12-25
 -/
 
 import LambdaP.Stages.Omega
@@ -11,9 +11,8 @@ import LambdaP.Open.PureTheorem
 # every finite part has a standard interpretation
 
 the union of `Omega` has no interpretation in the standard sets. each of its finite parts has one:
-    the
-partial constant is a tower of `LS` which is higher than every number with a fact. so the notion of
-an interpretation can be met, and only the union refutes it.
+the partial constant is a tower of `LS` which is higher than every number with a fact. so the notion
+of an interpretation can be met, and only the union refutes it.
 
 a term of the fragment is translated to the pure target. at closed values it is convertible to the
 closed term of its value, and convertible closed values are equal.
@@ -111,6 +110,15 @@ theorem force_quote (h : Families S) (a : Lazy) (Γ : Ctx) :
   have out := Judg.beta (k := true) (B := lazyType) (h.unit_form Γ) (h.lazy_form _)
     (h.quote_lazy a _) (h.star_typed Γ)
   rwa [show a.quote.inst star = a.quote from closed_subst (a.quote_scoped 0) _] at out
+
+/-- **the unrolling of the partial constant at a depth is the closed term of the tower of that
+height**, over every interpretation of the prefix. -/
+theorem level_quote (h : Families S) (κ : Closing) (j : Nat) : ∀ Γ,
+    Judg S Γ (.equal (unroll κ block j 1) (Kind.thunk.quote fun _ => Lazy.tower j) thunkType) := by
+  induction j with
+  | zero => exact fun Γ => .reflexive (.lam (h.unit_form _) (h.lazy_form _) (h.lz_typed _))
+  | succ j ih =>
+    exact fun Γ => .lamCong (.reflexive (h.unit_form _)) (h.lazy_form _) (h.ls_equal (ih _))
 
 /-- a test respects equal arguments. -/
 theorem test_equal (h : Families S) (found : Defined S) {n n' a a' : Tm}
@@ -230,25 +238,10 @@ theorem goal_ordered (N : Nat) : Ordered (goal N) :=
 abbrev levelAt (N j : Nat) : Tm := unroll (unrolling (depth N) [.total 0 testFun testBody]) block j
     1
 
-/-- one step of the unrolling. -/
-theorem level_succ (N j : Nat) (closed : (levelAt N j).Scoped 0) :
-    levelAt N (j + 1) = body (levelAt N j) := by
-  have same : (levelAt N j).shift = levelAt N j := closed_rename closed _
-  change Tm.lam true unitType (LazyNat.ls (levelAt N j)) = _
-  rfl
-
 /-- the unrolling at a depth is the closed term of the tower of that height. -/
 theorem level_value (N j : Nat) : ∀ Γ, Judg (goal N) Γ (.equal (levelAt N j)
-    (Kind.thunk.quote fun _ => Lazy.tower j) thunkType) := by
-  have nat := goal_families N
-  induction j with
-  | zero => exact fun Γ => .reflexive (.lam (nat.unit_form _) (nat.lazy_form _) (nat.lz_typed _))
-  | succ j ih =>
-    intro Γ
-    have shape : levelAt N (j + 1) = body (levelAt N j) :=
-      level_succ N j ((ih []).ends (goal_ordered N).checked .nil).1.scoped
-    rw [shape]
-    exact .lamCong (.reflexive (nat.unit_form _)) (nat.lazy_form _) (nat.ls_equal (ih _))
+    (Kind.thunk.quote fun _ => Lazy.tower j) thunkType) :=
+  (goal_families N).level_quote _ j
 
 /-- the partial constant is translated to its unrolling. -/
 theorem into_partial (N : Nat) : (into N).name 1 = levelAt N (N + 1) := by
