@@ -1,7 +1,7 @@
 /-
 author: Walter Linhares
 created: 2026-12-23
-modified: 2026-12-23
+modified: 2026-12-25
 -/
 
 import LambdaP.Stages.Adequacy
@@ -245,18 +245,16 @@ theorem formed : base.Formed where
 theorem naturals_in (r : Stages) : Naturals (load base r).sig :=
   ⟨by rw [(load_tables base r).1]; rfl, by rw [(load_tables base r).1]; rfl⟩
 
-/-- the source case over the constant is typed in the scope of the block. the typing of a kernel term
-holds for a test in a context, and the constant is such a test. -/
-theorem body_source (Γ : Ctx) : Judge strict base stages (natType :: Γ)
-    (.typed (caseOf walk (.var 0)) boolType) := by
-  have nat := naturals_in stages
-  have type : ∀ Δ, Judge strict base stages Δ (.typed natType (.sort 0)) :=
+/-- the source case over the constant is typed in every signature where the constant is a test. the
+typing of a kernel term holds for a test in a context, and the constant is such a test. -/
+theorem case_source {r : Stages} (call : ∀ Δ, Judge strict base r Δ (.typed walk testType))
+    (Γ : Ctx) : Judge strict base r (natType :: Γ) (.typed (caseOf walk (.var 0)) boolType) := by
+  have nat := naturals_in r
+  have type : ∀ Δ, Judge strict base r Δ (.typed natType (.sort 0)) :=
     fun Δ => (nat.type Δ).source rfl
-  have bool : ∀ Δ, Judge strict base stages Δ (.typed boolType (.sort 0)) :=
+  have bool : ∀ Δ, Judge strict base r Δ (.typed boolType (.sort 0)) :=
     fun Δ => (nat.bool Δ).source rfl
-  have call : ∀ Δ, Judge strict base stages Δ (.typed walk testType) :=
-    fun _ => .partialConst (d := ⟨0, testType, walkWitness, walkBody walk⟩) rfl
-  have step : Judge strict base stages (natType :: Γ) (.typed (clause walk) (.pi true natType
+  have step : Judge strict base r (natType :: Γ) (.typed (clause walk) (.pi true natType
       (.pi true (.app true motive (.var 0)) (.app true motive (succ (.var 1)))))) := by
     refine .conv (.lam (type _) (.pi (i := 0) (j := 0) (bool _) (bool _)) (.lam (bool _) (bool _)
       (Judge.app (call _) (.var (.there .here))))) (.piCong (.reflexive (type _)) (.piCong
@@ -267,6 +265,11 @@ theorem body_source (Γ : Ctx) : Judge strict base stages (natType :: Γ)
     (.cons (.conv ((boolRules nat.booleans _).2.1.source rfl)
       (.symm ((nat.at_motive (nat.zero _)).source rfl))) (.cons step .nil)) .nil (.var .here))
     ((nat.at_motive (.var .here)).source rfl)
+
+/-- the source case over the constant is typed in the scope of the block. -/
+theorem body_source (Γ : Ctx) : Judge strict base stages (natType :: Γ)
+    (.typed (caseOf walk (.var 0)) boolType) :=
+  case_source (fun _ => .partialConst (d := ⟨0, testType, walkWitness, walkBody walk⟩) rfl) Γ
 
 /-- the partial constant is well-formed. -/
 theorem stages_formed : WellFormed strict base stages := by
@@ -297,16 +300,27 @@ def natCode : Nat → Expr
   | 0 => .con (tag 1 0 0) .nil
   | n + 1 => .con (tag 1 0 1) (.pair (natCode n) .nil)
 
-/-- the erasure of a numeral. -/
-theorem numeral_code (n : Nat) : sourceCode base stages (numeral n) = some (natCode n) := by
+/-- the erasure of a numeral, in every signature over the base. -/
+theorem numeral_code (r : Stages) (n : Nat) :
+    sourceCode base r (numeral n) = some (natCode n) := by
+  have found := (naturals_in r).numbers
   induction n with
-  | zero => rfl
+  | zero =>
+    unfold sourceCode
+    simp only [numeral, eraseWith, found, naturals, Option.bind_eq_bind, Option.bind_some,
+      List.getElem?_cons_zero, List.map_nil]
+    rfl
   | succ n ih =>
     unfold sourceCode at ih ⊢
-    have found : (load base stages).sig.families 1 = some naturals := rfl
     simp only [numeral, eraseWith, found, naturals, Option.bind_eq_bind, Option.bind_some,
       List.getElem?_cons_zero, List.getElem?_cons_succ, List.map_cons, List.map_nil, Arg.kept, ih]
     rfl
+
+/-- numerals are erasable. -/
+theorem numeral_erasable (S : Signature) (n : Nat) : Erasable S (numeral n) := by
+  induction n with
+  | zero => simp [numeral, Erasable]
+  | succ n ih => simp [numeral, Erasable, ih]
 
 /-- numerals run to their values at no cost. -/
 theorem numeral_runs (R : Runtime) (env : Val) (n : Nat) :
@@ -350,7 +364,7 @@ theorem check_runs (n : Nat) :
     Succeeds strict base stages (check n) (3 * n + 3) (3 * n + 3) (n + 1) := by
   refine ⟨.app (.glob (.part 0)) (natCode n), ?_, walk_runs n _ _ (numeral_runs _ _ n),
     Nat.le_refl _⟩
-  have code := numeral_code n
+  have code := numeral_code stages n
   unfold sourceCode at code ⊢
   simp only [eraseWith, code]
   rfl
@@ -358,13 +372,7 @@ theorem check_runs (n : Nat) :
 /-- the signature is well-formed for every number. -/
 theorem tight_formed (n : Nat) : WellFormed strict base (tight n) :=
   .fact stages_formed (check_typed n) (by simp [Tm.Scoped, numeral_scoped])
-    (by
-      have num : ∀ m, Erasable (load base stages).sig (numeral m) := by
-        intro m
-        induction m with
-        | zero => simp [numeral, Erasable]
-        | succ m ih => simp [numeral, Erasable, ih]
-      simp [Erasable, num]) (check_runs n)
+    (by simp [Erasable, numeral_erasable]) (check_runs n)
 
 /-- every successful run of the fact has `n + 1` partial unfoldings. -/
 theorem check_unfoldings {n budget steps unfoldings : Nat}
@@ -409,6 +417,17 @@ theorem body_typed (nat : Naturals S) {c : Tm} (dc : Judg S [] (.typed c testTyp
     Judg S [natType] (.typed (caseOf c (.var 0)) boolType) :=
   nat.case_typed (closed_typed dc _) (.var .here)
 
+/-- the body of the constant over a closed test, applied to a numeral, is the case on it. -/
+theorem body_value (nat : Naturals S) {c : Tm} (dc : Judg S [] (.typed c testType)) (n : Nat) :
+    Judg S [] (.equal (.app true (walkBody c) (numeral n)) (caseOf c (numeral n)) boolType) := by
+  have out := Judg.beta (k := true) (B := boolType) (nat.type []) (nat.bool _)
+    (body_typed nat dc) (nat.numeral [] n)
+  have closed : c.shift = c := closed_rename dc.scoped _
+  have one : (Tm.var 0).shift = .var 1 := rfl
+  have inst : (caseOf c (.var 0)).inst (numeral n) = caseOf c (numeral n) := by
+    simp [Tm.inst, Tm.subst, Sub.up, Sub.cons, closed, one, closed_subst dc.scoped]
+  rwa [inst] at out
+
 /-- every unrolling is a test. -/
 theorem walk_typed (k j : Nat) : Judg (walkTarget k) [] (.typed (walkAt k j) testType) := by
   have nat := target_naturals k
@@ -434,19 +453,8 @@ theorem walk_value (k j : Nat) : ∀ n, Judg (walkTarget k) []
   | succ j ih =>
     intro n
     have prev := walk_typed k j
-    have num := nat.numeral [] n
-    have one : Judg (walkTarget k) [] (.equal (.app true (walkBody (walkAt k j)) (numeral n))
-        (caseOf (walkAt k j) (numeral n)) boolType) := by
-      have out := Judg.beta (k := true) (B := boolType) (nat.type []) (nat.bool _)
-        (body_typed nat prev) num
-      have closed : (walkAt k j).shift = walkAt k j := closed_rename prev.scoped _
-      have one : (Tm.var 0).shift = .var 1 := rfl
-      have inst : (caseOf (walkAt k j) (.var 0)).inst (numeral n) =
-          caseOf (walkAt k j) (numeral n) := by
-        simp [Tm.inst, Tm.subst, Sub.up, Sub.cons, closed, one, closed_subst prev.scoped]
-      rwa [inst] at out
     rw [walk_succ k j prev.scoped]
-    refine .trans one ?_
+    refine .trans (body_value nat prev n) ?_
     cases n with
     | zero =>
       rw [ite_eq_left (by omega)]
@@ -462,14 +470,16 @@ theorem walk_value (k j : Nat) : ∀ n, Judg (walkTarget k) []
         rw [ite_eq_right (by omega)]
         exact out
 
+/-- a translation does not change a numeral. -/
+theorem numeral_close (κ : Closing) (n : Nat) : (numeral n).close κ = numeral n := by
+  induction n with
+  | zero => rfl
+  | succ n ih => simp only [numeral, Tm.close, ih]
+
 /-- the translation of the test at one depth. -/
 theorem check_close (k n : Nat) :
     (check n).close (uniform k stages) = .app true (walkAt k k) (numeral n) := by
-  have num : (numeral n).close (uniform k stages) = numeral n := by
-    induction n with
-    | zero => rfl
-    | succ n ih => simp only [numeral, Tm.close, ih]
-  simp only [Tm.close, num]
+  simp only [Tm.close, numeral_close]
   rfl
 
 /-- **the bound on the depth is tight.** for every `u ≥ 1` there is a well-formed signature with one
