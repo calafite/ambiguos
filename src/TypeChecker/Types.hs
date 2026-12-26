@@ -49,6 +49,7 @@ module TypeChecker.Types (
     zonkExpr,
     zonkUnivInExpr,
     throwError,
+    throwDiagnostic,
     liftEither,
     localSpan,
     localTrace,
@@ -148,6 +149,9 @@ data TypeError
         { expectedType :: Expression
         , actualType :: Expression
         }
+    | -- | a reflexivity mismatch where one side is stuck on accessibility recursion,
+      -- carrying the outermost named definition when known.
+      ReflAccessFixMismatch Expression Expression (Maybe Identifier)
     | DependentEliminationFailed Expression Expression
     | ExpectedFunctionType
         { actualType :: Expression
@@ -949,9 +953,14 @@ throwError err = do
         metaNames = Map.fromList [(mId, name) | (mId, info) <- Map.toList registry, Just name <- [metaInfoName info]]
     lift $ Left (TypeDiagnostic sp trace zonkedErr metaNames)
 
+-- | fail elaboration with a prebuilt diagnostic, preserving its span and trace.
+throwDiagnostic :: TypeDiagnostic -> Elab a
+throwDiagnostic = lift . Left
+
 zonkTypeError :: Map Int Expression -> TypeError -> TypeError
 zonkTypeError substMap err = case err of
     TypeMismatch expected actual -> TypeMismatch (zonkExpr substMap expected) (zonkExpr substMap actual)
+    ReflAccessFixMismatch expected actual stuckName -> ReflAccessFixMismatch (zonkExpr substMap expected) (zonkExpr substMap actual) stuckName
     DependentEliminationFailed left right -> DependentEliminationFailed (zonkExpr substMap left) (zonkExpr substMap right)
     ExpectedFunctionType actual -> ExpectedFunctionType (zonkExpr substMap actual)
     UnexpectedNonExplicitArgument vis actual -> UnexpectedNonExplicitArgument vis (zonkExpr substMap actual)

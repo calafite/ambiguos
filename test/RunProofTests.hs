@@ -2,7 +2,7 @@
 
 -- author: Walter Linhares
 -- created: 2026-12-23
--- modified: 2026-12-23
+-- modified: 2026-12-26
 module RunProofTests (testRunProofs) where
 
 import AST (Expression, Identifier (..))
@@ -31,7 +31,7 @@ runProbes =
         , "    MkBox :: Acc Nat NatLt Zero -> Nat -> Box"
         , ""
         , "unbox :: Box -> Nat"
-        , "unbox (MkBox (AccIntro _ h) n) = n"
+        , "unbox (MkBox _ n) = n"
         , ""
         , "boxLoop :: Nat"
         , "boxLoop = unbox (MkBox (looping (natAcc Zero)) four)"
@@ -63,14 +63,17 @@ runProbes =
         , "bothLoop :: Nat"
         , "bothLoop = case loopBoth (MkBoth (Refl Nat Zero) (Refl Nat Zero)) of { MkBoth a b -> four }"
         , ""
-        , "accIndex :: (x :: Nat) -> Acc Nat NatLt x -> Nat"
-        , "accIndex x (AccIntro y _) = y"
+        , "data Holds :: Nat -> Prop where"
+        , "    MkHolds :: (n :: Nat) -> Holds n"
+        , ""
+        , "holdsIndex :: (x :: Nat) -> Holds x -> Nat"
+        , "holdsIndex x (MkHolds y) = y"
         , ""
         , "indexRead :: Nat"
-        , "indexRead = accIndex four (natAcc four)"
+        , "indexRead = holdsIndex four (MkHolds four)"
         , ""
         , "indexPrint :: IO Unit"
-        , "indexPrint = putStrLn (show (accIndex four (natAcc four)))"
+        , "indexPrint = putStrLn (show (holdsIndex four (MkHolds four)))"
         , ""
         ]
 

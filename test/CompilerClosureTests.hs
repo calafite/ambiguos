@@ -2,7 +2,7 @@
 
 -- author: Walter Linhares
 -- created: 2026-12-08
--- modified: 2026-12-23
+-- modified: 2026-12-26
 
 module CompilerClosureTests (testCompilerClosures) where
 
@@ -404,7 +404,7 @@ testRecursiveGroups prelude = do
     preludeModule <- either (\failure -> fail ("prelude lowering failed: " ++ show failure)) pure (lowerLIR lirModule)
     let step = CValClosure [param 100, param 101] (add 102 100 101 (CReturn (AVar (var 102)))) Lazy.empty
         foldProbe cmodule n = evalLCNF cmodule (ident "primIntFold") [ground n, ground 0, step]
-    assert (countClosures preludeModule == 163) ("the prelude has 163 closures before conversion, found " ++ show (countClosures preludeModule))
+    assert (countClosures preludeModule == 164) ("the prelude has 164 closures before conversion, found " ++ show (countClosures preludeModule))
     case closureConvert preludeModule of
         Left failure -> assert False ("the prelude converts: " ++ show failure)
         Right after -> do

@@ -126,6 +126,7 @@ resolveMetaNames rawNames typeError =
 errorMetaIds :: TypeError -> Set Int
 errorMetaIds typeError = case typeError of
     TypeMismatch expected actual -> Set.union (exprMetaIds expected) (exprMetaIds actual)
+    ReflAccessFixMismatch expected actual _ -> Set.union (exprMetaIds expected) (exprMetaIds actual)
     DependentEliminationFailed left right -> Set.union (exprMetaIds left) (exprMetaIds right)
     ExpectedFunctionType actual -> exprMetaIds actual
     UnexpectedNonExplicitArgument _ actual -> exprMetaIds actual
@@ -231,6 +232,11 @@ renderTypeError rawMetaNames typeError =
                     <> " their module-internal name, so rename the local definition"
             TypeMismatch expected actual ->
                 renderMismatch cfg expected actual <> universeHint expected actual
+            ReflAccessFixMismatch expected actual stuckName ->
+                renderMismatch cfg expected actual
+                    <> "\n'"
+                    <> maybe "Acc.fix" prettyIdentifier stuckName
+                    <> "' is defined by well founded recursion, which Refl does not unfold. Use wellFoundedFixEq, or byRun for a test, or define it with measureFix."
             DependentEliminationFailed left right ->
                 "Dependent elimination failed: a match cannot solve the equation\n  "
                     <> exprText left

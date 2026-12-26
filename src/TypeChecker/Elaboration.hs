@@ -13,6 +13,7 @@ module TypeChecker.Elaboration (
 ) where
 
 import AST (
+    AccessConstant (..),
     CaseBranch (..),
     Clause (..),
     Expression (..),
@@ -41,6 +42,7 @@ import qualified Data.Map.Strict as Map
 import qualified Data.Set as Set
 import qualified Data.Text as Text
 import Diagnostics (SourceSpan)
+import Evaluation (Neutral (..), Value (..), evaluate, unwrapGlued)
 import Evaluation.Primitive (isIOPrimOp)
 import Evaluation.Strict (
     StrictCost (..),
@@ -99,9 +101,11 @@ import TypeChecker.Types (
     openBinder,
     recordRunFact,
     resolveAlias,
+    throwDiagnostic,
     throwError,
     typeConstructorContext,
     weakHeadNormalType,
+    definitionallyEqual,
  )
 
 import TypeChecker.Unify (instantiateLeadingImplicits, solvePendingInstances, unify)
@@ -843,7 +847,7 @@ checkExpression context expression zonkedExpected whnfExpected = case (expressio
     (Lambda _ _ _ _, notPiType) -> throwError (ExpectedFunctionType notPiType)
     (Reflexivity, _)
         | (Identity, [(_, typeA), (_, lhs), (_, rhs)]) <- unfoldApp whnfExpected -> do
-            unify context lhs rhs
+            unifyReflexivity context lhs rhs (unify context lhs rhs)
             zonkedA <- zonk typeA
             zonkedLhs <- zonk lhs
             pure (Application Explicit (Application Explicit Reflexivity zonkedA) zonkedLhs)
@@ -1059,4 +1063,109 @@ checkFallback context expression zonkedExpected = do
             _ -> Nothing
     case coerced of
         Just term -> pure term
-        Nothing -> unify context synthesizedType zonkedExpected >> pure elaboratedExpression
+        Nothing -> do
+            let unifyAction = unify context synthesizedType zonkedExpected
+            case (stripLocated (fst (unfoldApp (stripLocated expression))), unfoldApp expected) of
+                (Reflexivity, (Identity, [_, (_, lhs), (_, rhs)])) ->
+                    unifyReflexivity context lhs rhs unifyAction
+                _ -> unifyAction
+            pure elaboratedExpression
+
+{- | run a unification inside a reflexivity proof and attach the well founded
+recursion hint when a mismatch stops on accessibility recursion.
+-}
+unifyReflexivity :: Context -> Expression -> Expression -> Elab () -> Elab ()
+unifyReflexivity context lhs rhs action =
+    catchElab action $ \diagnostic -> case diagError diagnostic of
+        TypeMismatch expected actual
+            | mismatchBlockedOnAccessFix context expected actual ->
+                let stuckName =
+                        findAccessFixName context lhs
+                            <|> findAccessFixName context rhs
+                            <|> findAccessFixName context expected
+                            <|> findAccessFixName context actual
+                 in throwDiagnostic diagnostic{diagError = ReflAccessFixMismatch expected actual stuckName}
+        _ -> throwDiagnostic diagnostic
+
+{- | tell whether a type mismatch in a reflexivity check failed because one side
+is blocked on accessibility recursion, checking the endpoints when the mismatch
+is reported on the outer identity type.
+-}
+mismatchBlockedOnAccessFix :: Context -> Expression -> Expression -> Bool
+mismatchBlockedOnAccessFix context expected actual =
+    case (unfoldApp (stripLocated (weakHeadNormalType context expected)), unfoldApp (stripLocated (weakHeadNormalType context actual))) of
+        ((Identity, [(_, typeA1), (_, lhs1), (_, rhs1)]), (Identity, [(_, typeA2), (_, lhs2), (_, rhs2)]))
+            | definitionallyEqual context typeA1 typeA2 ->
+                (not (definitionallyEqual context lhs1 lhs2) && pairBlockedOnAccessFix context lhs1 lhs2)
+                    || (not (definitionallyEqual context rhs1 rhs2) && pairBlockedOnAccessFix context rhs1 rhs2)
+        ((Identity, _), (Identity, _)) -> False
+        _ -> pairBlockedOnAccessFix context expected actual
+
+{- | compare two mismatching terms after peeling matching heads to see whether
+the point of disagreement is blocked on accessibility recursion.
+-}
+pairBlockedOnAccessFix :: Context -> Expression -> Expression -> Bool
+pairBlockedOnAccessFix context left right
+    | stuckOnAccessFix context left || stuckOnAccessFix context right = True
+    | otherwise =
+        let (leftHead, leftArgs) = unfoldApp (stripLocated (weakHeadNormalType context left))
+            (rightHead, rightArgs) = unfoldApp (stripLocated (weakHeadNormalType context right))
+         in stripLocated leftHead == stripLocated rightHead
+                && length leftArgs == length rightArgs
+                && any (\((_, a), (_, b)) -> not (definitionallyEqual context a b) && pairBlockedOnAccessFix context a b) (zip leftArgs rightArgs)
+
+-- | tell whether an expression evaluates to a term blocked on accessibility recursion.
+stuckOnAccessFix :: Context -> Expression -> Bool
+stuckOnAccessFix context expression = valueBlockedOnAccessFix (evaluate (contextEnv context) expression)
+
+-- | tell whether a value is blocked at its head on accessibility recursion.
+valueBlockedOnAccessFix :: Value -> Bool
+valueBlockedOnAccessFix value = case unwrapGlued value of
+    VPrimAccess AccessFix _ -> True
+    VNeutral neutral -> neutralBlockedOnAccessFix neutral
+    _ -> False
+
+-- | tell whether a neutral term waits on accessibility recursion.
+neutralBlockedOnAccessFix :: Neutral -> Bool
+neutralBlockedOnAccessFix neutral = case neutral of
+    NAccessFix{} -> True
+    NApp function _ _ -> neutralBlockedOnAccessFix function
+    NCase scrutinee _ _ -> neutralBlockedOnAccessFix scrutinee
+    NQuotLift _ _ _ _ _ target -> neutralBlockedOnAccessFix target
+    NPrimOp _ arguments -> any valueBlockedOnAccessFix arguments
+    NStuck inner -> valueBlockedOnAccessFix inner
+    _ -> False
+
+-- | tell whether an expression reduces directly to an application of accessibility recursion.
+isDirectAccessFix :: Context -> Expression -> Bool
+isDirectAccessFix context expression = case unwrapGlued (evaluate (contextEnv context) expression) of
+    VPrimAccess AccessFix _ -> True
+    VNeutral neutral -> neutralHeadIsAccessFix neutral
+    _ -> False
+  where
+    neutralHeadIsAccessFix neutral = case neutral of
+        NAccessFix{} -> True
+        NApp function _ _ -> neutralHeadIsAccessFix function
+        _ -> False
+
+{- | locate the outermost named definition in an expression whose value reduces
+directly to an application of accessibility recursion.
+-}
+findAccessFixName :: Context -> Expression -> Maybe Identifier
+findAccessFixName context = go
+  where
+    go expr =
+        let stripped = stripLocated expr
+            (headExpr, args) = unfoldApp stripped
+            directName = case stripLocated headExpr of
+                Variable name
+                    | isDirectAccessFix context stripped -> Just name
+                _ -> Nothing
+         in directName <|> firstChild stripped args
+    firstChild stripped args = case stripped of
+        Application _ _ _ -> foldr ((<|>) . go . snd) Nothing args
+        Case scrutinee _ _ -> go scrutinee
+        Let _ _ def body -> go def <|> go body
+        Annotation inner _ -> go inner
+        Projection inner _ -> go inner
+        _ -> Nothing
