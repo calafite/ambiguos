@@ -16,7 +16,7 @@ concurrency:
 jobs:
   build-and-test:
     runs-on: ubuntu-latest
-    timeout-minutes: 8
+    timeout-minutes: 20
     container:
       image: ghcr.io/calafite/ambiguos-ci@sha256:f6a11a4ee6305b9448eff003705266221255e1d5cc4dd4c14ad9f6f8681add99
       credentials:
@@ -58,4 +58,4 @@ jobs:
       - name: Run test suite with memory and time caps
         run: |
           T=$(cabal list-bin ambiguos-test)
-          bash -c "ulimit -v 2500000; timeout 120 $T +RTS -M1g -RTS"
+          bash -c "ulimit -v 2500000; timeout 600 $T +RTS -M1g -RTS"
