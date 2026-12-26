@@ -227,3 +227,4 @@ import LambdaP.Stages.Calls
 import LambdaP.Stages.ExampleCall
 import LambdaP.Stages.Counts
 import LambdaP.Stages.Cyclic
+import LambdaP.Stages.References

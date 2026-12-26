@@ -118,6 +118,8 @@ rule and side condition of the paper to its Lean clause. No rule of `Full/` is c
 | prop:tight | `depth_is_tight` | `Tight.lean` |
 | A source case has no recursive result (lines 600 to 602) | `case_accepted`, `rec_refused` | `SourceCase.lean` |
 | The remark after prop:tight on a vector of counts | `counts_are_tight`, `no_smaller_depth`, `HasCounts.justified` | `Counts.lean` |
+| prop:hits | `counting_references` | `References.lean` |
+| The remark after prop:hits: `d + n` references, `d (n + 1)` unfoldings, no constant multiple is a bound | `alias_counts`, `no_multiple_bounds` | `References.lean` |
 | prop:cycle | `cyclic_inconsistent`, `not_stratified`, `only_the_body`, `kept_not_formed` | `Cyclic.lean` |
 | Remarks after thm:conservativity: depth max N_i, any typed interpretation | `budgets_suffice`, `any_interpretation` | `Remarks.lean` |
 | thm:omega, for the union of the finite parts | `union_conservative`, `union_consistent`, `no_standard` | `Omega.lean` |

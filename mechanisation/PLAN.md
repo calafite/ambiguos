@@ -1267,6 +1267,27 @@ pure declarations, and the runtime body is the erasure of that term. Operations 
 - The rule of evaluation speaks of all arguments. After erasure these are the retained ones. An omitted argument
   is not evaluated and has no variable in the body.
 
+# Counting references (prop:hits)
+
+Before 2026-12-25 only the untyped runs of `SharedHits.lean` were checked, and the three references were
+counted by hand. Standard axioms only. No rule and no definition of the calculus changed.
+
+- `References.lean`: `Referenced`, the rules of `Shared` with a second number, which adds one at every
+  reference to a partial constant, whether its value is computed or found in the table. The first number is
+  the count of unfoldings of `Shared`. `shared_iff_referenced`: the runs are those of `Shared`, with the same
+  table, unfoldings and value. `Referenced.deterministic`: a run has one such number. `MakesReferences` is
+  the statement for a closed expression from the empty table.
+- `Stages/References.lean`: the chain of `d` constants, `d - 1` aliases and the test, over the base of
+  `Stages/Tight.lean`. `check_refers` (`d + n` references, `d` of them unfoldings), `check_runs`
+  (`d (n + 1)` unfoldings without sharing), `link_value` and `links_depth` (the translation is true exactly
+  from depth `d (n + 1)` on). `counting_references` is the proposition, on the block written out, which is
+  the chain of two. `alias_counts` and `no_multiple_bounds` are the remark after it.
+- False at a depth means `FalseAt`: the target at that depth proves the negation of the translated equation.
+  It is proved from the stronger fact that the translated boolean is convertible to `False`, and with
+  consistency it follows that no term proves the translated equation. All three are fields.
+- `Stages/Tight.lean`: `numeral_code`, `case_source` and `body_value` now hold in every signature over the
+  base, so both files use them.
+
 # Lean's own theory
 
 A feasibility study (2026-12-23) of thm:interp, thm:converse and thm:unroll. Nothing in this package proves

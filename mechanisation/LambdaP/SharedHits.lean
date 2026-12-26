@@ -1,7 +1,7 @@
 /-
 author: Walter Linhares
 created: 2026-12-23
-modified: 2026-12-23
+modified: 2026-12-25
 -/
 
 import LambdaP.Simulation
@@ -14,6 +14,9 @@ a block of two partial constants: the first is the second, and the second
 tests for zero and calls the first. a sharing run of the first constant at one
 references the block three times, the hit included, but the unshared run
 unfolds it four times and depth three gives the wrong answer.
+
+this file has the untyped runs. the typed signature, the count of references as
+a definition and the refutation at depth three are in `Stages/References.lean`.
 -/
 
 namespace LambdaP.SharedHits
