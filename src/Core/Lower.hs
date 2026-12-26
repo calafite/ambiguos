@@ -993,6 +993,7 @@ lowerCheckedTermLifting lifting allowAmbiguous coreEnv mode0 context0 locals0 co
             pure built
 
         reflBinder pattern = case pattern of
+            PatCon constructor [PatWild, PatWild] | constructor == AST.Identifier "Refl" -> Just Nothing
             PatCon constructor [] | constructor == AST.Identifier "Refl" -> Just Nothing
             PatWild -> Just Nothing
             PatVar name -> Just (Just name)
