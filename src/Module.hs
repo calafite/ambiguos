@@ -2,7 +2,7 @@
 
 -- author: Walter Linhares
 -- created: 2026-11-14
--- modified: 2026-12-25
+-- modified: 2026-12-26
 
 module Module (
     ModuleError (..),
