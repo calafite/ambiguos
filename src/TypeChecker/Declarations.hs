@@ -3,7 +3,7 @@
 {-
 author: Walter Linhares
 created: 2026-11-16
-modified: 2026-12-25
+modified: 2026-12-26
 -}
 
 module TypeChecker.Declarations (
@@ -29,7 +29,7 @@ import TypeChecker.Declarations.Definition (
     checkTypeAlias,
     synthesize,
  )
-import TypeChecker.Declarations.Record (checkClassDeclaration, checkInstanceDeclaration, checkRecordDeclaration, instancesOverlap)
+import TypeChecker.Declarations.Record (checkClassDeclaration, checkClassDefaults, checkInstanceDeclaration, checkRecordDeclaration, instancesOverlap)
 import TypeChecker.Deriving (expandDeriving, hasDerivingClause)
 import TypeChecker.Mutual (StatementGroup (..), groupMutualStatements)
 import TypeChecker.Types (Context (..), Goal, TypeDiagnostic, claimGlobalNames, definedAsTrue)
@@ -110,6 +110,7 @@ checkStatementResolved context statement = case statement of
                     | (method, clauses) <- methods
                     , not (null clauses)
                     ]
+            _ <- checkClassDefaults updated name defaults
             pure
                 updated
                     { contextClassDefaults = Map.insert name defaults (contextClassDefaults updated)
