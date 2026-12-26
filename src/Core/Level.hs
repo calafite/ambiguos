@@ -3,8 +3,11 @@
 -- modified: 2026-12-25
 module Core.Level
     ( Level (..)
+    , LevelError (..)
     , levelEquivalent
     , levelAtMost
+    , levelEquivalentChecked
+    , levelAtMostChecked
     , levelIsZero
     , levelNeverZero
     , instantiateLevel
@@ -23,6 +26,10 @@ data Level
     | LevelIMax !Level !Level
     | LevelParameter !Identifier
     deriving (Eq, Ord, Show)
+
+-- | the comparison could not be decided within the guard limit.
+data LevelError = LevelDecisionLimit
+    deriving (Eq, Show)
 
 -- | a maximum of a constant and parameter offsets.
 data Bound = Bound !Integer !(Map.Map Identifier Integer)
@@ -44,6 +51,14 @@ guardParameters level = case level of
     LevelMax left right -> Set.union (guardParameters left) (guardParameters right)
     LevelIMax left right -> Set.union (guardParameters left) (levelParameters right)
     LevelParameter _ -> Set.empty
+
+-- | collect the guards shared by both sides of a comparison.
+comparisonGuards :: Level -> Level -> Set.Set Identifier
+comparisonGuards left right = Set.union (guardParameters left) (guardParameters right)
+
+-- | the largest number of independent guards a comparison may enumerate.
+guardLimit :: Int
+guardLimit = 12
 
 -- | interpret a level on a region with fixed zero and positive parameters.
 boundUnder :: Set.Set Identifier -> Set.Set Identifier -> Level -> Bound
@@ -88,10 +103,10 @@ which refuses a potentially valid comparison but never accepts a false one.
 -}
 levelAtMost :: Level -> Level -> Bool
 levelAtMost left right
-    | Set.size guards > 12 = False
+    | Set.size guards > guardLimit = False
     | otherwise = all holds (Set.toList (Set.powerSet guards))
   where
-    guards = Set.union (guardParameters left) (guardParameters right)
+    guards = comparisonGuards left right
     -- | check one region of the parameter space.
     holds zeros =
         let positives = Set.difference guards zeros
@@ -100,6 +115,20 @@ levelAtMost left right
 -- | decide equality under all assignments, refusing when the work limit is reached.
 levelEquivalent :: Level -> Level -> Bool
 levelEquivalent left right = left == right || (levelAtMost left right && levelAtMost right left)
+
+-- | decide an order or report that the comparison limit was reached.
+levelAtMostChecked :: Level -> Level -> Either LevelError Bool
+levelAtMostChecked left right
+    | Set.size (comparisonGuards left right) > guardLimit = Left LevelDecisionLimit
+    | otherwise = Right (levelAtMost left right)
+
+-- | decide equality or report that the comparison limit was reached.
+levelEquivalentChecked :: Level -> Level -> Either LevelError Bool
+levelEquivalentChecked left right
+    | left == right = Right True
+    | otherwise = do
+        forward <- levelAtMostChecked left right
+        if forward then levelAtMostChecked right left else Right False
 
 -- | decide whether every assignment makes a level zero.
 levelIsZero :: Level -> Bool

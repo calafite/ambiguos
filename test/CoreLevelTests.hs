@@ -6,7 +6,7 @@
 module CoreLevelTests (testCoreLevels) where
 
 import AST (Identifier (..))
-import Core.Level (Level (..), instantiateLevel, levelAtMost, levelEquivalent, levelIsZero, levelNeverZero, levelParameters)
+import Core.Level (Level (..), LevelError (..), instantiateLevel, levelAtMost, levelAtMostChecked, levelEquivalent, levelEquivalentChecked, levelIsZero, levelNeverZero, levelParameters)
 import qualified Data.Map.Strict as Map
 import qualified Data.Set as Set
 import qualified Data.Text as Text
@@ -73,6 +73,11 @@ testRegions = do
     assert (levelAtMost twelve (LevelMax twelve LevelZero)) "twelve guards accepted"
     assert (not (levelAtMost thirteen (LevelMax thirteen LevelZero))) "thirteen guards refused"
     assert (not (levelEquivalent thirteen (LevelMax thirteen LevelZero))) "thirteen guards refuse equality"
+    assert (levelAtMostChecked twelve (LevelMax twelve LevelZero) == Right True) "checked order accepts twelve guards"
+    assert (levelAtMostChecked thirteen (LevelMax thirteen LevelZero) == Left LevelDecisionLimit) "checked order reports thirteen guards"
+    assert (levelAtMostChecked LevelZero thirteen == Left LevelDecisionLimit) "checked order reports right guards"
+    assert (levelEquivalentChecked thirteen (LevelMax thirteen LevelZero) == Left LevelDecisionLimit) "checked equality reports limit"
+    assert (levelEquivalentChecked thirteen thirteen == Right True) "checked identical levels need no search"
 
 -- | convert a natural number to text for a deterministic identifier.
 fromStringNumber :: Int -> Text.Text
