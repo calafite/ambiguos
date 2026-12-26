@@ -898,10 +898,11 @@ isIdentityReflPossible context typeA lhs rhs = do
 an identity proof has no content at run time, so a match must never read the
 type or the end from it. both are the arguments of the identity type being
 matched, and a pattern variable for either stands for that argument in the
-branch, while the pattern itself becomes a wildcard. the argument is written
-into the branch where the variable is used, so an end that is never read is
-never computed and one that is read is computed where it is read, as the
-reference checker does. a pattern that matches deeper than a variable or a
+branch. the argument is written into the branch where the variable is used, so
+an end that is never read is never computed and one that is read is computed
+where it is read, as the reference checker does. the reflexivity constructor
+and its two wildcard fields remain until canonicalReflexivityBranch checks
+whether the ends agree; a pattern that matches deeper than a variable or a
 wildcard keeps its form, and the evaluator refuses to read what it cannot see.
 -}
 bindReflexivityFields :: [Pattern] -> Expression -> Expression -> CaseBranch -> CaseBranch
@@ -914,8 +915,8 @@ bindReflexivityFields patterns typeA endpoint branch = case patterns of
   where
     typeSlot = Identifier "type#"
     endSlot = Identifier "end#"
-    wildcardBranch = branch{branchPattern = PatWild}
-    renamed typeName endName = renameField typeName typeSlot (renameField endName endSlot wildcardBranch)
+    reflexivityBranch = branch{branchPattern = PatCon (Identifier "Refl") [PatWild, PatWild]}
+    renamed typeName endName = renameField typeName typeSlot (renameField endName endSlot reflexivityBranch)
 
     fieldName pattern = case pattern of
         PatWild -> Just Nothing
