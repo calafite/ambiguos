@@ -1,7 +1,7 @@
 /-
 author: Walter Linhares
 created: 2026-12-23
-modified: 2026-12-25
+modified: 2026-12-26
 -/
 
 import LambdaP.Stages.LazyNat
@@ -17,24 +17,13 @@ the union is the directed union of its finite parts. in the calculus a literal c
 for each literal without a branch, so a derivation over infinitely many facts could use another fact
 in each premise. the union asks that one finite part has the whole derivation.
 
-an interpretation is stated on a typed fragment: variables, constructors, the value of a thunk and
-the two constants. it is not proved that a set interpretation of the whole calculus restricts to the
-fragment, because this development defines no such interpretation. a proof needs four things.
-
-1. a definition: a set of environments for each context, a set for each type and an element for each
-   term at an environment, which respect substitution and conversion, with the equations of every
-   former, the universes and the families included, and with identity as equality.
-2. the standard types as hypotheses: bijections of the interpreted types of the fragment with the
-   sets of `Kind.set`, which carry the constructors to those of the sets, and the interpreted
-   application of a thunk to the application of functions.
-3. by induction on a term of the fragment: its interpretation is carried to the value of
-   `Term.eval`, when the two constants have the values which the bijections give to theirs.
-4. from 3, the equations and the identities of the theory hold between the values, which is
-   `Interpretation.Validates`.
-
-the terms of the fragment are typed in the calculus (`Term.typed`), so such an interpretation has an
-element for each of them. `OmegaModel` shows that each finite part has an interpretation on the
-fragment.
+an interpretation in this file is stated on a typed fragment: variables, constructors, the value of a
+thunk and the two constants. `Term.typed` proves the fragment is typed. `SetModel` defines an
+interpretation of the whole calculus with the laws used here, proves that it restricts to the
+fragment under the standard-type hypotheses, and derives the whole-calculus refutation.
+`OmegaModel` shows that each finite part has an interpretation on the fragment. `SetModel` also
+constructs a whole-calculus interpretation for each finite part, and `FiniteObstruction` proves that
+this particular interpretation is not standard.
 -/
 
 set_option autoImplicit false
