@@ -97,8 +97,7 @@ signatureEnv = emptyGlobalEnv{globalDataDeclarations = standardData, globalDataC
 wellFormedSignature :: GlobalEnv -> Term -> Bool
 wellFormedSignature kernelEnv constant =
     case infer kernelEnv [] constant >>= infer kernelEnv [] of
-        Right (Sort level) -> level >= -1
-        Right Prop -> True
+        Right (Sort _) -> True
         _ -> False
 
 testCore :: IO ()

@@ -1,6 +1,6 @@
 -- author: Walter Linhares
 -- created: 2026-11-13
--- modified: 2026-12-25
+-- modified: 2026-12-26
 module Main (main) where
 
 import CompilerCallTests (testCompilerCalls)
@@ -39,6 +39,7 @@ import CoreQuotientTests (testCoreQuotients)
 import CorePropextTests (testCorePropext)
 import CorePrimitiveTests (testCorePrimitives)
 import CoreLevelTests (testCoreLevels)
+import CoreSortLevelTests (testSortLevels)
 import CoreProofConversionTests (testCoreProofConversion)
 import CoreReadingTests (testCoreReading)
 import BinderRenamingTests (testBinderRenaming)
@@ -138,6 +139,7 @@ main = do
     testCorePropext
     testCorePrimitives
     testCoreLevels
+    testSortLevels
     testCoreProofConversion
     testCoreIrrelevance
     testCoreSpecialCase

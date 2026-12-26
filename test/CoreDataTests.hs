@@ -2,11 +2,12 @@
 
 -- author: Walter Linhares
 -- created: 2026-12-08
--- modified: 2026-12-23
+-- modified: 2026-12-26
 module CoreDataTests (testCoreData) where
 
-import AST (Identifier (..), Literal (..), PrimType (..), Visibility (..), typeRank)
+import AST (Identifier (..), Literal (..), PrimType (..), Visibility (..))
 import Core.Check (CoreError (..), convertible, infer)
+import Core.Level (Level (..))
 import Core.Syntax (CaseAlt (..), DataDecl (..), GlobalEnv (..), GlobalRef (..), Term (..), emptyGlobalEnv, globalTypeOf, typeAt, typeSort)
 import Core.Validate (GlobalNamespace (..), ValidationError (..), validateClosedGlobalEnv, validateGlobalEnv)
 import qualified Data.Map.Strict as Map
@@ -250,7 +251,7 @@ testCoreData = do
         "a datatype result must be a sort"
     assert
         ( validated [("Box", declaration typeSort 0 [("MkBox", Pi Explicit typeSort (Pi Explicit (Bound 0) (dataType "Box")))])]
-            == Left (ConstructorFieldUniverseTooLarge (ident "Box") (ident "MkBox") (typeRank + 1) typeRank)
+            == Left (ConstructorFieldUniverseTooLarge (ident "Box") (ident "MkBox") (LevelNumeral 2) (LevelSucc LevelZero))
         )
         "constructor field universe cannot exceed datatype sort"
     assert

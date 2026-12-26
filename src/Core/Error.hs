@@ -1,6 +1,6 @@
 -- author: Walter Linhares
 -- created: 2026-12-08
--- modified: 2026-12-25
+-- modified: 2026-12-26
 module Core.Error (CoreError (..)) where
 
 import AST (Identifier, Literal, Visibility)
@@ -14,6 +14,7 @@ data CoreError
     | VisibilityMismatch !Visibility !Visibility
     | TypeMismatch !Term !Term
     | ConversionFuelExhausted
+    | LevelComparisonExhausted
     | ExpectedDataType !Term
     | PropEliminationForbidden !Identifier
     | InvalidCaseMotive !Term

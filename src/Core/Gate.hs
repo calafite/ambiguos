@@ -2,7 +2,7 @@
 
 -- author: Walter Linhares
 -- created: 2026-12-23
--- modified: 2026-12-25
+-- modified: 2026-12-26
 
 {- | the trust gate between the elaborator and the independent core checker.
 
@@ -26,7 +26,7 @@ module Core.Gate (
 import AST (AxiomConstant (..), CaseBranch (..), Clause (..), Expression (..), Guard (..), GuardedRhs (..), Identifier (..), QuotientConstant (..), RecordField (..), RecordInfo (..), Statement (..), axiomName, quotientName)
 import qualified Core.Check as Core
 import Core.Finding (CoreFinding (..), coreErrorFinding, explainUnread, lowerFinding, renderFinding, runFinding, validationFinding)
-import Core.Lower (lowerCheckedContextCollecting, lowerCheckedTermWithType, lowerCheckedType)
+import Core.Lower (LowerError (CoreLevelComparisonExhausted), lowerCheckedContextCollecting, lowerCheckedTermWithType, lowerCheckedType)
 import Core.RunFact (factFailure)
 import Core.Validate (collectClosedGlobalEnvErrors)
 import qualified Data.Map.Strict as Map
@@ -57,11 +57,12 @@ failed to lower is not reported again as a missing body.
 collectContextFindings :: Set Int -> Context -> [CoreFinding]
 collectContextFindings goalIds context =
     map (\(subject, failure) -> lowerFinding goalIds subject failure) lowerFailures
-        ++ [explainUnread skipped failure (validationFinding failure) | failure <- collectClosedGlobalEnvErrors skipped coreEnvironment]
+        ++ [explainUnread unread failure (validationFinding failure) | failure <- collectClosedGlobalEnvErrors skipped coreEnvironment]
         ++ map runFinding (runFailures context [statement | (_, statement, _) <- contextRunFacts context])
   where
     (lowerFailures, coreEnvironment) = lowerCheckedContextCollecting context
     skipped = Set.fromList [name | (Just name, _) <- lowerFailures]
+    unread = Set.fromList [name | (Just name, failure) <- lowerFailures, failure /= CoreLevelComparisonExhausted]
 
 -- | the reasons why some recorded runs are not facts of a finished module.
 runFailures :: Context -> [Expression] -> [Text]

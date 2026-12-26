@@ -2,7 +2,7 @@
 
 -- author: Walter Linhares
 -- created: 2026-12-07
--- modified: 2026-12-25
+-- modified: 2026-12-26
 
 module CoreLowerTests (testCoreLowering) where
 
@@ -67,7 +67,7 @@ testCoreLowering prelude = do
         )
         "pi binds its codomain"
 
-    assert (lower (AST.Universe (UFixed 2)) == Right (Core.Sort 2)) "fixed universe lowers"
+    assert (lower (AST.Universe (UFixed 2)) == Right (Core.typeAt 1)) "fixed universe lowers"
     mapM_
         (\level -> assert (lower (AST.Universe level) == Left (UnsupportedUniverse level)) ("rejects universe " ++ show level))
         [UVar 0, UMax (UFixed 2) (UFixed 3), USucc (UFixed 2)]
