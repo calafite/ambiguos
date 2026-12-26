@@ -1072,7 +1072,8 @@ bindFields pattern targetType context0 locals0 ty0 children0 = do
     pure (binders, instantiated, locals', [(visibility, instantiate argument) | (visibility, argument) <- applied], refinements)
   where
     explicitNames = [case child of PatVar n -> n; _ -> Identifier (Text.pack ("_pat" ++ show index)) | (index, child) <- zip [0 :: Int ..] (explicitPatterns children0)]
-    initialUsed = Set.fromList (contextLocals context0 ++ hiddenPatternNames children0 ++ explicitNames)
+    -- a local definition is among the runtime locals and not among the parameters of the context.
+    initialUsed = Set.fromList (contextLocals context0 ++ Map.keys locals0 ++ hiddenPatternNames children0 ++ explicitNames)
     -- the checker names the hidden fields in the pattern. the parameters of the datatype come before
     -- them and have no name there.
     hiddenNames = replicate (countHidden context0 ty0 - length (hiddenPatternNames children0)) Nothing ++ map Just (hiddenPatternNames children0)

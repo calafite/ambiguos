@@ -59,6 +59,10 @@ testCompilerDifferential context = do
                 , "    Just n -> result"
                 , "      where result = n * 2"
                 , "    Nothing -> 0"
+                , "diffTwoBlocks :: Int -> List Char -> Int"
+                , "diffTwoBlocks (n@_) t | \"cd\" <- t = 100 + v | 1 < n = 110 + v | (u@\"cd\") <- t = 120 + v where { v = 1 + n }"
+                , "diffTwoBlocks n (c : ('b' : r)) | \"\" <- r = 300 + w | _ <- n = 310 + w | 2 < n = 320 + w where { w = 1 + n }"
+                , "diffTwoBlocks _ _ = 900"
                 ]
     regressionModule <- case eraseContext regressionContext of
         Left errors -> fail ("regression differential setup failed to erase: " ++ show errors)
@@ -73,6 +77,10 @@ testCompilerDifferential context = do
             , "primIntFold 5 0 (\\i acc -> i + acc)"
             , "diffNested (Just (Just 4))"
             , "diffNested (Just Nothing)"
+            , "diffTwoBlocks 1 \"ab\""
+            , "diffTwoBlocks 1 \"abc\""
+            , "diffTwoBlocks 3 \"cd\""
+            , "diffTwoBlocks 1 \"a\""
             , "diffGuard 11"
             , "diffGuard 7"
             , "diffGuard 1"
