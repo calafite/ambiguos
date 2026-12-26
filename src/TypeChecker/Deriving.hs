@@ -1,5 +1,9 @@
 {-# LANGUAGE OverloadedStrings #-}
 
+-- author: Walter Linhares
+-- created: 2026-12-07
+-- modified: 2026-12-23
+
 -- | @deriving@ clauses, expanded into ordinary declarations.
 --
 -- Deriving is untrusted elaboration: for each class in the @deriving@ clause
@@ -520,7 +524,7 @@ deriveDecEq className target =
         | several =
             [ definition
                 (discriminatorName constructor)
-                (generalized target Nothing (arrow self (Universe (UFixed (-1)))))
+                (generalized target Nothing (arrow self (Universe TypeLevel)))
                 [ clause (discriminatorName constructor) [wildcardPattern constructor] voidToVoid
                 , clause (discriminatorName constructor) [PatWild] VoidType
                 ]

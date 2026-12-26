@@ -1,11 +1,14 @@
 {-# LANGUAGE OverloadedStrings #-}
 
+-- author: Walter Linhares
+-- created: 2026-11-16
+-- modified: 2026-12-24
+
 module TypeChecker.Termination
     ( checkPositive
     , checkPositiveGroup
     , checkTerminationElab
     , checkInstanceTerminationElab
-    , checkMutualTermination
     , checkMutualTerminationElab
     ) where
 
@@ -16,20 +19,20 @@ import AST
     , Guard (..)
     , GuardedRhs (..)
     , Identifier (..)
-    , Literal (..)
-    , Pattern (..)
-    , PrimOp (..)
     , Statement (..)
-    , UniverseLevel (..)
+    , typeLevelAt
     , Visibility (..)
     )
 import Control.Monad (forM_, unless)
-import Data.Maybe (fromMaybe)
+import Data.Maybe (fromMaybe, listToMaybe)
 import qualified Data.Map.Strict as Map
 import qualified Data.Set as Set
-import PatternMatch (compileClauses)
-import Substitution (freeVariables, patternBindings, statementBindings)
+import Substitution (freeVariables)
 import TypeChecker.Meta (stripLocated, unfoldApp)
+import TypeChecker.RecursionFailure (RecursionFailure (..))
+import TypeChecker.RecursiveCalls (CallSite (..), Member (..), callMatrix, memberCalls, readMember, rejectedArguments)
+import TypeChecker.RecursiveFields (dataSizes)
+import TypeChecker.SizeChange (loopsWithoutDecrease, makesSmaller, relationsAtSamePositions, withoutLexicographicOrder)
 import TypeChecker.Types
     ( Context (..)
     , Elab
@@ -49,6 +52,12 @@ checkPositive :: Context -> Identifier -> Expression -> Elab ()
 checkPositive context dataName =
     checkPositiveGroup context (Set.singleton dataName) dataName
 
+{- | checks strict positivity of a constructor type against every name of a mutual group.
+a constructor field is read through the weak-head form of its type, and a computation that is
+stuck on a variable is inspected as written instead of being unfolded again, so a recursive
+function applied to a bound variable cannot make the check run forever. the result of the
+constructor is checked last: no name of the group may occur in its arguments.
+-}
 checkPositiveGroup :: Context -> Set.Set Identifier -> Identifier -> Expression -> Elab ()
 checkPositiveGroup context groupNames dataName = checkFields context groupNames
   where
@@ -56,7 +65,18 @@ checkPositiveGroup context groupNames dataName = checkFields context groupNames
         Pi _ p field rest -> do
             checkStrictlyPositiveField ctx names field
             checkFields (extendContextType p field ctx) (shadow p names) rest
-        _ -> pure ()
+        result -> checkResultArguments names result
+
+    {- | refuses a result type that mentions the group inside its arguments.
+    such a constructor states an equation between an index and the datatype that is being
+    declared, so the datatype would occur in its own definition where no positivity rule looks,
+    and an axiom that identifies types turns it into a paradox. the arguments are read as
+    written, as the reference checker does: a definition cannot mention a datatype that is
+    declared after it, so unfolding never brings the name in. -}
+    checkResultArguments names result =
+        forM_ (map snd (snd (unfoldApp result))) $ \argument ->
+            forM_ (Set.lookupMin (Set.intersection names (freeVariables argument))) $ \occurring ->
+                throwError (DatatypeInResultArgument dataName occurring)
 
     checkStrictlyPositiveField ctx names field =
         let whnfField = weakHeadNormalType ctx field
@@ -79,17 +99,14 @@ checkPositiveGroup context groupNames dataName = checkFields context groupNames
             checkNoOccurrence (extendContextType p dom ctx) (shadow p names) codom
         Lambda _ p mTy body -> do
             maybe (pure ()) (checkNoOccurrence ctx names) mTy
-            let bodyCtx = extendContextType p (fromMaybe (Universe (UFixed 0)) mTy) ctx
+            let bodyCtx = extendContextType p (fromMaybe (Universe (typeLevelAt 1)) mTy) ctx
             checkNoOccurrence bodyCtx (shadow p names) body
         Let p mTy d body -> do
             maybe (pure ()) (checkNoOccurrence ctx names) mTy
             checkNoOccurrence ctx names d
-            let bodyCtx = extendContextType p (fromMaybe (Universe (UFixed 0)) mTy) ctx
+            let bodyCtx = extendContextType p (fromMaybe (Universe (typeLevelAt 1)) mTy) ctx
             checkNoOccurrence bodyCtx (shadow p names) body
-        Case target mMotive branches -> do
-            checkNoOccurrence ctx names target
-            maybe (pure ()) (\(p, mTy) -> checkNoOccurrence (extendContextType p (Universe (UFixed 0)) ctx) (shadow p names) mTy) mMotive
-            mapM_ (checkBranch ctx names) branches
+        stuck@(Case{}) -> checkStuckOccurrence names stuck
         Annotation term ty -> checkNoOccurrence ctx names term >> checkNoOccurrence ctx names ty
         Projection record _ -> checkNoOccurrence ctx names record
         RecordLiteral _ fields -> mapM_ (checkNoOccurrence ctx names . snd) fields
@@ -97,470 +114,61 @@ checkPositiveGroup context groupNames dataName = checkFields context groupNames
         Located _ inner -> checkNoOccurrence ctx names inner
         _ -> pure ()
 
-    checkBranch ctx names (CaseBranch pat rhss wheres) =
-        let bound = patternBindings pat ++ concatMap statementBindings wheres
-            branchNames = foldr Set.delete names bound
-            branchCtx = foldr (\b c -> extendContextType b (Universe (UFixed 0)) c) ctx bound
-         in do
-                mapM_ (checkWhereStatement branchCtx branchNames) wheres
-                mapM_ (checkGuardedRhs branchCtx branchNames) rhss
-
-    checkGuardedRhs ctx names (GuardedRhs guards body) = go ctx names guards
-      where
-        go c n [] = checkNoOccurrence c n body
-        go c n (BoolGuard cond : rest) = checkNoOccurrence c n cond >> go c n rest
-        go c n (PatGuard pat rhsExpr : rest) = do
-            checkNoOccurrence c n rhsExpr
-            let bound = patternBindings pat
-                nextNames = foldr Set.delete n bound
-                nextCtx = foldr (\b ctxAcc -> extendContextType b (Universe (UFixed 0)) ctxAcc) c bound
-            go nextCtx nextNames rest
-
-    checkWhereStatement ctx names stmt = case stmt of
-        Definition _ _ mTy e ->
-            maybe (pure ()) (checkNoOccurrence ctx names) mTy >> checkNoOccurrence ctx names e
-        FunctionDefinition _ _ mTy clauses -> do
-            maybe (pure ()) (checkNoOccurrence ctx names) mTy
-            mapM_ (checkClause ctx names) clauses
-        FunctionClause clause -> checkClause ctx names clause
-        TypeSignature _ ty -> checkNoOccurrence ctx names ty
-        _ -> pure ()
-
-    checkClause ctx names (Clause _ pats rhss wheres) =
-        let bound = concatMap patternBindings pats ++ concatMap statementBindings wheres
-            clauseNames = foldr Set.delete names bound
-            clauseCtx = foldr (\b c -> extendContextType b (Universe (UFixed 0)) c) ctx bound
-         in do
-                mapM_ (checkWhereStatement clauseCtx clauseNames) wheres
-                mapM_ (checkGuardedRhs clauseCtx clauseNames) rhss
+    -- | a stuck case came from a definition that could not be reduced, so it is read as written: unfolding the recursive calls inside its branches would never end.
+    checkStuckOccurrence names stuck =
+        case Set.toList (Set.intersection names (freeVariables stuck)) of
+            [] -> pure ()
+            ident : _ -> throwError (NonStrictlyPositive dataName ident)
 
     shadow p names
         | p == Identifier "_" = names
         | otherwise = Set.delete p names
 
--- | Structural termination check.
---
--- Every variable in scope is related to the explicit parameter it was obtained
--- from: a parameter (or an alias of it) is 'NotLarger' than itself, and a
--- variable bound strictly inside a constructor pattern matched against such a
--- variable is 'StrictlySmaller'.  Each recursive call is summarised by the
--- relation of its explicit arguments to the parameters in the same positions,
--- and the definition is accepted when the calls decrease lexicographically for
--- some order of the argument positions.
-data SizeRelation
-    = StrictlySmaller
-    | NotLarger
-    deriving (Eq, Ord)
+-- | a definition as the termination check reads it: whether it is partial, its name, its declared type and its elaborated body.
+type RecursiveDefinition = (Bool, Identifier, Expression, Expression)
 
-data Scope = Scope
-    { scopeSizes :: Map.Map Identifier (Int, SizeRelation)
-    , scopeBounded :: Set.Set Identifier
-    , scopeShapes :: [(Expression, (Int, SizeRelation))]
-    }
-
-type RecursiveCall = [Maybe SizeRelation]
-
-checkTermination :: Identifier -> Expression -> Either TypeError ()
-checkTermination name definition
-    | Set.notMember name (freeVariables definition) = pure ()
-    | decreasesLexicographically (recursiveCalls name initialScope body) = pure ()
-    | otherwise = Left (NonTerminatingDefinition name)
+{- | the termination of one definition, given its declared type and its elaborated body.
+a definition that never names itself is accepted. otherwise its calls must decrease
+lexicographically in some order of its explicit parameters, where only a value of a datatype or an
+integer can be smaller than another one.
+-}
+checkTerminationElab :: Context -> Identifier -> Expression -> Expression -> Elab ()
+checkTerminationElab context name declaredType definition =
+    unless (Set.notMember name (freeVariables definition)) $
+        forM_ (listToMaybe (withoutLexicographicOrder relationsOf calls)) $ \call ->
+            throwError (NonTerminatingDefinition name (Just (recursionFailure call)))
   where
-    (parameters, body) = leadingParameters definition
-    explicitParameters = [parameter | (Explicit, parameter) <- parameters]
-    initialScope =
-        Scope
-            { scopeSizes = Map.fromList (zip explicitParameters (zip [0 ..] (repeat NotLarger)))
-            , scopeBounded = Set.empty
-            , scopeShapes = []
-            }
+    sizes = dataSizes context
+    member = readMember context name declaredType definition
+    calls = memberCalls sizes [member] member
+    relationsOf = relationsAtSamePositions . callMatrix sizes member
 
-leadingParameters :: Expression -> ([(Visibility, Identifier)], Expression)
-leadingParameters expression = case expression of
-    Located _ inner -> leadingParameters inner
-    Annotation inner _ -> leadingParameters inner
-    Lambda visibility parameter _ inner ->
-        let (parameters, body) = leadingParameters inner
-         in ((visibility, parameter) : parameters, body)
-    _ -> ([], expression)
-
-decreasesLexicographically :: [RecursiveCall] -> Bool
-decreasesLexicographically [] = True
-decreasesLexicographically calls = any descendsAt [0 .. maximum (map length calls) - 1]
+{- | the termination of a mutual group, by the size-change principle.
+a partial member may loop, but its calls still count for the members that must end. the context must
+not hold a value for a member.
+-}
+checkMutualTerminationElab :: Context -> [RecursiveDefinition] -> Elab ()
+checkMutualTerminationElab context definitions =
+    forM_ [member | (False, member) <- members, Set.member (memberName member) looping] $ \member ->
+        throwError (NonTerminatingDefinition (memberName member) (recursionFailure <$> blamedCall member))
   where
-    relationAt position call = case drop position call of
-        relation : _ -> relation
-        [] -> Nothing
-    descendsAt position =
-        let relations = map (relationAt position) calls
-            remaining = [call | call <- calls, relationAt position call /= Just StrictlySmaller]
-         in all (/= Nothing) relations
-                && elem (Just StrictlySmaller) relations
-                && decreasesLexicographically remaining
-
-unbind :: [Identifier] -> Scope -> Scope
-unbind names scope =
-    scope
-        { scopeSizes = foldr Map.delete (scopeSizes scope) names
-        , scopeBounded = foldr Set.delete (scopeBounded scope) names
-        , scopeShapes = [shape | shape@(expression, _) <- scopeShapes scope, Set.disjoint (freeVariables expression) (Set.fromList names)]
-        }
-
-recursiveCalls :: Identifier -> Scope -> Expression -> [RecursiveCall]
-recursiveCalls name scope expression = case expression of
-    Located _ inner -> recursiveCalls name scope inner
-    Variable identifier
-        | identifier == name -> [[]]
-        | otherwise -> []
-    Application _ _ _ ->
-        let (headExpression, spine) = unfoldApp expression
-            argumentCalls = concatMap (recursiveCalls name scope . snd) spine
-         in case headExpression of
-                Variable identifier
-                    | identifier == name ->
-                        zipWith (argumentRelation scope) [0 ..] [argument | (Explicit, argument) <- spine] : argumentCalls
-                _ -> recursiveCalls name scope headExpression ++ argumentCalls
-    Lambda _ parameter parameterType inner ->
-        maybe [] (recursiveCalls name scope) parameterType ++ under [parameter] inner
-    Pi _ parameter domain codomain ->
-        recursiveCalls name scope domain ++ under [parameter] codomain
-    Let binder binderType bound inner ->
-        maybe [] (recursiveCalls name scope) binderType
-            ++ recursiveCalls name scope bound
-            ++ if binder == name then [] else recursiveCalls name (aliasScope binder bound scope) inner
-    Case target motive branches ->
-        recursiveCalls name scope target
-            ++ maybe [] (\(binder, motiveType) -> under [binder] motiveType) motive
-            ++ concatMap (branchCalls name scope target) branches
-    Annotation term annotation -> recursiveCalls name scope term ++ recursiveCalls name scope annotation
-    Projection record _ -> recursiveCalls name scope record
-    RecordLiteral _ fields -> concatMap (recursiveCalls name scope . snd) fields
-    Tuple elements -> concatMap (recursiveCalls name scope) elements
-    Universe _ -> []
-    Literal _ -> []
-    PrimType _ -> []
-    PrimOp _ -> []
-    Identity -> []
-    Reflexivity -> []
-    J -> []
-    VoidType -> []
-    Abort -> []
-    ByRun inner -> recursiveCalls name scope inner
-    Hole _ -> []
-    MetaVar _ -> []
-  where
-    under binders inner
-        | name `elem` binders = []
-        | otherwise = recursiveCalls name (unbind binders scope) inner
-
-aliasScope :: Identifier -> Expression -> Scope -> Scope
-aliasScope binder bound scope =
-    let cleared = unbind [binder] scope
-     in case stripLocated bound of
-            Variable source
-                | Just size <- Map.lookup source (scopeSizes scope) ->
-                    cleared
-                        { scopeSizes = Map.insert binder size (scopeSizes cleared)
-                        , scopeBounded =
-                            if Set.member source (scopeBounded scope)
-                                then Set.insert binder (scopeBounded cleared)
-                                else scopeBounded cleared
-                        }
-            _ -> cleared
-
-argumentSourceRelation :: Scope -> Expression -> Maybe (Int, SizeRelation)
-argumentSourceRelation scope argument = case stripLocated argument of
-    Variable variable ->
-        Map.lookup variable (scopeSizes scope)
-    Application Explicit function (Literal (LitInt decrement))
-        | Application Explicit (PrimOp IntSub) minuend <- stripLocated function
-        , Variable variable <- stripLocated minuend
-        , decrement >= 1
-        , Just (origin, _) <- Map.lookup variable (scopeSizes scope)
-        , Set.member variable (scopeBounded scope) ->
-            Just (origin, StrictlySmaller)
-    other ->
-        case [(origin, relation) | (shape, (origin, relation)) <- scopeShapes scope, shape == explicitShape other] of
-            match : _ -> Just match
-            [] -> Nothing
-
-argumentRelation :: Scope -> Int -> Expression -> Maybe SizeRelation
-argumentRelation scope position argument = case argumentSourceRelation scope argument of
-    Just (origin, relation) | origin == position -> Just relation
-    _ -> Nothing
-
--- | An expression with source locations and non-explicit arguments removed, so
--- that a constructor application can be compared with the pattern it rebuilds.
-explicitShape :: Expression -> Expression
-explicitShape expression = case stripLocated expression of
-    Application Explicit function argument -> Application Explicit (explicitShape function) (explicitShape argument)
-    Application _ function _ -> explicitShape function
-    other -> other
-
-patternShape :: Pattern -> Maybe Expression
-patternShape pattern = case pattern of
-    PatVar variable -> Just (Variable variable)
-    PatAs variable _ -> Just (Variable variable)
-    PatCon constructor arguments -> foldl (Application Explicit) (Variable constructor) <$> traverse patternShape arguments
-    PatLit literal -> Just (Literal literal)
-    PatWild -> Nothing
-    PatTuple _ -> Nothing
-    PatList _ -> Nothing
-
-branchCalls :: Identifier -> Scope -> Expression -> CaseBranch -> [RecursiveCall]
-branchCalls name scope target (CaseBranch pattern rhss wheres)
-    | name `elem` patternBindings pattern = []
-    | name `elem` whereNames = []
-    | otherwise = whereCalls ++ concatMap (guardedCalls name bodyScope) rhss
-  where
-    whereNames = concatMap statementBindings wheres
-    bodyScope = unbind whereNames (boundedScope target pattern (matchScope target pattern scope))
-    whereCalls = concatMap (whereStatementCalls name bodyScope) wheres
-
-whereStatementCalls :: Identifier -> Scope -> Statement -> [RecursiveCall]
-whereStatementCalls name scope statement = case statement of
-    Definition _ defName _ bodyExpr
-        | defName == name -> []
-        | otherwise ->
-            let (params, inner) = leadingParameters bodyExpr
-                localNames = map snd params
-             in if name `elem` localNames
-                    then []
-                    else recursiveCalls name (unbind localNames scope) inner
-    FunctionDefinition _ fnName mType clauses
-        | fnName == name -> []
-        | otherwise ->
-            let compiled = compileClauses mType clauses
-                (params, inner) = leadingParameters compiled
-                localNames = map snd params
-             in if name `elem` localNames
-                    then []
-                    else recursiveCalls name (unbind localNames scope) inner
-    FunctionClause clause ->
-        whereStatementCalls name scope (FunctionDefinition False (clauseName clause) Nothing [clause])
-    _ -> []
-
-guardedCalls :: Identifier -> Scope -> GuardedRhs -> [RecursiveCall]
-guardedCalls name scope (GuardedRhs guards body) = go scope guards
-  where
-    go current [] = recursiveCalls name current body
-    go current (BoolGuard condition : rest) = recursiveCalls name current condition ++ go current rest
-    go current (PatGuard pattern bound : rest) =
-        recursiveCalls name current bound
-            ++ if name `elem` patternBindings pattern
-                then []
-                else go (unbind (patternBindings pattern) current) rest
-
-matchScope :: Expression -> Pattern -> Scope -> Scope
-matchScope target pattern scope =
-    let cleared = unbind (patternBindings pattern) scope
-     in case stripLocated target of
-            Variable variable
-                | Just size <- Map.lookup variable (scopeSizes scope) ->
-                    cleared
-                        { scopeSizes = foldr (uncurry Map.insert) (scopeSizes cleared) (patternSizes size pattern)
-                        , scopeShapes = [(shape, size) | PatCon _ _ <- [pattern], Just shape <- [patternShape pattern]] ++ scopeShapes cleared
-                        }
-            _ -> cleared
-
-patternSizes :: (Int, SizeRelation) -> Pattern -> [(Identifier, (Int, SizeRelation))]
-patternSizes size@(origin, _) pattern = case pattern of
-    PatVar variable -> [(variable, size)]
-    PatAs variable inner -> (variable, size) : patternSizes size inner
-    PatCon _ arguments -> strictly arguments
-    PatTuple elements -> strictly elements
-    PatList elements -> strictly elements
-    PatWild -> []
-    PatLit _ -> []
-  where
-    strictly patterns = [(variable, (origin, StrictlySmaller)) | variable <- concatMap patternBindings patterns]
-
--- | In the branch where an integer comparison shows that a variable is bounded
--- below, subtracting a positive literal from it is a well-founded decrease.
-boundedScope :: Expression -> Pattern -> Scope -> Scope
-boundedScope target pattern scope = case (stripLocated target, pattern) of
-    (Application Explicit function (Literal (LitInt _)), PatCon (Identifier outcome) [])
-        | Application Explicit (PrimOp comparison) compared <- stripLocated function
-        , Variable variable <- stripLocated compared
-        , (comparison, outcome) `elem` [(IntLe, "False"), (IntLt, "False"), (IntGt, "True"), (IntGe, "True")] ->
-            scope{scopeBounded = Set.insert variable (scopeBounded scope)}
-    _ -> scope
-
-checkTerminationElab :: Identifier -> Expression -> Elab ()
-checkTerminationElab nm b = case checkTermination nm b of
-    Left err -> throwError err
-    Right () -> pure ()
-
-data SizeMatrix = SizeMatrix !Int !Int !(Map.Map (Int, Int) SizeRelation)
-    deriving (Eq, Ord)
-
-bestRelation :: SizeRelation -> SizeRelation -> SizeRelation
-bestRelation StrictlySmaller _ = StrictlySmaller
-bestRelation _ StrictlySmaller = StrictlySmaller
-bestRelation NotLarger NotLarger = NotLarger
-
-composeMatrix :: SizeMatrix -> SizeMatrix -> SizeMatrix
-composeMatrix (SizeMatrix r k e1) (SizeMatrix _ c e2) =
-    SizeMatrix r c $
-        Map.fromList
-            [ ((p, q), foldr1 bestRelation rels)
-            | p <- [0 .. r - 1]
-            , q <- [0 .. c - 1]
-            , let rels =
-                    [ combineRel r1 r2
-                    | mid <- [0 .. k - 1]
-                    , Just r1 <- [Map.lookup (p, mid) e1]
-                    , Just r2 <- [Map.lookup (mid, q) e2]
-                    ]
-            , not (null rels)
+    sizes = dataSizes context
+    members = [(isPartial, readMember context name declaredType body) | (isPartial, name, declaredType, body) <- definitions]
+    group = map snd members
+    calls = [(member, memberCalls sizes group member) | member <- group]
+    looping =
+        loopsWithoutDecrease
+            [ (memberName caller, callCallee call, callMatrix sizes caller call)
+            | (caller, callerCalls) <- calls
+            , call <- callerCalls
             ]
-  where
-    combineRel StrictlySmaller _ = StrictlySmaller
-    combineRel _ StrictlySmaller = StrictlySmaller
-    combineRel NotLarger NotLarger = NotLarger
+    blamedCall member =
+        let own = concat [callerCalls | (caller, callerCalls) <- calls, memberName caller == memberName member]
+         in listToMaybe (filter (not . makesSmaller . callMatrix sizes member) own ++ own)
 
--- | Size-change termination (Lee-Jones-Ben-Amram) for a mutually recursive
--- clique of definitions.
-checkMutualTermination :: [(Bool, Identifier, Expression)] -> Either TypeError ()
-checkMutualTermination defs = do
-    let parsedDefs =
-            [ (isPartial, name, explicitParams, body)
-            | (isPartial, name, expr) <- defs
-            , let (params, body) = leadingParameters expr
-                  explicitParams = [p | (Explicit, p) <- params]
-            ]
-        arities = Map.fromList [(name, length explicitParams) | (_, name, explicitParams, _) <- parsedDefs]
-        initialEdges =
-            Set.fromList $
-                concatMap
-                    (\(_, caller, explicitParams, body) ->
-                        let callerArity = length explicitParams
-                            initialScope =
-                                Scope
-                                    { scopeSizes = Map.fromList (zip explicitParams (zip [0 ..] (repeat NotLarger)))
-                                    , scopeBounded = Set.empty
-                                    , scopeShapes = []
-                                    }
-                         in callEdges arities caller callerArity initialScope body
-                    )
-                    parsedDefs
-        closedEdges = closeEdges initialEdges
-    forM_ parsedDefs $ \(isPartial, name, _, _) ->
-        unless isPartial $
-            let selfLoops =
-                    [ matrix
-                    | (src, dst, matrix) <- Set.toList closedEdges
-                    , src == name
-                    , dst == name
-                    , composeMatrix matrix matrix == matrix
-                    ]
-                hasDecrease (SizeMatrix rows _ entries) =
-                    any
-                        (\i -> Map.lookup (i, i) entries == Just StrictlySmaller)
-                        [0 .. rows - 1]
-             in unless (all hasDecrease selfLoops) $
-                    Left (NonTerminatingDefinition name)
-
-closeEdges :: Set.Set (Identifier, Identifier, SizeMatrix) -> Set.Set (Identifier, Identifier, SizeMatrix)
-closeEdges initial = go initial
-  where
-    go current =
-        let edgeList = Set.toList current
-            composed =
-                Set.fromList
-                    [ (f, h, composeMatrix m1 m2)
-                    | (f, g, m1) <- edgeList
-                    , (g', h, m2) <- edgeList
-                    , g == g'
-                    ]
-            next = Set.union current composed
-         in if Set.size next == Set.size current
-                then current
-                else go next
-
-callEdges :: Map.Map Identifier Int -> Identifier -> Int -> Scope -> Expression -> [(Identifier, Identifier, SizeMatrix)]
-callEdges arities caller callerArity scope expression = case expression of
-    Located _ inner -> callEdges arities caller callerArity scope inner
-    Variable identifier ->
-        case Map.lookup identifier arities of
-            Just calleeArity -> [(caller, identifier, SizeMatrix callerArity calleeArity Map.empty)]
-            Nothing -> []
-    Application _ _ _ ->
-        let (headExpression, spine) = unfoldApp expression
-            argumentEdges = concatMap (callEdges arities caller callerArity scope . snd) spine
-         in case headExpression of
-                Variable callee
-                    | Just calleeArity <- Map.lookup callee arities ->
-                        let explicitArgs = [argument | (Explicit, argument) <- spine]
-                            entries =
-                                if length explicitArgs >= calleeArity
-                                    then
-                                        Map.fromListWith
-                                            bestRelation
-                                            [ ((origin, q), rel)
-                                            | (q, argument) <- zip [0 .. calleeArity - 1] explicitArgs
-                                            , Just (origin, rel) <- [argumentSourceRelation scope argument]
-                                            ]
-                                    else Map.empty
-                         in (caller, callee, SizeMatrix callerArity calleeArity entries) : argumentEdges
-                _ -> callEdges arities caller callerArity scope headExpression ++ argumentEdges
-    Lambda _ parameter parameterType inner ->
-        maybe [] (callEdges arities caller callerArity scope) parameterType
-            ++ callEdges (Map.delete parameter arities) caller callerArity (unbind [parameter] scope) inner
-    Pi _ parameter domain codomain ->
-        callEdges arities caller callerArity scope domain
-            ++ callEdges (Map.delete parameter arities) caller callerArity (unbind [parameter] scope) codomain
-    Let binder binderType bound inner ->
-        maybe [] (callEdges arities caller callerArity scope) binderType
-            ++ callEdges arities caller callerArity scope bound
-            ++ callEdges (Map.delete binder arities) caller callerArity (aliasScope binder bound scope) inner
-    Case target motive branches ->
-        callEdges arities caller callerArity scope target
-            ++ maybe [] (\(binder, motiveType) -> callEdges (Map.delete binder arities) caller callerArity (unbind [binder] scope) motiveType) motive
-            ++ concatMap (branchEdges arities caller callerArity scope target) branches
-    Annotation term annotation ->
-        callEdges arities caller callerArity scope term
-            ++ callEdges arities caller callerArity scope annotation
-    Projection record _ -> callEdges arities caller callerArity scope record
-    RecordLiteral _ fields -> concatMap (callEdges arities caller callerArity scope . snd) fields
-    Tuple elements -> concatMap (callEdges arities caller callerArity scope) elements
-    _ -> []
-
-branchEdges :: Map.Map Identifier Int -> Identifier -> Int -> Scope -> Expression -> CaseBranch -> [(Identifier, Identifier, SizeMatrix)]
-branchEdges arities caller callerArity scope target (CaseBranch pattern rhss wheres) =
-    whereEdges ++ concatMap (guardedEdges arities' caller callerArity bodyScope) rhss
-  where
-    patVars = patternBindings pattern
-    whereNames = concatMap statementBindings wheres
-    arities' = foldr Map.delete arities (patVars ++ whereNames)
-    bodyScope = unbind whereNames (boundedScope target pattern (matchScope target pattern scope))
-    whereEdges = concatMap (whereStatementEdges arities' caller callerArity bodyScope) wheres
-
-whereStatementEdges :: Map.Map Identifier Int -> Identifier -> Int -> Scope -> Statement -> [(Identifier, Identifier, SizeMatrix)]
-whereStatementEdges arities caller callerArity scope statement = case statement of
-    Definition _ _ _ bodyExpr ->
-        let (params, inner) = leadingParameters bodyExpr
-            localNames = map snd params
-         in callEdges (foldr Map.delete arities localNames) caller callerArity (unbind localNames scope) inner
-    FunctionDefinition _ _ mType clauses ->
-        let compiled = compileClauses mType clauses
-            (params, inner) = leadingParameters compiled
-            localNames = map snd params
-         in callEdges (foldr Map.delete arities localNames) caller callerArity (unbind localNames scope) inner
-    FunctionClause clause ->
-        whereStatementEdges arities caller callerArity scope (FunctionDefinition False (clauseName clause) Nothing [clause])
-    _ -> []
-
-guardedEdges :: Map.Map Identifier Int -> Identifier -> Int -> Scope -> GuardedRhs -> [(Identifier, Identifier, SizeMatrix)]
-guardedEdges arities caller callerArity scope (GuardedRhs guards body) = go arities scope guards
-  where
-    go currArities current [] = callEdges currArities caller callerArity current body
-    go currArities current (BoolGuard condition : rest) =
-        callEdges currArities caller callerArity current condition ++ go currArities current rest
-    go currArities current (PatGuard pattern bound : rest) =
-        let patVars = patternBindings pattern
-         in callEdges currArities caller callerArity current bound
-                ++ go (foldr Map.delete currArities patVars) (unbind patVars current) rest
+-- | what to tell the user about a call that cannot be justified.
+recursionFailure :: CallSite -> RecursionFailure
+recursionFailure call = RecursionFailure{failureCallee = callCallee call, failureArguments = rejectedArguments call}
 
 -- | Termination of an instance whose methods use the instance itself.
 --
@@ -570,20 +178,23 @@ guardedEdges arities caller callerArity scope (GuardedRhs guards body) = go arit
 -- @xs == ys@ on smaller lists is a decreasing call. Any other use of the
 -- instance, such as passing the whole dictionary to a function, counts as a
 -- call to every method with no size information, which rejects it whenever it
--- can lead back to the method it occurs in.
+-- can lead back to the method it occurs in. A method is read with the type of
+-- its field at the instance, in the context of the binders of the instance.
 checkInstanceTerminationElab ::
+    Context ->
     Identifier ->
     Map.Map Identifier Identifier ->
-    [(Identifier, Expression)] ->
+    Expression ->
+    [(Identifier, Expression, Expression)] ->
     Elab ()
-checkInstanceTerminationElab instanceName projections methods =
-    checkMutualTerminationElab (dictionaryDefinition : methodDefinitions)
+checkInstanceTerminationElab context instanceName projections instanceType methods =
+    checkMutualTerminationElab context (dictionaryDefinition : methodDefinitions)
   where
     methodName (Identifier field) = Identifier (unIdentifier instanceName <> "#" <> field)
     dictionaryDefinition =
-        (False, instanceName, Tuple [Variable (methodName field) | (field, _) <- methods])
+        (False, instanceName, instanceType, Tuple [Variable (methodName field) | (field, _, _) <- methods])
     methodDefinitions =
-        [(False, methodName field, selfCalls body) | (field, body) <- methods]
+        [(False, methodName field, methodType, selfCalls body) | (field, methodType, body) <- methods]
 
     selfCalls expression = case expression of
         Application {}
@@ -638,8 +249,3 @@ checkInstanceTerminationElab instanceName projections methods =
     selfCallsGuard guard = case guard of
         BoolGuard condition -> BoolGuard (selfCalls condition)
         PatGuard pattern bound -> PatGuard pattern (selfCalls bound)
-
-checkMutualTerminationElab :: [(Bool, Identifier, Expression)] -> Elab ()
-checkMutualTerminationElab defs = case checkMutualTermination defs of
-    Left err -> throwError err
-    Right () -> pure ()

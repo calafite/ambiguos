@@ -1,6 +1,10 @@
 {-# LANGUAGE OverloadedStrings #-}
 {-# LANGUAGE PatternSynonyms #-}
 
+-- author: Walter Linhares
+-- created: 2026-10-31
+-- modified: 2026-12-26
+
 module Lexer (
     SourcePos (..),
     PosToken (PosTokenFrom, PosToken, tokenPos, tokenValue, tokenOrigin),
@@ -14,13 +18,14 @@ module Lexer (
     isConstructorOperator,
 ) where
 
-import AST (Identifier (..))
+import AST (AccessConstant, AxiomConstant, Identifier (..), QuotientConstant, accessConstants, accessName, axiomConstants, axiomName, quotientConstants, quotientName)
 import Automata.DFA (compileNFAToDFA, matchPrefixDFA)
 import Automata.NFA (compileRegexToNFA)
 import Automata.Types (DFA, Regex (..), matchAny)
-import Data.Char (chr, digitToInt, isAlpha, isAlphaNum, isHexDigit, isSpace, isUpper)
+import Data.Char (digitToInt, isAlpha, isAlphaNum, isHexDigit, isSpace, isUpper)
 import Data.Maybe (listToMaybe, mapMaybe)
 import Data.Text (Text)
+import LiteralSemantics (characterFromCode)
 import qualified Data.Text as Text
 import Diagnostics (SourcePos (..))
 
@@ -32,11 +37,13 @@ advancePosChar (SourcePos l _) '\n' = SourcePos (l + 1) 1
 advancePosChar (SourcePos l c) '\t' = SourcePos l (c + 4)
 advancePosChar (SourcePos l c) _ = SourcePos l (c + 1)
 
+-- | advance a source position over every character of a string.
 advancePosString :: SourcePos -> String -> SourcePos
 advancePosString = foldl advancePosChar
 
 data Token
     = TokenKeywordType
+    | TokenKeywordProp
     | TokenKeywordTypeDecl
     | TokenKeywordPartial
     | TokenKeywordData
@@ -73,6 +80,9 @@ data Token
     | TokenKeywordRecord
     | TokenKeywordClass
     | TokenKeywordInstance
+    | TokenQuotient !QuotientConstant
+    | TokenAxiom !AxiomConstant
+    | TokenAccess !AccessConstant
     | TokenKeywordInt
     | TokenKeywordFloat
     | TokenKeywordChar
@@ -94,7 +104,7 @@ data Token
     | TokenLeftBrace
     | TokenRightBrace
     | TokenComma
-    -- | A hole: @?@ (anonymous) or @?name@. @?@ is the hole sigil, so it is
+    -- | a hole: @?@ (anonymous) or @?name@. @?@ is the hole sigil, so it is
     -- not an operator character: @???@ is three holes, not an operator.
     | TokenHole (Maybe Identifier)
     -- | @_@: a wildcard pattern or binder, or an anonymous hole in a term.
@@ -103,9 +113,11 @@ data Token
     | TokenIdentifier Identifier
     deriving (Eq, Ord, Show)
 
+-- | every reserved word with its token and the spellings that produce it.
 keywordTable :: [(Token, Text, [Text])]
 keywordTable =
     [ (TokenKeywordType, "Type", ["Type"])
+    , (TokenKeywordProp, "Prop", ["Prop"])
     , (TokenKeywordTypeDecl, "type", ["type"])
     , (TokenKeywordPartial, "partial", ["partial"])
     , (TokenKeywordData, "data", ["data"])
@@ -143,7 +155,7 @@ keywordTable =
     , (TokenKeywordString, "String", ["String"])
     ]
 
--- | A token with its source position and origin.
+-- | a token with its source position and origin.
 data PosToken = PosTokenFrom
     { tokenPos :: !SourcePos
     , tokenValue :: !Token
@@ -151,18 +163,18 @@ data PosToken = PosTokenFrom
     }
     deriving (Eq, Ord, Show)
 
--- | Whether the user wrote a token or the layout algorithm inserted it, so
+-- | whether the user wrote a token or the layout algorithm inserted it, so
 -- that errors at an inserted (virtual) @{@, @;@ or @}@ can describe what the
 -- user actually wrote there instead of an invisible token.
 data TokenOrigin
     = Written
-    -- | Inserted by layout just before this token, which the user wrote.
+    -- | inserted by layout just before this token, which the user wrote.
     | InsertedBefore !Token
-    -- | Inserted by layout at the end of the input.
+    -- | inserted by layout at the end of the input.
     | InsertedAtEnd
     deriving (Eq, Ord, Show)
 
--- | A token the user wrote. Matching ignores the origin, so the parser treats
+-- | a token the user wrote. matching ignores the origin, so the parser treats
 -- written and layout-inserted tokens alike.
 pattern PosToken :: SourcePos -> Token -> PosToken
 pattern PosToken pos token <- PosTokenFrom pos token _
@@ -176,6 +188,8 @@ data LexError
     | UnterminatedBlockComment !SourcePos
     | UnterminatedString !SourcePos
     | InvalidEscape !SourcePos !Char
+    | -- | the escape of a code point that is not a character, with its digits.
+      SurrogateEscape !SourcePos !Text
     | InvalidCharLiteral !SourcePos
     deriving (Eq, Show)
 
@@ -213,6 +227,9 @@ prettyOtherToken tok = case tok of
     TokenUnderscore -> "'_'"
     TokenOperator (Identifier op) -> "'" <> op <> "'"
     TokenIdentifier (Identifier ident) -> "'" <> ident <> "'"
+    TokenQuotient constant -> "'" <> quotientName constant <> "'"
+    TokenAxiom constant -> "'" <> axiomName constant <> "'"
+    TokenAccess constant -> "'" <> accessName constant <> "'"
     _ -> error "prettyOtherToken: keyword token"
 
 compileRegex :: Regex -> DFA
@@ -274,8 +291,8 @@ dfaDot = compileRegex (Literal '.')
 dfaPunctuation :: DFA
 dfaPunctuation = compileRegex (matchAny (map fst punctuationTable))
 
--- | The runs of operator characters that are reserved symbols rather than
--- operators. As in Haskell, the lexer reads the longest run of operator
+-- | the runs of operator characters that are reserved symbols rather than
+-- operators. as in Haskell, the lexer reads the longest run of operator
 -- characters (maximal munch), and the run is reserved only if all of it is
 -- one of these, so @<->@, @->>@ and @::>@ are ordinary operators. (@\\@ and
 -- @\@@ are not operator characters, so they are always punctuation.)
@@ -290,7 +307,7 @@ reservedSymbols =
     , ("|", TokenPipe)
     ]
 
--- | A `.` lexes as `TokenDot` (for `r.field` / `Module.name`) only when it is
+-- | a `.` lexes as `TokenDot` (for `r.field` / `Module.name`) only when it is
 -- not surrounded by whitespace: prev non-space char must be identifier-like
 -- (letter/digit/`_`/`)``]`/`}`) and next char must be identifier-like.
 isDotOp :: Char -> Char -> Bool
@@ -336,7 +353,44 @@ classifyIdentifier text =
         [] | text == "_" -> TokenUnderscore
         [] -> TokenIdentifier (Identifier text)
 
--- | A whole run of operator characters: a reserved symbol if all of it is
+{- | turn the identifier that spells a quotient constant into its own token.
+
+the five names are reserved like the other built-in forms, so a definition
+cannot take one of them and the parser never has to tell a constant from a
+variable. any other qualified name keeps its token.
+-}
+quotientToken :: Token -> Token
+quotientToken token = case token of
+    TokenIdentifier name -> maybe (axiomToken token) TokenQuotient (lookup name quotientSpellings)
+    _ -> token
+  where
+    quotientSpellings = [(Identifier (quotientName constant), constant) | constant <- quotientConstants]
+
+{- | turn the identifier that spells an axiom into its own token.
+
+an axiom name is reserved like a quotient constant, so a definition cannot
+take it and nothing can pass for the axiom. any other identifier keeps its token.
+-}
+axiomToken :: Token -> Token
+axiomToken token = case token of
+    TokenIdentifier name -> maybe (accessToken token) TokenAxiom (lookup name axiomSpellings)
+    _ -> token
+  where
+    axiomSpellings = [(Identifier (axiomName constant), constant) | constant <- axiomConstants]
+
+{- | turn the identifier that spells an accessibility constant into its own token.
+
+only the two fixed spellings become accessibility constants, leaving the type
+name and any other qualified name under that module untouched.
+-}
+accessToken :: Token -> Token
+accessToken token = case token of
+    TokenIdentifier name -> maybe token TokenAccess (lookup name accessSpellings)
+    _ -> token
+  where
+    accessSpellings = [(Identifier (accessName constant), constant) | constant <- accessConstants]
+
+-- | a whole run of operator characters: a reserved symbol if all of it is
 -- one, otherwise an operator.
 classifyOperator :: String -> Token
 classifyOperator opStr = case lookup opStr reservedSymbols of
@@ -355,7 +409,7 @@ matchTokenRules prevNonSpace input = listToMaybe (mapMaybe tryRule tokenRules)
 tokenize :: Text -> Either LexError [PosToken]
 tokenize = fmap fst . tokenizeWithEnd
 
--- | The tokens of a source text and the position just after its last token
+-- | the tokens of a source text and the position just after its last token
 -- (the start of the text when it has none).
 tokenizeWithEnd :: Text -> Either LexError ([PosToken], SourcePos)
 tokenizeWithEnd sourceText = do
@@ -365,7 +419,7 @@ tokenizeWithEnd sourceText = do
             _ -> snd (last scanned)
     pure (map fst scanned, end)
   where
-    -- Each token is paired with the position just after it.
+    -- each token is paired with the position just after it.
     scanLoop _ [] _ = Right []
     scanLoop pos remaining@(headChar : rest) prevNonSpace
         | isSpace headChar =
@@ -388,11 +442,11 @@ tokenizeWithEnd sourceText = do
                 _ -> Left (InvalidCharLiteral pos)
         | Just (token, matched, restAfter) <- qualify (matchTokenRules prevNonSpace remaining) =
             let pos' = advancePosString pos matched
-             in ((PosToken pos token, pos') :) <$> scanLoop pos' restAfter (last matched)
+             in ((PosToken pos (quotientToken token), pos') :) <$> scanLoop pos' restAfter (last matched)
         | otherwise =
             Left (UnexpectedCharacter pos headChar)
 
-    -- As in Haskell, two or more dashes start a line comment only when they
+    -- as in Haskell, two or more dashes start a line comment only when they
     -- are not part of a longer operator: @-->@ and @--|@ are operators.
     isLineComment input =
         take 2 input == "--" && all (== '-') (takeWhile (`elem` opSymbols) input)
@@ -439,10 +493,12 @@ tokenizeWithEnd sourceText = do
     numericEscape pos count base chars =
         let (digits, rest) = splitAt count chars
          in if length digits == count && all isHexDigit digits
-                then Right (chr (foldl (\n c -> n * base + digitToInt c) 0 digits), advancePosString pos ('\\' : take 1 chars <> digits), rest)
+                then case characterFromCode (foldl (\n c -> n * base + toInteger (digitToInt c)) 0 digits) of
+                    Just character -> Right (character, advancePosString pos ('\\' : take 1 chars <> digits), rest)
+                    Nothing -> Left (SurrogateEscape pos (Text.pack digits))
                 else Left (InvalidEscape pos (case chars of (c : _) -> c; [] -> '\\'))
 
--- | Extends a module qualifier (an identifier starting with an upper-case
+-- | extends a module qualifier (an identifier starting with an upper-case
 -- letter) over a directly following @.name@ or @.operator@, as in Haskell:
 -- @R.Stack@, @Data.List.map@ and @R.<+>@ are single qualified tokens.
 extendQualified :: String -> String -> Maybe (Token, String, String)
@@ -459,8 +515,8 @@ extendQualified qualifier ('.' : rest@(c : _))
          in Just (TokenOperator (Identifier (Text.pack qualified)), qualified, afterOperator)
 extendQualified _ _ = Nothing
 
--- | Whether an operator names a constructor: like in Haskell, constructor
--- operators start with @:@ (after a module qualifier, as in @R.:>@). The list
+-- | whether an operator names a constructor: like in Haskell, constructor
+-- operators start with @:@ (after a module qualifier, as in @R.:>@). the list
 -- constructor @:@ is one.
 isConstructorOperator :: Identifier -> Bool
 isConstructorOperator (Identifier name) = Text.isPrefixOf ":" (unqualified name)
@@ -494,5 +550,7 @@ renderLexError err = case err of
         "Lexical error at line " <> Text.pack (show (posLine pos)) <> ", col " <> Text.pack (show (posColumn pos)) <> ": Unterminated string or character literal"
     InvalidEscape pos c ->
         "Lexical error at line " <> Text.pack (show (posLine pos)) <> ", col " <> Text.pack (show (posColumn pos)) <> ": Invalid escape '\\" <> Text.singleton c <> "'"
+    SurrogateEscape pos digits ->
+        "Lexical error at line " <> Text.pack (show (posLine pos)) <> ", col " <> Text.pack (show (posColumn pos)) <> ": The code point " <> digits <> " is a surrogate and not a character"
     InvalidCharLiteral pos ->
         "Lexical error at line " <> Text.pack (show (posLine pos)) <> ", col " <> Text.pack (show (posColumn pos)) <> ": Invalid character literal"

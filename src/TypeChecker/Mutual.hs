@@ -1,10 +1,8 @@
 {-# LANGUAGE OverloadedStrings #-}
 
-{-
-author: Walter Linhares
-created: 2026-11-29
-modified: 2026-12-18
--}
+-- author: Walter Linhares
+-- created: 2026-11-29
+-- modified: 2026-12-26
 
 module TypeChecker.Mutual (
     ElabOps (..),
@@ -12,14 +10,15 @@ module TypeChecker.Mutual (
     checkMutualDefinitionsElab,
     checkWhereBlockElab,
     elaborateDeclaredTypeWith,
+    elaborateSignatureWith,
     generalizeType,
     freeTypeVariables,
     finishElaborationWith,
     finishElaborationStrictWith,
-    checkMetaUniversesWith,
     groupMutualStatements,
     StatementGroup (..),
     checkPartialWitness,
+    settledPartialWitness,
 ) where
 
 import AST (
@@ -44,7 +43,6 @@ import qualified Data.Maybe as Maybe
 import Data.Set (Set)
 import qualified Data.Set as Set
 import qualified Data.Text as Text
-import Evaluation (areDefinitionallyEqual)
 import Parser.Decl (groupStatements)
 import PatternMatch (compileClauses)
 import Pretty (prettyExpression, prettyIdentifier)
@@ -54,10 +52,14 @@ import Substitution.FreeVariables (freeVariablesStmt)
 import TypeChecker.Meta (
     freshMeta,
     generalizedKind,
+    nameSignatureParameters,
     orderedMetaIds,
+    readsDifferently,
+    recordSolution,
     solvePattern,
     zonk,
  )
+import TypeChecker.PatternCheck (hasNumericClausePatterns, inferClauseType, normalizeClausePatterns)
 import TypeChecker.Termination (checkMutualTerminationElab, checkTerminationElab)
 import TypeChecker.Types (
     Context (..),
@@ -69,20 +71,22 @@ import TypeChecker.Types (
     UnivConstraint (..),
     catchElab,
     claimGlobalNames,
+    definedAsTrue,
+    definitionallyEqual,
     extendContextDefinition,
     extendContextMutualDefinitions,
     extendContextPartialDefinition,
     extendContextType,
+    freshLocal,
     liftEither,
     localTrace,
     mergeRunFacts,
     recordPartialWitness,
     throwError,
-    typeConstructorContext,
     weakHeadNormalType,
  )
 import TypeChecker.Unify (instanceReady, requireNoPendingInstances, resolveOrDeferInstance, solvePendingInstances, unify)
-import TypeChecker.Universe (addUnivConstraint, extractUniverseLevel, freshUnivVar, solveUnivConstraints, universeLevelToInt)
+import TypeChecker.Universe (addUnivConstraint, extractUniverseLevel, freshUnivVar, isPropLevel, solveUnivConstraints, universeLevelToInt)
 
 data ElabOps = ElabOps
     { opSynthesize :: Context -> Expression -> Elab (Expression, Expression)
@@ -171,7 +175,7 @@ groupMutualStatements = groupRuns . groupStatements
             let itemNodes =
                     [ (item, idx, depIndices)
                     | (idx, item@(_, _, mTy, body)) <- zip [0 :: Int ..] items
-                    , let refs = defRefs mTy body
+                    , let refs = withOperatorFunctions (defRefs mTy body)
                           depIndices =
                             [ j
                             | (j, (_, targetName, _, _)) <- zip [0 :: Int ..] items
@@ -190,6 +194,12 @@ groupMutualStatements = groupRuns . groupStatements
                         : map (\c -> freeVariablesStmt (FunctionDefinition False (clauseName c) Nothing [c])) clauses
                     )
     groupRuns (stmt : rest) = SingleStatement stmt : groupRuns rest
+
+-- | adds the functions that the operators among some names stand for, which the elaborator looks up when it reads the operator.
+withOperatorFunctions :: Set Identifier -> Set Identifier
+withOperatorFunctions names = Set.union names (Set.fromList [function | (operator, function) <- standsFor, Set.member operator names])
+  where
+    standsFor = [(Identifier "/=", Identifier "not"), (Identifier "++", Identifier "append")]
 
 sccDataRun ::
     [(Identifier, [(Visibility, Identifier, Expression)], Expression, [(Identifier, Expression)])] ->
@@ -334,12 +344,12 @@ checkMutualCore ops isTopLevel excludedMetas context items = do
     checkNoDependentMutualPartial
         [(isPartial, name, declTy) | (isPartial, name, Just declTy, _) <- items]
 
-    -- prepares each definition's expected type and compiled body.
+    -- prepares each definition's expected type and source body.
     prepared <- traverse prepareItem items
-    let cliqueNames = Set.fromList [name | (_, name, _, _, _, _) <- prepared]
+    let cliqueNames = Set.fromList [name | (_, name, _, _, _) <- prepared]
         sharedRecursiveContext =
             ( foldr
-                (\(_, name, _, _, prepType, _) ctx -> extendContextType name prepType ctx)
+                (\(_, name, _, prepType, _) ctx -> extendContextType name prepType ctx)
                 context
                 prepared
             )
@@ -349,7 +359,7 @@ checkMutualCore ops isTopLevel excludedMetas context items = do
     -- elaborates all bodies in the shared recursive context.
     elaborated <- traverse (elaborateItem sharedRecursiveContext) prepared
 
-    let anyUnannotated = any (\(_, _, mDecl, _, _, _) -> Maybe.isNothing mDecl) prepared
+    let anyUnannotated = any (\(_, _, mDecl, _, _) -> Maybe.isNothing mDecl) prepared
     if isTopLevel
         then
             if anyUnannotated
@@ -369,11 +379,12 @@ checkMutualCore ops isTopLevel excludedMetas context items = do
 
     -- checks termination for the complete recursive group.
     case zonked of
-        [(isPartial, name, _, _, zBody)] ->
-            unless isPartial (checkTerminationElab name zBody)
+        [(isPartial, name, _, zType, zBody)] ->
+            unless isPartial (checkTerminationElab context name zType zBody)
         _ ->
             checkMutualTerminationElab
-                [(isPartial, name, zBody) | (isPartial, name, _, _, zBody) <- zonked]
+                context
+                [(isPartial, name, zType, zBody) | (isPartial, name, _, zType, zBody) <- zonked]
 
     -- zonks types again after termination checking.
     reZonked <-
@@ -411,11 +422,8 @@ checkMutualCore ops isTopLevel excludedMetas context items = do
                         ( \(isPartial, name, finalType, _) ->
                             if isPartial
                                 then do
-                                    w <- checkPartialWitness ops context name finalType
-                                    solvePendingInstances
-                                    requireNoPendingInstances
-                                    zw <- zonk w
-                                    pure [(name, zw)]
+                                    witness <- settledPartialWitness ops context name finalType
+                                    pure [(name, witness)]
                                 else pure []
                         )
                         resolvedDefs
@@ -462,31 +470,65 @@ checkMutualCore ops isTopLevel excludedMetas context items = do
 
     prepareItem (isPartial, name, mDecl, bodyOrClauses) =
         localTrace ("while preparing definition '" <> prettyIdentifier name <> "'") $ do
-            elabDecl <- traverse (elaborateDeclaredTypeWith ops context) mDecl
+            elabDecl <- traverse ((if isTopLevel then elaborateSignatureWith else elaborateDeclaredTypeWith) ops context) mDecl
             prepType <- case elabDecl of
                 Just ty -> pure ty
                 Nothing -> do
                     inferredUniverse <- freshUnivVar
                     freshMeta context (Universe (UVar inferredUniverse))
-            let bodyExpr = case bodyOrClauses of
-                    Left expr -> expr
-                    Right clauses -> compileClauses elabDecl clauses
-            pure (isPartial, name, mDecl, elabDecl, prepType, bodyExpr)
+            pure (isPartial, name, mDecl, prepType, bodyOrClauses)
 
-    elaborateItem recCtx (isPartial, name, mDecl, _, prepType, bodyExpr) =
+    elaborateItem recCtx (isPartial, name, mDecl, prepType, bodyOrClauses) =
         localTrace ("while checking definition '" <> prettyIdentifier name <> "'") $ do
-            elabBody <- case mDecl of
-                Just _ -> opCheck ops recCtx bodyExpr prepType
-                Nothing -> do
-                    (b, rawTy) <- opSynthesize ops recCtx bodyExpr
-                    unify recCtx prepType rawTy
-                    pure b
+            elabBody <- case (mDecl, bodyOrClauses) of
+                (Just _, Right clauses) -> do
+                    runFactsBefore <- gets elabRunFacts
+                    normalized <- normalizeClausePatterns (opSynthesize ops) recCtx prepType clauses
+                    modify (\state -> state{elabRunFacts = runFactsBefore})
+                    let normalizedBody = compileClauses (definedAsTrue context) (Just prepType) normalized
+                    opCheck ops recCtx (nameSignatureParameters recCtx prepType normalizedBody) prepType
+                (Just _, Left bodyExpr) -> opCheck ops recCtx (nameSignatureParameters recCtx prepType bodyExpr) prepType
+                (Nothing, Right clauses)
+                    | not (hasNumericClausePatterns clauses) -> do
+                        let rawBody = compileClauses (definedAsTrue context) Nothing clauses
+                        (elaboratedBody, rawType) <- opSynthesize ops recCtx rawBody
+                        unify recCtx prepType rawType
+                        pure elaboratedBody
+                (Nothing, Right clauses) -> do
+                    functionType <- inferClauseType recCtx clauses
+                    unify recCtx prepType functionType
+                    runFactsBefore <- gets elabRunFacts
+                    normalized <- normalizeClausePatterns (opSynthesize ops) recCtx functionType clauses
+                    modify (\state -> state{elabRunFacts = runFactsBefore})
+                    zonkedFunctionType <- zonk functionType
+                    let normalizedBody = compileClauses (definedAsTrue context) (Just zonkedFunctionType) normalized
+                    opCheck ops recCtx (nameSignatureParameters recCtx zonkedFunctionType normalizedBody) zonkedFunctionType
+                (Nothing, Left bodyExpr) -> do
+                    (elaboratedBody, rawType) <- opSynthesize ops recCtx bodyExpr
+                    unify recCtx prepType rawType
+                    pure elaboratedBody
             pure (isPartial, name, mDecl, prepType, elabBody)
 
+{- | the witness of a partial definition whose type is settled, checked like the definition itself.
+the witness is made after the levels of the type were given out, so its own solutions and levels are
+checked here, and it must not ask for another level in the type.
+-}
+settledPartialWitness :: ElabOps -> Context -> Identifier -> Expression -> Elab Expression
+settledPartialWitness ops context name definitionType = do
+    levels <- gets univSubst
+    witness <- checkPartialWitness ops context name definitionType
+    finishElaborationStrictWith ops
+    solveUnivConstraints
+    settled <- gets univSubst
+    unless (Map.intersection settled levels == levels) $
+        throwError (UniverseInconsistency "the witness of a partial definition needs another level in its type")
+    zonk witness
+
+-- | the term that shows that the type of a partial definition has a member: a parameter or the default of an instance.
 checkPartialWitness :: ElabOps -> Context -> Identifier -> Expression -> Elab Expression
 checkPartialWitness ops baseContext name defType = do
     (telescopeBinders, witnessCtx, codomain) <- peelBinders baseContext [] defType
-    witnessBody <- case List.find (\(_, dom) -> areDefinitionallyEqual (contextEnv (typeConstructorContext witnessCtx)) dom codomain) (reverse [(p', dom) | (_, p', dom) <- telescopeBinders]) of
+    witnessBody <- case List.find (\(_, dom) -> definitionallyEqual witnessCtx dom codomain) (reverse [(p', dom) | (_, p', dom) <- telescopeBinders]) of
         Just (p', _) -> pure (Variable p')
         Nothing -> do
             let hasInhabited =
@@ -517,18 +559,8 @@ checkPartialWitness ops baseContext name defType = do
         z <- zonk expr
         case weakHeadNormalType ctx z of
             Pi vis p dom codom -> do
-                let used =
-                        Set.unions
-                            [ Map.keysSet (contextTypes ctx)
-                            , Set.fromList [Identifier "Inhabited", Identifier "default"]
-                            , freeVariables codom
-                            ]
-                    baseName = if p == Identifier "_" then Identifier "x" else p
-                    p' =
-                        if p == Identifier "_" || Set.member baseName used
-                            then freshLocalIdentifier baseName used
-                            else baseName
-                    codom' = if p' == p then codom else substitute p (Variable p') codom
+                p' <- freshLocal (if p == Identifier "_" then Identifier "x" else p)
+                let codom' = substitute p (Variable p') codom
                     ctx' = extendContextType p' dom ctx
                 peelBinders ctx' ((vis, p', dom) : binders) codom'
             codomain -> pure (reverse binders, ctx, codomain)
@@ -658,7 +690,7 @@ generalizeGroup isTopLevel excludedMetas context defs = do
                                 traverse
                                     ( \mId -> case Map.lookup mId registry of
                                         Just info -> replaceMetas replacements <$> (zonk (metaInfoExpected info) >>= generalizedKind)
-                                        Nothing -> pure (Universe (UFixed (-1)))
+                                        Nothing -> pure (Universe TypeLevel)
                                     )
                                     cands
                             let (constrainedType, constrainedBody) =
@@ -831,16 +863,17 @@ replaceMetas replacements expression = case expression of
     other -> other
 
 elaborateDeclaredTypeWith :: ElabOps -> Context -> Expression -> Elab Expression
-elaborateDeclaredTypeWith ops context declaredType = do
-    let freeVars = freeTypeVariables context declaredType
-    (wrappedPairs, _) <-
+elaborateDeclaredTypeWith ops context sourceType = do
+    (declaredType, wrappedPairs, _) <-
         foldM
-            ( \(acc, ctx) ident -> do
-                kMeta <- freshMeta ctx (Universe (UFixed 0))
-                pure (acc ++ [(ident, kMeta)], extendContextType ident kMeta ctx)
+            ( \(source, acc, ctx) spelling -> do
+                ident <- freshLocal spelling
+                level <- freshUnivVar
+                kMeta <- freshMeta ctx (Universe (UVar level))
+                pure (substitute spelling (Variable ident) source, acc ++ [(ident, kMeta)], extendContextType ident kMeta ctx)
             )
-            ([], context)
-            freeVars
+            (sourceType, [], context)
+            (freeTypeVariables context sourceType)
     let kindMetas = map snd wrappedPairs
         wrapped =
             foldr
@@ -854,21 +887,38 @@ elaborateDeclaredTypeWith ops context declaredType = do
             subst <- gets metaSubst
             case Map.lookup mId subst of
                 Nothing ->
-                    solvePattern context mId [] (Universe (UFixed (-1)))
+                    solvePattern context mId [] (Universe TypeLevel)
                 Just _ -> do
                     zKind <- zonk (MetaVar mId)
                     case zKind of
                         Universe level@(UVar _) -> do
-                            addUnivConstraint (ULeq level (UFixed (-1)))
-                            modify (\s -> s{metaSubst = Map.insert mId (Universe (UFixed (-1))) (metaSubst s)})
+                            addUnivConstraint (ULeq level TypeLevel)
+                            recordSolution False mId (Universe TypeLevel)
                         _ -> pure ()
         _ -> pure ()
     zonk elabType
 
+{- | elaborates the written type of a declaration, and refuses one that keeps a hole or an implicit argument that the type itself
+does not determine, as Lean does. the body could fill it otherwise, and then the proof would choose what
+the declaration states.
+-}
+elaborateSignatureWith :: ElabOps -> Context -> Expression -> Elab Expression
+elaborateSignatureWith ops context sourceType = do
+    elaborated <- elaborateDeclaredTypeWith ops context sourceType
+    solvePendingInstances
+    signature <- zonk elaborated
+    registry <- gets metaRegistry
+    case orderedMetaIds signature of
+        [] -> pure signature
+        metaId : _ -> do
+            let info = Map.lookup metaId registry
+            expected <- maybe (pure (MetaVar metaId)) (zonk . metaInfoExpected) info
+            throwError (CannotSynthesizeImplicit (info >>= metaInfoName) expected)
+
 generalizeType :: Context -> Expression -> Expression
 generalizeType context signature =
     foldr
-        (\ident body -> Pi Implicit ident (Universe (UFixed (-1))) body)
+        (\ident body -> Pi Implicit ident (Universe TypeLevel) body)
         signature
         (freeTypeVariables context signature)
 
@@ -892,12 +942,57 @@ freeTypeVariables context expression =
         Located _ inner -> orderedFreeVars inner
         _ -> []
 
+-- | ends an elaboration that may still generalize over instances: solves those it can and checks every solution.
 finishElaborationWith :: ElabOps -> Elab ()
-finishElaborationWith ops = solvePendingInstances >> checkMetaUniversesWith ops
+finishElaborationWith ops = solvePendingInstances >> checkSolutionsWith ops
 
+-- | the same for an elaboration that leaves no instance open.
 finishElaborationStrictWith :: ElabOps -> Elab ()
-finishElaborationStrictWith ops = solvePendingInstances >> requireNoPendingInstances >> checkMetaUniversesWith ops
+finishElaborationStrictWith ops = solvePendingInstances >> requireNoPendingInstances >> checkSolutionsWith ops
 
+{- | check every solved meta against what its position expects, before the levels are solved.
+a declaration that skips this step is refused when it is stored.
+-}
+checkSolutionsWith :: ElabOps -> Elab ()
+checkSolutionsWith ops = do
+    checkMetaUniversesWith ops
+    checkForeignSolutionsWith ops
+    modify (\s -> s{solutionsChecked = True})
+
+{- | check the solutions that were found in another scope than that of their meta.
+in a branch of a match a variable can stand for a constructor, and a term that has the type of the
+meta there may not have it where the meta was made: reflexivity proves in the branch for true that the matched
+value is true. the same holds for a solution that mentions a meta made in such a scope. the term is checked
+against the type of its meta in the scope of the meta. a solution that is a type was read in that scope
+by the comparison of the sorts, which knows where a proposition may stand for a type.
+-}
+checkForeignSolutionsWith :: ElabOps -> Elab ()
+checkForeignSolutionsWith ops = do
+    solutions <- gets metaSubst
+    registry <- gets metaRegistry
+    foreignIds <- gets foreignSolutions
+    let origin metaId = metaInfoContext <$> Map.lookup metaId registry
+        mentionsForeign info solution = or [readsDifferently inner (metaInfoContext info) | Just inner <- map origin (orderedMetaIds solution)]
+    forM_ (Map.toList solutions) $ \(metaId, solution) ->
+        forM_ (Map.lookup metaId registry) $ \info ->
+            when (Set.member metaId foreignIds || mentionsForeign info solution) $ do
+                saved <- get
+                modify (\s -> s{activeSpan = metaInfoSpan info, elabTrace = metaInfoTrace info})
+                expected <- zonk (metaInfoExpected info)
+                settled <- zonk solution
+                case weakHeadNormalType (metaInfoContext info) expected of
+                    Universe _ -> pure ()
+                    _ -> void (opCheck ops (metaInfoContext info) settled expected)
+                after <- get
+                put saved{nextUnivVar = nextUnivVar after, univConstraints = univConstraints after}
+
+{- | check that every solved meta lives in the sort its position expects.
+a solution whose sort cannot be compared with the sort a declared argument
+asks for, such as a proposition where a type is wanted, is a mismatch. metas
+the elaborator invents for unannotated binders and results are not declared,
+because they may legitimately stand for proofs. comparable sorts relate
+through level constraints or a direct numeric check.
+-}
 checkMetaUniversesWith :: ElabOps -> Elab ()
 checkMetaUniversesWith ops = do
     solutions <- gets metaSubst
@@ -919,18 +1014,23 @@ checkMetaUniversesWith ops = do
                                         <> "'"
                                     )
                                 )
-                        Just actualLevel ->
-                            if hasUniverseVariable actualLevel || hasUniverseVariable expectedLevel
-                                then addUnivConstraint (ULeq actualLevel expectedLevel)
-                                else
-                                    when (universeLevelToInt actualLevel > universeLevelToInt expectedLevel) $
-                                        throwError
-                                            ( UniverseInconsistency
-                                                ( "inferred type '"
-                                                    <> prettyExpression zonkedSolution
-                                                    <> "' lives in a larger universe than the one it is used at"
-                                                )
-                                            )
+                        Just actualLevel
+                            | isPropLevel actualLevel /= isPropLevel expectedLevel ->
+                                when (metaIsDeclared info) (throwError (TypeMismatch (Universe expectedLevel) (Universe actualLevel)))
+                            | hasUniverseVariable actualLevel || hasUniverseVariable expectedLevel -> do
+                                addUnivConstraint (ULeq actualLevel expectedLevel)
+                                addUnivConstraint (ULeq expectedLevel actualLevel)
+                            | actualLevel == expectedLevel -> pure ()
+                            | universeLevelToInt actualLevel > universeLevelToInt expectedLevel ->
+                                throwError
+                                    ( UniverseInconsistency
+                                        ( "inferred type '"
+                                            <> prettyExpression zonkedSolution
+                                            <> "' lives in a larger universe than the one it is used at"
+                                        )
+                                    )
+                            | otherwise ->
+                                throwError (TypeMismatch (Universe expectedLevel) (Universe actualLevel))
                 _ -> pure ()
   where
     hasUniverseVariable level = case level of

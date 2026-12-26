@@ -1,0 +1,13 @@
+-- author: Walter Linhares
+-- created: 2026-12-26
+-- modified: 2026-12-26
+import prelude
+
+g :: Bool -> Maybe Float -> Bool
+g b m = case m of
+    Just 0 | b -> False
+    Just 0.0 -> True
+    _ -> False
+
+p :: Id Bool (g False (Just 0.0)) True
+p = Refl Bool True

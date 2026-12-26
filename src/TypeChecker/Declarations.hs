@@ -3,7 +3,7 @@
 {-
 author: Walter Linhares
 created: 2026-11-16
-modified: 2026-12-18
+modified: 2026-12-25
 -}
 
 module TypeChecker.Declarations (
@@ -14,13 +14,13 @@ module TypeChecker.Declarations (
     synthesize,
 ) where
 
-import AST (Clause (..), Fixity (..), Identifier (..), RecordField (..), Statement (..), Visibility (..))
+import AST (Clause (..), Expression (Universe), Fixity (..), Identifier (..), RecordField (..), Statement (..), UniverseLevel (TypeLevel), Visibility (..))
 import Control.Monad (foldM)
 import qualified Data.Map.Strict as Map
 import Data.Maybe (fromMaybe)
 
 import PatternMatch (compileClauses)
-import SourceResolution (resolveStatement, resolveStatements)
+import SourceResolution (resolveStatement, resolveStatements, separateTelescope)
 import TypeChecker.Declarations.Data (checkDataDeclaration, checkMutualDataDeclarations)
 import TypeChecker.Declarations.Definition (
     checkDefinition,
@@ -32,7 +32,7 @@ import TypeChecker.Declarations.Definition (
 import TypeChecker.Declarations.Record (checkClassDeclaration, checkInstanceDeclaration, checkRecordDeclaration, instancesOverlap)
 import TypeChecker.Deriving (expandDeriving, hasDerivingClause)
 import TypeChecker.Mutual (StatementGroup (..), groupMutualStatements)
-import TypeChecker.Types (Context (..), Goal, TypeDiagnostic, claimGlobalNames)
+import TypeChecker.Types (Context (..), Goal, TypeDiagnostic, claimGlobalNames, definedAsTrue)
 
 {- | expands deriving declarations, checks groups in source order, and
 accumulates names and goals; returns the first type diagnostic on failure.
@@ -104,8 +104,9 @@ checkStatementResolved context statement = case statement of
         claimedContext <- claimGlobalNames allNames context
         withNames [name] $ do
             updated <- checkClassDeclaration claimedContext name superclasses params fields
-            let defaults =
-                    [ (method, compileClauses Nothing clauses)
+            let (_, rename) = separateTelescope [(visibility, parameter, fromMaybe (Universe TypeLevel) kind) | (visibility, parameter, kind) <- params]
+                defaults =
+                    [ (method, rename (compileClauses (definedAsTrue claimedContext) Nothing clauses))
                     | (method, clauses) <- methods
                     , not (null clauses)
                     ]

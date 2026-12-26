@@ -1,27 +1,109 @@
 {-# LANGUAGE OverloadedStrings #-}
 
-{-
-author: Walter Linhares
-created: 2026-11-29
-modified: 2026-12-18
--}
+-- author: Walter Linhares
+-- created: 2026-11-29
+-- modified: 2026-12-25
 
 module InferenceTests (
     testInference,
 ) where
 
-import AST (Expression (..), Identifier (..), Literal (..), PrimType (..), Visibility (..), identifierLocalId)
+import AST (Expression (..), Identifier (..), Literal (..), PrimType (..), UniverseLevel (..), Visibility (..), identifierLocalId, propRank)
+import Core.Lower (lowerCheckedContext)
+import Core.Validate (validateClosedGlobalEnv)
 import qualified Data.Map.Strict as Map
 import qualified Data.Set as Set
 import qualified Data.Text as Text
 import Evaluation (Neutral (..), Value (..), environmentLookup, evaluate, executeIO, insertVar)
+import qualified Module
 import Parser (parseProgram)
-import Support (assert, assertType, defineOrDie, evalOrDie, loadOrDie, orFail, parseOrDie)
-import TypeChecker (Context (..), Goal (..), caseSplitGoal, checkStatement, checkStatements, lookupContext, renderGoals, renderTypeDiagnostic, synthesize)
+import Support (assert, assertType, defineOrDie, evalOrDie, floatLiteral, loadOrDie, orFail, parseOrDie)
+import TypeChecker (Context (..), Goal (..), caseSplitGoal, checkStatement, checkStatements, emptyContext, lookupContext, renderGoals, renderTypeDiagnostic, synthesize)
+import TypeChecker.Types (UnivConstraint (..), runElab)
+import TypeChecker.Universe (solveConstraints)
+import TypeChecker.Unify (unify)
 
+-- | verifies proposition typing and inference behavior through the public checker.
 testInference :: IO Context
 testInference = do
+    propExpression <- parseOrDie "Prop"
+    (_, propType, propGoals) <- orFail "Prop inhabits Type" (synthesize emptyContext propExpression)
+    assert (propType == Universe TypeLevel && null propGoals) "Prop inhabits Type"
+    ambiguousLevels <- orFail "universe solver defaults to Type, not Prop" (solveConstraints [ULeq (UVar 91) (UVar 91)])
+    assert (Map.lookup 91 ambiguousLevels /= Just propRank) "ambiguous universe levels never solve to Prop"
+    case runElab emptyContext (unify emptyContext (Universe PropLevel) (Universe TypeLevel)) of
+        Left _ -> pure ()
+        Right _ -> assert False "Prop and Type do not unify"
+    invalidPropSort <- parseOrDie "Prop :: Prop"
+    case synthesize emptyContext invalidPropSort of
+        Left _ -> pure ()
+        Right _ -> assert False "Prop does not inhabit Prop"
+    propositionDecl <- orFail "Prop declaration parse" (parseProgram "data Proposition :: Prop where\n    Holds :: Proposition")
+    (propContext, _, propDeclGoals) <- orFail "Prop declaration check" (checkStatements emptyContext propositionDecl)
+    assert (null propDeclGoals) "Prop declaration leaves no goals"
+    assert (Map.member (Identifier "Proposition") (contextData propContext)) "a datatype can be declared in Prop"
+    case lowerCheckedContext propContext of
+        Right coreEnv -> assert (validateClosedGlobalEnv coreEnv == Right ()) "a checked Prop declaration reaches independent Core validation"
+        Left err -> assert False ("a checked Prop declaration lowers into Core: " ++ show err)
+    badPositive <- orFail "negative Prop positivity parse" (parseProgram "data Bad :: Prop where\n    MkBad :: (P :: Prop) -> (Bad -> P) -> P -> Bad")
+    case checkStatements emptyContext badPositive of
+        Left diagnostic ->
+            assert ("NonStrictlyPositive" `Text.isInfixOf` Text.pack (show diagnostic)) ("the positivity checker reports the negative Prop occurrence: " ++ show diagnostic)
+        Right _ -> assert False "a Prop datatype cannot occur negatively below a proposition-valued arrow"
     preludeContext <- loadOrDie "prelude.amb"
+    propCaseProgram <- orFail "large Prop case parse" (parseProgram "data Choice :: Prop where\n    LeftChoice :: Choice\n    RightChoice :: Choice\n\nchooseChoice :: Choice -> Nat\nchooseChoice value = case value of\n    LeftChoice -> Zero\n    RightChoice -> Zero")
+    case checkStatements preludeContext propCaseProgram of
+        Left diagnostic ->
+            assert ("Choice" `Text.isInfixOf` renderTypeDiagnostic Nothing Nothing diagnostic) "the elaborator names the proposition rejected by large elimination"
+        Right _ -> assert False "the elaborator rejects large elimination from a multi-constructor proposition"
+    recordPropProgram <- orFail "non-proof Prop record parse" (parseProgram "record HiddenData :: Prop where\n    payload :: Nat")
+    case checkStatements preludeContext recordPropProgram of
+        Left diagnostic ->
+            assert ("HiddenData" `Text.isInfixOf` renderTypeDiagnostic Nothing Nothing diagnostic) "Prop record field errors name the record"
+        Right _ -> assert False "the elaborator rejects non-proof fields in Prop records"
+    invalidPropRecord <- Module.loadModule "test/fixtures/PropRecordField.amb"
+    assert
+        (case invalidPropRecord of Left _ -> True; Right _ -> False)
+        ("ordinary module loading rejects a non-proof projection from a Prop record: " ++ show invalidPropRecord)
+    invalidPropCase <- Module.loadModule "test/fixtures/PropEliminationCase.amb"
+    assert
+        (case invalidPropCase of Left _ -> True; Right _ -> False)
+        "ordinary module loading rejects large elimination from Prop"
+    allowedPropEliminations <- Module.loadModule "test/fixtures/PropAllowedEliminations.amb"
+    assert
+        (case allowedPropEliminations of Right _ -> True; Left _ -> False)
+        ("empty, proof-field, index-field, mutual, and proof-record propositions check: " ++ show allowedPropEliminations)
+    routeResults <-
+        mapM
+            Module.loadModule
+            [ "test/fixtures/PropEliminationClause.amb"
+            , "test/fixtures/PropEliminationNested.amb"
+            , "test/fixtures/PropEliminationLet.amb"
+            , "test/fixtures/PropEliminationGuard.amb"
+            , "test/fixtures/PropEliminationDo.amb"
+            , "test/fixtures/PropEliminationClass.amb"
+            , "test/fixtures/PropEliminationAbsurd.amb"
+            ]
+    assert
+        ( all
+            ( \result -> case result of
+                Left (Module.ModuleTypeError _ diagnostic) -> "Choice" `Text.isInfixOf` Text.pack (show diagnostic)
+                Left (Module.ModuleCoreValidationError _ message) -> "Choice" `Text.isInfixOf` message
+                _ -> False
+            )
+            routeResults
+        )
+        ("all pattern elimination routes reject Choice with a named diagnostic: " ++ show routeResults)
+    propByRunResults <-
+        mapM
+            Module.loadModule
+            [ "test/fixtures/PropByRunBadCase.amb"
+            , "test/fixtures/PropByRunBadClause.amb"
+            , "test/fixtures/PropByRunBadExhaustive.amb"
+            ]
+    assert
+        (all (\result -> case result of Left _ -> True; Right _ -> False) propByRunResults)
+        ("byRun cannot eliminate Prop data in cases, clauses, or exhaustive cases: " ++ show propByRunResults)
     reversed <- evalOrDie preludeContext "reverse \"hello\""
     assert (reversed == VLit (LitString "olleh")) "prelude reverse evaluates"
     lengthValue <- evalOrDie preludeContext "length \"hello\""
@@ -64,7 +146,7 @@ testInference = do
         Left _ -> pure ()
         Right _ -> assert False "invalid arithmetic is rejected"
     floatSum <- evalOrDie preludeContext "1.5 + 1"
-    assert (floatSum == VLit (LitFloat 2.5)) "mixed int/float arithmetic coerces to float"
+    assert (floatSum == VLit (floatLiteral 2.5)) "mixed int/float arithmetic coerces to float"
     polymorphicContext <- defineOrDie inferredContext2 "myId x = x\nmyApply f x = f x"
     assertType polymorphicContext "myId" "{a :: Type} -> (x :: a) -> a"
     assertType polymorphicContext "myApply" "{a :: Type} -> {b :: Type} -> (f :: a -> b) -> (x :: a) -> b"
@@ -148,6 +230,7 @@ testInference = do
              in assert ("primitive type 'Int'" `Text.isInfixOf` rendered) ("primitive non-exhaustive match prints 'Int': " ++ Text.unpack rendered)
         Right _ -> assert False "non-exhaustive primitive case should fail"
     testHoleContextAndCaseSplit preludeContext
+    testUniverseHint preludeContext
     pure preludeContext
 
 testHoleContextAndCaseSplit :: Context -> IO ()
@@ -174,9 +257,9 @@ testHoleContextAndCaseSplit preludeContext = do
     splitCtx <-
         defineOrDie preludeContext $
             Text.unlines
-                [ "data Vec (n :: Nat) (a :: Type) :: Type where"
-                , "  VNil :: Vec Zero a"
-                , "  VCons :: {k :: Nat} -> a -> Vec k a -> Vec (Succ k) a"
+                [ "data Vec (a :: Type) :: Nat -> Type where"
+                , "  VNil :: Vec a Zero"
+                , "  VCons :: {k :: Nat} -> a -> Vec a k -> Vec a (Succ k)"
                 , "data Fin :: Nat -> Type where"
                 , "  FZ :: {n :: Nat} -> Fin (Succ n)"
                 , "  FS :: {n :: Nat} -> Fin n -> Fin (Succ n)"
@@ -196,7 +279,7 @@ testHoleContextAndCaseSplit preludeContext = do
         length ls == 3 && "False -> ?" `Text.isInfixOf` joined && "True -> ?" `Text.isInfixOf` joined
     checkSplit "split List" "lenH :: List a -> Int\nlenH xs = ?h" "xs" $ \_ joined ->
         "[] -> ?" `Text.isInfixOf` joined && " : " `Text.isInfixOf` joined
-    checkSplit "split Vec (Succ n)" "vh :: Vec (Succ n) a -> a\nvh xs = ?h" "xs" $ \_ joined ->
+    checkSplit "split Vec (Succ n)" "vh :: Vec a (Succ n) -> a\nvh xs = ?h" "xs" $ \_ joined ->
         "VCons" `Text.isInfixOf` joined && not ("VNil" `Text.isInfixOf` joined)
     checkSplit "split Fin Zero" "fz :: Fin Zero -> Int\nfz x = ?h" "x" $ \ls _ ->
         ls == ["case x of {}"]
@@ -206,7 +289,7 @@ testHoleContextAndCaseSplit preludeContext = do
     badVecStmts <-
         orFail
             "badVec parse"
-            (parseProgram "badVec :: {a :: Type} -> (x :: Nat) -> (y :: Nat) -> Vec (addition x y) a -> Vec Zero a\nbadVec x y v = v")
+            (parseProgram "badVec :: {a :: Type} -> (x :: Nat) -> (y :: Nat) -> Vec a (addition x y) -> Vec a Zero\nbadVec x y v = v")
     case checkStatements splitCtx badVecStmts of
         Left diag ->
             let rendered = renderTypeDiagnostic Nothing Nothing diag
@@ -288,3 +371,20 @@ testBatch2Soundness preludeContext = do
     assert (null letInstGoals) "let-wrapped Instance leaves no unsolved goals"
     letInstVal <- evalOrDie letInstCtx "g 5 5"
     assert (letInstVal == VCon (Identifier "True") []) "let-wrapped Instance evaluates cleanly"
+
+-- | a mismatch between two type universes carries the note that universes are
+-- not cumulative, and a mismatch with the proposition sort does not.
+testUniverseHint :: Context -> IO ()
+testUniverseHint preludeContext = do
+    up <- renderedFailure "up :: Type 1\nup = Nat"
+    assert ("Expected: Type 1  |  Actual: Type" `Text.isInfixOf` up) ("the mismatch names both universes: " ++ Text.unpack up)
+    assert ("Universes are not cumulative" `Text.isInfixOf` up) ("the mismatch of two universes carries the hint: " ++ Text.unpack up)
+    assert (not ("ULift" `Text.isInfixOf` up)) "the hint names nothing that cannot be imported yet"
+    proposition <- renderedFailure "holder :: Prop\nholder = Nat"
+    assert (not ("Universes are not cumulative" `Text.isInfixOf` proposition)) ("a mismatch with the proposition sort has no universe hint: " ++ Text.unpack proposition)
+  where
+    renderedFailure source = do
+        statements <- orFail ("hint source " ++ Text.unpack source) (parseProgram source)
+        case checkStatements preludeContext statements of
+            Left diagnostic -> pure (renderTypeDiagnostic Nothing Nothing diagnostic)
+            Right _ -> assert False (Text.unpack source ++ " should be rejected") >> pure Text.empty

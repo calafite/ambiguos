@@ -1,7 +1,7 @@
 cabal-version:      3.4
 -- author: Walter Linhares
 -- created: 2026-10-31
--- modified: 2026-12-18
+-- modified: 2026-12-26
 name:               ambiguos
 version:            0.1.0.0
 license:            MIT
@@ -13,7 +13,10 @@ build-type:         Simple
 extra-source-files: rts/amb_rts.h
                     rts/amb_rts.c
                     rts/amb_main.c
+                    prelude.amb
+                    wellfounded.amb
                     test/runtime_abi_test.c
+                    test/fixtures/core-level-pairs.tsv
                     test/native_differential_harness.c
                     test/llvm_baseline_harness.c
                     test/llvm_driver_harness.c
@@ -66,23 +69,40 @@ library
                     , Compiler.LIR.Pretty
                     , Core.Check
                     , Core.Check.Case
+                    , Core.Check.Primitive
+                    , Core.Budget
+                    , Core.Finding
+                    , Core.Gate
+                    , Core.Explain
+                    , Core.BuiltinData
+                    , Core.IndexEquation
+                    , Core.Level
+                    , Core.RunFact
+                    , Core.DatatypeGroup
+                    , Core.DeclarationOrder
+                    , Core.Dictionary
                     , Core.Error
                     , Core.Term
+                    , Core.Lift
                     , Core.Lower
                     , Core.Syntax
+                    , Core.Termination
                     , Core.Validate
                     , Diagnostics
                     , Evaluation
                     , Evaluation.Value
                     , Evaluation.Primitive
                     , Evaluation.Eval
+                    , Evaluation.LocalBlock
                     , Evaluation.Quote
+                    , Evaluation.TypeSort
                     , Evaluation.Equality
                     , Evaluation.Strict
                     , Substitution.FreeVariables
                     , Substitution.Substitute
                     , Substitution.AlphaEquivalence
                     , Layout
+                    , FloatLiteral
                     , Lexer
                     , LiteralSemantics
                     , Parser
@@ -100,10 +120,21 @@ library
                     , TypeChecker.Diagnostics
                     , TypeChecker.Meta
                     , TypeChecker.Universe
+                    , TypeChecker.UniformParameters
                     , TypeChecker.Unify
+                    , TypeChecker.RecursionFailure
+                    , TypeChecker.RecursiveCalls
+                    , TypeChecker.RecursiveFields
+                    , TypeChecker.SizeChange
                     , TypeChecker.Termination
                     , TypeChecker.Mutual
                     , TypeChecker.PatternCheck
+                    , TypeChecker.PropGuard
+                    , TypeChecker.Irrelevance
+                    , TypeChecker.ProofErasure
+                    , TypeChecker.RunEnvironment
+                    , TypeChecker.CaseCongruence
+                    , TypeChecker.BuiltinData
                     , TypeChecker.CaseSplit
                     , TypeChecker.Elaboration
                     , TypeChecker.Operators
@@ -114,8 +145,9 @@ library
                     , TypeChecker.Declarations.Definition
                     , Module
                     , PatternMatch
-    other-modules:    Paths_ambiguos
                     , SourceResolution
+                    , StandardPrelude
+    other-modules:    Paths_ambiguos
     autogen-modules:  Paths_ambiguos
     build-depends:    base ^>=4.20.2.0
                     , text
@@ -125,6 +157,7 @@ library
                     , filepath
                     , bytestring
                     , process
+                    , template-haskell
     default-language: Haskell2010
 
 executable ambiguos
@@ -180,14 +213,81 @@ test-suite ambiguos-test
                     , CompilerTests
                     , CoreLowerTests
                     , CoreDataTests
+                    , DeclarationOrderTests
+                    , TerminationTests
+                    , CoreTerminationTests
+                    , CoreProofConversionTests
+                    , CoreReadingTests
+                    , BinderRenamingTests
+                    , BinderSeparationTests
+                    , AlphaEquivalenceTests
+                    , BoundedArithmeticTests
+                    , BranchOrderTests
+                    , BuiltinDataTests
+                    , CharacterTests
+                    , StandardData
+                    , StuckMatchTests
+                    , DatatypeGroupTests
+                    , CorePropTests
+                    , CoreIdentityTests
+                    , CoreDictionaryTests
+                    , CoreFunctionFieldTests
+                    , CoreQuotientTests
+                    , CorePropextTests
+                    , CoreAccessFixTests
+                    , CorePrimitiveTests
+                    , CoreLevelTests
+                    , CoreSortLevelTests
+                    , CoreIrrelevanceTests
+                    , CoreBudgetTests
+                    , CoreExplainTests
+                    , CoreTermTests
+                    , ClauseMeaningTests
+                    , FloatLiteralTests
+                    , CoreLocalRecursionTests
+                    , LocalDefinitionTests
+                    , MetavariableScopeTests
+                    , PreludeTrustTests
+                    , UnsolvedImplicitTests
+                    , SharedGlobalTests
+                    , WellFoundedTests
+                    , MeasureFixTests
+                    , FunctionFieldTests
+                    , ProbeSupport
+                    , PropGuardTests
+                    , CoreGateTests
+                    , PropextTests
+                    , AccessFixTests
+                    , ProofConversionTests
                     , CoreCaseTests
                     , CoreSpecialCaseTests
+                    , CoreConversionOperationTests
+                    , CoreIndexEquationTests
+                    , CoreNestedCaseTests
                     , CoreTests
+                    , CoreVoidCaseTests
+                    , CoreTextTests
+                    , EtaTests
                     , EvaluationTests
                     , Generator
+                    , GuardedUnfoldingTests
                     , InferenceTests
+                    , IdentityTests
+                    , QuotientTests
+                    , InjectivityTests
+                    , IrrelevanceTests
+                    , ModuleMergeTests
+                    , ProofErasureTests
+                    , OperatorMeaningTests
+                    , ReaderAgreementTests
+                    , SharedNameTests
+                    , PrimitiveQuoteTests
                     , PropertyTests
                     , Regressions
+                    , ExploitTests
+                    , RunCastTests
+                    , RunFactTests
+                    , RunProofTests
                     , RuntimeTests
                     , Repl.Commands
                     , Repl.Completion
@@ -198,6 +298,7 @@ test-suite ambiguos-test
                     , Repl.Statement
                     , Support
                     , SyntaxTests
+                    , TextIndexTests
     hs-source-dirs:   test app
     build-depends:    ambiguos
                     , base ^>=4.20.2.0

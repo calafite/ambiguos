@@ -1,5 +1,9 @@
 {-# LANGUAGE OverloadedStrings #-}
 
+-- author: Walter Linhares
+-- created: 2026-11-16
+-- modified: 2026-12-25
+
 module Parser.Pattern
     ( parseCasePattern
     , parseOperandPattern
@@ -9,6 +13,7 @@ import AST (Identifier (..), Literal (..), Pattern (..))
 import Control.Applicative (Alternative (..), many, optional)
 import Data.Char (isUpper)
 import qualified Data.Text as Text
+import FloatLiteral (floatFromNumber)
 import Lexer (PosToken (..), Token (..), isConstructorOperator)
 import Parser.Monad (Parser, consumeToken, expectToken, parseIdentifier, parseParenOp, peekPosToken, peekToken, separatedBy)
 
@@ -56,7 +61,7 @@ parsePatternAtom =
             mPt <- peekPosToken
             case mPt of
                 Just (PosToken _ (TokenNatural n)) -> consumeToken *> pure (PatLit (LitInt (fromInteger n)))
-                Just (PosToken _ (TokenFloat n)) -> consumeToken *> pure (PatLit (LitFloat n))
+                Just (PosToken _ (TokenFloat n)) -> consumeToken *> pure (PatLit (LitFloat (floatFromNumber n)))
                 Just (PosToken _ (TokenChar c)) -> consumeToken *> pure (PatLit (LitChar c))
                 Just (PosToken _ (TokenString s)) -> consumeToken *> pure (PatLit (LitString s))
                 Just (PosToken _ TokenUnderscore) -> consumeToken *> pure PatWild
@@ -87,7 +92,7 @@ parseNegativePattern = do
         Just (PosToken _ (TokenNatural n)) ->
             consumeToken *> pure (PatLit (LitInt (negate (fromInteger n))))
         Just (PosToken _ (TokenFloat n)) ->
-            consumeToken *> pure (PatLit (LitFloat (negate n)))
+            consumeToken *> pure (PatLit (LitFloat (floatFromNumber (negate n))))
         _ -> empty
 
 parseTupleOrParenPattern :: Parser Pattern
@@ -108,8 +113,17 @@ parseTupleOrParenPattern = do
                     expectToken TokenRightParen "')'"
                     pure first
 
+{- | parses one argument of a constructor pattern.
+a constructor in this place stands alone, and one with arguments needs parentheses, so that a pair of
+zero and a variable has two arguments.
+-}
 parsePatternArgument :: Parser Pattern
-parsePatternArgument = parsePatternAtom
+parsePatternArgument = do
+    next <- peekToken
+    case next of
+        Just TokenKeywordRefl -> consumeToken *> pure (PatCon (Identifier "Refl") [])
+        Just (TokenIdentifier name) | constructorName name -> consumeToken *> pure (PatCon name [])
+        _ -> parsePatternAtom
 
 parseListPattern :: Parser Pattern
 parseListPattern = do

@@ -2,7 +2,7 @@
 
 -- author: Walter Linhares
 -- created: 2026-12-07
--- modified: 2026-12-18
+-- modified: 2026-12-25
 
 module CompilerLCNFTests (testCompilerLCNF) where
 
@@ -17,7 +17,7 @@ import Compiler.LIR.Eval (EvalError (..))
 import qualified Data.Map.Strict as Map
 import qualified Data.Text as Text
 import GHC.Float (castWord64ToDouble)
-import Support (assert)
+import Support (assert, floatLiteral)
 
 var :: Int -> VarId
 var = VarId
@@ -162,11 +162,11 @@ testCompilerLCNF = do
     assert
         (rejects [x0] (CCase (var 0) [AltLit (LitInt 1) CUnreachable, AltLit (LitInt 1) CUnreachable]) [LCNFDuplicateLiteralAlt f (LitInt 1)])
         "duplicate literal alternatives"
-    let nan = LitFloat (castWord64ToDouble 0x7FF8000000000000)
+    let nan = floatLiteral (castWord64ToDouble 0x7FF8000000000000)
         floatCase literals = lintBody [x0] (CCase (var 0) ([AltLit literal CUnreachable | literal <- literals] ++ [AltDefault CUnreachable]))
     assert (floatCase [nan] == Right () && floatCase [nan, nan] == Right ()) "NaN alternatives never overlap"
-    assert (floatCase [LitFloat 0.0, LitFloat (-0.0)] == Right ()) "signed-zero patterns do not overlap"
-    assert (floatCase [LitFloat 1.5, LitFloat 2.5] == Right ()) "distinct floats do not overlap"
+    assert (floatCase [floatLiteral 0.0, floatLiteral (-0.0)] == Right ()) "signed-zero patterns do not overlap"
+    assert (floatCase [floatLiteral 1.5, floatLiteral 2.5] == Right ()) "distinct floats do not overlap"
     assert
         (rejects [x0] (CCase (var 0) [AltLit (LitInt 1) CUnreachable, AltLit (LitInt 1) CUnreachable, AltLit (LitInt 1) CUnreachable]) [LCNFDuplicateLiteralAlt f (LitInt 1), LCNFDuplicateLiteralAlt f (LitInt 1)])
         "each later repeat is reported"
@@ -357,7 +357,7 @@ testEvaluator = do
     assert
         (evalLCNF cmodule (Identifier "effect") [] == Left (LCNFPrimitiveFailure (UnsupportedPrimitive (LPrimIO IOGetLine))))
         "the pure LCNF evaluator rejects forced IO"
-    let floatBranches = [AltLit (LitFloat 0.0) (CReturn (int 1)), AltDefault (CReturn (int 2))]
+    let floatBranches = [AltLit (floatLiteral 0.0) (CReturn (int 1)), AltDefault (CReturn (int 2))]
         floatCase = declaration (Identifier "floatCase") [param 0] RBoxed (CCase (var 0) floatBranches)
         floatModule = moduleOf [floatCase]
         constantCase =
@@ -365,9 +365,9 @@ testEvaluator = do
                 (Identifier "constantCase")
                 []
                 RBoxed
-                (CLet (param 0) (LValArg (ALit (LitFloat (-0.0)))) (CCase (var 0) floatBranches))
+                (CLet (param 0) (LValArg (ALit (floatLiteral (-0.0)))) (CCase (var 0) floatBranches))
         constantModule = moduleOf [constantCase]
-        negativeZeroValue = CValLit (LitFloat (-0.0))
+        negativeZeroValue = CValLit (floatLiteral (-0.0))
     assert (evalLCNF floatModule (Identifier "floatCase") [negativeZeroValue] == Right (CValLit (LitInt 2))) "LCNF float matching distinguishes signed zero"
     case simplifyLCNF constantModule of
         Right (simplifiedModule, _) -> do

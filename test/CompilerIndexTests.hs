@@ -3,7 +3,7 @@
 {-
 author: Walter Linhares
 created: 2026-12-07
-modified: 2026-12-18
+modified: 2026-12-23
 -}
 
 module CompilerIndexTests (testCompilerIndex) where
@@ -29,15 +29,15 @@ import TypeChecker (Context (..))
 indexedSource :: Text.Text
 indexedSource =
     Text.unlines
-        [ "data Vec (n :: Nat) (a :: Type) :: Type where"
-        , "  VNil :: Vec Zero a"
-        , "  VCons :: {k :: Nat} -> a -> Vec k a -> Vec (Succ k) a"
-        , "vhead :: Vec (Succ n) a -> a"
+        [ "data Vec (a :: Type) :: Nat -> Type where"
+        , "  VNil :: Vec a Zero"
+        , "  VCons :: {k :: Nat} -> a -> Vec a k -> Vec a (Succ k)"
+        , "vhead :: Vec a (Succ n) -> a"
         , "vhead (VCons x _) = x"
-        , "vappend :: Vec n a -> Vec m a -> Vec (addition n m) a"
+        , "vappend :: Vec a n -> Vec a m -> Vec a (addition n m)"
         , "vappend VNil ys = ys"
         , "vappend (VCons x xs) ys = VCons x (vappend xs ys)"
-        , "vmap :: (a -> b) -> Vec n a -> Vec n b"
+        , "vmap :: (a -> b) -> Vec a n -> Vec b n"
         , "vmap _ VNil = VNil"
         , "vmap f (VCons x xs) = VCons (f x) (vmap f xs)"
         , "data Fin :: Nat -> Type where"
@@ -48,26 +48,26 @@ indexedSource =
         , "finToNat (FS k) = Succ (finToNat k)"
         , "indexValue :: {n :: Nat} -> Nat"
         , "indexValue = \\{n} -> n"
-        , "idxOf :: {a :: Type} -> {n :: Nat} -> Vec n a -> Nat"
+        , "idxOf :: {a :: Type} -> {n :: Nat} -> Vec a n -> Nat"
         , "idxOf = \\{a} {n} _ -> n"
-        , "tailIdx :: {a :: Type} -> {n :: Nat} -> Vec (Succ n) a -> Nat"
+        , "tailIdx :: {a :: Type} -> {n :: Nat} -> Vec a (Succ n) -> Nat"
         , "tailIdx (VCons _ xs) = idxOf xs"
-        , "lenRec :: {a :: Type} -> {n :: Nat} -> Vec n a -> Nat"
+        , "lenRec :: {a :: Type} -> {n :: Nat} -> Vec a n -> Nat"
         , "lenRec VNil = Zero"
         , "lenRec (VCons _ xs) = Succ (lenRec xs)"
-        , "passIdx :: {a :: Type} -> {n :: Nat} -> Vec n a -> Nat"
+        , "passIdx :: {a :: Type} -> {n :: Nat} -> Vec a n -> Nat"
         , "passIdx v = idxOf v"
-        , "callsObserver :: Vec (Succ (Succ Zero)) Int -> Nat"
+        , "callsObserver :: Vec Int (Succ (Succ Zero)) -> Nat"
         , "callsObserver v = idxOf v"
         ]
 
 lenIdxSource :: Text.Text
 lenIdxSource =
     Text.unlines
-        [ "lenIdx :: {a :: Type} -> {n :: Nat} -> Vec n a -> Nat"
+        [ "lenIdx :: {a :: Type} -> {n :: Nat} -> Vec a n -> Nat"
         , "lenIdx VNil = Zero"
         , "lenIdx (VCons _ xs) = Succ (idxOf xs)"
-        , "badPass :: {a :: Type} -> {n :: Nat} -> Vec n a -> Nat"
+        , "badPass :: {a :: Type} -> {n :: Nat} -> Vec a n -> Nat"
         , "badPass VNil = Zero"
         , "badPass (VCons _ xs) = Succ (passIdx xs)"
         ]
@@ -113,8 +113,8 @@ testCompilerIndex prelude = do
                     == Right (value m "VCons" [LValLit (LitInt 2), value m "VCons" [LValLit (LitInt 3), value m "VNil" []]])
                     && evaluates m "vappend (VCons 1 VNil) (VCons 2 VNil)"
                         == Right (value m "VCons" [LValLit (LitInt 1), value m "VCons" [LValLit (LitInt 2), value m "VNil" []]])
-                    && evaluates m "finToNat (FS FZ)" == Right (nat m 1)
-                    && evaluates m "finToNat FZ" == Right (nat m 0)
+                    && evaluates m "finToNat (FS (FZ {Zero}))" == Right (nat m 1)
+                    && evaluates m "finToNat (FZ {Zero})" == Right (nat m 0)
             Left _ -> False
         )
         "indexed-family functions evaluate"

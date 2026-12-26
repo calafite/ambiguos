@@ -1,0 +1,10 @@
+-- author: Walter Linhares
+-- created: 2026-12-23
+-- modified: 2026-12-23
+import prelude
+
+data Both (p q :: Prop) :: Prop where
+    MkBoth :: p -> q -> Both p q
+
+partial loopBoth :: Both (Id Nat Zero Zero) (Id Nat Zero Zero) -> Both (Id Nat Zero Zero) (Id Nat Zero Zero)
+loopBoth p = loopBoth p

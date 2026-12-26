@@ -1,5 +1,9 @@
 {-# LANGUAGE OverloadedStrings #-}
 
+-- author: Walter Linhares
+-- created: 2026-11-16
+-- modified: 2026-12-23
+
 module Parser.Decl
     ( groupStatements
     , statementParser
@@ -136,7 +140,7 @@ parseRecordDeclarationRest env = do
   where
     parseSimpleDataParameter = do
         p <- parseIdentifier
-        pure [(Explicit, p, Universe (UFixed (-1)))]
+        pure [(Explicit, p, Universe TypeLevel)]
 
     parseConstructorClause = do
         ident <- parseIdentifier
@@ -158,7 +162,7 @@ parseClassDeclarationRest env = do
     expectToken TokenLeftBrace "'{'"
     methods <- blockItems1 "a class method" parseMethod
     expectToken TokenRightBrace "'}'"
-    pure (ClassDeclaration name (map normalizeTypeSugar superclasses) (concat params) (Universe (UFixed (-1)))
+    pure (ClassDeclaration name (map normalizeTypeSugar superclasses) (concat params) (Universe TypeLevel)
         [RecordField method (normalizeTypeSugar methodType) | (method, methodType, _) <- methods]
         [(method, [Clause method [] [GuardedRhs [] body] [] | Just body <- [defaultBody]]) | (method, _, defaultBody) <- methods])
   where
@@ -204,7 +208,7 @@ parseInstanceDeclarationRest env = do
         declaredParams = concat paramGroups
         boundNames = Set.fromList [name | (_, name, _) <- declaredParams]
         inferredParams =
-            [ (Implicit, name, Universe (UFixed (-1)))
+            [ (Implicit, name, Universe TypeLevel)
             | name@(Identifier text) <- Set.toList (Set.unions (map freeVariables constraints ++ [freeVariables targetType]))
             , maybe False (isLower . fst) (Text.uncons text)
             , Set.notMember name boundNames
@@ -387,7 +391,7 @@ parseDataDeclarationRest env = do
         Just () -> do
             constrs <- parseSimpleConstructors resultType
             derived <- parseDerivingClause
-            pure (DataDeclaration name params (Universe (UFixed (-1))) constrs derived)
+            pure (DataDeclaration name params (Universe TypeLevel) constrs derived)
         Nothing -> do
             expectToken TokenDoubleColon "'::'"
             univ <- expressionParser env
@@ -400,7 +404,7 @@ parseDataDeclarationRest env = do
   where
     parseSimpleDataParameter = do
         p <- parseIdentifier
-        pure [(Explicit, p, Universe (UFixed (-1)))]
+        pure [(Explicit, p, Universe TypeLevel)]
 
     parseSimpleConstructors resultType = do
         first <- parseSimpleConstructor resultType
@@ -527,7 +531,7 @@ parseTypeAlias env = do
   where
     simpleParam = do
         p <- parseIdentifier
-        pure [(Explicit, p, Universe (UFixed (-1)))]
+        pure [(Explicit, p, Universe TypeLevel)]
 
 parseEquationLhs :: FixityEnv -> Parser ([Pattern], [(Identifier, Expression)])
 parseEquationLhs env = parseLhs [] []

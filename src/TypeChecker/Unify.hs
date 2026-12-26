@@ -1,8 +1,12 @@
 {-# LANGUAGE OverloadedStrings #-}
 
+-- author: Walter Linhares
+-- created: 2026-11-16
+-- modified: 2026-12-26
+
 module TypeChecker.Unify
     ( unify
-    , unifySubtype
+    , interchangeableProofs
     , instantiateLeadingImplicits
     , resolveInstance
     , resolveOrDeferInstance
@@ -14,21 +18,26 @@ module TypeChecker.Unify
 import AST
     ( Expression (..)
     , Identifier (..)
+    , UniverseLevel (..)
     , Visibility (..)
     )
 import Control.Monad.State.Strict (get, gets, modify, put)
-import Control.Monad (foldM)
+import Control.Monad (foldM, when)
 import qualified Data.Map.Strict as Map
 import qualified Data.Set as Set
-import Evaluation (areDefinitionallyEqual)
-import Substitution (alphaEquivalent, freeVariables, freshIdentifier, substitute)
+import Substitution (alphaEquivalent, freeVariables, substitute)
+import TypeChecker.CaseCongruence (AlignedBranch (..), alignBranches)
+import TypeChecker.Irrelevance (proofTypes, withUnknownBinders)
 import TypeChecker.Meta
-    ( checkPatternSpine
+    ( applyCodomain
+    , checkPatternSpine
     , freshMeta
-    , freshNamedMeta
+    , freshDeclaredMeta
+    , markMetaDeclared
     , isLinear
     , pruneMetas
     , solvePattern
+    , orderedMetaIds
     , stripLocated
     , unfoldApp
     , zonk
@@ -40,15 +49,22 @@ import TypeChecker.Types
     , MetaInfo (..)
     , TypeError (..)
     , UnivConstraint (..)
+    , definitionallyEqual
     , extendContextType
+    , freshLocal
+    , openBinder
     , throwError
-    , weakHeadNormalType
     , typeConstructorContext
+    , weakHeadNormalType
     , tryElab
     , catchElab
     )
-import TypeChecker.Universe (addUnivConstraint)
+import TypeChecker.Universe (addUnivConstraint, isPropLevel)
 
+{- | make two expressions definitionally equal, solving metavariables on the way.
+universe levels relate through constraints, except that distinct fixed levels,
+including the proposition sort and a type universe, are a mismatch.
+-}
 unify :: Context -> Expression -> Expression -> Elab ()
 unify ctx e1 e2 = do
     z1 <- zonk (stripLocated e1)
@@ -84,6 +100,9 @@ unify ctx e1 e2 = do
                                                 Just escaped -> throwError (ScopeEscapeFailed i escaped (MetaVar j))
                                                 Nothing -> do
                                                     kExpr <- freshMeta prunedCtx zPrunedExp
+                                                    case kExpr of
+                                                        MetaVar kId -> when (metaIsDeclared infoI || metaIsDeclared infoJ) (markMetaDeclared kId)
+                                                        _ -> pure ()
                                                     solvePattern ctx i [] kExpr
                                                     solvePattern ctx j [] kExpr
                     _ -> solvePattern ctx i [] (MetaVar j)
@@ -97,45 +116,75 @@ unify ctx e1 e2 = do
             | Just spineVars <- checkPatternSpine reg ctx j sp2
             , isLinear spineVars ->
                 tryElab (solvePattern ctx j spineVars z1) (unfoldAndRetry z1 z2)
-        (Universe l1, [], Universe l2, []) -> do
-            addUnivConstraint (ULeq l1 l2)
-            addUnivConstraint (ULeq l2 l1)
-        _ -> case (z1, z2) of
-            (Application v1 f1 a1, Application v2 f2 a2)
-                | v1 == v2 ->
-                    tryElab
-                        ( do
-                            unify ctx f1 f2
-                            unify ctx a1 a2
-                        )
-                        (unfoldAndRetry z1 z2)
-            (Pi v1 p1 d1 c1, Pi v2 p2 d2 c2)
-                | v1 == v2 ->
-                    tryElab
-                        ( do
-                            unify ctx d1 d2
-                            if p1 == p2
-                                then unify (extendContextType p1 d1 ctx) c1 c2
-                                else do
-                                    let fresh = freshIdentifier p1 (Set.union (freeVariables c1) (freeVariables c2))
-                                        extCtx = extendContextType fresh d1 ctx
-                                    unify extCtx (substitute p1 (Variable fresh) c1) (substitute p2 (Variable fresh) c2)
-                        )
-                        (unfoldAndRetry z1 z2)
-            (Identity, Identity) -> pure ()
-            (Reflexivity, Reflexivity) -> pure ()
-            (J, J) -> pure ()
-            (VoidType, VoidType) -> pure ()
-            (Abort, Abort) -> pure ()
-            (ByRun b1, ByRun b2) -> unify ctx b1 b2
-            (PrimType p1, PrimType p2) | p1 == p2 -> pure ()
-            (Variable x, Variable y) | x == y -> pure ()
-            _ -> unfoldAndRetry z1 z2
+        (Universe l1, [], Universe l2, []) -> unifyUniverses l1 l2
+        _ -> do
+            settled <- settledWithoutUnfolding ctx z1 z2
+            if settled then pure () else unifyStructure z1 z2
   where
+    {- | compare two expressions that differ after the quick checks, by their
+    outermost structure, falling back to unfolding definitions. a case ignores
+    its motive here, as the value comparison it falls back to does. -}
+    unifyStructure :: Expression -> Expression -> Elab ()
+    unifyStructure z1 z2 = case (z1, z2) of
+        (Application v1 f1 a1, Application v2 f2 a2)
+            | v1 == v2 ->
+                tryElab
+                    ( do
+                        unify ctx f1 f2
+                        unify ctx a1 a2
+                    )
+                    (unfoldAndRetry z1 z2)
+        (Pi v1 p1 d1 c1, Pi v2 p2 d2 c2)
+            | v1 == v2 ->
+                tryElab
+                    ( do
+                        unify ctx d1 d2
+                        unifyUnderBinder ctx d1 (p1, c1) (p2, c2)
+                    )
+                    (unfoldAndRetry z1 z2)
+        (Lambda v1 _ (Just _) _, Lambda v2 _ (Just _) _)
+            | v1 == v2
+            , null (orderedMetaIds z1)
+            , null (orderedMetaIds z2) ->
+                agreeOrUnfold z1 z2
+        (Lambda visibility param (Just domain) body, other)
+            | not (isLambdaExpression other) ->
+                tryElab (unifyEta ctx visibility param domain body other False) (unfoldAndRetry z1 z2)
+        (other, Lambda visibility param (Just domain) body)
+            | not (isLambdaExpression other) ->
+                tryElab (unifyEta ctx visibility param domain body other True) (unfoldAndRetry z1 z2)
+        (Case _ _ branches1, Case _ _ branches2)
+            | null (orderedMetaIds z1)
+            , null (orderedMetaIds z2)
+            , Just _ <- alignBranches branches1 branches2 ->
+                agreeOrUnfold z1 z2
+        (Identity, Identity) -> pure ()
+        (Reflexivity, Reflexivity) -> pure ()
+        (J, J) -> pure ()
+        (Quotient left, Quotient right) | left == right -> pure ()
+        (Axiom left, Axiom right) | left == right -> pure ()
+        (Access left, Access right) | left == right -> pure ()
+        (VoidType, VoidType) -> pure ()
+        (Abort, Abort) -> pure ()
+        (ByRun b1, ByRun b2) -> unify ctx b1 b2
+        (PrimType p1, PrimType p2) | p1 == p2 -> pure ()
+        (Variable x, Variable y) | x == y -> pure ()
+        _ -> unfoldAndRetry z1 z2
+
+    {- | compare two functions or two stuck cases that hold no metavariables.
+
+    a comparison that only differs in proofs is settled without unfolding
+    anything, and every other pair is unfolded and compared as before. -}
+    agreeOrUnfold :: Expression -> Expression -> Elab ()
+    agreeOrUnfold z1 z2 = do
+        agreed <- agreeUpToProofs ctx z1 z2
+        if agreed then pure () else unfoldAndRetry z1 z2
+
+    {- | unfold definitions on both sides and compare again, solving a
+    metavariable head when one side has one. -}
     unfoldAndRetry :: Expression -> Expression -> Elab ()
     unfoldAndRetry t1 t2 = do
-        let env = contextEnv (typeConstructorContext ctx)
-            w1 = weakHeadNormalType ctx t1
+        let w1 = weakHeadNormalType ctx t1
             w2 = weakHeadNormalType ctx t2
             (wh1, wsp1) = unfoldApp w1
             (wh2, wsp2) = unfoldApp w2
@@ -143,7 +192,7 @@ unify ctx e1 e2 = do
                 if not (alphaEquivalent w1 t1) || not (alphaEquivalent w2 t2)
                     then unify ctx w1 w2
                     else
-                        if areDefinitionallyEqual env w1 w2
+                        if definitionallyEqual ctx w1 w2
                             then pure ()
                             else throwError (TypeMismatch t2 t1)
         reg <- gets metaRegistry
@@ -156,20 +205,166 @@ unify ctx e1 e2 = do
                 | Just spineVars <- checkPatternSpine reg ctx j wsp2
                 , isLinear spineVars ->
                     tryElab (solvePattern ctx j spineVars w1) fallbackDefEq
-            (Universe l1, [], Universe l2, []) -> do
-                addUnivConstraint (ULeq l1 l2)
-                addUnivConstraint (ULeq l2 l1)
+            (Universe l1, [], Universe l2, []) -> unifyUniverses l1 l2
             _ -> fallbackDefEq
 
-unifySubtype :: Context -> Expression -> Expression -> Elab ()
-unifySubtype ctx e1 e2 = do
-    z1 <- zonk (stripLocated e1)
-    z2 <- zonk (stripLocated e2)
-    case (z1, z2) of
-        (Universe l1, Universe l2) -> addUnivConstraint (ULeq l1 l2)
-        _ -> case (weakHeadNormalType ctx z1, weakHeadNormalType ctx z2) of
-            (Universe l1, Universe l2) -> addUnivConstraint (ULeq l1 l2)
-            _ -> unify ctx z1 z2
+{- | unify a function written as a lambda with any other expression, by the eta rule.
+
+the other expression is applied to a fresh variable of the lambda's domain and the result is
+unified with the body of the lambda, so a metavariable on either side can be solved. the flag
+tells whether the lambda was the second expression, so the unifier keeps the order of its
+arguments. the comparison goes under the binder of the lambda and so ends.
+-}
+unifyEta :: Context -> Visibility -> Identifier -> Expression -> Expression -> Expression -> Bool -> Elab ()
+unifyEta context visibility param domain body other lambdaIsSecond = do
+    fresh <- freshLocal param
+    let innerContext = extendContextType fresh domain context
+        renamedBody = substitute param (Variable fresh) body
+        applied = Application visibility other (Variable fresh)
+    if lambdaIsSecond
+        then unify innerContext applied renamedBody
+        else unify innerContext renamedBody applied
+
+-- | tell whether an expression is a lambda, looking through source locations.
+isLambdaExpression :: Expression -> Bool
+isLambdaExpression expression = case stripLocated expression of
+    Lambda{} -> True
+    _ -> False
+
+{- | unify the bodies of two binders over one domain.
+
+both bodies are read over one new variable, whatever the names of the two binders are.
+-}
+unifyUnderBinder :: Context -> Expression -> (Identifier, Expression) -> (Identifier, Expression) -> Elab ()
+unifyUnderBinder context domain leftBinder rightBinder = do
+    (opened, left, right) <- openTogether context leftBinder rightBinder
+    unify (extendContextType opened domain context) left right
+
+{- | brings two binders into scope as one new variable and returns both bodies over it.
+the variable differs from everything in the context and from everything a metavariable of the bodies
+can mention, so a solution never takes it for another one. two copies of one binder may hold a
+metavariable that was made below it, and those keep their number, see openBinder.
+-}
+openTogether :: Context -> (Identifier, Expression) -> (Identifier, Expression) -> Elab (Identifier, Expression, Expression)
+openTogether context (leftName, leftBody) (rightName, rightBody) = do
+    opened <- if leftName == rightName then openBinder context leftName [leftBody, rightBody] else freshLocal leftName
+    pure (opened, renamed leftName opened leftBody, renamed rightName opened rightBody)
+  where
+    renamed old new body
+        | old == new = body
+        | otherwise = substitute old (Variable new) body
+
+{- | tell whether two expressions are equal once proofs are taken as interchangeable.
+
+the walk goes down both expressions together without unfolding any definition
+and without solving anything. at each pair it accepts identical terms, then two
+proofs of one proposition, then two terms with the same value, and otherwise
+needs both to have the same outer form and agree in every part. a pair of
+binders agrees when their domains agree and their bodies agree under one
+shared name, and a pair of cases when the scrutinees and every branch agree
+under the variables the patterns bind. a pair with different forms does not
+agree, and the caller falls back to unfolding. because the work at a pair never
+repeats the work of its parts, the cost stays small however deep the terms are.
+-}
+agreeUpToProofs :: Context -> Expression -> Expression -> Elab Bool
+agreeUpToProofs context left right
+    | alphaEquivalent left right = pure True
+    | otherwise = do
+        interchangeable <- interchangeableProofs context left right
+        if interchangeable || sameValue then pure True else agreeInParts context (stripLocated left) (stripLocated right)
+  where
+    sameValue = definitionallyEqual context left right
+
+-- | tell whether two expressions of one outer form agree in every part.
+agreeInParts :: Context -> Expression -> Expression -> Elab Bool
+agreeInParts context left right = case (left, right) of
+    (Application leftVisibility leftFunction leftArgument, Application rightVisibility rightFunction rightArgument)
+        | leftVisibility == rightVisibility ->
+            allAgree
+                [ agreeUpToProofs context leftFunction rightFunction
+                , agreeUpToProofs context leftArgument rightArgument
+                ]
+    (Lambda leftVisibility leftName (Just leftDomain) leftBody, Lambda rightVisibility rightName (Just rightDomain) rightBody)
+        | leftVisibility == rightVisibility -> agreeBinders leftDomain rightDomain (leftName, leftBody) (rightName, rightBody)
+    (Pi leftVisibility leftName leftDomain leftBody, Pi rightVisibility rightName rightDomain rightBody)
+        | leftVisibility == rightVisibility -> agreeBinders leftDomain rightDomain (leftName, leftBody) (rightName, rightBody)
+    (Case leftScrutinee _ leftBranches, Case rightScrutinee _ rightBranches)
+        | Just aligned <- alignBranches leftBranches rightBranches ->
+            allAgree (agreeUpToProofs context leftScrutinee rightScrutinee : map agreeBranch aligned)
+    _ -> pure False
+  where
+    agreeBinders leftDomain rightDomain leftBinder rightBinder =
+        allAgree
+            [ agreeUpToProofs context leftDomain rightDomain
+            , agreeUnderBinder context leftDomain leftBinder rightBinder
+            ]
+    agreeBranch branch =
+        agreeUpToProofs (withUnknownBinders (alignedBinders branch) context) (alignedLeft branch) (alignedRight branch)
+
+-- | tell whether the bodies of two binders over one domain agree under one shared name.
+agreeUnderBinder :: Context -> Expression -> (Identifier, Expression) -> (Identifier, Expression) -> Elab Bool
+agreeUnderBinder context domain leftBinder rightBinder = do
+    (opened, left, right) <- openTogether context leftBinder rightBinder
+    agreeUpToProofs (extendContextType opened domain context) left right
+
+-- | run comparisons in order and stop at the first one that does not agree.
+allAgree :: [Elab Bool] -> Elab Bool
+allAgree [] = pure True
+allAgree (comparison : rest) = do
+    agreed <- comparison
+    if agreed then allAgree rest else pure False
+
+{- | accept two expressions that need no unfolding to be equal.
+
+this runs before any definition is unfolded, in the order the reference checker
+uses: identical terms first, then two proofs of one proposition. it keeps a
+comparison of large proofs from walking their definitions. it solves nothing,
+so a term holding an unsolved metavariable is left to the structural rules.
+-}
+settledWithoutUnfolding :: Context -> Expression -> Expression -> Elab Bool
+settledWithoutUnfolding context left right
+    | alphaEquivalent left right = pure True
+    | otherwise = interchangeableProofs context left right
+
+{- | tell whether two expressions are proofs of one proposition.
+
+proofs of the same proposition are definitionally equal. the first expression's
+type is read from the context and must live in the proposition sort, and the
+second expression's type must unify with it. the unification runs on a copy of
+the state, so a failed or successful comparison leaves no trace. anything the
+elaborator cannot read, or any unsolved metavariable, answers no. in the two
+types a name that a proposition shares with its proof is the proposition: read
+as the proof it would ask for its own type again without an end.
+-}
+interchangeableProofs :: Context -> Expression -> Expression -> Elab Bool
+interchangeableProofs context left right = do
+    solvedLeft <- zonk left
+    solvedRight <- zonk right
+    case proofTypes context solvedLeft solvedRight of
+        Nothing -> pure False
+        Just (leftType, rightType) -> do
+            saved <- get
+            agreed <- catchElab (unify (typeConstructorContext context) leftType rightType >> pure True) (const (pure False))
+            put saved
+            pure agreed
+
+{- | make two sorts equal, since a type universe is not a member of another.
+the sort of propositions is never a type universe, and two fixed levels that
+differ are a mismatch at once, so a caller that tries one reading after
+another sees the failure instead of a constraint that fails at the end. the
+first sort is the actual one and the second the expected one, which is the
+order the mismatch diagnostic reports.
+-}
+unifyUniverses :: UniverseLevel -> UniverseLevel -> Elab ()
+unifyUniverses actual expected
+    | isPropLevel actual /= isPropLevel expected = mismatch
+    | otherwise = case (actual, expected) of
+        (UFixed actualLevel, UFixed expectedLevel) | actualLevel /= expectedLevel -> mismatch
+        _ -> do
+            addUnivConstraint (ULeq actual expected)
+            addUnivConstraint (ULeq expected actual)
+  where
+    mismatch = throwError (TypeMismatch (Universe expected) (Universe actual))
 
 instantiateLeadingImplicits :: Context -> Expression -> Expression -> Elab (Expression, Expression)
 instantiateLeadingImplicits context expr exprType = do
@@ -177,14 +372,14 @@ instantiateLeadingImplicits context expr exprType = do
     let whnfType = weakHeadNormalType context zonkedType
     case whnfType of
         Pi Implicit param domain codomain -> do
-            meta <- freshNamedMeta (Just param) context domain
+            meta <- freshDeclaredMeta (Just param) context domain
             let newExpr = Application Implicit expr meta
-                newType = substitute param meta codomain
+            newType <- applyCodomain param meta codomain
             instantiateLeadingImplicits context newExpr newType
         Pi Instance param domain codomain -> do
             instanceExpr <- resolveOrDeferInstance context domain
             let newExpr = Application Instance expr instanceExpr
-                newType = substitute param instanceExpr codomain
+            newType <- applyCodomain param instanceExpr codomain
             instantiateLeadingImplicits context newExpr newType
         _ ->
             pure (expr, zonkedType)
@@ -251,10 +446,10 @@ requireNoPendingInstances = do
         [] -> pure ()
         (_, _, constraint) : _ -> zonk constraint >>= throwError . NoInstanceFound
 
--- | Resolve a type class instance for `domain` (e.g. `Eq Int`, `Ord a`).
--- Searches local context (including superclass projections up to depth limit),
+-- | resolve a type class instance for `domain` (e.g. `Eq Int`, `Ord a`).
+-- searches local context (including superclass projections up to depth limit),
 -- then global instances (rejecting ambiguous matches).
--- Handles constrained instances (`C a => D b`) by recursively resolving the
+-- handles constrained instances (`C a => D b`) by recursively resolving the
 -- constraint, deferring subgoals whose type arguments still contain unsolved metas.
 resolveInstanceDepth :: Context -> Int -> Expression -> Elab Expression
 resolveInstanceDepth _ depth dom | depth <= 0 = throwError (NoInstanceFound dom)
@@ -367,7 +562,7 @@ findLocalOrSuperclass context depth dom = do
         let whnf = weakHeadNormalType context normalized
         case whnf of
             Pi Implicit param domain codomain -> do
-                meta <- freshMeta context domain
+                meta <- freshDeclaredMeta Nothing context domain
                 instantiateImplicit (Application Implicit expr meta) (substitute param meta codomain)
             _ -> pure (expr, whnf)
 
@@ -391,7 +586,7 @@ tryCandidate context depth name dom = do
         let whnf = weakHeadNormalType context normalized
         case whnf of
             Pi Implicit param domain codomain -> do
-                meta <- freshNamedMeta (Just param) context domain
+                meta <- freshDeclaredMeta (Just param) context domain
                 instantiateCandidate (Application Implicit expr meta) (substitute param meta codomain)
             _ -> pure (expr, whnf)
 

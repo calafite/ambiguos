@@ -3,7 +3,7 @@
 {-
 author: Walter Linhares
 created: 2026-11-29
-modified: 2026-12-18
+modified: 2026-12-26
 -}
 
 module Evaluation.Quote (
@@ -14,17 +14,17 @@ module Evaluation.Quote (
     normalize,
 ) where
 
-import AST (CaseBranch (..), Clause (..), Expression (..), Guard (..), GuardedRhs (..), Identifier (..), Statement (..), Visibility (..))
+import AST (AccessConstant (..), CaseBranch (..), Clause (..), Expression (..), Guard (..), GuardedRhs (..), Identifier (..), Literal (..), Pattern (..), PrimOp, QuotientConstant (..), Statement (..), Visibility (..))
 import Data.Map.Strict (Map)
 import qualified Data.Map.Strict as Map
 import Data.Set (Set)
 import qualified Data.Set as Set
 import qualified Data.Text as Text
 import Evaluation.Eval (evaluate, instantiateClosure)
-import Evaluation.Primitive (primitiveArity)
-import Evaluation.Value (Closure (..), Environment, Neutral (..), Value (..), environmentEntries, environmentLookup, environmentNames, unwrapGlued)
+import Evaluation.Primitive (primitiveArity, primitiveVisibilities)
+import Evaluation.Value (Closure (..), Environment, Neutral (..), Value (..), castsAreErased, environmentEntries, environmentLookup, environmentNames, unwrapGlued)
 import SourceResolution (resolveExpression)
-import Substitution (freeVariables, freshIdentifier, patternBindings, statementBindings, substitute)
+import Substitution (freeVariables, freshIdentifier, patternBindings, statementBindings, substitute, substituteAll)
 
 data QuoteResult = QuoteResult
     { qrFreeVars :: !(Set Identifier)
@@ -52,6 +52,11 @@ combineQR f r1 r2 =
 foldAppExplicit :: Expression -> [QuoteResult] -> QuoteResult
 foldAppExplicit headExpr =
     foldl (combineQR (Application Explicit)) (pureQR headExpr)
+
+-- | builds the application of a primitive operation, whose type arguments are hidden.
+foldPrimitive :: PrimOp -> [QuoteResult] -> QuoteResult
+foldPrimitive operation args =
+    foldl (\function (visibility, argument) -> combineQR (Application visibility) function argument) (pureQR (PrimOp operation)) (zip (primitiveVisibilities operation) args)
 
 -- | quotes a semantic value and resolves every binder in the output expression.
 quote :: Set Identifier -> Value -> Expression
@@ -90,18 +95,27 @@ quoteAt depth val = case val of
         foldAppExplicit J (map (quoteAt depth) args)
     VPrimAbort args ->
         foldAppExplicit Abort (map (quoteAt depth) args)
+    VPrimQuotient constant args ->
+        foldAppExplicit (Quotient constant) (map (quoteAt depth) args)
+    VPrimAccess constant args ->
+        foldAppExplicit (Access constant) (map (quoteAt depth) args)
+    VPrimAccessRun args ->
+        foldAppExplicit (Access AccessFix) (map (quoteAt depth) args)
+    VPrimAccessRec carrier relation motive functional args ->
+        foldAppExplicit (Access AccessFix) (map (quoteAt depth) ([carrier, relation, motive, functional] ++ args))
+    VAxiom constant -> pureQR (Axiom constant)
     VPrimIdentity args ->
         foldAppExplicit Identity (map (quoteAt depth) args)
     VPrimReflexivity args ->
         foldAppExplicit Reflexivity (map (quoteAt depth) args)
     VPrimOp operation args ->
-        foldAppExplicit (PrimOp operation) (map (quoteAt depth) args)
+        foldPrimitive operation (map (quoteAt depth) args)
     VLit lit -> pureQR (Literal lit)
     VPrimType pt -> pureQR (PrimType pt)
     VVoidType -> pureQR VoidType
     VNeutral neu -> quoteNeutralRes depth neu
     VGlued neu unfolded ->
-        if isBlockedOnEliminator unfolded
+        if isLocalName neu || isBlockedOnEliminator unfolded
             then quoteNeutralRes depth neu
             else quoteAt depth unfolded
     VMetaVar _ -> pureQR (Hole Nothing)
@@ -164,7 +178,10 @@ quoteNeutralRes depth neutralTerm = case neutralTerm of
     NApp neu vis arg ->
         combineQR (Application vis) (quoteNeutralRes depth neu) (quoteAt depth arg)
     NCase target branches env ->
-        quoteNeutralCase depth target branches env
+        let printedTarget = case target of
+                NStuck (VGlued neu _) -> neu
+                _ -> target
+         in quoteNeutralCase depth printedTarget branches env
     NJ a x p d y prf ->
         foldAppExplicit
             J
@@ -175,6 +192,18 @@ quoteNeutralRes depth neutralTerm = case neutralTerm of
             , quoteAt depth y
             , quoteNeutralRes depth prf
             ]
+    NQuotLift carrier relation target function respect quotient ->
+        foldAppExplicit
+            (Quotient QuotientLift)
+            [ quoteAt depth carrier
+            , quoteAt depth relation
+            , quoteAt depth target
+            , quoteAt depth function
+            , quoteAt depth respect
+            , quoteNeutralRes depth quotient
+            ]
+    NAccessFix a r c f x h ->
+        foldAppExplicit (Access AccessFix) (map (quoteAt depth) [a, r, c, f, x, h])
     NAbort ty v ->
         combineQR
             (Application Explicit)
@@ -182,9 +211,28 @@ quoteNeutralRes depth neutralTerm = case neutralTerm of
             (quoteNeutralRes depth v)
     NStuck v -> quoteAt depth v
     NPrimOp operation args ->
-        foldAppExplicit (PrimOp operation) (map (quoteAt depth) args)
+        foldPrimitive operation (map (quoteAt depth) args)
     NByRun inner ->
         mapQR ByRun (quoteAt depth inner)
+    NLocal name statements env ->
+        quoteNeutralCase depth blockTarget (blockBranches name statements) env
+
+{- | what a local definition is matched on when it is written out.
+a block has no form of its own outside of a branch, so it is written as a match on a number whose one
+branch fits always, holds the block and returns the name. that evaluates to the same definition again.
+-}
+blockTarget :: Neutral
+blockTarget = NStuck (VLit (LitInt 0))
+
+-- | the one branch of the match described above.
+blockBranches :: Identifier -> [Statement] -> [CaseBranch]
+blockBranches name statements = [CaseBranch PatWild [GuardedRhs [] (Variable name)] statements]
+
+-- | tells whether a stuck term is a local definition itself, which must stay folded, since its body mentions it again.
+isLocalName :: Neutral -> Bool
+isLocalName neutral = case neutral of
+    NLocal{} -> True
+    _ -> False
 
 -- | quotes case branches while closing over variables from the environment.
 quoteNeutralCase :: Int -> Neutral -> [CaseBranch] -> Environment -> QuoteResult
@@ -203,7 +251,7 @@ quoteNeutralCase depth target branches env =
         allNeededFree = Set.unions (map (qrFreeVars . snd) needed)
         allNeededLevelKeys = Map.keysSet (Map.unions (map (qrBlocked . snd) needed))
         baseAvoid = Set.unions [branchVars, binders, environmentNames env, allNeededFree]
-        (avoidWithLvlPh, lvlPhMap) =
+        (_, lvlPhMap) =
             Set.foldl'
                 ( \(used, acc) lvl ->
                     let ph = freshIdentifier (Identifier ("_lvl" <> Text.pack (show lvl))) used
@@ -212,7 +260,7 @@ quoteNeutralCase depth target branches env =
                 (baseAvoid, Map.empty)
                 allNeededLevelKeys
         neededExprs = [(name, qrBuild valRes lvlPhMap) | (name, valRes) <- needed]
-        closed = substituteSimultaneous avoidWithLvlPh neededExprs shell
+        closed = substituteAll (Map.fromList neededExprs) shell
         closedBranches = case closed of
             Case _ _ bs -> bs
             _ -> branches
@@ -358,10 +406,13 @@ isEliminatorNeutral :: Neutral -> Bool
 isEliminatorNeutral neu = case neu of
     NCase{} -> True
     NJ{} -> True
+    NQuotLift{} -> True
+    NAccessFix{} -> True
     NAbort{} -> True
     NPrimOp{} -> True
     NApp fn _ _ -> isEliminatorNeutral fn
     NStuck inner -> isBlockedOnEliminator inner
+    NLocal{} -> True
     _ -> False
 
 -- | detects an environment binding that evaluates back to its own variable.
@@ -370,9 +421,19 @@ isSelfBinding name value = case value of
     VNeutral (NVar other) -> other == name
     _ -> False
 
--- | detects a recursive definition before unfolding it during quotation.
+{- | detects a definition whose name stays when a term is written out, since its body mentions it again.
+only a definition of the module may stay a name, because it captured nothing. a run has no folded
+values, so there every definition that calls itself stays a name, and a run compares nothing.
+-}
 isRecursiveDefinition :: Identifier -> Value -> Bool
-isRecursiveDefinition name value = case unwrapGlued value of
+isRecursiveDefinition name value = case value of
+    VGlued (NVar other) unfolded -> other == name && callsItself name unfolded
+    VLambda _ _ _ closure -> castsAreErased (closureEnv closure) && callsItself name value
+    _ -> False
+
+-- | tells whether the environment of a function gives its name the same function.
+callsItself :: Identifier -> Value -> Bool
+callsItself name value = case unwrapGlued value of
     VLambda _ param _ (Closure closureParameter body closureEnvironment) ->
         case fmap unwrapGlued (environmentLookup name closureEnvironment) of
             Just (VLambda _ param' _ (Closure closureParameter' body' _)) ->
@@ -386,25 +447,6 @@ branchBinders (CaseBranch pat rhss wheres) =
     patternBindings pat
         ++ concat [patternBindings guardPattern | GuardedRhs guards _ <- rhss, PatGuard guardPattern _ <- guards]
         ++ concatMap statementBindings wheres
-
--- | substitutes several environment bindings without capture.
-substituteSimultaneous :: Set Identifier -> [(Identifier, Expression)] -> Expression -> Expression
-substituteSimultaneous extraAvoid bindings targetExpr
-    | null bindings = targetExpr
-    | otherwise =
-        let avoid =
-                Set.unions
-                    ( extraAvoid
-                        : freeVariables targetExpr
-                        : allBindersExpr targetExpr
-                        : map (freeVariables . snd) bindings
-                    )
-            (_, placeholders) = foldl pickPlaceholder (avoid, []) bindings
-            pickPlaceholder (used, acc) (name, replacement) =
-                let placeholder = freshIdentifier (Identifier "_env") used
-                 in (Set.insert placeholder used, (name, placeholder, replacement) : acc)
-            renamed = foldl (\acc (name, placeholder, _) -> substitute name (Variable placeholder) acc) targetExpr placeholders
-         in foldl (\acc (_, placeholder, replacement) -> substitute placeholder replacement acc) renamed placeholders
 
 {- | evaluates an expression to weak head normal form without reducing under
 binders or forcing nested glued thunks.
@@ -442,12 +484,21 @@ quoteWeakHeadSub outerEnv val = case val of
         foldl (Application Explicit) J (map (quoteWeakHeadSub outerEnv) args)
     VPrimAbort args ->
         foldl (Application Explicit) Abort (map (quoteWeakHeadSub outerEnv) args)
+    VPrimQuotient constant args ->
+        foldl (Application Explicit) (Quotient constant) (map (quoteWeakHeadSub outerEnv) args)
+    VPrimAccess constant args ->
+        foldl (Application Explicit) (Access constant) (map (quoteWeakHeadSub outerEnv) args)
+    VPrimAccessRun args ->
+        foldl (Application Explicit) (Access AccessFix) (map (quoteWeakHeadSub outerEnv) args)
+    VPrimAccessRec carrier relation motive functional args ->
+        foldl (Application Explicit) (Access AccessFix) (map (quoteWeakHeadSub outerEnv) ([carrier, relation, motive, functional] ++ args))
+    VAxiom constant -> Axiom constant
     VPrimIdentity args ->
         foldl (Application Explicit) Identity (map (quoteWeakHeadSub outerEnv) args)
     VPrimReflexivity args ->
         foldl (Application Explicit) Reflexivity (map (quoteWeakHeadSub outerEnv) args)
     VPrimOp operation args ->
-        foldl (Application Explicit) (PrimOp operation) (map (quoteWeakHeadSub outerEnv) args)
+        foldl (\function (visibility, argument) -> Application visibility function (quoteWeakHeadSub outerEnv argument)) (PrimOp operation) (zip (primitiveVisibilities operation) args)
     VLit lit -> Literal lit
     VPrimType pt -> PrimType pt
     VVoidType -> VoidType
@@ -474,18 +525,13 @@ quoteWeakHeadClosure outerEnv _param (Closure cParam cBody cEnv) =
             if cParam' /= cParam
                 then substitute cParam (Variable cParam') cBody
                 else cBody
-     in (cParam', substituteSimultaneous avoid needed renamedBody)
+     in (cParam', substituteAll (Map.fromList needed) renamedBody)
 
 -- | detects a recursive closure that must remain an external reference.
 isWeakHeadRecursive :: Identifier -> Value -> Bool
 isWeakHeadRecursive name value = case value of
     VGlued (NVar other) _ -> other == name
-    VLambda _ param _ (Closure closureParameter body closureEnvironment) ->
-        case environmentLookup name closureEnvironment of
-            Just (VLambda _ param' _ (Closure closureParameter' body' _)) ->
-                param == param' && closureParameter == closureParameter' && body == body'
-            Just (VGlued (NVar other) _) -> other == name
-            _ -> False
+    VLambda _ _ _ closure -> castsAreErased (closureEnv closure) && callsItself name value
     _ -> False
 
 -- | quotes a neutral value and closes over required case-branch variables.
@@ -507,8 +553,7 @@ quoteWeakHeadNeutral outerEnv neutralTerm = case neutralTerm of
                 , not (isSelfBinding name value)
                 , not (isWeakHeadRecursive name value)
                 ]
-            extraAvoid = Set.unions [Set.fromList (concatMap branchBinders branches), environmentNames env]
-         in case substituteSimultaneous extraAvoid needed shell of
+         in case substituteAll (Map.fromList needed) shell of
                 Case _ ann branches' -> Case (quoteWeakHeadNeutral outerEnv target) ann branches'
                 other -> other
     NJ a x p d y prf ->
@@ -522,13 +567,28 @@ quoteWeakHeadNeutral outerEnv neutralTerm = case neutralTerm of
             , quoteWeakHeadSub outerEnv y
             , quoteWeakHeadNeutral outerEnv prf
             ]
+    NQuotLift carrier relation target function respect quotient ->
+        foldl
+            (Application Explicit)
+            (Quotient QuotientLift)
+            [ quoteWeakHeadSub outerEnv carrier
+            , quoteWeakHeadSub outerEnv relation
+            , quoteWeakHeadSub outerEnv target
+            , quoteWeakHeadSub outerEnv function
+            , quoteWeakHeadSub outerEnv respect
+            , quoteWeakHeadNeutral outerEnv quotient
+            ]
+    NAccessFix a r c f x h ->
+        foldl (Application Explicit) (Access AccessFix) (map (quoteWeakHeadSub outerEnv) [a, r, c, f, x, h])
     NAbort ty v ->
         Application Explicit (Application Explicit Abort (quoteWeakHeadSub outerEnv ty)) (quoteWeakHeadNeutral outerEnv v)
     NStuck v -> quoteWeakHeadSub outerEnv v
     NPrimOp operation args ->
-        foldl (Application Explicit) (PrimOp operation) (map (quoteWeakHeadSub outerEnv) args)
+        foldl (\function (visibility, argument) -> Application visibility function (quoteWeakHeadSub outerEnv argument)) (PrimOp operation) (zip (primitiveVisibilities operation) args)
     NByRun inner ->
         ByRun (quoteWeakHeadSub outerEnv inner)
+    NLocal name statements env ->
+        quoteWeakHeadNeutral outerEnv (NCase blockTarget (blockBranches name statements) env)
 
 -- | fully normalizes an expression by evaluating under binders.
 normalize :: Environment -> Expression -> Expression

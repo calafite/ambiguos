@@ -1,0 +1,14 @@
+-- author: Walter Linhares
+-- created: 2026-12-23
+-- modified: 2026-12-23
+import prelude
+
+data Choice :: Prop where
+    LeftChoice :: Choice
+    RightChoice :: Choice
+
+choice :: Choice
+choice = LeftChoice
+
+badCase :: Id Bool (byRun (case choice of { LeftChoice -> True; RightChoice -> False })) True
+badCase = byRun (case choice of { LeftChoice -> True; RightChoice -> False })

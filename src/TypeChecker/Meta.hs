@@ -1,15 +1,15 @@
 {-# LANGUAGE OverloadedStrings #-}
 
-{-
-author: Walter Linhares
-created: 2026-11-16
-modified: 2026-12-18
--}
+-- author: Walter Linhares
+-- created: 2026-11-16
+-- modified: 2026-12-25
 
 module TypeChecker.Meta (
     freshMetaId,
     freshMeta,
     freshNamedMeta,
+    freshDeclaredMeta,
+    markMetaDeclared,
     recordMeta,
     collectUnsolvedGoals,
     zonk,
@@ -19,6 +19,10 @@ module TypeChecker.Meta (
     isLinear,
     pruneMetas,
     solvePattern,
+    recordSolution,
+    readsDifferently,
+    applyCodomain,
+    nameSignatureParameters,
     generalizeInference,
     generalizeRecursiveInference,
     rewriteSelfReferences,
@@ -39,13 +43,13 @@ import AST (
     Visibility (..),
     bindingKey,
  )
-import Control.Monad (foldM)
+import Control.Monad (foldM, when)
 import Control.Monad.State.Strict (gets, modify)
 import qualified Data.List as List
 import qualified Data.Map.Strict as Map
 import qualified Data.Set as Set
 import qualified Data.Text as Text
-import Substitution (alphaEquivalent, freeVariables, freshLocalIdentifier, patternBindings, statementBindings)
+import Substitution (alphaEquivalent, freeVariables, freshLocalIdentifier, patternBindings, statementBindings, substitute)
 import TypeChecker.Types (
     Context (..),
     DataInfo (..),
@@ -57,6 +61,7 @@ import TypeChecker.Types (
     UnivConstraint (..),
     throwError,
     weakHeadNormalType,
+    orderedMetaIds,
     zonkExpr,
     zonkUnivInExpr,
  )
@@ -81,6 +86,23 @@ freshNamedMeta mName ctx expType = do
         | Text.isPrefixOf "_instance" name = Nothing
         | otherwise = Just ident
 
+{- | create a meta for an argument the signature of a callee declares at a
+fixed sort. its solution must live in a comparable sort, so a proposition can
+never fill a slot that asks for a type.
+-}
+freshDeclaredMeta :: Maybe Identifier -> Context -> Expression -> Elab Expression
+freshDeclaredMeta mName ctx expType = do
+    meta <- freshNamedMeta mName ctx expType
+    case meta of
+        MetaVar mId -> markMetaDeclared mId
+        _ -> pure ()
+    pure meta
+
+-- | record that a meta stands for an argument declared at a fixed sort.
+markMetaDeclared :: Int -> Elab ()
+markMetaDeclared mId =
+    modify (\s -> s{metaRegistry = Map.adjust (\info -> info{metaIsDeclared = True}) mId (metaRegistry s)})
+
 {- | the kind a generalised meta is bound at. a type variable whose universe
 still floats, such as the binder type of an unannotated lambda, lives in
 Type.
@@ -88,8 +110,8 @@ Type.
 generalizedKind :: Expression -> Elab Expression
 generalizedKind kind = case kind of
     Universe level@(UVar _) -> do
-        modify (\state -> state{univConstraints = ULeq level (UFixed (-1)) : univConstraints state})
-        pure (Universe (UFixed (-1)))
+        modify (\state -> state{univConstraints = ULeq level TypeLevel : univConstraints state})
+        pure (Universe TypeLevel)
     _ -> pure kind
 
 generalizeInference :: Context -> Expression -> Expression -> Elab (Expression, Expression)
@@ -178,7 +200,7 @@ generalizeWith recursiveName context body0 expressionType0 = do
         traverse
             ( \mId -> case Map.lookup mId registry of
                 Just info -> replaceMetas replacements <$> (zonk (metaInfoExpected info) >>= generalizedKind)
-                Nothing -> pure (Universe (UFixed (-1)))
+                Nothing -> pure (Universe TypeLevel)
             )
             candidates
     let (constrainedType, constrainedBody) =
@@ -281,40 +303,14 @@ generalizeWith recursiveName context body0 expressionType0 = do
         Tuple elements -> Tuple (map (replaceMetas replacements) elements)
         other -> other
 
-orderedMetaIds :: Expression -> [Int]
-orderedMetaIds expression = case expression of
-    MetaVar mId -> [mId]
-    Application _ f a -> orderedMetaIds f ++ orderedMetaIds a
-    Lambda _ _ maybeType term -> maybe [] orderedMetaIds maybeType ++ orderedMetaIds term
-    Pi _ _ domain codomain -> orderedMetaIds domain ++ orderedMetaIds codomain
-    Let _ maybeType definition term -> maybe [] orderedMetaIds maybeType ++ orderedMetaIds definition ++ orderedMetaIds term
-    Case target motive branches ->
-        orderedMetaIds target
-            ++ maybe [] (orderedMetaIds . snd) motive
-            ++ concatMap branchMetaIds branches
-      where
-        branchMetaIds (CaseBranch _ rhss wheres) =
-            concatMap rhsMetaIds rhss ++ concatMap stmtMetaIds wheres
-        rhsMetaIds (GuardedRhs guards body) = concatMap guardMetaIds guards ++ orderedMetaIds body
-        guardMetaIds (BoolGuard g) = orderedMetaIds g
-        guardMetaIds (PatGuard _ g) = orderedMetaIds g
-        stmtMetaIds (Definition _ _ mTy e) = maybe [] orderedMetaIds mTy ++ orderedMetaIds e
-        stmtMetaIds (FunctionDefinition _ _ mTy cs) = maybe [] orderedMetaIds mTy ++ concatMap clauseMetaIds cs
-        stmtMetaIds (FunctionClause c) = clauseMetaIds c
-        stmtMetaIds (TypeSignature _ ty) = orderedMetaIds ty
-        stmtMetaIds _ = []
-        clauseMetaIds (Clause _ _ rhss ws) = concatMap rhsMetaIds rhss ++ concatMap stmtMetaIds ws
-    Annotation term ty -> orderedMetaIds term ++ orderedMetaIds ty
-    ByRun inner -> orderedMetaIds inner
-    Located _ inner -> orderedMetaIds inner
-    Projection term _ -> orderedMetaIds term
-    RecordLiteral _ fields -> concatMap (orderedMetaIds . snd) fields
-    Tuple elements -> concatMap orderedMetaIds elements
-    _ -> []
-
+{- | registers a meta with the expected type, the source span and the trace
+active when it was created, so an error about it can name its place.
+-}
 recordMeta :: Bool -> Int -> Maybe Identifier -> Context -> Expression -> Elab ()
 recordMeta isUserHole mId mName context expType = do
-    let info = MetaInfo mName isUserHole expType context
+    placeSpan <- gets activeSpan
+    placeTrace <- gets elabTrace
+    let info = MetaInfo mName isUserHole expType context False placeSpan placeTrace
     modify (\s -> s{metaRegistry = Map.insert mId info (metaRegistry s)})
 
 collectUnsolvedGoals :: Elab [Goal]
@@ -346,7 +342,7 @@ collectUnsolvedGoals = do
         Text.isPrefixOf "_instance" name || Text.isPrefixOf "_dict" name
 
     zonkLocal ctx ident = do
-        let rawType = Map.findWithDefault (Universe (UFixed (-1))) ident (contextTypes ctx)
+        let rawType = Map.findWithDefault (Universe TypeLevel) ident (contextTypes ctx)
         zonkedType <- zonk rawType
         let normType = weakHeadNormalType ctx zonkedType
         pure (ident, normType)
@@ -466,8 +462,9 @@ pruneMetas rootMetaId validVars expr = case expr of
                                                         }
                                             k'Id <- freshMetaId
                                             recordMeta (metaIsUserHole info) k'Id (metaInfoName info) prunedCtx zPrunedExp
+                                            when (metaIsDeclared info) (markMetaDeclared k'Id)
                                             let k'Expr = MetaVar k'Id
-                                            modify (\s -> s{metaSubst = Map.insert k k'Expr (metaSubst s)})
+                                            recordSolution False k k'Expr
                                             pure k'Expr
                     Nothing -> pure (MetaVar k)
     Application vis f a -> Application vis <$> pruneMetas rootMetaId validVars f <*> pruneMetas rootMetaId validVars a
@@ -532,6 +529,11 @@ pruneMetas rootMetaId validVars expr = case expr of
     Tuple elems -> Tuple <$> traverse (pruneMetas rootMetaId validVars) elems
     other -> pure other
 
+{- | solve a metavariable that is applied to distinct variables by a function of those variables.
+the right side may only mention them and what the metavariable had in scope. a metavariable inside it
+must not depend on one of the applied variables: it becomes a parameter of the solution, which every
+use replaces by another argument.
+-}
 solvePattern :: Context -> Int -> [(Visibility, Identifier)] -> Expression -> Elab ()
 solvePattern ctx mId spine rhs = do
     zonkedRhs <- zonk rhs
@@ -550,13 +552,92 @@ solvePattern ctx mId spine rhs = do
                 Just escaped ->
                     throwError (ScopeEscapeFailed mId escaped zonkedRhs)
                 Nothing -> do
-                    prunedRhs <- pruneMetas mId validVars zonkedRhs
+                    prunedRhs <- pruneMetas mId allowedVars zonkedRhs
                     reZonkedRhs <- zonk prunedRhs
                     if occursIn mId reZonkedRhs
                         then throwError (OccursCheckFailed mId reZonkedRhs)
                         else do
-                            let solution = foldr (\(vis, param) body -> Lambda vis param Nothing body) reZonkedRhs spine
-                            modify (\s -> s{metaSubst = Map.insert mId solution (metaSubst s)})
+                            let origin = maybe ctx metaInfoContext (Map.lookup mId reg)
+                            recordSolution (readsDifferently ctx origin) mId (foldr abstractParameter reZonkedRhs spine)
+
+{- | stores the solution of a metavariable. the flag tells that it was found where a variable of the metavariable
+has another type or value, as in a branch of a match, so its type there says nothing about the place
+where the metavariable stands. such a solution is compared with the type later, when both are known.
+-}
+recordSolution :: Bool -> Int -> Expression -> Elab ()
+recordSolution isForeign metaId solution =
+    modify
+        ( \s ->
+            s
+                { metaSubst = Map.insert metaId solution (metaSubst s)
+                , solutionsChecked = False
+                , foreignSolutions = if isForeign then Set.insert metaId (foreignSolutions s) else foreignSolutions s
+                }
+        )
+
+-- | tell whether a scope gives a variable of another scope a different type or value, or does not have it.
+readsDifferently :: Context -> Context -> Bool
+readsDifferently scope origin = any differs (contextLocals origin)
+  where
+    differs name = differsIn contextValues name || differsIn contextTypes name
+    differsIn table name = Map.lookup name (table scope) /= Map.lookup name (table origin)
+
+{- | a function of one variable of the scope, whose parameter has a number of its own.
+the variable stays in scope, so the parameter must differ from it, or an expression that mentions the
+variable could be captured when it is put below the function.
+-}
+abstractParameter :: (Visibility, Identifier) -> Expression -> Expression
+abstractParameter (visibility, name) body = Lambda visibility parameter Nothing (substitute name (Variable parameter) body)
+  where
+    parameter = freshLocalIdentifier name (freeVariables body)
+
+{- | the type of an application: the codomain of the function with the argument in the place of the parameter.
+
+an unsolved metavariable of the codomain that was made where the parameter was in scope could later
+be solved by an expression that mentions the parameter, and the argument would not be put there. two
+applications to different arguments would then have one type. such a metavariable is first replaced
+by one that cannot mention the parameter.
+-}
+applyCodomain :: Identifier -> Expression -> Expression -> Elab Expression
+applyCodomain parameter argument codomain
+    | null (orderedMetaIds codomain) = pure (substitute parameter argument codomain)
+    | otherwise = do
+        settled <- zonk codomain
+        mapM_ (forgetVariable parameter) (List.nub (orderedMetaIds settled))
+        substitute parameter argument <$> zonk settled
+
+-- | replaces an unsolved metavariable by one that was made without a variable, when it was made where that variable was in scope.
+forgetVariable :: Identifier -> Int -> Elab ()
+forgetVariable name metaId = do
+    registry <- gets metaRegistry
+    case Map.lookup metaId registry of
+        Just info
+            | context <- metaInfoContext info
+            , Map.member name (contextTypes context) -> do
+                expected <- zonk (metaInfoExpected info)
+                when (Set.member name (freeVariables expected)) (throwError (ScopeEscapeFailed metaId name expected))
+                replacement <- freshMetaId
+                recordMeta (metaIsUserHole info) replacement (metaInfoName info) context{contextTypes = Map.delete name (contextTypes context), contextLocals = filter (/= name) (contextLocals context)} expected
+                when (metaIsDeclared info) (markMetaDeclared replacement)
+                recordSolution False metaId (MetaVar replacement)
+        _ -> pure ()
+
+{- | reads the names that a body takes from its signature.
+a type variable that a signature mentions and does not bind is bound by the checker, so the body
+knows it by its spelling alone. an inner parameter hides an outer one with the same spelling, and a
+name that the context has is not one of them.
+-}
+nameSignatureParameters :: Context -> Expression -> Expression -> Expression
+nameSignatureParameters context signature body = foldl nameParameter body (reverse (implicitParameters signature))
+  where
+    nameParameter current parameter
+        | Map.member spelling (contextTypes context) = current
+        | otherwise = substitute spelling (Variable parameter) current
+      where
+        spelling = Identifier (unIdentifier parameter)
+    implicitParameters expression = case stripLocated expression of
+        Pi visibility parameter _ codomain -> [parameter | visibility /= Explicit] ++ implicitParameters codomain
+        _ -> []
 
 -- | replaces every free occurrence of a name, respecting shadowing binders.
 rewriteSelfReferences :: Identifier -> Expression -> Expression -> Expression

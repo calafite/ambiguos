@@ -1,0 +1,12 @@
+-- author: Walter Linhares
+-- created: 2026-12-26
+-- modified: 2026-12-26
+import prelude
+
+g :: Bool -> Float -> Bool
+g b 9007199254740992 | b = False
+g _ 9007199254740993 = True
+g _ _ = False
+
+p :: Id Bool (g False 9007199254740992.0) False
+p = Refl Bool False

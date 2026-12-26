@@ -1,0 +1,11 @@
+-- author: Walter Linhares
+-- created: 2026-12-23
+-- modified: 2026-12-23
+import prelude
+
+data Choice :: Prop where
+    LeftChoice :: Choice
+    RightChoice :: Choice
+
+chooseLet :: Choice -> Nat
+chooseLet choice = let LeftChoice = choice in Zero

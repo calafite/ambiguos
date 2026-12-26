@@ -1,10 +1,8 @@
 {-# LANGUAGE OverloadedStrings #-}
 
-{-
-author: Walter Linhares
-created: 2026-11-29
-modified: 2026-12-18
--}
+-- author: Walter Linhares
+-- created: 2026-11-29
+-- modified: 2026-12-25
 
 module TypeChecker.Declarations.Record (
     checkRecordDeclaration,
@@ -21,15 +19,15 @@ import qualified Data.Map.Strict as Map
 import Data.Maybe (fromMaybe)
 import qualified Data.Set as Set
 import qualified Data.Text as Text
-import Evaluation (Value (..))
 import Evaluation.Value (deleteVar, environmentLookup, insertVar)
 import PatternMatch (compileClauses)
 import Pretty (prettyExpression, prettyIdentifier)
-import SourceResolution (resolveStatement)
-import Substitution (freeVariables, freshLocalIdentifier, substitute)
+import SourceResolution (expressionIdentifiers, resolveStatement)
+import Substitution (freeVariables, freshLocalIdentifier, substitute, substituteAll)
 import TypeChecker.Declarations.Definition (elaborateDeclaredType, finishElaborationStrict)
 import TypeChecker.Elaboration (checkElab, checkIsType, synthesizeElab)
-import TypeChecker.Meta (freshMeta, solvePattern, unfoldApp, zonk)
+import TypeChecker.Meta (freshMeta, nameSignatureParameters, solvePattern, unfoldApp, zonk)
+import TypeChecker.Operators (requirePrimitiveNegation)
 import TypeChecker.Termination (checkInstanceTerminationElab, checkPositive, checkTerminationElab)
 import TypeChecker.Types (
     Context (..),
@@ -41,18 +39,44 @@ import TypeChecker.Types (
     UnivConstraint (..),
     catchElab,
     claimGlobalNames,
+    definedAsTrue,
     extendContextDefinition,
     extendContextMutualDefinitions,
     extendContextType,
     localTrace,
     mergeRunFacts,
     plainDiagnostic,
+    reserveNumbers,
     runElab,
+    storeConstructor,
+    storeData,
+    storeGlobalType,
+    storeRecord,
     throwError,
     weakHeadNormalType,
  )
 import TypeChecker.Unify (resolveInstance, unify)
 import TypeChecker.Universe (addUnivConstraint, checkConstructorUniverse, extractUniverse, levelValue, peelIndexTelescope, solveUnivConstraints, universeLevelToInt)
+
+-- | reject computational fields in proposition-valued records.
+checkPropRecordFields :: Identifier -> Context -> [RecordField] -> Elab ()
+checkPropRecordFields _ _ [] = pure ()
+checkPropRecordFields typeName context (field : remaining) = do
+    (fieldType, fieldSort) <- checkIsType context (recordFieldType field)
+    sortLevel <- extractUniverse context fieldSort
+    when
+        (sortLevel /= PropLevel)
+        ( throwError
+            ( UniverseInconsistency
+                ( "proposition-valued record '"
+                    <> unIdentifier typeName
+                    <> "' has non-proof field '"
+                    <> unIdentifier (recordFieldName field)
+                    <> "'"
+                )
+            )
+        )
+    checkPropRecordFields typeName (extendContextType (recordFieldName field) fieldType context) remaining
 
 checkRecordDeclaration ::
     Context ->
@@ -91,8 +115,10 @@ checkRecordDeclarationResolved context dictVisibility recName params univ fields
     let traceMsg = "while checking record declaration '" <> prettyIdentifier recName <> "'"
         conName = fromMaybe (Identifier ("mk" <> unIdentifier recName)) mConName
      in runElab
+            context
             ( localTrace traceMsg $
                 do
+                    reserveNumbers (concatMap expressionIdentifiers (univ : [domain | (_, _, domain) <- params] ++ map recordFieldType fields))
                     when
                         ( any (\(_, parameterName, _) -> unIdentifier parameterName == unIdentifier recName) params
                             || any ((== unIdentifier recName) . unIdentifier . recordFieldName) fields
@@ -113,6 +139,7 @@ checkRecordDeclarationResolved context dictVisibility recName params univ fields
                                 (\(_, p, ty) ctx -> extendContextType p ty ctx)
                                 contextWithType
                                 elabAllArgs
+                    when (lvl == PropLevel) (checkPropRecordFields recName paramContext fields)
                     let conAppArgs = map (\(_, p, _) -> Variable p) elabAllArgs
                         conApp = foldl (\acc x -> Application Explicit acc x) (Variable recName) conAppArgs
                         conRawType =
@@ -130,59 +157,49 @@ checkRecordDeclarationResolved context dictVisibility recName params univ fields
                                 lift (checkRecordDeclaration context dictVisibility recName elabParams (Universe (UFixed cLevel)) fields mConName)
                         _ -> do
                             checkConstructorUniverse paramContext recName conName lvl constructorUniverse
+                            finishElaborationStrict
                             solveUnivConstraints
+                            -- everything below is stored, so it is built from types without a solved metavariable.
+                            storedParams <- traverse zonkParameter elabParams
+                            storedIndices <- traverse zonkParameter indices
                             resolvedConType <- zonk elabConType
                             resolvedUniv <- zonk elabUniv
-                            let fullConType =
-                                    foldr (\(_, p, ty) codom -> Pi Implicit p ty codom) resolvedConType elabAllArgs
+                            let storedArgs = storedParams ++ storedIndices
+                                storedTypeConType = foldr (\(vis, p, ty) codom -> Pi vis p ty codom) (Universe lvl) storedArgs
+                                fullConType =
+                                    foldr (\(_, p, ty) codom -> Pi Implicit p ty codom) resolvedConType storedArgs
                                 conVars = map recordFieldName fields
-                                peeledFieldTypes = peelFieldTypes (length fields) resolvedConType
-                                elabFieldTypes =
-                                    if length peeledFieldTypes == length fields
-                                        then peeledFieldTypes
-                                        else map recordFieldType fields
+                                elabFieldTypes = projectedFieldTypes fieldProjections resolvedConType
                                 recVar =
                                     freshLocalIdentifier
                                         (Identifier "record")
                                         (Set.fromList ([recName] ++ map (\(_, p, _) -> p) elabAllArgs ++ map recordFieldName fields))
-                                fieldSubstitutions =
-                                    [ ( recordFieldName field
-                                      , Application
-                                            dictVisibility
-                                            (foldl (Application Implicit) (Variable (fieldFunctionName recName (recordFieldName field))) conAppArgs)
-                                            (Variable recVar)
-                                      )
+                                fieldProjections =
+                                    [ Application
+                                        dictVisibility
+                                        (foldl (Application Implicit) (Variable (fieldFunctionName recName (recordFieldName field))) conAppArgs)
+                                        (Variable recVar)
                                     | field <- fields
                                     ]
-                                projectionFor (idx, field, fieldType) =
+                                projectionFor (field, fieldType) =
                                     let branch = CaseBranch (PatCon conName (map PatVar conVars)) [GuardedRhs [] (Variable (recordFieldName field))] []
                                         body = Lambda dictVisibility recVar Nothing (Case (Variable recVar) Nothing [branch])
                                         value = foldr (\(_, p, _) b -> Lambda Implicit p Nothing b) body elabAllArgs
-                                        substFieldType =
-                                            foldl
-                                                (\acc (prevName, prevProj) -> substitute prevName prevProj acc)
-                                                fieldType
-                                                (take idx fieldSubstitutions)
                                         ty =
                                             foldr
                                                 (\(_, p, t) b -> Pi Implicit p t b)
-                                                (Pi dictVisibility recVar (foldl (Application Explicit) (Variable recName) conAppArgs) substFieldType)
-                                                elabAllArgs
+                                                (Pi dictVisibility recVar (foldl (Application Explicit) (Variable recName) conAppArgs) fieldType)
+                                                storedArgs
                                      in (recordFieldName field, ty, value)
                                 -- each field function also has an internal name
                                 -- that projections use and local variables cannot shadow.
                                 projectionBindings =
                                     concatMap
                                         (projectionBindingsFor ctxWithCon recName)
-                                        (map projectionFor (zip3 [0 :: Int ..] fields elabFieldTypes))
+                                        (map projectionFor (zip fields elabFieldTypes))
                                 internalNames = [fieldFunctionName recName (recordFieldName field) | field <- fields]
                                 ctxWithCon =
-                                    paramContext
-                                        { contextTypes = Map.insert conName fullConType (contextTypes paramContext)
-                                        , contextValues = Map.insert conName (Variable conName) (contextValues paramContext)
-                                        , contextEnv = insertVar conName (VCon conName []) (contextEnv paramContext)
-                                        , contextRuntimeEnv = insertVar conName (VCon conName []) (contextRuntimeEnv paramContext)
-                                        }
+                                    storeConstructor conName fullConType (storeGlobalType recName storedTypeConType paramContext)
                                 ctxWithProjections =
                                     foldr
                                         ( \(fieldName, fieldType, fieldValue) ctx ->
@@ -190,25 +207,25 @@ checkRecordDeclarationResolved context dictVisibility recName params univ fields
                                         )
                                         ctxWithCon
                                         projectionBindings
+                            when (length elabFieldTypes /= length fields) (throwError (InvalidConstructorReturnType recName conName resolvedConType))
                             let recInfo =
                                     RecordInfo
                                         { recordName = recName
-                                        , recordParams = elabParams
+                                        , recordParams = storedParams
                                         , recordUniverse = resolvedUniv
-                                        , recordFields = fields
+                                        , recordFields = zipWith (\field fieldType -> field{recordFieldType = fieldType}) fields (projectedFieldTypes (map (Variable . recordFieldName) fields) resolvedConType)
                                         , recordConName = conName
                                         }
                                 finalContext =
-                                    (stripRecordParameters (map (\(_, p, _) -> p) elabAllArgs) context ctxWithProjections)
-                                        { contextRecords = Map.insert recName recInfo (contextRecords ctxWithCon)
-                                        , contextData =
-                                            Map.insert recName (DataInfo elabParams indices resolvedUniv [(conName, resolvedConType)]) (contextData ctxWithCon)
-                                        , contextHidden =
+                                    (storeRecord recName recInfo . storeData recName (DataInfo storedParams storedIndices resolvedUniv [(conName, resolvedConType)]) $ stripRecordParameters (map (\(_, p, _) -> p) elabAllArgs) context ctxWithProjections)
+                                        { contextHidden =
                                             foldr Set.insert (contextHidden ctxWithProjections) internalNames
                                         }
                             pure finalContext
             )
   where
+    zonkParameter (visibility, parameter, kind) = (,,) visibility parameter <$> zonk kind
+
     elaborateRecordParams currentCtx [] = pure ([], currentCtx)
     elaborateRecordParams currentCtx ((vis, p, ty) : rest) = do
         (elabTy, _) <- checkIsType currentCtx ty
@@ -225,10 +242,14 @@ projectionBindingsFor context recName binding@(fieldName, fieldType, fieldValue)
             Right _ -> [binding, internalBinding]
             Left _ -> [internalBinding]
 
-peelFieldTypes :: Int -> Expression -> [Expression]
-peelFieldTypes 0 _ = []
-peelFieldTypes n (Pi _ _ dom cod) = dom : peelFieldTypes (n - 1) cod
-peelFieldTypes _ _ = []
+{- | the type of each field of a record, over the record itself.
+the type of a constructor binds the fields one after another. each one is replaced by its projection
+from the record in the types of the later fields, so no field is left free there.
+-}
+projectedFieldTypes :: [Expression] -> Expression -> [Expression]
+projectedFieldTypes (projection : laterProjections) (Pi _ field fieldType rest) =
+    fieldType : projectedFieldTypes laterProjections (substitute field projection rest)
+projectedFieldTypes _ _ = []
 
 stripRecordParameters :: [Identifier] -> Context -> Context -> Context
 stripRecordParameters parameters outer inner =
@@ -265,7 +286,7 @@ references in superclasses and methods share identities with the class telescope
 checkClassDeclaration context name superclasses rawParams rawFields = do
     let conName = Identifier ("mk" <> unIdentifier name)
     _ <- claimGlobalNames (name : conName : map recordFieldName rawFields) context
-    case resolveStatement (ClassDeclaration name superclasses rawParams (Universe (UFixed (-1))) rawFields []) of
+    case resolveStatement (ClassDeclaration name superclasses rawParams (Universe TypeLevel) rawFields []) of
         ClassDeclaration resolvedName resolvedSupers resolvedParams _ resolvedFields _ ->
             checkClassDeclarationResolved context resolvedName resolvedSupers resolvedParams resolvedFields
         _ -> Left (plainDiagnostic (CannotSynthesizeType (Variable name)))
@@ -282,10 +303,10 @@ checkClassDeclarationResolved ::
     Either TypeDiagnostic Context
 checkClassDeclarationResolved context name superclasses rawParams rawFields = do
     (elabParams, elabSupers, elabMethods) <-
-        runElab $
+        runElab context $
             localTrace ("while checking class declaration '" <> prettyIdentifier name <> "'") $ do
                 (paramBinders, paramCtx) <- elaborateClassParams context rawParams
-                let placeholderType = foldr (\(vis, p, ty) codom -> Pi vis p ty codom) (Universe (UFixed (-1))) paramBinders
+                let placeholderType = foldr (\(vis, p, ty) codom -> Pi vis p ty codom) (Universe TypeLevel) paramBinders
                     ctxWithClass = extendContextType name placeholderType paramCtx
                 elabSups <- traverse (fmap fst . checkIsType ctxWithClass) superclasses
                 elabFlds <- traverse (\(RecordField mName mType) -> RecordField mName <$> elaborateDeclaredType paramCtx mType) rawFields
@@ -299,7 +320,7 @@ checkClassDeclarationResolved context name superclasses rawParams rawFields = do
             [ RecordField (superFieldName idx supType) supType
             | (idx, supType) <- zip [0 :: Int ..] elabSupers
             ]
-    updated <- checkRecordDeclaration context Instance name elabParams (Universe (UFixed (-1))) (superFields ++ elabMethods) Nothing
+    updated <- checkRecordDeclaration context Instance name elabParams (Universe TypeLevel) (superFields ++ elabMethods) Nothing
     pure
         updated
             { contextClassSuperclasses = Map.insert name (map recordFieldName superFields) (contextClassSuperclasses updated)
@@ -309,7 +330,7 @@ checkClassDeclarationResolved context name superclasses rawParams rawFields = do
     elaborateClassParams ctx ((vis, p, mKind) : rest) = do
         kindExpr <- case mKind of
             Just k -> fst <$> checkIsType ctx k
-            Nothing -> freshMeta ctx (Universe (UFixed 0))
+            Nothing -> freshMeta ctx (Universe (typeLevelAt 1))
         (restBinders, finalCtx) <- elaborateClassParams (extendContextType p kindExpr ctx) rest
         pure ((vis, p, kindExpr) : restBinders, finalCtx)
 
@@ -321,11 +342,11 @@ checkClassDeclarationResolved context name superclasses rawParams rawFields = do
         z <- zonk expr
         case z of
             MetaVar mId -> do
-                solvePattern ctx mId [] (Universe (UFixed (-1)))
-                pure (Universe (UFixed (-1)))
+                solvePattern ctx mId [] (Universe TypeLevel)
+                pure (Universe TypeLevel)
             Universe level@(UVar _) -> do
-                addUnivConstraint (ULeq level (UFixed (-1)))
-                pure (Universe (UFixed (-1)))
+                addUnivConstraint (ULeq level TypeLevel)
+                pure (Universe TypeLevel)
             Pi vis p dom cod ->
                 Pi vis p <$> defaultKindMetas ctx dom <*> defaultKindMetas (extendContextType p dom ctx) cod
             Application vis f a ->
@@ -349,7 +370,7 @@ checkInstanceDeclaration context className headType methods = do
     let superNames = Set.fromList (Map.findWithDefault [] className (contextClassSuperclasses context))
         methodFields = filter (\f -> Set.notMember (recordFieldName f) superNames) (recordFields info)
         methodFieldNames = Set.fromList (map recordFieldName methodFields)
-        suppliedList = [(name, compileClauses Nothing clauses) | (name, clauses) <- methods]
+        suppliedList = [(name, compileClauses (definedAsTrue context) Nothing clauses) | (name, clauses) <- methods]
         supplied = Map.fromList suppliedList
         defaults = Map.fromList (Map.findWithDefault [] className (contextClassDefaults context))
     case filter (`Set.notMember` methodFieldNames) (map fst suppliedList) of
@@ -368,21 +389,19 @@ checkInstanceDeclaration context className headType methods = do
                 Pi Instance _ _ _ -> headType
                 _ -> Application Explicit (Variable className) headType
         traceMsg = "while checking instance '" <> prettyIdentifier className <> "'"
-    runElab $ localTrace traceMsg $ do
+    runElab context $ localTrace traceMsg $ do
         elabInstanceType <- elaborateDeclaredType context instanceType
         checkCoherence context className elabInstanceType
         let selfContext =
-                context
-                    { contextTypes = Map.insert instanceName elabInstanceType (contextTypes context)
-                    , contextInstances = Map.insertWith (\new old -> old ++ new) className [instanceName] (contextInstances context)
+                (storeGlobalType instanceName elabInstanceType context)
+                    { contextInstances = Map.insertWith (\new old -> old ++ new) className [instanceName] (contextInstances context)
                     , contextActiveDefinitions = Set.insert instanceName (contextActiveDefinitions context)
                     }
         (binders, targetApp, instCtx) <- peelInstanceBinders selfContext elabInstanceType
         let (_, classArgs) = unfoldApp (weakHeadNormalType instCtx targetApp)
-            paramSubst = zip [p | (_, p, _) <- recordParams info] [arg | (_, arg) <- classArgs]
-            substParams ty = foldr (\(p, arg) acc -> substitute p arg acc) ty paramSubst
+            substParams = substituteAll (Map.fromList (zip [p | (_, p, _) <- recordParams info] [arg | (_, arg) <- classArgs]))
             methodMap = Map.fromList orderedMethods
-        resolvedFields <- traverse (resolveOrCheckField instCtx substParams methodMap superNames) (recordFields info)
+        resolvedFields <- traverse (resolveOrCheckField instCtx elabInstanceType substParams methodMap superNames) (recordFields info)
         let conApplied = foldl (Application Implicit) (Variable (recordConName info)) [arg | (_, arg) <- classArgs]
             dictBody = foldl (Application Explicit) conApplied resolvedFields
             fullDict = foldr (\(vis, p, ty) acc -> Lambda vis p (Just ty) acc) dictBody binders
@@ -393,6 +412,9 @@ checkInstanceDeclaration context className headType methods = do
         zonkedFields <- traverse zonk resolvedFields
         rawFacts <- gets elabRunFacts
         zonkedFacts <- traverse (\(factName, factExpr, steps) -> (,,) factName <$> zonk factExpr <*> pure steps) rawFacts
+        case classArgs of
+            [(_, carrier)] -> requirePrimitiveNegation instCtx className carrier (zip (map recordFieldName (recordFields info)) zonkedFields)
+            _ -> pure ()
         let selfReferential = Set.member instanceName (freeVariables zonkedDict)
             projections =
                 Map.fromList
@@ -402,8 +424,8 @@ checkInstanceDeclaration context className headType methods = do
                         ]
                     )
         if selfReferential
-            then checkInstanceTerminationElab instanceName projections (zip (map recordFieldName (recordFields info)) zonkedFields)
-            else checkTerminationElab instanceName zonkedDict
+            then checkInstanceTerminationElab instCtx instanceName projections zonkedType (zip3 (map recordFieldName (recordFields info)) (map (substParams . recordFieldType) (recordFields info)) zonkedFields)
+            else checkTerminationElab context instanceName zonkedType zonkedDict
         let baseUpdated =
                 if selfReferential
                     then extendContextMutualDefinitions [(False, instanceName, zonkedType, zonkedDict)] context
@@ -414,12 +436,12 @@ checkInstanceDeclaration context className headType methods = do
                 { contextInstances = Map.insertWith (\new old -> old ++ new) className [instanceName] (contextInstances updated)
                 }
   where
-    resolveOrCheckField instCtx substParams methodMap superNames (RecordField fName fType) = do
+    resolveOrCheckField instCtx signature substParams methodMap superNames (RecordField fName fType) = do
         expectedFieldType <- zonk (substParams fType)
         if Set.member fName superNames
             then resolveInstance instCtx expectedFieldType
             else case Map.lookup fName methodMap of
-                Just rawBody -> checkElab instCtx rawBody expectedFieldType
+                Just rawBody -> checkElab instCtx (nameSignatureParameters instCtx signature rawBody) expectedFieldType
                 Nothing -> throwError (UnknownField fName className)
 
     peelInstanceBinders ctx ty = do
@@ -455,7 +477,7 @@ checkInstanceDeclaration context className headType methods = do
 
 instancesOverlap :: Context -> Expression -> Expression -> Bool
 instancesOverlap ctx ty1 ty2 =
-    case runElab (checkPair ty1 ty2) of
+    case runElab ctx (checkPair ty1 ty2) of
         Right res -> res
         Left _ -> False
   where

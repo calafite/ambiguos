@@ -3,7 +3,7 @@
 {-
 author: Walter Linhares
 created: 2026-10-31
-modified: 2026-12-18
+modified: 2026-12-26
 -}
 
 module AST (
@@ -17,16 +17,32 @@ module AST (
     Visibility (..),
     Associativity (..),
     Fixity (..),
-    UniverseLevel (..),
+    UniverseLevel (.., PropLevel, TypeLevel),
+    typeLevelAt,
+    propRank,
+    typeRank,
     Literal (..),
     PrimType (..),
     PrimOp (..),
     Guard (..),
     GuardedRhs (..),
     Pattern (..),
+    explicitPatterns,
+    hiddenPatternNames,
     CaseBranch (..),
     Clause (..),
     Expression (..),
+    AccessConstant (..),
+    accessConstants,
+    accessArity,
+    accessName,
+    QuotientConstant (..),
+    AxiomConstant (..),
+    axiomName,
+    axiomConstants,
+    quotientArity,
+    quotientName,
+    quotientConstants,
     RecordField (..),
     RecordInfo (..),
     ImportSpec (..),
@@ -40,6 +56,7 @@ module AST (
 import Data.Text (Text)
 import qualified Data.Text as Text
 import Diagnostics (SourceSpan (..))
+import FloatLiteral (FloatLiteral)
 
 newtype LocalId = LocalId Integer
     deriving (Eq, Ord, Show)
@@ -130,6 +147,10 @@ data Fixity = Fixity
     }
     deriving (Eq, Ord, Show)
 
+-- | a universe level as a number, counted as Lean does: the sort of
+-- propositions is level zero, the lowest type universe is level one, and the
+-- universe written with the numeral n is level n plus one. use the named
+-- patterns and helpers below rather than a bare number.
 data UniverseLevel
     = UFixed !Int
     | UVar !Int
@@ -137,9 +158,30 @@ data UniverseLevel
     | USucc !UniverseLevel
     deriving (Eq, Ord, Show)
 
+-- | the sort of propositions, below every type universe.
+pattern PropLevel :: UniverseLevel
+pattern PropLevel = UFixed 0
+
+-- | the lowest type universe, written with no numeral or with the numeral zero.
+pattern TypeLevel :: UniverseLevel
+pattern TypeLevel = UFixed 1
+
+-- | the level of the universe a user writes with the numeral n, so that the
+-- numeral zero names the lowest type universe.
+typeLevelAt :: Int -> UniverseLevel
+typeLevelAt numeral = UFixed (typeRank + numeral)
+
+-- | the numeric rank of the sort of propositions.
+propRank :: Int
+propRank = 0
+
+-- | the numeric rank of the lowest type universe.
+typeRank :: Int
+typeRank = 1
+
 data Literal
     = LitInt !Integer
-    | LitFloat !Double
+    | LitFloat !FloatLiteral
     | LitChar !Char
     | LitString !Text
     deriving (Eq, Show)
@@ -235,7 +277,24 @@ data Pattern
     | PatCon !Identifier ![Pattern]
     | PatTuple ![Pattern]
     | PatList ![Pattern]
+    | -- | the name of a hidden field. only the checker writes it, among the arguments of a constructor,
+      -- since no program can name such a field in a pattern.
+      PatHidden !Identifier
     deriving (Eq, Show)
+
+-- | the arguments of a constructor pattern that a program writes.
+explicitPatterns :: [Pattern] -> [Pattern]
+explicitPatterns arguments = [argument | argument <- arguments, isWritten argument]
+  where
+    isWritten argument = case argument of
+        PatHidden _ -> False
+        _ -> True
+
+{- | the names of the hidden fields among the arguments of a constructor pattern, in their order.
+the parameters of the datatype are not among them: the type of the matched value fixes those.
+-}
+hiddenPatternNames :: [Pattern] -> [Identifier]
+hiddenPatternNames arguments = [name | PatHidden name <- arguments]
 
 -- | a case branch with optional guards and where bindings.
 data CaseBranch = CaseBranch
@@ -278,6 +337,9 @@ data Expression
     | Identity
     | Reflexivity
     | J
+    | Quotient !QuotientConstant
+    | Axiom !AxiomConstant
+    | Access !AccessConstant
     | VoidType
     | Abort
     | ByRun Expression
@@ -288,6 +350,96 @@ data Expression
     | RecordLiteral !Identifier ![(Identifier, Expression)]
     | Tuple ![Expression]
     deriving (Eq, Show)
+
+{- | the axioms of the kernel that are neither definitions nor data.
+
+an axiom is a constant with a type and no value: no rule computes with it, so
+a term built from one is stuck, and its only use is as a proof. propext is the
+one axiom for now: two propositions that imply each other are equal.
+-}
+data AxiomConstant
+    = AxiomPropext
+    deriving (Eq, Ord, Show, Enum, Bounded)
+
+-- | every axiom constant, in the order of the declaration.
+axiomConstants :: [AxiomConstant]
+axiomConstants = [minBound .. maxBound]
+
+-- | the name an axiom constant is written with in source text.
+axiomName :: AxiomConstant -> Text
+axiomName constant = case constant of
+    AxiomPropext -> Text.pack "propext"
+
+{- | the two constants for accessibility recursion and its unfolding equation.
+
+accessibility recursion eliminates an accessibility proof into any type in the
+lowest universe, and its equation states the one-step unfolding of that
+recursor.
+-}
+data AccessConstant
+    = AccessFix
+    | AccessFixEq
+    deriving (Eq, Ord, Show, Enum, Bounded)
+
+-- | every accessibility constant, in the order of the declaration.
+accessConstants :: [AccessConstant]
+accessConstants = [minBound .. maxBound]
+
+-- | how many explicit arguments an accessibility constant takes before it
+-- stands for its result.
+accessArity :: AccessConstant -> Int
+accessArity constant = case constant of
+    AccessFix -> 6
+    AccessFixEq -> 7
+
+-- | the name an accessibility constant is written with in source text.
+accessName :: AccessConstant -> Text
+accessName constant = case constant of
+    AccessFix -> Text.pack "Acc.fix"
+    AccessFixEq -> Text.pack "Acc.fixEq"
+
+{- | the five constants that make up quotient types.
+
+the type former, the constructor of a class, the eliminator into any type,
+the eliminator into a proposition and the axiom that identifies related
+elements. each one is written with the fixed name of its spelling and takes the
+type it ranges over as its first explicit argument.
+-}
+data QuotientConstant
+    = QuotientType
+    | QuotientMake
+    | QuotientLift
+    | QuotientInduction
+    | QuotientSound
+    deriving (Eq, Ord, Show, Enum, Bounded)
+
+-- | every quotient constant, in the order of the declaration.
+quotientConstants :: [QuotientConstant]
+quotientConstants = [minBound .. maxBound]
+
+{- | how many explicit arguments a quotient constant takes before it stands for
+its result: the type former takes the carrier and the relation, a class takes
+those and an element, a lift takes the carrier, the relation, the target, the
+function, the respect proof and the class, an induction takes the carrier, the
+relation, the motive, the case for elements and the class, and soundness takes
+the carrier, the relation, two elements and the proof that they are related.
+-}
+quotientArity :: QuotientConstant -> Int
+quotientArity constant = case constant of
+    QuotientType -> 2
+    QuotientMake -> 3
+    QuotientLift -> 6
+    QuotientInduction -> 5
+    QuotientSound -> 5
+
+-- | the name a quotient constant is written with in source text.
+quotientName :: QuotientConstant -> Text
+quotientName constant = case constant of
+    QuotientType -> Text.pack "Quot"
+    QuotientMake -> Text.pack "Quot.mk"
+    QuotientLift -> Text.pack "Quot.lift"
+    QuotientInduction -> Text.pack "Quot.ind"
+    QuotientSound -> Text.pack "Quot.sound"
 
 {- | creates an internal binder for record updates.
 the parser uses it to evaluate the updated value once without source capture.

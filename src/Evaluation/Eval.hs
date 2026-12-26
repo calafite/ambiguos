@@ -1,26 +1,27 @@
 {-# LANGUAGE DeriveFunctor #-}
 {-# LANGUAGE OverloadedStrings #-}
 
-{-
-author: Walter Linhares
-created: 2026-11-29
-modified: 2026-12-18
--}
+-- author: Walter Linhares
+-- created: 2026-11-29
+-- modified: 2026-12-26
 
 module Evaluation.Eval (
     instantiateClosure,
     evaluate,
     insertWheres,
     executeIO,
+    vApp,
 ) where
 
-import AST (CaseBranch (..), Clause (..), Expression (..), Guard (..), GuardedRhs (..), Identifier (..), Literal (..), Pattern (..), PrimOp (..), Statement (..), Visibility (..))
+import AST (AccessConstant (..), CaseBranch (..), Expression (..), Guard (..), GuardedRhs (..), Identifier (..), Literal (..), Pattern (..), PrimOp (..), QuotientConstant (..), Statement (..), Visibility (..), accessArity, explicitPatterns, hiddenPatternNames, quotientArity)
+import Data.Maybe (mapMaybe)
+import qualified Data.Set as Set
 import qualified Data.Text as Text
 import qualified Data.Text.IO as TextIO
+import Evaluation.LocalBlock (LocalDefinition (..), localDefinition, recursiveNames, statementsBehind)
 import Evaluation.Primitive (applyPrimOp, primitiveArity, valueToText)
-import Evaluation.Value (Closure (..), Environment, Neutral (..), Value (..), insertVar, lookupVar, unwrapGlued)
+import Evaluation.Value (Closure (..), Environment, Neutral (..), Value (..), castsAreErased, insertVar, lookupVar, blockedOnSkippedField, proofConstructorArity, skippedFieldMessage, skippedFieldValue, unwrapGlued)
 import LiteralSemantics (literalPatternMatches)
-import PatternMatch (compileClauses)
 import System.IO (hFlush, stdout)
 
 instantiateClosure :: Closure -> Value -> Value
@@ -63,8 +64,18 @@ evaluate env expression = case expression of
         VPrimIdentity []
     Reflexivity ->
         VPrimReflexivity []
-    J ->
-        VPrimJ []
+    J
+        | castsAreErased env -> evaluate env erasedCast
+        | otherwise -> VPrimJ []
+    Quotient constant ->
+        VPrimQuotient constant []
+    Axiom constant ->
+        VAxiom constant
+    Access AccessFix
+        | castsAreErased env -> VPrimAccessRun []
+        | otherwise -> VPrimAccess AccessFix []
+    Access constant ->
+        VPrimAccess constant []
     VoidType ->
         VVoidType
     Abort ->
@@ -84,11 +95,25 @@ data MatchResult a
     | MatchStuck
     deriving (Functor)
 
+{- | the path eliminator as a run sees it: a function of its six arguments that returns the base case.
+an identity proof has no content at run time, so moving a value along it changes nothing.
+-}
+erasedCast :: Expression
+erasedCast = foldr (\name body -> Lambda Explicit name Nothing body) (Variable baseCase) parameters
+  where
+    parameters = map (Identifier . ("cast#" <>)) ["type", "left", "motive", "base", "right", "proof"]
+    baseCase = Identifier "cast#base"
+
 evalCase :: Environment -> Value -> [CaseBranch] -> Value
 evalCase env targetVal branches =
     case matchBranches env targetVal branches of
         Matched res -> res
-        _ -> VNeutral (NCase (stuckNeutral targetVal) branches env)
+        _ -> VNeutral (NCase (caseScrutinee targetVal) branches env)
+
+-- | preserves glued unfoldings on stuck case scrutinees so conversion can inspect them.
+caseScrutinee :: Value -> Neutral
+caseScrutinee (VNeutral neu) = neu
+caseScrutinee other = NStuck other
 
 stuckNeutral :: Value -> Neutral
 stuckNeutral (VNeutral neu) = neu
@@ -98,7 +123,7 @@ stuckNeutral other = NStuck other
 matchBranches :: Environment -> Value -> [CaseBranch] -> MatchResult Value
 matchBranches _ _ [] = MatchFailed
 matchBranches env value (CaseBranch pat rhss wheres : branches) =
-    case tryMatch pat value of
+    case tryMatch env pat value of
         Matched bindings ->
             let envWithBindings = insertBindings env bindings
                 envWithWheres = insertWheres envWithBindings wheres
@@ -109,22 +134,28 @@ matchBranches env value (CaseBranch pat rhss wheres : branches) =
         MatchFailed -> matchBranches env value branches
         MatchStuck -> MatchStuck
 
+{- | brings a block of local definitions into scope.
+
+the value of a definition that is partial or that calls itself is folded: it keeps the block and the
+values around it, so two of them are equal only when what they captured is equal. a partial one has no other
+value, since the checker never unfolds it. every other definition is its body, and a run, which compares
+nothing, takes every definition as its body.
+-}
 insertWheres :: Environment -> [Statement] -> Environment
-insertWheres env [] = env
-insertWheres env statements = env'
+insertWheres env statements = inner
   where
-    env' = foldl insertOne env statements
-    insertOne acc (Definition True name _ _) =
-        insertVar name (VNeutral (NVar name)) acc
-    insertOne acc (Definition False name _ defExpr) =
-        insertVar name (evaluate env' defExpr) acc
-    insertOne acc (FunctionDefinition True name _ _) =
-        insertVar name (VNeutral (NVar name)) acc
-    insertOne acc (FunctionDefinition False name mType clauses) =
-        insertVar name (evaluate env' (compileClauses mType clauses)) acc
-    insertOne acc (FunctionClause clause) =
-        insertVar (clauseName clause) (evaluate env' (compileClauses Nothing [clause])) acc
-    insertOne acc _ = acc
+    inner = foldl insertOne env (mapMaybe localDefinition statements)
+    insertOne scope definition = insertVar (localName definition) (localValue definition) scope
+    localValue definition
+        | castsAreErased env = value
+        | localIsPartial definition = VNeutral folded
+        | Set.member name recursive = VGlued folded value
+        | otherwise = value
+      where
+        name = localName definition
+        value = evaluate inner (localBody definition)
+        folded = NLocal name (statementsBehind name statements) env
+    recursive = recursiveNames statements
 
 evalGuards :: Environment -> [GuardedRhs] -> MatchResult Value
 evalGuards _ [] = MatchFailed
@@ -142,7 +173,7 @@ allGuardsTrue env (BoolGuard cond : guards) =
         VCon (Identifier "False") [] -> MatchFailed
         _ -> MatchStuck
 allGuardsTrue env (PatGuard pat expr : guards) =
-    case tryMatch pat (evaluate env expr) of
+    case tryMatch env pat (evaluate env expr) of
         Matched bindings -> allGuardsTrue (insertBindings env bindings) guards
         MatchFailed -> MatchFailed
         MatchStuck -> MatchStuck
@@ -152,88 +183,115 @@ insertBindings env bindings = foldr insertOne env bindings
   where
     insertOne (name, value) currentEnvironment = insertVar name value currentEnvironment
 
-tryMatch :: Pattern -> Value -> MatchResult [(Identifier, Value)]
-tryMatch PatWild _ = Matched []
-tryMatch (PatVar name) value = Matched [(name, value)]
-tryMatch (PatAs name pat) value =
-    case tryMatch pat value of
+{- | matches a value against a pattern and returns what the pattern binds.
+
+a match fails only when the value shows another constructor or another literal. every other value that
+does not match, such as a primitive operation on a variable, may still turn into one that does, so the
+match waits for it and no later branch is taken.
+-}
+tryMatch :: Environment -> Pattern -> Value -> MatchResult [(Identifier, Value)]
+tryMatch _ PatWild _ = Matched []
+tryMatch _ (PatVar name) value = Matched [(name, value)]
+tryMatch env (PatAs name pat) value =
+    case tryMatch env pat value of
         Matched bindings -> Matched ((name, value) : bindings)
         MatchFailed -> MatchFailed
         MatchStuck -> MatchStuck
-tryMatch (PatLit (LitString expectedText)) value = matchStringText expectedText value
-tryMatch (PatLit literal) value = case unwrapGlued value of
+tryMatch _ (PatLit (LitString expectedText)) value = matchStringText expectedText value
+tryMatch _ (PatLit literal) value = case unwrapGlued value of
     VLit valueLiteral
         | literalPatternMatches literal valueLiteral -> Matched []
         | otherwise -> MatchFailed
-    VNeutral _ -> MatchStuck
-    _ -> MatchFailed
-tryMatch (PatCon constructor patterns) value =
-    case (constructor, patterns, unwrapGlued value) of
+    _ -> MatchStuck
+tryMatch env (PatHidden name) value = tryMatch env (PatVar name) value
+tryMatch env (PatCon constructor arguments) value
+    | Just arity <- skippedProofArity env constructor patterns =
+        withHiddenFields hidden (map (const skippedFieldValue) hidden) (matchSkippedProof env patterns arity)
+    | otherwise = case (constructor, patterns, unwrapGlued value) of
         (Identifier "[]", [], VLit (LitString stringValue))
             | Text.null stringValue -> Matched []
             | otherwise -> MatchFailed
         (Identifier ":", [headPattern, tailPattern], VLit (LitString stringValue)) ->
             case Text.uncons stringValue of
                 Just (character, rest) ->
-                    zipWithMatched tryMatch [headPattern, tailPattern] [VLit (LitChar character), VLit (LitString rest)]
+                    zipWithMatched (tryMatch env) [headPattern, tailPattern] [VLit (LitChar character), VLit (LitString rest)]
                 Nothing -> MatchFailed
         (Identifier "Refl", _, VRefl typeA x)
             | null patterns -> Matched []
-            | length patterns == 2 -> zipWithMatched tryMatch patterns [typeA, x]
-            | otherwise -> MatchFailed
+            | length patterns == 2 -> zipWithMatched (tryMatch env) patterns [typeA, x]
         (_, _, VCon actualConstructor args)
-            | actualConstructor == constructor ->
-                let explicitArgs = [argument | (Explicit, argument) <- args]
-                 in if length explicitArgs == length patterns
-                        then zipWithMatched tryMatch patterns explicitArgs
-                        else MatchFailed
+            | actualConstructor == constructor -> withHiddenFields hidden [argument | (visibility, argument) <- args, visibility /= Explicit] (zipWithMatched (tryMatch env) patterns [argument | (Explicit, argument) <- args])
             | otherwise -> MatchFailed
-        (_, _, VNeutral _) -> MatchStuck
-        _ -> MatchFailed
-tryMatch (PatTuple []) value = case unwrapGlued value of
+        _ -> MatchStuck
+  where
+    patterns = explicitPatterns arguments
+    hidden = hiddenPatternNames arguments
+tryMatch _ (PatTuple []) value = case unwrapGlued value of
     VCon (Identifier "Unit") [] -> Matched []
-    VNeutral _ -> MatchStuck
-    _ -> MatchFailed
-tryMatch (PatTuple [pat]) value = tryMatch pat value
-tryMatch (PatTuple (pat : patterns)) value =
+    _ -> MatchStuck
+tryMatch env (PatTuple [pat]) value = tryMatch env pat value
+tryMatch env (PatTuple (pat : patterns)) value =
     let restPattern = case patterns of
             [nextPattern] -> nextPattern
             _ -> PatTuple patterns
      in case unwrapGlued value of
-            VCon (Identifier "Pair") args ->
-                let explicitArgs = [argument | (Explicit, argument) <- args]
-                 in if length explicitArgs == 2
-                        then zipWithMatched tryMatch [pat, restPattern] explicitArgs
-                        else MatchFailed
-            VNeutral _ -> MatchStuck
-            _ -> MatchFailed
-tryMatch (PatList []) value = tryMatch (PatCon (Identifier "[]") []) value
-tryMatch (PatList (pat : patterns)) value =
-    tryMatch (PatCon (Identifier ":") [pat, PatList patterns]) value
+            VCon (Identifier "Pair") args -> zipWithMatched (tryMatch env) [pat, restPattern] [argument | (Explicit, argument) <- args]
+            _ -> MatchStuck
+tryMatch env (PatList []) value = tryMatch env (PatCon (Identifier "[]") []) value
+tryMatch env (PatList (pat : patterns)) value =
+    tryMatch env (PatCon (Identifier ":") [pat, PatList patterns]) value
 
+{- | adds the hidden fields of a constructor to what its other fields bind.
+the hidden arguments of a value start with the parameters of the datatype, which a pattern does not
+name, so the names stand for the last ones. a value without them cannot be read by the branch: the
+match is stuck, and no name is left free for another match to bind.
+-}
+withHiddenFields :: [Identifier] -> [Value] -> MatchResult [(Identifier, Value)] -> MatchResult [(Identifier, Value)]
+withHiddenFields names values matched = case matched of
+    Matched bindings
+        | parameterCount < 0 -> MatchStuck
+        | otherwise -> Matched (zip names (drop parameterCount values) ++ bindings)
+    _ -> matched
+  where
+    parameterCount = length values - length names
+
+{- | tells how many fields a pattern has when a run skips the proof it is matched against.
+a run never evaluates a proof, so the match on reflexivity and on the only constructor of a
+proposition is decided by the declaration. reflexivity keeps no field at run time and may be
+written with its type and end, and a constructor of the table lists its number of fields. every
+other constructor reads its value.
+-}
+skippedProofArity :: Environment -> Identifier -> [Pattern] -> Maybe Int
+skippedProofArity env constructor patterns
+    | constructor == Identifier "Refl" && castsAreErased env && length patterns `elem` [0, 2] = Just (length patterns)
+    | otherwise = proofConstructorArity constructor env
+
+{- | matches the patterns of a proof that is skipped, without looking at the proof.
+every field is a value that cannot be read, and a pattern list that does not fit the declaration takes
+no branch.
+-}
+matchSkippedProof :: Environment -> [Pattern] -> Int -> MatchResult [(Identifier, Value)]
+matchSkippedProof env patterns arity = zipWithMatched (tryMatch env) patterns (replicate arity skippedFieldValue)
+
+-- | matches a text against a value character by character, by the same rule.
 matchStringText :: Text.Text -> Value -> MatchResult [(Identifier, Value)]
 matchStringText expected value = case unwrapGlued value of
     VLit (LitString actual)
         | expected == actual -> Matched []
         | otherwise -> MatchFailed
-    VCon (Identifier "[]") args
-        | null [v | (Explicit, v) <- args] ->
-            if Text.null expected then Matched [] else MatchFailed
+    VCon (Identifier "[]") _
+        | Text.null expected -> Matched []
         | otherwise -> MatchFailed
-    VCon (Identifier ":") args ->
-        case [v | (Explicit, v) <- args] of
-            [headVal, tailVal] -> case Text.uncons expected of
-                Nothing -> MatchFailed
-                Just (c, rest) -> case unwrapGlued headVal of
-                    VLit (LitChar actualChar)
-                        | c == actualChar -> matchStringText rest tailVal
-                        | otherwise -> MatchFailed
-                    VNeutral _ -> MatchStuck
-                    _ -> MatchFailed
-            _ -> MatchFailed
-    VNeutral _ -> MatchStuck
-    _ -> MatchFailed
+    VCon (Identifier ":") args
+        | [headVal, tailVal] <- [v | (Explicit, v) <- args] -> case (Text.uncons expected, unwrapGlued headVal) of
+            (Nothing, _) -> MatchFailed
+            (Just (c, rest), VLit (LitChar actualChar))
+                | c == actualChar -> matchStringText rest tailVal
+                | otherwise -> MatchFailed
+            _ -> MatchStuck
+    _ -> MatchStuck
 
+-- | matches the fields from left to right. the first one that fails or waits decides, and so does a missing field, which waits.
 zipWithMatched :: (a -> b -> MatchResult [c]) -> [a] -> [b] -> MatchResult [c]
 zipWithMatched _ [] [] = Matched []
 zipWithMatched function (first : remainingFirst) (second : remainingSecond) =
@@ -245,7 +303,7 @@ zipWithMatched function (first : remainingFirst) (second : remainingSecond) =
                 MatchStuck -> MatchStuck
         MatchFailed -> MatchFailed
         MatchStuck -> MatchStuck
-zipWithMatched _ _ _ = MatchFailed
+zipWithMatched _ _ _ = MatchStuck
 
 -- | semantic function application.
 vApp :: Visibility -> Value -> Value -> Value
@@ -269,6 +327,10 @@ vApp visibility function argument = case function of
         appendAndApply 2 VPrimReflexivity applyReflexivity args argument
     VPrimAbort args ->
         appendAndApply 2 VPrimAbort applyAbort args argument
+    VPrimQuotient constant args -> applyQuotient constant args argument
+    VPrimAccess constant args -> applyAccess constant args argument
+    VPrimAccessRun args -> applyAccessRun args argument
+    VPrimAccessRec carrier relation motive functional args -> applyAccessRec carrier relation motive functional args argument
     VNeutral neutral -> VNeutral (NApp neutral visibility argument)
     other -> VNeutral (NApp (NStuck other) visibility argument)
   where
@@ -283,6 +345,76 @@ vApp visibility function argument = case function of
     applyReflexivity args = VPrimReflexivity args
     applyAbort [ty, value] = evalAbort ty value
     applyAbort args = VPrimAbort args
+
+{- | applies a quotient constant to one more argument.
+
+a constant that already has all its arguments is a finished term: a class, a
+type or a proof, so a further argument leaves it stuck. only a lift can
+compute, and it does so when it receives its last argument.
+-}
+applyQuotient :: QuotientConstant -> [Value] -> Value -> Value
+applyQuotient constant args argument
+    | length args >= quotientArity constant = VNeutral (NApp (NStuck (VPrimQuotient constant args)) Explicit argument)
+    | constant == QuotientLift && length updated == quotientArity constant = evalQuotientLift updated
+    | otherwise = VPrimQuotient constant updated
+  where
+    updated = args ++ [argument]
+
+{- | computes a lift on a class built by the constructor of classes.
+
+the function is applied to the element the class was made of. a class that is
+not yet built, such as a variable or a stuck term, keeps the lift stuck, and
+the respect proof is carried along but never inspected.
+-}
+evalQuotientLift :: [Value] -> Value
+evalQuotientLift args = case args of
+    [carrier, relation, target, function, respect, quotient] -> case unwrapGlued quotient of
+        VPrimQuotient QuotientMake [_, _, element] -> vApp Explicit function element
+        _ -> VNeutral (NQuotLift carrier relation target function respect (stuckNeutral quotient))
+    _ -> VPrimQuotient QuotientLift args
+
+{- | applies an accessibility constant to one more argument.
+
+both accessibility constants stay stuck in conversion, and a full six-argument
+application of the recursor builds a neutral eliminator term.
+-}
+applyAccess :: AccessConstant -> [Value] -> Value -> Value
+applyAccess constant args argument
+    | length args >= accessArity constant = VNeutral (NApp (NStuck (VPrimAccess constant args)) Explicit argument)
+    | constant == AccessFix, [a, r, c, f, x] <- args = VNeutral (NAccessFix a r c f x argument)
+    | otherwise = VPrimAccess constant (args ++ [argument])
+
+{- | applies the runtime accessibility recursor to one more argument.
+
+the accessibility proof in the sixth position is never forced or inspected; once
+all six arguments are present, evaluation invokes the functional on the point
+with a fresh recursive callback.
+-}
+applyAccessRun :: [Value] -> Value -> Value
+applyAccessRun [carrier, relation, motive, functional, point] _proof =
+    runAccessFix carrier relation motive functional point
+applyAccessRun args argument = VPrimAccessRun (args ++ [argument])
+
+{- | applies the recursive callback of the runtime accessibility recursor.
+
+the relation proof in the second position is never forced or inspected; once a
+smaller point and its proof are supplied, evaluation steps again through the
+functional.
+-}
+applyAccessRec :: Value -> Value -> Value -> Value -> [Value] -> Value -> Value
+applyAccessRec carrier relation motive functional [] point =
+    VPrimAccessRec carrier relation motive functional [point]
+applyAccessRec carrier relation motive functional [point] _relationProof =
+    runAccessFix carrier relation motive functional point
+applyAccessRec carrier relation motive functional args argument =
+    VNeutral (NApp (NStuck (VPrimAccessRec carrier relation motive functional args)) Explicit argument)
+
+{- | steps the runtime accessibility recursor once by applying the functional
+to the point and a fresh recursive callback.
+-}
+runAccessFix :: Value -> Value -> Value -> Value -> Value -> Value
+runAccessFix carrier relation motive functional point =
+    vApp Explicit (vApp Explicit functional point) (VPrimAccessRec carrier relation motive functional [])
 
 fuseListConstructor :: Identifier -> [(Visibility, Value)] -> Maybe Value
 fuseListConstructor (Identifier ":") args =
@@ -312,27 +444,37 @@ executeIO val = case unwrapGlued val of
                 TextIO.putStr t
                 hFlush stdout
                 pure (VCon (Identifier "Unit") [])
-            Nothing -> fail "primIOPutStr: expected String"
+            Nothing -> fail (primitiveFailure "primIOPutStr: expected String" [s])
     VPrimOp IOPutStrLn [s] ->
         case valueToText s of
             Just t -> do
                 TextIO.putStrLn t
                 pure (VCon (Identifier "Unit") [])
-            Nothing -> fail "primIOPutStrLn: expected String"
+            Nothing -> fail (primitiveFailure "primIOPutStrLn: expected String" [s])
     VPrimOp IOGetLine [] ->
         VLit . LitString <$> TextIO.getLine
     VPrimOp IOReadFile [pathVal] ->
         case valueToText pathVal of
             Just path -> VLit . LitString <$> TextIO.readFile (Text.unpack path)
-            Nothing -> fail "primIOReadFile: expected String path"
+            Nothing -> fail (primitiveFailure "primIOReadFile: expected String path" [pathVal])
     VPrimOp IOWriteFile [pathVal, contentsVal] ->
         case (valueToText pathVal, valueToText contentsVal) of
             (Just path, Just contents) -> do
                 TextIO.writeFile (Text.unpack path) contents
                 pure (VCon (Identifier "Unit") [])
-            _ -> fail "primIOWriteFile: expected String path and contents"
-    other ->
-        fail ("Expected an IO action, but encountered: " <> show other)
+            _ -> fail (primitiveFailure "primIOWriteFile: expected String path and contents" [pathVal, contentsVal])
+    other
+        | blockedOnSkippedField other -> fail skippedFieldMessage
+        | otherwise -> fail ("Expected an IO action, but encountered: " <> show other)
+
+{- | words the failure of an io primitive whose argument is not the text it needs.
+an argument that waits on a field of a skipped proof gets the error for that field, so a run never
+reports data it did not read as a mere type mismatch.
+-}
+primitiveFailure :: String -> [Value] -> String
+primitiveFailure message arguments
+    | any blockedOnSkippedField arguments = skippedFieldMessage
+    | otherwise = message
 
 evalAbort :: Value -> Value -> Value
 evalAbort ty v = VNeutral (NAbort ty (stuckNeutral v))

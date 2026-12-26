@@ -2,12 +2,13 @@
 
 -- author: Walter Linhares
 -- created: 2026-12-08
--- modified: 2026-12-18
+-- modified: 2026-12-26
 module CoreDataTests (testCoreData) where
 
 import AST (Identifier (..), Literal (..), PrimType (..), Visibility (..))
 import Core.Check (CoreError (..), convertible, infer)
-import Core.Syntax (CaseAlt (..), DataDecl (..), GlobalEnv (..), GlobalRef (..), Term (..), emptyGlobalEnv, globalTypeOf)
+import Core.Level (Level (..))
+import Core.Syntax (CaseAlt (..), DataDecl (..), GlobalEnv (..), GlobalRef (..), Term (..), emptyGlobalEnv, globalTypeOf, typeAt, typeSort)
 import Core.Validate (GlobalNamespace (..), ValidationError (..), validateClosedGlobalEnv, validateGlobalEnv)
 import qualified Data.Map.Strict as Map
 import qualified Data.Text as Text
@@ -17,9 +18,6 @@ import Support (assert)
 ident :: String -> Identifier
 ident = Identifier . Text.pack
 
--- | represent the lowest universe used by test declarations.
-typeSort :: Term
-typeSort = Sort (-1)
 
 -- | denote the integer primitive type in core fixtures.
 int :: Term
@@ -116,7 +114,7 @@ testCoreData = do
         )
         "a constructor may not fix a parameter"
     let alias = ident "Alias"
-        withAlias declarations = (environment declarations){globalTypes = Map.singleton alias (Sort 0), globalDefinitions = Map.singleton alias (Pi Explicit typeSort typeSort)}
+        withAlias declarations = (environment declarations){globalTypes = Map.singleton alias (typeAt 1), globalDefinitions = Map.singleton alias (Pi Explicit typeSort typeSort)}
         aliased constructorType = withAlias [("D", declaration (Global (DefinitionRef alias)) 1 [("C", constructorType)])]
     assert (validateGlobalEnv (aliased (Pi Explicit typeSort (apply (dataType "D") (Bound 0)))) == Right ()) "a datatype type behind a definition has its normalized arity"
     assert
@@ -128,13 +126,13 @@ testCoreData = do
     let constructorAlias = ident "CAlias"
         hidden = Pi Explicit typeSort (apply (dataType "D") (Bound 0))
         hiddenTelescope definitions constructorType =
-            (environment [("D", declaration (Pi Explicit typeSort typeSort) 1 [("C", constructorType)])]){globalTypes = Map.singleton constructorAlias (Sort 0), globalDefinitions = definitions}
+            (environment [("D", declaration (Pi Explicit typeSort typeSort) 1 [("C", constructorType)])]){globalTypes = Map.singleton constructorAlias (typeAt 1), globalDefinitions = definitions}
     assert (validateGlobalEnv (hiddenTelescope (Map.singleton constructorAlias hidden) (Global (DefinitionRef constructorAlias))) == Right ()) "constructor binders are normalized through definitions"
-    assert (validateGlobalEnv (hiddenTelescope Map.empty (Let (Sort 0) hidden (Bound 0))) == Right ()) "constructor binders are normalized through a let"
+    assert (validateGlobalEnv (hiddenTelescope Map.empty (Let (typeAt 1) hidden (Bound 0))) == Right ()) "constructor binders are normalized through a let"
     let fieldAlias = ident "FieldAlias"
         negativeThroughAlias =
             (environment [("Bad", declaration typeSort 0 [("MkBad", Global (DefinitionRef fieldAlias))])])
-                { globalTypes = Map.singleton fieldAlias (Sort 0)
+                { globalTypes = Map.singleton fieldAlias typeSort
                 , globalDefinitions = Map.singleton fieldAlias (Pi Explicit (Pi Explicit (dataType "Bad") int) (dataType "Bad"))
                 }
     assert (validateGlobalEnv negativeThroughAlias == Left (NonStrictlyPositive (ident "Bad") (ident "MkBad") (ident "Bad"))) "positivity sees fields hidden behind a definition"
@@ -253,14 +251,14 @@ testCoreData = do
         "a datatype result must be a sort"
     assert
         ( validated [("Box", declaration typeSort 0 [("MkBox", Pi Explicit typeSort (Pi Explicit (Bound 0) (dataType "Box")))])]
-            == Left (ConstructorFieldUniverseTooLarge (ident "Box") (ident "MkBox") 0 (-1))
+            == Left (ConstructorFieldUniverseTooLarge (ident "Box") (ident "MkBox") (LevelNumeral 2) (LevelSucc LevelZero))
         )
         "constructor field universe cannot exceed datatype sort"
     assert
-        ( validated [("D", declaration (Pi Explicit (Sort 0) typeSort) 1 [("C", Pi Explicit typeSort (apply (dataType "D") (Bound 0)))])]
-            == Left (ConstructorParameterDomainMismatch (ident "D") (ident "C") 0 (Sort 0) typeSort)
+        ( validated [("D", declaration (Pi Explicit (typeAt 1) typeSort) 1 [("C", Pi Explicit typeSort (apply (dataType "D") (Bound 0)))])]
+            == Left (InvalidConstructorType (ident "D") (ident "C") (TypeMismatch (typeAt 1) typeSort))
         )
-        "constructor parameter domain must match datatype parameter domain"
+        "constructor parameter domain must match datatype parameter domain, and a smaller universe does not fit"
 
     let badVoid =
             emptyGlobalEnv

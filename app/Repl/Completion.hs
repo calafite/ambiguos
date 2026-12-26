@@ -1,5 +1,9 @@
 {-# LANGUAGE OverloadedStrings #-}
 
+-- author: Walter Linhares
+-- created: 2026-11-29
+-- modified: 2026-12-23
+
 module Repl.Completion (
     replCompletion,
     completionCandidates,
@@ -94,6 +98,11 @@ languageKeywords =
     , "J"
     , "Void"
     , "abort"
+    , "Quot"
+    , "Quot.mk"
+    , "Quot.lift"
+    , "Quot.ind"
+    , "Quot.sound"
     ]
 
 colonCommands :: [Text]

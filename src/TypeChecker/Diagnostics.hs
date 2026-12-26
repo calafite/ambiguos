@@ -1,10 +1,8 @@
 {-# LANGUAGE OverloadedStrings #-}
 
-{-
-author: Walter Linhares
-created: 2026-11-16
-modified: 2026-12-18
--}
+-- author: Walter Linhares
+-- created: 2026-11-16
+-- modified: 2026-12-26
 
 module TypeChecker.Diagnostics (
     renderGoals,
@@ -19,6 +17,7 @@ import AST (
     Guard (..),
     GuardedRhs (..),
     Identifier (..),
+    UniverseLevel (..),
     Visibility (..),
     identifierForBindingKey,
     recordUpdateBinder,
@@ -36,11 +35,33 @@ import Pretty (
     prettyExpressionWith,
     prettyIdentifier,
  )
+import TypeChecker.RecursionFailure (RecursionFailure (..), RejectedArgument (..), SizeFailure (..))
 import TypeChecker.Types (
     Goal (..),
     TypeDiagnostic (..),
     TypeError (..),
  )
+
+{- | the arguments of a recursive call that are not smaller, one per line, each with its reason.
+a call without explicit arguments has nothing that could be smaller, and the text says so.
+-}
+recursionFailureText :: (Expression -> Text) -> RecursionFailure -> Text
+recursionFailureText render failure = case failureArguments failure of
+    [] -> "\n  the call to '" <> prettyIdentifier (failureCallee failure) <> "' is given no argument that could be smaller, or its arguments get smaller in no fixed order"
+    arguments -> "\n  in a call to '" <> prettyIdentifier (failureCallee failure) <> "':" <> foldMap argumentText arguments
+  where
+    argumentText argument =
+        "\n    argument "
+            <> Text.pack (show (rejectedPosition argument))
+            <> ", '"
+            <> render (rejectedArgument argument)
+            <> "', is not smaller: "
+            <> reasonText (rejectedReason argument)
+    reasonText reason = case reason of
+        TypeWithoutSize declaredType -> "its declared type '" <> render declaredType <> "' is neither a datatype nor Int, so its values have no size"
+        FieldWithoutSize constructor -> "it comes from a field of '" <> prettyIdentifier constructor <> "' that is not declared with the datatype itself"
+        SameSize position -> "it can be as large as parameter " <> Text.pack (show position) <> " of the caller"
+        UnknownSize -> "it is not a recursive field of a matched parameter"
 
 renderGoals :: [Goal] -> Text
 renderGoals = renderGoalsWith defaultPrettyConfig
@@ -105,6 +126,8 @@ resolveMetaNames rawNames typeError =
 errorMetaIds :: TypeError -> Set Int
 errorMetaIds typeError = case typeError of
     TypeMismatch expected actual -> Set.union (exprMetaIds expected) (exprMetaIds actual)
+    ReflAccessFixMismatch expected actual _ -> Set.union (exprMetaIds expected) (exprMetaIds actual)
+    DependentEliminationFailed left right -> Set.union (exprMetaIds left) (exprMetaIds right)
     ExpectedFunctionType actual -> exprMetaIds actual
     UnexpectedNonExplicitArgument _ actual -> exprMetaIds actual
     ExpectedUniverse actual -> exprMetaIds actual
@@ -125,6 +148,7 @@ errorMetaIds typeError = case typeError of
     ByRunStepLimitExceeded expr _ -> exprMetaIds expr
     ByRunEvaluationFailed expr _ -> exprMetaIds expr
     UnsolvedMetavariable i -> Set.singleton i
+    CannotSynthesizeImplicit _ expected -> exprMetaIds expected
     _ -> Set.empty
 
 exprMetaIds :: Expression -> Set Int
@@ -174,6 +198,21 @@ renderMismatch cfg expected actual =
             then "Type mismatch:\n  Expected: " <> expFinal <> "  |  Actual: " <> actFinal
             else "Type mismatch:\n  Expected: " <> expFinal <> "\n  Actual:   " <> actFinal
 
+{- | the note added to a mismatch between two different type universes. a type
+does not move up to a larger universe on its own, so the user is told to write
+the universe the value lives in. it names nothing but the language itself.
+-}
+universeHint :: Expression -> Expression -> Text
+universeHint expected actual = case (withoutLocations expected, withoutLocations actual) of
+    (Universe expectedLevel, Universe actualLevel)
+        | expectedLevel /= actualLevel && expectedLevel /= PropLevel && actualLevel /= PropLevel ->
+            "\nUniverses are not cumulative: a type in one universe is not a type in another. Write the universe that the type lives in, or declare the type in the larger universe."
+    _ -> ""
+  where
+    withoutLocations expression = case expression of
+        Located _ inner -> withoutLocations inner
+        other -> other
+
 renderTypeError :: Map Int Identifier -> TypeError -> Text
 renderTypeError rawMetaNames typeError =
     let resolvedNames = resolveMetaNames rawMetaNames typeError
@@ -192,7 +231,18 @@ renderTypeError rawMetaNames typeError =
                     <> "'; types and constructors are identified by"
                     <> " their module-internal name, so rename the local definition"
             TypeMismatch expected actual ->
+                renderMismatch cfg expected actual <> universeHint expected actual
+            ReflAccessFixMismatch expected actual stuckName ->
                 renderMismatch cfg expected actual
+                    <> "\n'"
+                    <> maybe "Acc.fix" prettyIdentifier stuckName
+                    <> "' is defined by well founded recursion, which Refl does not unfold. Use wellFoundedFixEq, or byRun for a test, or define it with measureFix."
+            DependentEliminationFailed left right ->
+                "Dependent elimination failed: a match cannot solve the equation\n  "
+                    <> exprText left
+                    <> "\n  =\n  "
+                    <> exprText right
+                    <> "\nA match solves an equation only by substituting a variable or by the injectivity and disjointness of the constructors of data; a type former and the class of an element in a quotient are neither injective nor disjoint."
             ExpectedFunctionType actual ->
                 "Expected a function (Pi) type, but encountered:\n  "
                     <> exprText actual
@@ -248,6 +298,8 @@ renderTypeError rawMetaNames typeError =
                 "No instance found for " <> exprText domain
             AmbiguousInstance domain names ->
                 "Ambiguous instances for " <> exprText domain <> ": " <> Text.intercalate ", " (map prettyIdentifier names)
+            NegationNotPrimitive kind ->
+                "A prefix minus before a value of type " <> exprText (PrimType kind) <> " is the primitive negation, so an instance of 'Neg' for this type has to be that negation"
             NonExhaustivePatternMatch (Identifier dataTypeName) missing ->
                 let primitiveName = case dataTypeName of
                         "PTInt" -> Just "Int"
@@ -278,6 +330,12 @@ renderTypeError rawMetaNames typeError =
                     <> "' in constructor '"
                     <> cName
                     <> "'"
+            DatatypeInResultArgument (Identifier dName) (Identifier occurring) ->
+                "Invalid return type: a constructor of '"
+                    <> dName
+                    <> "' mentions '"
+                    <> occurring
+                    <> "' in an argument of the type it returns, and a data type cannot occur there while it is being declared"
             InvalidConstructorReturnType (Identifier dName) (Identifier cName) returnType ->
                 "Constructor '"
                     <> cName
@@ -287,16 +345,30 @@ renderTypeError rawMetaNames typeError =
                     <> dName
                     <> "', but returns:\n  "
                     <> exprText returnType
+            GroupSortMismatch (Identifier first) firstLevel (Identifier other) otherLevel ->
+                "Datatypes that need each other must live in one sort: '"
+                    <> first
+                    <> "' is in "
+                    <> exprText (Universe firstLevel)
+                    <> " and '"
+                    <> other
+                    <> "' is in "
+                    <> exprText (Universe otherLevel)
             ReservedDataTypeName (Identifier dName) ->
                 "Cannot declare built-in data type '" <> dName <> "'"
+            NonstandardData (Identifier dName) ->
+                "The datatype '" <> dName <> "' is not the one that literals, primitive operations and built-in constants use; import the prelude or declare it as there"
+            ReservedListConstructor (Identifier dName) (Identifier constructor) ->
+                "The datatype '" <> dName <> "' cannot have the constructor '" <> constructor <> "', which belongs to the standard list; give it another name"
             CannotRedefineName (Identifier name) ->
                 "Cannot redefine existing data type or constructor '" <> name <> "'"
             CannotDerive (Identifier className) (Identifier typeName) reason ->
                 "Cannot derive " <> className <> " for " <> typeName <> " because " <> reason
-            NonTerminatingDefinition (Identifier name) ->
+            NonTerminatingDefinition (Identifier name) failure ->
                 "Non-terminating definition: recursive calls to '"
                     <> name
                     <> "' do not apply a structurally decreasing argument"
+                    <> foldMap (recursionFailureText exprText) failure
             MissingPartialWitness (Identifier name) codomain ->
                 "Partial definition '"
                     <> name
@@ -325,8 +397,22 @@ renderTypeError rawMetaNames typeError =
                     <> " := "
                     <> exprText term
                     <> " because it was bound outside the metavariable's scope."
+            VariableOutOfScope (Identifier var) ->
+                "The variable '" <> var <> "' is used where nothing binds it. This is a fault of the checker, not of the program"
+            SolutionsNotChecked ->
+                "The solutions of the implicit arguments were not compared with their types. This is a fault of the checker, not of the program"
             UnsolvedMetavariable i ->
                 "Unsolved metavariable: " <> renderMeta resolvedNames i
+            CannotSynthesizeImplicit (Just (Identifier name)) expected ->
+                "Cannot synthesize implicit argument '"
+                    <> name
+                    <> "' of type:\n  "
+                    <> exprText expected
+                    <> "\nNothing determines it. Write it explicitly with {...} or add a type annotation."
+            CannotSynthesizeImplicit Nothing expected ->
+                "Cannot synthesize a placeholder argument of type:\n  "
+                    <> exprText expected
+                    <> "\nNothing determines it. Write it explicitly or add a type annotation."
             UniverseInconsistency msg ->
                 "Universe inconsistency: " <> msg
             ByRunNotClosed expr vars ->

@@ -3,12 +3,12 @@
 {-
 author: Walter Linhares
 created: 2026-12-18
-modified: 2026-12-18
+modified: 2026-12-25
 -}
 
 module Main (main) where
 
-import AST (CaseBranch (..), Clause (..), Expression (..), Guard (..), GuardedRhs (..), Identifier (..), Literal (..), LocalId (..), Pattern (..), PrimOp (..), PrimType (..), RecordField (..), RecordInfo (..), Statement (..), UniverseLevel (..), Visibility (..), identifierForBindingKey, identifierLocalId, localIdentifier, unIdentifier)
+import AST (CaseBranch (..), Clause (..), Expression (..), Guard (..), GuardedRhs (..), Identifier (..), Literal (..), LocalId (..), Pattern (..), PrimOp (..), PrimType (..), RecordField (..), RecordInfo (..), Statement (..), Visibility (..), typeLevelAt, identifierForBindingKey, identifierLocalId, localIdentifier, unIdentifier)
 import Core.Lower (lowerTerm)
 import qualified Core.Syntax as Core
 import qualified Data.Map.Strict as Map
@@ -17,8 +17,9 @@ import qualified Data.Set as Set
 
 import Evaluation (Value (..), emptyEnvironment, environmentNames, evaluate, insertVar, quote)
 import Evaluation.Strict (StrictValue (..), evalStrictClosed)
+import FloatLiteral (floatFromNumber)
 import Parser (parseProgram)
-import PatternMatch (compileCaseBranches, compileClauses)
+import PatternMatch (compileCaseBranches, compileClauses, noKnownGuard)
 import Substitution (alphaEquivalent, freeVariables, freshIdentifier, freshLocalIdentifier)
 import TypeChecker (Context (..), Goal (..), checkStatements, emptyContext, synthesize)
 import TypeChecker.Declarations.Data (checkDataDeclaration, checkMutualDataDeclarationsElab)
@@ -82,7 +83,7 @@ main = do
     verifyFreshLocalIdentity
     verifyFreshLocalAvoidsBase
     verifyGeneratedLocalIdentity
-    verifyFreshLocalIdentityUsesHighWatermark
+    verifyFreshLocalIdentityIsBelowEveryId
     verifyGeneratedPatternIdentity
     verifyGeneratedConstructorIdentity
     verifyGeneratedBindersAvoidSignatureIds
@@ -170,8 +171,8 @@ verifyImplicitSignatureInClause = do
             Pi
                 Implicit
                 typeBinder
-                (Universe (UFixed 0))
-                (Pi Explicit argument (Variable typeBinder) (Universe (UFixed 0)))
+                (Universe (typeLevelAt 1))
+                (Pi Explicit argument (Variable typeBinder) (Universe (typeLevelAt 1)))
         clause = Clause functionName [PatVar argument] [GuardedRhs [] (Variable typeBinder)] []
     case checkMutualDefinitions emptyContext [(False, functionName, Just signature, Right [clause])] of
         Left diagnostic -> fail (show diagnostic)
@@ -234,9 +235,9 @@ verifyDependentMeta = do
         innerType = Identifier "a"
         innerValue = Identifier "y"
         source =
-            Lambda Explicit outerType (Just (Universe (UFixed 0)))
+            Lambda Explicit outerType (Just (Universe (typeLevelAt 1)))
                 $ Lambda Explicit outerValue (Just (Variable outerType))
-                $ Lambda Explicit innerType (Just (Universe (UFixed 0)))
+                $ Lambda Explicit innerType (Just (Universe (typeLevelAt 1)))
                 $ Lambda Explicit innerValue (Just (Variable innerType))
                 $ Annotation (Hole Nothing) (Variable innerType)
     (_, _, goals) <- case synthesize emptyContext source of
@@ -300,21 +301,23 @@ verifyGeneratedLocalIdentity = do
     let base = Identifier "_arg0"
         existing = localIdentifier (LocalId 0) base
         generated = freshLocalIdentifier base (Set.singleton existing)
-    assertCondition (identifierLocalId generated == Just (LocalId 1)) "fresh generated binder uses a new local id"
+    assertCondition (identifierLocalId generated == Just (LocalId (-1))) "fresh generated binder uses a new local id"
 
-{- | verifies fresh local ids advance beyond all known declaration identities.
-reusing a lower gap could collide with an identity from another declaration.
+{- | verifies fresh local ids stay apart from those of a source text, also the ones that are not listed.
+the ids of a source text and of the elaborator start at zero and go up, so a generated id is negative
+and below every known one. the next id above the known ones could belong to a later source binder.
 -}
-verifyFreshLocalIdentityUsesHighWatermark :: IO ()
-verifyFreshLocalIdentityUsesHighWatermark = do
+verifyFreshLocalIdentityIsBelowEveryId :: IO ()
+verifyFreshLocalIdentityIsBelowEveryId = do
     let base = Identifier "_pat"
         used =
             Set.fromList
                 [ localIdentifier (LocalId 3) (Identifier "tail")
                 , localIdentifier (LocalId 770) (Identifier "b")
+                , localIdentifier (LocalId (-4)) (Identifier "c")
                 ]
         generated = freshLocalIdentifier base used
-    assertCondition (identifierLocalId generated == Just (LocalId 771)) "fresh local identity advances past the highest known id"
+    assertCondition (identifierLocalId generated == Just (LocalId (-5))) "fresh local identity is below every known id"
     assertCondition (unIdentifier generated == unIdentifier base) "fresh generated binder retains its display spelling"
 
 {- | verifies pattern compilation resolves its synthetic argument binder.
@@ -323,7 +326,7 @@ generated pattern names must not remain ordinary source identifiers.
 verifyGeneratedPatternIdentity :: IO ()
 verifyGeneratedPatternIdentity = do
     let clause = Clause (Identifier "match") [PatWild] [GuardedRhs [] (Literal (LitInt 1))] []
-    case compileClauses Nothing [clause] of
+    case compileClauses noKnownGuard Nothing [clause] of
         Lambda _ binder _ _ ->
             assertCondition (isJust (identifierLocalId binder)) "pattern expansion assigns a typed binder id"
         _ -> fail "pattern compilation did not produce its argument lambda"
@@ -334,7 +337,7 @@ all field binders in one branch must be distinct from one another.
 verifyGeneratedConstructorIdentity :: IO ()
 verifyGeneratedConstructorIdentity = do
     let branch = CaseBranch (PatCon (Identifier "Pair") [PatWild, PatWild]) [GuardedRhs [] (Literal (LitInt 1))] []
-    case compileCaseBranches (Identifier "subject") [branch] of
+    case compileCaseBranches noKnownGuard (Identifier "subject") [branch] of
         Case _ _ [CaseBranch (PatCon _ [PatVar first, PatVar second]) _ _] -> do
             assertCondition (isJust (identifierLocalId first)) "first generated field binder has an id"
             assertCondition (isJust (identifierLocalId second)) "second generated field binder has an id"
@@ -351,11 +354,11 @@ verifyGeneratedBindersAvoidSignatureIds = do
             Pi
                 Implicit
                 signatureBinder
-                (Universe (UFixed 0))
+                (Universe (typeLevelAt 1))
                 (Pi Explicit (Identifier "input") (PrimType PTInt) (PrimType PTInt))
         pattern = PatCon (Identifier "Pair") [PatWild, PatWild]
         clause = Clause (Identifier "inspect") [pattern] [GuardedRhs [] (Literal (LitInt 1))] []
-    case compileClauses (Just signature) [clause] of
+    case compileClauses noKnownGuard (Just signature) [clause] of
         Lambda
             Implicit
             compiledBinder
@@ -392,9 +395,9 @@ verifyOuterAccess = do
         outerValue = Identifier "outer"
         innerValue = Identifier "inner"
         source =
-            Lambda Explicit typeBinder (Just (Universe (UFixed 0)))
+            Lambda Explicit typeBinder (Just (Universe (typeLevelAt 1)))
                 $ Lambda Explicit outerValue (Just (Variable typeBinder))
-                $ Lambda Explicit typeBinder (Just (Universe (UFixed 0)))
+                $ Lambda Explicit typeBinder (Just (Universe (typeLevelAt 1)))
                 $ Lambda Explicit innerValue (Just (Variable typeBinder)) (Variable outerValue)
     (elaborated, _, goals) <- case synthesize emptyContext source of
         Left diagnostic -> fail (show diagnostic)
@@ -412,7 +415,7 @@ verifyOuterAccess = do
                     )
                     (PrimType PTFloat)
                 )
-                (Literal (LitFloat 2.5))
+                (Literal (LitFloat (floatFromNumber 2.5)))
     assertCondition (evaluate emptyEnvironment applied == VLit (LitInt 41)) "the outer local remains accessible under a shadowing type binder"
 
 {- | checks a case branch retains an outer local through pattern binding.
@@ -662,7 +665,7 @@ verifyDirectDataElabClaim = do
             (context, _, _) <- case checkStatements emptyContext [declaration] of
                 Left diagnostic -> fail (show diagnostic)
                 Right result -> pure result
-            case runElab (checkMutualDataDeclarationsElab context [(name, parameters, universe, constructors)]) of
+            case runElab context (checkMutualDataDeclarationsElab context [(name, parameters, universe, constructors)]) of
                 Left diagnostic -> assertCondition (diagError diagnostic == CannotRedefineName name) "direct data elaborator rejects global replacement"
                 Right _ -> fail "the direct data elaborator must not replace an existing global"
         _ -> fail "the direct data elaborator fixture parses as one declaration"
@@ -743,7 +746,7 @@ verifyShadowedOtherwiseGuard :: IO ()
 verifyShadowedOtherwiseGuard = do
     let localOtherwise = localIdentifier (LocalId 990) (Identifier "otherwise")
         clause = Clause (Identifier "guarded") [PatWild] [GuardedRhs [BoolGuard (Variable localOtherwise)] (Literal (LitInt 1))] []
-        compiled = compileClauses Nothing [clause]
+        compiled = compileClauses noKnownGuard Nothing [clause]
     assertCondition (Set.member localOtherwise (freeVariables compiled)) "the local otherwise remains referenced by the guard"
 
 {- | rejects a second top-level definition after another declaration intervenes.
@@ -796,7 +799,7 @@ verifyDirectMutualElabClaim = do
         context = extendContextType name (PrimType PTInt) emptyContext
         operations = ElabOps synthesizeElab checkElab checkIsType
         item = (False, name, Just (PrimType PTInt), Left (Literal (LitInt 2)))
-    case runElab (checkMutualDefinitionsElab operations context [item]) of
+    case runElab context (checkMutualDefinitionsElab operations context [item]) of
         Left diagnostic -> assertCondition (diagError diagnostic == CannotRedefineName name) "direct mutual elaborator rejects global replacement"
         Right _ -> fail "the direct mutual elaborator must not replace an existing global"
 
@@ -811,7 +814,7 @@ verifyDirectMutualElabBinderIdentity = do
         body = Lambda Explicit binder Nothing (Variable binder)
         operations = ElabOps synthesizeElab checkElab checkIsType
         item = (False, name, Just declaredType, Left body)
-    case runElab (checkMutualDefinitionsElab operations emptyContext [item]) of
+    case runElab emptyContext (checkMutualDefinitionsElab operations emptyContext [item]) of
         Right (_, [(_, _, _, Lambda _ resolvedBinder _ (Variable reference))]) -> do
             assertCondition (isJust (identifierLocalId resolvedBinder)) "direct mutual elaborator resolves source binder"
             assertCondition (resolvedBinder == reference) "direct mutual elaborator resolves the binder reference"

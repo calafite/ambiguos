@@ -9,10 +9,10 @@ Every exploit probe was rejected by `ambiguos check` with exit code `1`.
 | Probe | Target hole | Observed outcome |
 | --- | --- | --- |
 | [exploit_hole1_partial_void.amb](file:///home/walt/.repos/ambiguos/paper/benchmarks/exploit_hole1_partial_void.amb) | Partial uninhabited type (`Void`) | Rejected (exit 1): `Partial definition 'bad' requires a total witness of inhabitation for its return type: Void` |
-| [exploit_hole2_positivity.amb](file:///home/walt/.repos/ambiguos/paper/benchmarks/exploit_hole2_positivity.amb) | Non-strictly positive data (`Neg Bad`) | Rejected (exit 1): `Non-strictly positive occurrence of 'Bad' in constructor 'Bad'` |
+| [exploit_hole2_positivity.amb](file:///home/walt/.repos/ambiguos/paper/benchmarks/exploit_hole2_positivity.amb) | Non-strictly positive data (`Refutation Bad`) | Rejected (exit 1): `Non-strictly positive occurrence of 'Bad' in constructor 'Bad'` |
 | [exploit_hole3_fake_ctor.amb](file:///home/walt/.repos/ambiguos/paper/benchmarks/exploit_hole3_fake_ctor.amb) | Constructor returning foreign type (`MkFake :: Void`) | Rejected (exit 1): `Constructor 'MkFake' of data type 'Fake' must return an application of 'Fake', but returns: Void` |
 | [exploit_hole4_occurs.amb](file:///home/walt/.repos/ambiguos/paper/benchmarks/exploit_hole4_occurs.amb) | Unification occurs-check bypass (`v = Just (getNat v)`) | Rejected (exit 1): `Non-exhaustive pattern match on data type 'Id'. Missing constructor(s): Refl` |
-| [exploit_hole6_type_in_type.amb](file:///home/walt/.repos/ambiguos/paper/benchmarks/exploit_hole6_type_in_type.amb) | Universe cumulativity / `Type : Type` (`cast`) | Rejected (exit 1): `Universe inconsistency: Universe level inconsistency: 0 <= -1` |
+| [exploit_hole6_type_in_type.amb](file:///home/walt/.repos/ambiguos/paper/benchmarks/exploit_hole6_type_in_type.amb) | Universe cumulativity / `Type : Type` (`cast`) | Rejected (exit 1): `Type mismatch: Expected: Type 1 -> Type  |  Actual: Type -> Type` |
 | [exploit_open_byrun.amb](file:///home/walt/.repos/ambiguos/paper/benchmarks/exploit_open_byrun.amb) | Open `byRun` under binder `n :: Nat` | Rejected (exit 1): `byRun expression is not closed (free locals: n): hasAtLeast n (nonstandard Unit)` |
 | [exploit_unstratified_byrun.amb](file:///home/walt/.repos/ambiguos/paper/benchmarks/exploit_unstratified_byrun.amb) | Self-referential `byRun` inside `partial selfRun` | Rejected (exit 1): `byRun expression is unstratified: depends on active definition(s) selfRun: selfRun` |
 
@@ -39,6 +39,8 @@ Comparing [bench_prime_kernel.amb](file:///home/walt/.repos/ambiguos/paper/bench
 | --- | ---: | ---: | ---: | ---: | ---: | --- |
 | `bench_prime_kernel` (`Refl`) | 1518.37 | 1525.09 | 1536.50 | 1525.09 | 1526.66 | N/A (NbE conversion) |
 | `bench_prime_byrun` (`byRun`) | 72.37 | 74.70 | 67.82 | 72.37 | 71.63 | `steps = 225109`, `k >= 225110` |
+
+These times are from before the Core ran on every module. The first program now needs `--core-steps 1000000`, because the Core refuses a check that uses up its usual step budget.
 
 Observed speedup: `21.07x` (median) and `21.31x` (mean), with zero partial constants in the trust footprint (`partial constants: (none)`).
 

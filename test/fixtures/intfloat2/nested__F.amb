@@ -1,0 +1,12 @@
+-- author: Walter Linhares
+-- created: 2026-12-26
+-- modified: 2026-12-26
+import prelude
+
+g :: Bool -> Maybe Float -> Bool
+g b (Just 0) | b = False
+g _ (Just 0.0) = True
+g _ _ = False
+
+p :: Id Bool (g False (Just 0.0)) False
+p = Refl Bool False

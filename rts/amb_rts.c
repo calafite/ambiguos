@@ -1,7 +1,7 @@
 /*
  * author: Walter Linhares
  * created: 2026-12-08
- * modified: 2026-12-18
+ * modified: 2026-12-25
  */
 #include "amb_rts.h"
 
@@ -1629,7 +1629,7 @@ AmbVal amb_char_to_int(AmbVal ch) {
 
 AmbVal amb_int_to_char(AmbVal value) {
     int64_t code_point = amb_index_operand(value);
-    if (code_point < 0 || code_point > 0x10ffff) {
+    if (code_point < 0 || code_point > 0x10ffff || (code_point >= 0xd800 && code_point <= 0xdfff)) {
         amb_fatal("character code point out of range");
     }
     return amb_char((uint32_t)code_point);

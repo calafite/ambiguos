@@ -1,6 +1,8 @@
+{-# LANGUAGE OverloadedStrings #-}
+
 -- author: Walter Linhares
 -- created: 2026-12-08
--- modified: 2026-12-18
+-- modified: 2026-12-25
 
 {- | deterministic constant simplification of closed lcnf: pure primitives over
 constants are folded with the lir evaluator's own semantics, projections and
@@ -15,7 +17,7 @@ module Compiler.LCNF.Simplify (
     simplifyLCNF,
 ) where
 
-import AST (Literal (..), PrimOp (..))
+import AST (Identifier (..), Literal (..), PrimOp (..))
 import Compiler.LCNF
 import Compiler.LCNF.ClosureConvert (freeVariablesCode)
 import Compiler.LCNF.Lint (LCNFLintError, lintClosedLCNF)
@@ -24,6 +26,7 @@ import Compiler.LIR.Eval (LValue (LValCon, LValLit), applyPrimitive)
 import Control.Monad.State.Strict (State, modify', runState)
 import Data.Map.Strict (Map)
 import qualified Data.Map.Strict as Map
+import Data.Maybe (isNothing)
 import Data.Set (Set)
 import qualified Data.Set as Set
 import qualified Data.Text as Text
@@ -94,12 +97,20 @@ resolveVar env v = case resolveArg env (AVar v) of
     AVar w -> w
     _ -> v
 
--- | the constructor a variable is known to hold.
+{- | the constructor and the fields that an argument is known to hold.
+a text is a literal in the code and a list of characters for a match, so a known text has its first character and the
+rest as fields.
+-}
 knownConstructor :: CModule -> Env -> Arg -> Maybe (CtorTag, [Arg])
 knownConstructor cmodule env argument = case resolveArg env argument of
     AVar v | Just (KnownCtor tag fields) <- Map.lookup v env -> Just (tag, fields)
-    AGlobal name | Just tag <- Map.lookup name (cmoduleConstructors cmodule), ctorArity tag == 0 -> Just (tag, [])
+    AGlobal name | Just tag <- Map.lookup name constructors, ctorArity tag == 0 -> Just (tag, [])
+    ALit (LitString text) -> case Text.uncons text of
+        Nothing -> (\tag -> (tag, [])) <$> Map.lookup (Identifier "[]") constructors
+        Just (character, rest) -> (\tag -> (tag, [ALit (LitChar character), ALit (LitString rest)])) <$> Map.lookup (Identifier ":") constructors
     _ -> Nothing
+  where
+    constructors = cmoduleConstructors cmodule
 
 droppable :: LetVal -> Bool
 droppable value = case value of
@@ -219,16 +230,20 @@ simplifyCode cmodule = go
         AltLit literal body -> AltLit literal <$> go env body
         AltDefault body -> AltDefault <$> go env body
     -- just nothing: no alternative is proven to match. just a selection keeps
-    -- the body and the bindings needed by its fields.
-    reduceCase env scrutinee alternatives = case resolveArg env (AVar scrutinee) of
-        ALit literal ->
-            Just (select [(body, []) | AltLit candidate body <- alternatives, literalPatternMatches literal candidate] alternatives)
-        _ -> case knownConstructor cmodule env (AVar scrutinee) of
-            Just (tag, fields) ->
-                let matching = [(body, zip binders fields) | AltCtor candidate binders body <- alternatives, candidate == tag, length binders == length fields]
-                    mismatched = [() | AltCtor candidate binders _ <- alternatives, candidate == tag, length binders /= length fields]
-                 in if null mismatched then Just (select matching alternatives) else Nothing
-            Nothing -> Nothing
+    -- the body and the bindings needed by its fields. a text can be chosen by a literal and by a constructor.
+    reduceCase env scrutinee alternatives
+        | isNothing literal && isNothing constructor || not (null mismatched) = Nothing
+        | otherwise = Just (select (concatMap chosen alternatives) alternatives)
+      where
+        literal = case resolveArg env (AVar scrutinee) of
+            ALit known -> Just known
+            _ -> Nothing
+        constructor = knownConstructor cmodule env (AVar scrutinee)
+        mismatched = [() | Just (tag, fields) <- [constructor], AltCtor candidate binders _ <- alternatives, candidate == tag, length binders /= length fields]
+        chosen alt = case alt of
+            AltLit candidate body -> [(body, []) | Just known <- [literal], literalPatternMatches known candidate]
+            AltCtor candidate binders body -> [(body, zip binders fields) | Just (tag, fields) <- [constructor], candidate == tag]
+            AltDefault _ -> []
     select matches alternatives = case matches of
         match : _ -> Just match
         [] -> case [body | AltDefault body <- alternatives] of

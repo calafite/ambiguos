@@ -1,13 +1,19 @@
 {-# LANGUAGE OverloadedStrings #-}
 
+-- author: Walter Linhares
+-- created: 2026-11-16
+-- modified: 2026-12-24
+
 module TypeChecker.Universe
     ( freshUnivVar
     , addUnivConstraint
     , extractUniverse
     , extractUniverseLevel
+    , extractSort
     , simplifyUMax
     , levelValue
     , universeLevelToInt
+    , isPropLevel
     , checkConstructorUniverse
     , peelIndexTelescope
     , solveUnivConstraints
@@ -19,6 +25,7 @@ import AST
     ( Expression (..)
     , Identifier (..)
     , UniverseLevel (..)
+    , typeRank
     , Visibility (..)
     )
 import Control.Monad (foldM, void)
@@ -27,6 +34,7 @@ import qualified Data.Map.Strict as Map
 import qualified Data.Set as Set
 import Data.Text (Text)
 import qualified Data.Text as Text
+import Substitution (substitute)
 import TypeChecker.Meta (solvePattern, zonk)
 import TypeChecker.Types
     ( Context (..)
@@ -34,19 +42,25 @@ import TypeChecker.Types
     , ElabState (..)
     , TypeError (..)
     , UnivConstraint (..)
+    , freshLocal
     , throwError
     , weakHeadNormalType
     )
 
+-- | allocate a fresh universe level variable.
 freshUnivVar :: Elab Int
 freshUnivVar = do
     idx <- gets nextUnivVar
     modify (\s -> s{nextUnivVar = idx + 1})
     pure idx
 
+-- | record a universe constraint to be solved when elaboration finishes.
 addUnivConstraint :: UnivConstraint -> Elab ()
 addUnivConstraint c = modify (\s -> s{univConstraints = c : univConstraints s})
 
+{- | read the sort a type lives in, looking through function types so that a
+kind returning a sort reports that sort. unsolved metas get a fresh level.
+-}
 extractUniverse :: Context -> Expression -> Elab UniverseLevel
 extractUniverse context expr = do
     z <- zonk expr
@@ -60,34 +74,61 @@ extractUniverse context expr = do
         Pi _ _ _ codom -> extractUniverse context codom
         _ -> throwError (ExpectedUniverse w)
 
+{- | read the sort a type lives in without looking through function types.
+the type of a type must itself be a sort, so an unapplied family, whose type is
+a function into a sort, is not a type. an unsolved meta is given a fresh level.
+failure reports the offending kind as an expected universe error.
+-}
+extractSort :: Context -> Expression -> Elab UniverseLevel
+extractSort context expr = do
+    z <- zonk expr
+    case weakHeadNormalType context z of
+        Universe lvl -> pure lvl
+        MetaVar i -> do
+            u <- freshUnivVar
+            solvePattern context i [] (Universe (UVar u))
+            pure (UVar u)
+        w -> throwError (ExpectedUniverse w)
+
+-- | like the sort reader, but returns the numeric rank of the level.
 extractUniverseLevel :: Context -> Expression -> Elab Int
 extractUniverseLevel context expr = universeLevelToInt <$> extractUniverse context expr
 
+-- | combine two levels into their maximum, dropping redundant operands.
 simplifyUMax :: UniverseLevel -> UniverseLevel -> UniverseLevel
 simplifyUMax (UFixed a) (UFixed b) = UFixed (max a b)
-simplifyUMax (UFixed (-1)) l = l
-simplifyUMax l (UFixed (-1)) = l
+simplifyUMax TypeLevel l = l
+simplifyUMax l TypeLevel = l
 simplifyUMax l1 l2
     | l1 == l2 = l1
     | l1 == USucc l2 = l1
     | USucc l1 == l2 = l2
     | otherwise = UMax l1 l2
 
+-- | evaluate a level to a number when it contains no variables.
 levelValue :: UniverseLevel -> Maybe Int
 levelValue (UFixed n) = Just n
 levelValue (UVar _) = Nothing
 levelValue (UMax l1 l2) = max <$> levelValue l1 <*> levelValue l2
 levelValue (USucc l) = (+ 1) <$> levelValue l
 
+-- | approximate a level as a number, treating variables as the lowest type universe.
 universeLevelToInt :: UniverseLevel -> Int
 universeLevelToInt level = case level of
     UFixed n -> n
-    UVar _ -> -1
+    UVar _ -> typeRank
     UMax l1 l2 -> max (universeLevelToInt l1) (universeLevelToInt l2)
     USucc l -> universeLevelToInt l + 1
 
--- | A constructor may only store fields that live in the universe of the type
--- it constructs; otherwise a small type could contain a larger universe.
+{- | tell whether a level is the proposition sort, which sits beside the type
+universes rather than below or above them.
+-}
+isPropLevel :: UniverseLevel -> Bool
+isPropLevel level = level == PropLevel
+
+{- | a constructor may only store fields that live in the universe of the type
+it constructs; otherwise a small type could contain a larger universe.
+-}
 checkConstructorUniverse :: Context -> Identifier -> Identifier -> UniverseLevel -> Expression -> Elab ()
 checkConstructorUniverse context typeName constructorName declaredLevel constructorUniverse = do
     conLvl <- extractUniverse context constructorUniverse
@@ -110,24 +151,29 @@ checkConstructorUniverse context typeName constructorName declaredLevel construc
                     )
         _ -> pure ()
   where
-    levelName (-1) = "Type"
-    levelName n = "Type " <> Text.pack (show n)
+    levelName rank
+        | rank == typeRank = "Type"
+        | otherwise = "Type " <> Text.pack (show (rank - typeRank))
 
--- | Peel Pi binders from a data's declared universe until reaching `Universe lvl`,
--- returning the index binders and the universe level.
+{- | peel function binders from the declared universe of a datatype until a
+sort is reached, returning the index binders and the universe level.
+-}
 peelIndexTelescope :: Context -> Expression -> Elab ([(Visibility, Identifier, Expression)], UniverseLevel)
 peelIndexTelescope ctx expr = go expr []
   where
     go e acc = do
         let w = weakHeadNormalType ctx e
         case w of
-            Pi vis p ty codom -> go codom ((vis, p, ty) : acc)
+            Pi vis p ty codom -> do
+                index <- freshLocal p
+                go (substitute p (Variable index) codom) ((vis, index, ty) : acc)
             Universe lvl -> pure (reverse acc, lvl)
             other -> throwError (ExpectedUniverse other)
 
--- | Solve universe level constraints. Collects all constraints from the
--- elaboration state, flattens UMax/USucc into difference constraints, and
--- checks for inconsistencies (e.g., Type : Type would create 0 <= -1).
+{- | solve universe level constraints. collects all constraints from the
+elaboration state, flattens maximum and successor levels into difference
+constraints, and reports inconsistencies such as a type living inside itself.
+-}
 solveUnivConstraints :: Elab ()
 solveUnivConstraints = do
     constraints <- gets univConstraints
@@ -135,16 +181,20 @@ solveUnivConstraints = do
         Left msg -> throwError (UniverseInconsistency msg)
         Right uSubst -> modify (\s -> s{univSubst = uSubst, univSolved = True})
 
--- | Check a list of universe constraints. Returns Left with an error message
--- if any constraint is violated.
+{- | check a list of universe constraints. fails with a message when any
+constraint is violated.
+-}
 checkConstraints :: [UnivConstraint] -> Either Text ()
 checkConstraints constraints = void (solveConstraints constraints)
 
+{- | solve constraints into an assignment of numbers to level variables, or
+report why no assignment exists.
+-}
 solveConstraints :: [UnivConstraint] -> Either Text (Map.Map Int Int)
 solveConstraints rawConstraints = do
     let normalized = map normalizeConstraint rawConstraints
         vars = collectVars normalized
-        constraints = [ULeq (UFixed (-1)) (UVar u) | u <- vars] ++ normalized
+        constraints = [ULeq TypeLevel (UVar u) | u <- vars] ++ normalized
     branches <- foldM addConstraint [[]] constraints
     checkAnyBranch vars branches
   where
@@ -262,7 +312,7 @@ solveConstraints rawConstraints = do
             distances
             edges
 
-    -- | Pretty-print a universe level for error messages.
+    -- render a universe level for error messages.
     prettyUnivLevel :: UniverseLevel -> Text
     prettyUnivLevel (UFixed n) = Text.pack (show n)
     prettyUnivLevel (UVar u) = "?u" <> Text.pack (show u)

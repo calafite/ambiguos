@@ -1,3 +1,7 @@
+-- author: Walter Linhares
+-- created: 2026-11-29
+-- modified: 2026-12-25
+
 module Support (
     assert,
     assertType,
@@ -7,14 +11,16 @@ module Support (
     evalOrDie,
     defineOrDie,
     unwrap,
+    floatLiteral,
     stripExpressionLocations,
     stripStatementLocations
   ) where
 
-import AST (CaseBranch (..), Clause (..), Expression (..), Guard (..), GuardedRhs (..), Identifier (..), RecordField (..), Statement (..), Visibility (..))
+import AST (CaseBranch (..), Clause (..), Expression (..), Guard (..), GuardedRhs (..), Identifier (..), Literal (..), RecordField (..), Statement (..), Visibility (..))
 import Data.Text (Text)
 import qualified Data.Text as Text
 import Evaluation (Value, evaluate)
+import FloatLiteral (floatFromNumber)
 import qualified Module
 import Parser (parseExpression, parseExpressionWith, parseProgramWith)
 import Pretty (prettyExpression)
@@ -24,6 +30,10 @@ import TypeChecker (Context (..), checkStatements, lookupContext, synthesize)
 assert :: Bool -> String -> IO ()
 assert True _ = pure ()
 assert False msg = putStrLn ("FAIL: " ++ msg) >> exitFailure
+
+-- | the float literal with the value of a number.
+floatLiteral :: Double -> Literal
+floatLiteral = LitFloat . floatFromNumber
 
 orFail :: Show failure => String -> Either failure result -> IO result
 orFail label = either (\err -> putStrLn ("FAIL: " ++ label ++ ": " ++ show err) >> exitFailure) pure

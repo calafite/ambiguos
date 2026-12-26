@@ -1,5 +1,9 @@
 {-# LANGUAGE OverloadedStrings #-}
 
+-- author: Walter Linhares
+-- created: 2026-12-08
+-- modified: 2026-12-25
+
 module CompilerSimplifyTests (testCompilerSimplify) where
 
 import AST (Identifier (..), Literal (..), PrimOp (..))
@@ -11,7 +15,7 @@ import Compiler.LCNF.Specialize (SpecializeStats (..), specializeDictionaries)
 import Compiler.LIR (LPrimOp (..))
 import qualified Data.Map.Strict as Map
 import qualified Data.Text as Text
-import Support (assert)
+import Support (assert, floatLiteral)
 
 var :: Int -> VarId
 var = VarId
@@ -28,10 +32,12 @@ lit = ALit . LitInt
 ident :: String -> Identifier
 ident = Identifier . Text.pack
 
-falseTag, trueTag, pairTag :: CtorTag
+falseTag, trueTag, pairTag, emptyTag, consTag :: CtorTag
 falseTag = CtorTag 0 (Identifier "False") 0 True
 trueTag = CtorTag 1 (Identifier "True") 0 True
 pairTag = CtorTag 0 (Identifier "Pair") 2 False
+emptyTag = CtorTag 0 (Identifier "[]") 0 True
+consTag = CtorTag 1 (Identifier ":") 2 False
 
 declaration :: String -> [Param] -> Code -> FunDecl
 declaration name params body = FunDecl (ident name) params RBoxed body False Small 0
@@ -39,7 +45,7 @@ declaration name params body = FunDecl (ident name) params RBoxed body False Sma
 moduleOf :: [FunDecl] -> CModule
 moduleOf declarations =
     CModule
-        { cmoduleConstructors = Map.fromList [(ctorName t, t) | t <- [falseTag, trueTag, pairTag]]
+        { cmoduleConstructors = Map.fromList [(ctorName t, t) | t <- [falseTag, trueTag, pairTag, emptyTag, consTag]]
         , cmoduleDeclarations = Map.fromList [(funName d, d) | d <- declarations]
         }
 
@@ -59,8 +65,30 @@ run body = do
     code <- funBody <$> Map.lookup (ident "f") (cmoduleDeclarations after)
     pure (code, counts)
 
+{- | a known text is a list of characters when a match asks for its constructors or a field is read from it.
+the simplifier compared a literal with literal branches only, so a text went to the default branch, and a
+program that was compiled gave another answer than its run.
+-}
+testKnownText :: IO ()
+testKnownText = do
+    assert (chosen "" [empty, first] == Just (CReturn (lit 10))) "the empty text is the empty list"
+    assert (chosen "bx" [empty, first] == Just (CReturn (ALit (LitChar 'b')))) "a text has its first character"
+    assert (chosen "bx" [empty, others] == Just (CReturn (ALit (LitString (Text.pack "x"))))) "a text has the rest of its characters"
+    assert (chosen "bx" [first, AltDefault (CReturn (lit 0))] == Just (CReturn (ALit (LitChar 'b')))) "a text that fits a branch does not take the default"
+    assert (chosen "" [first, AltDefault (CReturn (lit 0))] == Just (CReturn (lit 0))) "a text that fits no branch takes the default"
+    assert (field 0 == Just (CReturn (ALit (LitChar 'b')))) "the first field of a text is its first character"
+    assert (field 1 == Just (CReturn (ALit (LitString (Text.pack "x"))))) "the second field of a text is the rest"
+  where
+    known text = CLet (param 1) (LValArg (ALit (LitString (Text.pack text))))
+    chosen text alternatives = fst <$> run (known text (CCase (var 1) alternatives))
+    field index = fst <$> run (known "bx" (CLet (param 2) (LValProj index (var 1)) (returning 2)))
+    empty = AltCtor emptyTag [] (CReturn (lit 10))
+    first = AltCtor consTag [var 2, var 3] (returning 2)
+    others = AltCtor consTag [var 2, var 3] (returning 3)
+
 testCompilerSimplify :: IO ()
 testCompilerSimplify = do
+    testKnownText
     -- constants
     assert
         (run (CLet (param 1) (prim IntAdd [lit 2, lit 3]) (CLet (param 2) (prim IntMul [local 1, lit 4]) (returning 2))) == Just (CReturn (lit 20), stats 2 0 0 2))
@@ -140,7 +168,7 @@ testCompilerSimplify = do
     assert (simplifyLCNF unusedIntFold == Left (SimplifyInvalid [LCNFInvalidPrimitive (ident "f") (LPrimPure IntFold)])) "IntFold is rejected by lint rather than dropped"
 
     -- limits
-    let floats = CLet (param 1) (prim FloatAdd [ALit (LitFloat 1.5), ALit (LitFloat 2.5)]) (returning 1)
+    let floats = CLet (param 1) (prim FloatAdd [ALit (floatLiteral 1.5), ALit (floatLiteral 2.5)]) (returning 1)
     assert (run floats == Just (floats, stats 0 0 0 0)) "float arithmetic is not folded"
     let overPower = CLet (param 1) (prim IntPow [lit 2, lit 257]) (returning 1)
         wideBase = CLet (param 1) (prim IntPow [lit (2 ^ (100 :: Int)), lit 100]) (returning 1)

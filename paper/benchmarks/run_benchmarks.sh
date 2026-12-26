@@ -1,4 +1,7 @@
 #!/usr/bin/env bash
+# author: Walter Linhares
+# created: 2026-12-16
+# modified: 2026-12-25
 set -euo pipefail
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
@@ -88,7 +91,7 @@ def run_timed(label, args):
         print(f"  | {line}")
     return med_ms, mean_ms
 
-k_med, k_mean = run_timed("bench_prime_kernel (Refl)", ["check", "paper/benchmarks/bench_prime_kernel.amb"])
+k_med, k_mean = run_timed("bench_prime_kernel (Refl)", ["check", "--core-steps", "1000000", "paper/benchmarks/bench_prime_kernel.amb"])
 b_med, b_mean = run_timed("bench_prime_byrun  (byRun)", ["check", "--trust", "paper/benchmarks/bench_prime_byrun.amb"])
 print(f"Speedup (median): {k_med / b_med:.2f}x | Speedup (mean): {k_mean / b_mean:.2f}x")
 PY

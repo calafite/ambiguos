@@ -1,20 +1,22 @@
 {-# LANGUAGE OverloadedStrings #-}
 
+-- author: Walter Linhares
+-- created: 2026-12-08
+-- modified: 2026-12-25
+
 module CoreCaseTests (testCoreCase) where
 
 import AST (Identifier (..), Literal (..), PrimType (..), Visibility (..))
 import Core.Check (CoreError (..), convertible, infer, shift, substituteTop, weakHeadNormalize)
-import Core.Syntax (CaseAlt (..), DataDecl (..), GlobalEnv (..), GlobalRef (..), Term (..), emptyGlobalEnv)
+import Core.Syntax (CaseAlt (..), DataDecl (..), GlobalEnv (..), GlobalRef (..), Term (..), emptyGlobalEnv, typeSort)
 import Core.Validate (validateGlobalEnv)
 import qualified Data.Map.Strict as Map
 import qualified Data.Text as Text
-import Support (assert)
+import Support (assert, floatLiteral)
 
 ident :: String -> Identifier
 ident = Identifier . Text.pack
 
-typeSort :: Term
-typeSort = Sort (-1)
 
 int :: Term
 int = PrimitiveType PTInt
@@ -107,7 +109,7 @@ testCoreCase = do
     assert (failure [ConstructorAlt (ref "Nat" "Pred") 0 (Literal (LitInt 0)), zeroAlt, succAlt] == Left (UnknownCaseConstructor (ident "Nat") (ident "Pred"))) "an unknown constructor is reported"
     assert (failure [ConstructorAlt (DefinitionRef (ident "f")) 0 (Literal (LitInt 0)), zeroAlt, succAlt] == Left (CaseAlternativeNotConstructor (DefinitionRef (ident "f")))) "a non-constructor alternative is reported"
     assert (failure [zeroAlt, ConstructorAlt (ref "Nat" "Succ") 0 (Literal (LitInt 1))] == Left (CaseBinderCount (ref "Nat" "Succ") 1 0)) "a wrong binder count is reported"
-    assert (case failure [ConstructorAlt (ref "Nat" "Zero") 0 (Literal (LitFloat 1.5)), succAlt] of Left (TypeMismatch _ _) -> True; _ -> False) "a branch of the wrong type is rejected"
+    assert (case failure [ConstructorAlt (ref "Nat" "Zero") 0 (Literal (floatLiteral 1.5)), succAlt] of Left (TypeMismatch _ _) -> True; _ -> False) "a branch of the wrong type is rejected"
 
     -- scrutinee
     assert (infers (natCase (Literal (LitInt 1)) natAlternatives) == Left (ExpectedDataType int)) "an Int is not a data value"

@@ -1,3 +1,6 @@
+-- author: Walter Linhares
+-- created: 2026-11-01
+-- modified: 2026-12-26
 -- Ambiguos standard prelude: pure Haskell-style syntax.
 
 infixr 9 .
@@ -11,7 +14,7 @@ infixr 2 ||
 infixr 0 $
 
 -- A decision: a proof of p, or a refutation.
-data Dec p = Yes p | No (p -> Void)
+data Dec (p :: Prop) = Yes p | No (p -> Void)
 
 -- Decidable (propositional) equality. `deriving (DecEq)` generates the
 -- instance, with disjointness and injectivity proofs, for simple data types.
@@ -475,13 +478,51 @@ qed x = Refl a x
 -- Top names the type Unit in term position, where Unit means the constructor.
 type Top = Unit
 
-IsYes :: {p :: Type} -> Dec p -> Type
+IsYes :: {p :: Prop} -> Dec p -> Type
 IsYes (Yes _) = Top
 IsYes (No _) = Void
 
-fromYes :: {p :: Type} -> (d :: Dec p) -> IsYes d -> p
+fromYes :: {p :: Prop} -> (d :: Dec p) -> IsYes d -> p
 fromYes (Yes proof) _ = proof
 fromYes (No _) absurd = abort p absurd
+
+-- accessibility: an element is accessible when every element related to it is.
+-- it is a proposition, so a proof of it is erased at run time.
+data Acc (a :: Type) (r :: a -> a -> Prop) :: a -> Prop where
+    AccIntro :: (x :: a) -> ((y :: a) -> r y x -> Acc a r y) -> Acc a r x
+
+-- a smaller element of an accessible element is accessible.
+accInv :: {a :: Type} -> {r :: a -> a -> Prop} -> {x :: a} -> (y :: a) -> Acc a r x -> r y x -> Acc a r y
+accInv y (AccIntro _ h) ry = h y ry
+
+-- induction over a proof of accessibility into any proposition.
+-- this is structural recursion into a proposition and uses no axioms.
+accInduction :: {a :: Type} -> {r :: a -> a -> Prop} -> {p :: a -> Prop} -> ((x :: a) -> ((y :: a) -> r y x -> p y) -> p x) -> (x :: a) -> Acc a r x -> p x
+accInduction step x (AccIntro _ h) = step x (\y ry -> accInduction step y (h y ry))
+
+-- recursion over a proof of accessibility into any type.
+-- conversion keeps it stuck; runs and compiled code step by the functional,
+-- and propositional unfolding is given by the accessibility equation.
+accRec :: {a :: Type} -> {r :: a -> a -> Prop} -> {c :: a -> Type} -> ((x :: a) -> ((y :: a) -> r y x -> c y) -> c x) -> (x :: a) -> Acc a r x -> c x
+accRec f x h = Acc.fix a r c f x h
+
+-- propositional unfolding equation for recursion over accessibility.
+accRecEq :: {a :: Type} -> {r :: a -> a -> Prop} -> {c :: a -> Type} -> (f :: (x :: a) -> ((y :: a) -> r y x -> c y) -> c x) -> (x :: a) -> (h :: Acc a r x) -> Id (c x) (accRec {a} {r} {c} f x h) (f x (\y ry -> accRec {a} {r} {c} f y (accInv y h ry)))
+accRecEq f x h = Acc.fixEq a r c f x h (\y ry -> accInv y h ry)
+
+-- a relation is well founded when every element is accessible.
+WellFounded :: (a :: Type) -> (a -> a -> Prop) -> Prop
+WellFounded a r = (x :: a) -> Acc a r x
+
+-- well founded recursion: a function from a functional that may call itself on any
+-- element related to its argument. runs step by the functional and propositional
+-- unfolding is given by the well founded fixed point equation.
+wellFoundedFix :: {a :: Type} -> {r :: a -> a -> Prop} -> {c :: a -> Type} -> WellFounded a r -> ((x :: a) -> ((y :: a) -> r y x -> c y) -> c x) -> (x :: a) -> c x
+wellFoundedFix wf f x = accRec f x (wf x)
+
+-- propositional unfolding equation for well founded recursion.
+wellFoundedFixEq :: {a :: Type} -> {r :: a -> a -> Prop} -> {c :: a -> Type} -> (wf :: WellFounded a r) -> (f :: (x :: a) -> ((y :: a) -> r y x -> c y) -> c x) -> (x :: a) -> Id (c x) (wellFoundedFix {a} {r} {c} wf f x) (f x (\y _ -> wellFoundedFix {a} {r} {c} wf f y))
+wellFoundedFixEq wf f x = Acc.fixEq a r c f x (wf x) (\y _ -> wf y)
 
 IsZero :: Nat -> Type
 IsZero Zero = Top

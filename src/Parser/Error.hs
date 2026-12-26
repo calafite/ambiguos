@@ -1,5 +1,8 @@
 {-# LANGUAGE OverloadedStrings #-}
 
+-- author: Walter Linhares
+-- created: 2026-11-29
+-- modified: 2026-12-25
 module Parser.Error
     ( renderParseError
     , renderParseErrorWithSource
@@ -23,6 +26,7 @@ renderParseErrorWithSource mFile mSource err = case err of
                     UnterminatedBlockComment p -> p
                     UnterminatedString p -> p
                     InvalidEscape p _ -> p
+                    SurrogateEscape p _ -> p
                     InvalidCharLiteral p -> p
                 msg = renderLexError lexErr
              in formatSourceSnippet mFile src (SourceSpan pos pos) msg

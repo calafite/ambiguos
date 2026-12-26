@@ -1,10 +1,8 @@
 {-# LANGUAGE OverloadedStrings #-}
 
-{-
-author: Walter Linhares
-created: 2026-11-14
-modified: 2026-12-18
--}
+-- author: Walter Linhares
+-- created: 2026-11-14
+-- modified: 2026-12-26
 
 module Module (
     ModuleError (..),
@@ -14,8 +12,9 @@ module Module (
     parseModuleWithImports,
 ) where
 
-import AST (Expression (..), Identifier (..), ImportSpec (..), RecordField (..), RecordInfo (..), Statement (..), Visibility (..))
+import AST (Clause (..), Expression (..), Identifier (..), ImportSpec (..), RecordField (..), RecordInfo (..), Statement (..), Visibility (..))
 import Control.Monad (filterM, foldM)
+import Core.Gate (verifyModuleContext)
 import qualified Data.List as List
 import qualified Data.Map.Strict as Map
 import qualified Data.Set as Set
@@ -25,18 +24,22 @@ import qualified Data.Text.IO as TextIO
 import Evaluation (Environment, Neutral (..), Value (..))
 import Evaluation.Value (environmentEntries, environmentFromList, environmentLookup, environmentUnion, insertVar)
 import Parser (FixityEnv, ParseError, defaultFixityEnv, parseImportsWith, parseProgramWith)
+import StandardPrelude (isStandardPrelude)
 import Substitution (alphaEquivalent, freshIdentifier)
 import System.Directory (canonicalizePath, doesFileExist)
 import System.FilePath (takeDirectory, takeExtension, (<.>), (</>))
-import TypeChecker (Context (..), DataInfo (..), Goal, TypeDiagnostic, checkStatements, emptyContext, instancesOverlap)
+import TypeChecker (Context (..), DataInfo (..), Goal, TypeDiagnostic, checkStatements, emptyContext, freshContext, instancesOverlap)
+import TypeChecker.Primitives (numericOperators)
 
 data ModuleError
     = ModuleNotFound [FilePath]
     | CircularImport [FilePath]
     | ModuleParseError FilePath ParseError
     | ModuleTypeError FilePath TypeDiagnostic
+    | ModuleSignatureWithoutDefinition FilePath Identifier
     | ModuleUnsolvedGoals FilePath [Goal]
     | ModuleNameConflict FilePath Text
+    | ModuleCoreValidationError FilePath Text
     deriving (Eq, Show)
 
 data GlobalBindingId
@@ -92,7 +95,7 @@ parseModuleWithImports entry = do
 searchPathsFor :: FilePath -> [FilePath]
 searchPathsFor entry = List.nub (takeDirectory entry : ["."])
 
--- | resolves, caches, and checks one module while tracking import identities.
+-- | resolves, caches, and checks one module over the given scope, while tracking import identities.
 loadFile :: ModuleScope -> [FilePath] -> [FilePath] -> ModuleCache -> FilePath -> IO ImportState
 loadFile initialCtx searchPaths stack cache requested = do
     pathResult <- resolve searchPaths requested
@@ -103,18 +106,65 @@ loadFile initialCtx searchPaths stack cache requested = do
             | Just ctx <- Map.lookup path cache -> pure (Right (ctx, []), cache)
             | otherwise -> do
                 content <- TextIO.readFile path
-                let startCtx = if null stack then initialCtx else scopeForContext emptyContext
-                prepared <- prepareModule searchPaths (path : stack) cache startCtx path content
+                prepared <- prepareModule searchPaths (path : stack) cache initialCtx path content
                 case prepared of
                     (Left err, c) -> pure (Left err, c)
                     (Right (base, importGoals, statements), c) ->
-                        case checkStatements (scopeContext base) statements of
-                            Left err -> pure (Left (ModuleTypeError path err), c)
-                            Right (ctx, declaredNames, localGoals) ->
-                                let loaded = assignModuleBindings path base ctx declaredNames
-                                 in pure (Right (loaded, importGoals ++ localGoals), Map.insert path loaded c)
+                        case firstOrphanSignature statements of
+                            Just name -> pure (Left (ModuleSignatureWithoutDefinition path name), c)
+                            Nothing ->
+                                case checkStatements (withStandardOperators content (scopeContext base)) statements of
+                                    Left err -> pure (Left (ModuleTypeError path err), c)
+                                    Right (ctx, declaredNames, localGoals) ->
+                                        let assigned = assignModuleBindings path base ctx{contextTrustedNames = contextTrustedNames (scopeContext base)} declaredNames
+                                            loaded = trustStandardPrelude path content assigned
+                                         in case verifyModuleContext localGoals (scopeContext assigned) of
+                                                Left message -> pure (Left (ModuleCoreValidationError path message), c)
+                                                Right () -> pure (Right (loaded, importGoals ++ localGoals), Map.insert path loaded c)
 
--- | parses the module after loading imports and their fixities.
+{- | returns the first top-level signature without a matching definition.
+all declarations are scanned together, so signatures for mutually recursive
+functions remain valid even when their bodies follow both signatures.
+-}
+firstOrphanSignature :: [Statement] -> Maybe Identifier
+firstOrphanSignature statements = List.find (`Set.notMember` definedNames) signatureNames
+  where
+    signatureNames = [name | TypeSignature name _ <- statements]
+    definedNames = Set.fromList (concatMap statementDefinitions statements)
+
+-- | returns the name defined by a top-level value or function statement.
+statementDefinitions :: Statement -> [Identifier]
+statementDefinitions (Definition _ name _ _) = [name]
+statementDefinitions (FunctionClause (Clause name _ _ _)) = [name]
+statementDefinitions (FunctionDefinition _ name _ _) = [name]
+statementDefinitions _ = []
+
+{- | a context in which the operators of the standard prelude have their usual reading while its own text is checked.
+the names are taken out again before the prelude is verified, where nothing may be trusted yet.
+-}
+withStandardOperators :: Text -> Context -> Context
+withStandardOperators content context
+    | isStandardPrelude content = context{contextTrustedNames = Set.union (contextTrustedNames context) (Set.fromList numericOperators)}
+    | otherwise = context
+
+{- | mark every name the standard prelude declares as trusted, given the path and the text of a module.
+
+the prelude is verified in full when it is loaded, before this runs, so a
+program that only imports it does not count as one that uses the
+propositions it mentions. only a module with the text of the prelude is
+trusted, since a file name can be taken by any library.
+-}
+trustStandardPrelude :: FilePath -> Text -> ModuleScope -> ModuleScope
+trustStandardPrelude path content scope
+    | not (isStandardPrelude content) = scope
+    | otherwise = scope{scopeContext = context{contextTrustedNames = Set.union (contextTrustedNames context) owned}}
+  where
+    context = scopeContext scope
+    owned = Map.keysSet (Map.filter ownedHere (scopeBindings scope))
+    ownedHere (ModuleBindingId owner _) = owner == path
+    ownedHere _ = False
+
+-- | parses a module after loading imports and their fixities.
 prepareModule ::
     [FilePath] ->
     [FilePath] ->
@@ -141,7 +191,7 @@ prepareModule searchPaths stack cache startCtx path content = do
 -- | adds one imported module while retaining its binding identities.
 loadImport :: FilePath -> [FilePath] -> [FilePath] -> ImportState -> Statement -> IO ImportState
 loadImport importerPath searchPaths stack (Right (base, accGoals), c) (ImportStmt isQualified path mSpec mAlias) = do
-    (result, c') <- loadFile (scopeForContext emptyContext) searchPaths stack c (modulePath path)
+    (result, c') <- loadFile (scopeForContext (freshContext (scopeContext base))) searchPaths stack c (modulePath path)
     case result of
         Left err -> pure (Left err, c')
         Right (importedScope, importGoals) ->
@@ -179,7 +229,9 @@ importContribution isQualified modPrefix mSpec importedScope =
             , contextFixities = scopedFixities
             , contextAliases = Map.union qualifiedAliases (contextAliases imported)
             , contextHidden = Set.union (contextHidden imported) newlyHidden
+            , contextTrustedNames = Set.union (contextTrustedNames imported) qualifiedTrusted
             }
+    qualifiedTrusted = Set.fromList [qualified | (qualified, name) <- qualifiedNames, Set.member name (contextTrustedNames imported)]
     contributedBindings = Map.union qualifiedBindings (scopeBindings importedScope)
     exported = Set.difference (contextNames imported) (contextHidden imported)
     selected = Set.filter (importSpecAllows mSpec) exported
@@ -319,7 +371,11 @@ mergeContexts a b = do
                 , contextAliases = Map.union (contextAliases contextA) (contextAliases contextB)
                 , contextHidden = Set.difference (Set.union (contextHidden contextA) (contextHidden contextB)) (Set.union (visible contextA) (visible contextB))
                 , contextRunFacts = mergeRunFactLists (contextRunFacts contextA) (contextRunFacts contextB)
+                , contextEscaped = contextEscaped contextA ++ contextEscaped contextB
                 , contextActiveDefinitions = Set.union (contextActiveDefinitions contextA) (contextActiveDefinitions contextB)
+                , contextNextMeta = max (contextNextMeta contextA) (contextNextMeta contextB)
+                , contextCoreBudget = contextCoreBudget contextA
+                , contextTrustedNames = Set.union (contextTrustedNames contextA) (contextTrustedNames contextB)
                 }
         mergedScope = ModuleScope mergedContext (Map.union (scopeBindings a) (scopeBindings b))
     mapM_ (checkInstanceCoherence mergedContext) sharedClasses
@@ -331,11 +387,11 @@ mergeContexts a b = do
     sharedAliases = Set.toList (Set.intersection (Map.keysSet (contextAliases contextA)) (Map.keysSet (contextAliases contextB)))
     sharedClasses = Set.toList (Set.intersection (Map.keysSet (contextInstances contextA)) (Map.keysSet (contextInstances contextB)))
 
-    -- \| rejects missing, conflicting, or structurally inconsistent origins.
+    -- \| rejects any name that two different declarations would share.
     checkNameConflict name
         | sameBinding && sameDefinition = Right ()
-        | distinctQualifiedBindings = Right ()
-        | otherwise = Left ("Conflicting definitions for imported name '" <> unIdentifier name <> "'")
+        | sameBinding = Left (inconsistentDeclarationMessage name identityA)
+        | otherwise = Left (clashingDeclarationsMessage name identityA identityB)
       where
         identityA = Map.lookup name (scopeBindings a)
         identityB = Map.lookup name (scopeBindings b)
@@ -351,12 +407,6 @@ mergeContexts a b = do
                 && sameMaybe (==) (Map.lookup name (contextAliases contextA)) (Map.lookup name (contextAliases contextB))
                 && sameMaybe (==) (Map.lookup name (contextClassSuperclasses contextA)) (Map.lookup name (contextClassSuperclasses contextB))
                 && sameMaybe (liftListEq (\(methodA, exprA) (methodB, exprB) -> methodA == methodB && alphaEquivalent exprA exprB)) (Map.lookup name (contextClassDefaults contextA)) (Map.lookup name (contextClassDefaults contextB))
-        distinctQualifiedBindings =
-            Set.member name (contextHidden contextA)
-                && Set.member name (contextHidden contextB)
-                && identityA /= identityB
-                && hasQualifiedBinding name identityA a
-                && hasQualifiedBinding name identityB b
 
     -- \| rejects an alias reused for a different canonical binding.
     checkAliasConflict name
@@ -462,15 +512,37 @@ mergeContexts a b = do
             (contextFixities contextB)
             defaultFixityEnv
 
--- | checks whether one context carries a separate qualified key for an id.
-hasQualifiedBinding :: Identifier -> Maybe GlobalBindingId -> ModuleScope -> Bool
-hasQualifiedBinding name identity scope =
-    case identity of
-        Nothing -> False
-        Just bindingId ->
-            any
-                (\(alias, target) -> alias /= name && target == name && Map.lookup alias (scopeBindings scope) == Just bindingId)
-                (Map.toList (contextAliases (scopeContext scope)))
+{- | names the module, session or builtin environment that owns a declaration.
+a declaration without a recorded identity is reported as such rather than hidden.
+-}
+declarationOwner :: Maybe GlobalBindingId -> Text
+declarationOwner identity = case identity of
+    Just (ModuleBindingId path _) -> Text.pack path
+    Just (InitialBindingId _) -> "the current session"
+    Just (BootstrapBindingId _) -> "the builtin environment"
+    Nothing -> "an unrecorded origin"
+
+{- | reports two different declarations that would share one global name.
+globals are keyed by name alone, so both would be read as the same entity.
+-}
+clashingDeclarationsMessage :: Identifier -> Maybe GlobalBindingId -> Maybe GlobalBindingId -> Text
+clashingDeclarationsMessage name first second =
+    "Conflicting definitions for imported name '"
+        <> unIdentifier name
+        <> "': declared by both '"
+        <> declarationOwner first
+        <> "' and '"
+        <> declarationOwner second
+        <> "'"
+
+-- | reports one declaration that reached the importer in two different shapes.
+inconsistentDeclarationMessage :: Identifier -> Maybe GlobalBindingId -> Text
+inconsistentDeclarationMessage name owner =
+    "Inconsistent definitions for imported name '"
+        <> unIdentifier name
+        <> "' from '"
+        <> declarationOwner owner
+        <> "'"
 
 -- | resolves a module request to its canonical filesystem path.
 resolve :: [FilePath] -> FilePath -> IO (Maybe FilePath)

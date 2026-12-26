@@ -1,5 +1,8 @@
 {-# LANGUAGE OverloadedStrings #-}
 
+-- author: Walter Linhares
+-- created: 2026-12-07
+-- modified: 2026-12-25
 module CompilerDifferentialTests (testCompilerDifferential) where
 
 import AST (Expression (..), Identifier (..), Literal (..), PrimOp (..), Visibility (..))
@@ -45,11 +48,21 @@ testCompilerDifferential context = do
                 , "    x | x > 10 -> 1"
                 , "      | x > 5 -> 2"
                 , "    _ -> 3"
+                , "diffAlways :: Int -> Int"
+                , "diffAlways n = case n of"
+                , "    0 -> 5"
+                , "    x | _ <- x -> 1"
+                , "    3 -> 7"
+                , "    _ -> 9"
                 , "diffWhere :: Maybe Int -> Int"
                 , "diffWhere value = case value of"
                 , "    Just n -> result"
                 , "      where result = n * 2"
                 , "    Nothing -> 0"
+                , "diffTwoBlocks :: Int -> List Char -> Int"
+                , "diffTwoBlocks (n@_) t | \"cd\" <- t = 100 + v | 1 < n = 110 + v | (u@\"cd\") <- t = 120 + v where { v = 1 + n }"
+                , "diffTwoBlocks n (c : ('b' : r)) | \"\" <- r = 300 + w | _ <- n = 310 + w | 2 < n = 320 + w where { w = 1 + n }"
+                , "diffTwoBlocks _ _ = 900"
                 ]
     regressionModule <- case eraseContext regressionContext of
         Left errors -> fail ("regression differential setup failed to erase: " ++ show errors)
@@ -64,9 +77,15 @@ testCompilerDifferential context = do
             , "primIntFold 5 0 (\\i acc -> i + acc)"
             , "diffNested (Just (Just 4))"
             , "diffNested (Just Nothing)"
+            , "diffTwoBlocks 1 \"ab\""
+            , "diffTwoBlocks 1 \"abc\""
+            , "diffTwoBlocks 3 \"cd\""
+            , "diffTwoBlocks 1 \"a\""
             , "diffGuard 11"
             , "diffGuard 7"
             , "diffGuard 1"
+            , "diffAlways 0"
+            , "diffAlways 3"
             , "diffWhere (Just 4)"
             , "diffWhere Nothing"
             ]

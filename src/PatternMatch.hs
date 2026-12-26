@@ -3,34 +3,51 @@
 {-
 author: Walter Linhares
 created: 2026-11-15
-modified: 2026-12-18
+modified: 2026-12-26
 -}
 
-module PatternMatch (compileCaseBranches, compileClauses, normalizePattern) where
+module PatternMatch (KnownTrue, compileCaseBranches, compileCaseBranchesOr, compileClauses, defaultPatternBinder, noKnownGuard, normalizePattern, throughDefault) where
 
-import AST (CaseBranch (..), Clause (..), Expression (..), Guard (..), GuardedRhs (..), Identifier (..), Literal (..), Pattern (..), Statement (..), Visibility (..), isSourceIdentifier)
+import AST (CaseBranch (..), Clause (..), Expression (..), Guard (..), GuardedRhs (..), Identifier (..), Literal (..), Pattern (..), Statement (..), Visibility (..))
 import Data.List (nub)
+import qualified Data.Map.Strict as Map
+import Data.Maybe (isJust)
 import qualified Data.Set as Set
 import qualified Data.Text as Text
 import SourceResolution (resolveExpression)
-import Substitution (freeVariables, freshIdentifier, freshLocalIdentifier, patternBindings, statementBindings, substitute)
+import Substitution (freeVariables, freeVariablesRhs, freeVariablesStmt, freshIdentifier, freshLocalIdentifier, patternBindings, statementBindings, substitute, substituteClause)
+
+{- | tells whether a name is defined as true, for the guards of a match.
+
+a guard that is a name with this property is left out, so the match has an answer although no row
+follows. what a name means is known only to the caller, who has its definition; how it is spelled says
+nothing, since every module may define its own.
+-}
+type KnownTrue = Identifier -> Bool
+
+-- | the answer of a caller that has no definitions. it keeps every guard, which never changes what a match gives.
+noKnownGuard :: KnownTrue
+noKnownGuard = const False
 
 {- | compiles clauses and resolves any binders introduced by pattern expansion.
 source binders keep their identities, while generated binders receive fresh
 typed ids before the resulting expression reaches elaboration.
 -}
-compileClauses :: Maybe Expression -> [Clause] -> Expression
-compileClauses maybeType clauses = resolveExpression (compileClausesRaw maybeType clauses)
+compileClauses :: KnownTrue -> Maybe Expression -> [Clause] -> Expression
+compileClauses known maybeType clauses = resolveExpression (compileClausesRaw known maybeType clauses)
 
 -- | converts clause rows to lambdas and nested cases before local resolution.
-compileClausesRaw :: Maybe Expression -> [Clause] -> Expression
-compileClausesRaw _ [] = Hole Nothing
-compileClausesRaw maybeType clauses =
+compileClausesRaw :: KnownTrue -> Maybe Expression -> [Clause] -> Expression
+compileClausesRaw _ _ [] = Hole Nothing
+compileClausesRaw known maybeType clauses =
     foldr
         (\(visibility, name, binderType) body -> Lambda visibility name binderType body)
-        (compileMatrixWithBound (Hole Nothing) bound args (map clauseRow clauses))
-        (clauseBinders maybeType args)
+        (compileMatrixWithBound (Hole Nothing) bound (permuteColumns order args) (map (permuteRow order) rows))
+        binders
   where
+    binders = clauseBinders maybeType args
+    rows = map (settleGuards known bound . clauseRow) clauses
+    order = columnOrder args binders
     signatureBinderNames = case maybeType of
         Just ty -> Set.fromList [name | (_, name, _) <- piBinders ty]
         Nothing -> Set.empty
@@ -48,6 +65,34 @@ compileClausesRaw maybeType clauses =
         Nothing -> Set.empty
     args = pickArgNames reservedDisplays usedNames clauses (maximum (0 : map (length . clausePats) clauses)) 0
     bound = Set.union signatureBinderNames (Set.fromList args)
+
+{- | chooses the order in which the columns of a clause matrix are matched.
+a column whose declared type mentions the variable of an earlier column is matched before that
+column, so the index of a family is still a variable when its proof is matched and the proof
+refines it. matching the index first would substitute a constructor term for the variable in the
+type of the proof, and a case on an indexed family needs a variable index. the order is the
+written one when no type depends on an earlier column. the result lists the original column of
+each matched position.
+-}
+columnOrder :: [Identifier] -> [(Visibility, Identifier, Maybe Expression)] -> [Int]
+columnOrder args binders = foldl placeColumn [] [0 .. length args - 1]
+  where
+    declaredTypes = Map.fromList [(name, declared) | (Explicit, name, Just declared) <- binders]
+    mentionedBy column = case Map.lookup (args !! column) declaredTypes of
+        Just declared -> freeVariables declared
+        Nothing -> Set.empty
+    placeColumn placed column =
+        let (before, rest) = break (mentions column) placed
+         in before ++ [column] ++ rest
+    mentions column earlier = Set.member (args !! earlier) (mentionedBy column)
+
+-- | reorders the arguments of a clause matrix as chosen by the column order.
+permuteColumns :: [Int] -> [a] -> [a]
+permuteColumns order items = [items !! column | column <- order]
+
+-- | reorders the patterns of one clause row as chosen by the column order; a missing pattern is a wildcard.
+permuteRow :: [Int] -> ([Pattern], [GuardedRhs], [Statement]) -> ([Pattern], [GuardedRhs], [Statement])
+permuteRow order (patterns, rhss, wheres) = ([patternAt column patterns | column <- order], rhss, wheres)
 
 -- | chooses source argument names when safe and fresh names otherwise.
 pickArgNames :: Set.Set Text.Text -> Set.Set Identifier -> [Clause] -> Int -> Int -> [Identifier]
@@ -83,30 +128,8 @@ boundInOtherCol index candidate (Clause _ patterns _ _) =
 freeWithoutCol :: Int -> Identifier -> Clause -> Bool
 freeWithoutCol index candidate (Clause _ patterns rhss wheres) =
     let boundAtIndex = candidate `elem` patternBindings (patternAt index patterns)
-        bodyFree = Set.unions (map freeInRhs rhss ++ map freeInStmt wheres)
+        bodyFree = Set.unions (map freeVariablesRhs rhss ++ map freeVariablesStmt wheres)
      in not boundAtIndex && Set.member candidate bodyFree
-
--- | collects free names from guarded bodies under prior pattern guards.
-freeInRhs :: GuardedRhs -> Set.Set Identifier
-freeInRhs (GuardedRhs guards body) = go guards
-  where
-    go [] = freeVariables body
-    go (BoolGuard expression : rest) = Set.union (freeVariables expression) (go rest)
-    go (PatGuard pattern expression : rest) =
-        Set.union (freeVariables expression) (foldr Set.delete (go rest) (patternBindings pattern))
-
--- | collects free names from a local statement body.
-freeInStmt :: Statement -> Set.Set Identifier
-freeInStmt (TypeSignature _ ty) = freeVariables ty
-freeInStmt (Definition _ _ maybeType expression) =
-    Set.union (maybe Set.empty freeVariables maybeType) (freeVariables expression)
-freeInStmt (FunctionDefinition _ _ maybeType clauses) =
-    Set.unions (maybe Set.empty freeVariables maybeType : map freeInSubClause clauses)
-  where
-    freeInSubClause (Clause _ patterns rhss wheres) =
-        foldr Set.delete (Set.unions (map freeInRhs rhss ++ map freeInStmt wheres)) (concatMap patternBindings patterns)
-freeInStmt (Evaluation expression) = freeVariables expression
-freeInStmt _ = Set.empty
 
 -- | converts a clause to the row representation used by matrix compilation.
 clauseRow :: Clause -> ([Pattern], [GuardedRhs], [Statement])
@@ -210,15 +233,39 @@ telescopeHasFree target ((_, name, dom) : rest) =
 telescopeNames :: [(Visibility, Identifier, Expression)] -> Set.Set Identifier
 telescopeNames = foldr (\(_, name, dom) acc -> Set.insert name (Set.union (freeVariables dom) acc)) Set.empty
 
+{- | the branches up to the first one that fits every value, which is the last that can run.
+the core and the compiler read the default of a match last, wherever it stands, so nothing may follow it.
+-}
+throughDefault :: [CaseBranch] -> [CaseBranch]
+throughDefault branches = case break fitsAll branches of
+    (before, first : _) -> before ++ [first]
+    (before, []) -> before
+  where
+    fitsAll branch = case branch of
+        CaseBranch pat [GuardedRhs [] _] _ -> isJust (defaultPatternBinder pat)
+        _ -> False
+
+-- | the name that a pattern gives to a value of any form, or nothing when the pattern does not fit every value.
+defaultPatternBinder :: Pattern -> Maybe (Maybe Identifier)
+defaultPatternBinder pat = case pat of
+    PatWild -> Just Nothing
+    PatVar name -> Just (Just name)
+    PatAs name PatWild -> Just (Just name)
+    _ -> Nothing
+
 -- | compiles case branches and resolves generated binders before elaboration.
-compileCaseBranches :: Identifier -> [CaseBranch] -> Expression
-compileCaseBranches scrutinee branches = resolveExpression compiled
+compileCaseBranches :: KnownTrue -> Identifier -> [CaseBranch] -> Expression
+compileCaseBranches known scrutinee = compileCaseBranchesOr known (Case (Variable scrutinee) Nothing []) scrutinee
+
+-- | the same with the term that stands for the case that no branch fits.
+compileCaseBranchesOr :: KnownTrue -> Expression -> Identifier -> [CaseBranch] -> Expression
+compileCaseBranchesOr known noBranch scrutinee branches = resolveExpression compiled
   where
     compiled =
         compileMatrixWithFallback
-            (Case (Variable scrutinee) Nothing [])
+            noBranch
             [scrutinee]
-            [([normalizePattern (branchPattern branch)], branchRhss branch, branchWhere branch) | branch <- branches]
+            [settleGuards known (Set.singleton scrutinee) ([normalizePattern (branchPattern branch)], branchRhss branch, branchWhere branch) | branch <- branches]
 
 -- | starts matrix compilation with an empty set of surrounding bindings.
 compileMatrixWithFallback ::
@@ -245,10 +292,7 @@ compileMatrixWithBound fallback bound args rows = case (args, rows) of
                 fallback
                 bound
                 rest
-                [ (dropFirstPattern ps, rhss', wheres')
-                | (ps, rhss, wheres) <- rows
-                , let (rhss', wheres') = substInto arg (headPattern ps) rhss wheres
-                ]
+                [substInto arg (headPattern ps) (dropFirstPattern ps) rhss wheres | (ps, rhss, wheres) <- rows]
         | otherwise ->
             Case
                 (Variable arg)
@@ -276,11 +320,7 @@ fallbackBranch fallback bound args scrutinee rows
                     fallback
                     bound
                     args
-                    [ (dropFirstPattern patterns, updatedRhss, updatedWheres)
-                    | (patterns, rhss, wheres) <- rows
-                    , isFallback (headPattern patterns)
-                    , let (updatedRhss, updatedWheres) = substInto scrutinee (headPattern patterns) rhss wheres
-                    ]
+                    [substInto scrutinee (headPattern patterns) (dropFirstPattern patterns) rhss wheres | (patterns, rhss, wheres) <- rows, isFallback (headPattern patterns)]
                 )
             ]
             []
@@ -313,38 +353,25 @@ allocateArgs used index count
         let name = freshLocalIdentifier (Identifier ("_pat" <> Text.pack (show index))) used
          in name : allocateArgs (Set.insert name used) (index + 1) count
 
--- | collects all names relevant to avoiding capture in a clause row.
+{- | collects the names that a new variable of a clause row has to avoid.
+the rows after it are compiled below its guards and local definitions, so the names that these bind
+count as well.
+-}
 rowNames :: ([Pattern], [GuardedRhs], [Statement]) -> Set.Set Identifier
 rowNames (patterns, rhss, wheres) =
     Set.unions
-        ( Set.fromList (concatMap patternBindings patterns)
+        ( Set.fromList (concatMap patternBindings patterns ++ concatMap statementBindings wheres ++ concat [patternBindings pattern | GuardedRhs guards _ <- rhss, PatGuard pattern _ <- guards])
             : map freeVariablesRhs rhss
             ++ map freeVariablesStmt wheres
         )
 
--- | collects free variables and guard references from a guarded body.
-freeVariablesRhs :: GuardedRhs -> Set.Set Identifier
-freeVariablesRhs (GuardedRhs guards body) =
-    Set.unions (freeVariables body : map freeVariablesGuard guards)
-
--- | collects free variables from a guard expression and its pattern.
-freeVariablesGuard :: Guard -> Set.Set Identifier
-freeVariablesGuard (BoolGuard expression) = freeVariables expression
-freeVariablesGuard (PatGuard pat expression) =
-    Set.union (freeVariables expression) (Set.fromList (patternBindings pat))
-
--- | collects free variables from supported local statement forms.
-freeVariablesStmt :: Statement -> Set.Set Identifier
-freeVariablesStmt statement = case statement of
-    Definition _ _ _ body -> freeVariables body
-    FunctionDefinition _ _ _ clauses ->
-        Set.unions [Set.unions (map freeVariablesRhs (clauseRhss clause)) | clause <- clauses]
-    FunctionClause clause -> Set.unions (map freeVariablesRhs (clauseRhss clause))
-    _ -> Set.empty
-
--- | replaces a constructor's children with the allocated branch binders.
+-- | replaces a constructor's children with the allocated branch binders. a hidden field stays hidden.
 branchShape :: Pattern -> [Identifier] -> Pattern
-branchShape (PatCon constructor _) names = PatCon constructor (map PatVar names)
+branchShape (PatCon constructor patterns) names = PatCon constructor (zipWith named patterns names)
+  where
+    named pattern name = case pattern of
+        PatHidden _ -> PatHidden name
+        _ -> PatVar name
 branchShape pattern _ = pattern
 
 -- | compiles guarded rows and local declarations in source order.
@@ -363,15 +390,13 @@ compileRhss bound (GuardedRhs guards body : rest) fallback =
 -- | compiles guards into cases whose failure continues to the next row.
 compileGuards :: Set.Set Identifier -> [Guard] -> Expression -> Expression -> Expression
 compileGuards _ [] body _ = body
-compileGuards bound (BoolGuard condition : guards) body fallback
-    | isAlwaysTrueGuard bound condition = compileGuards bound guards body fallback
-    | otherwise =
-        Case
-            condition
-            Nothing
-            [ CaseBranch (PatCon (Identifier "True") []) [GuardedRhs [] (compileGuards bound guards body fallback)] []
-            , CaseBranch (PatCon (Identifier "False") []) [GuardedRhs [] fallback] []
-            ]
+compileGuards bound (BoolGuard condition : guards) body fallback =
+    Case
+        condition
+        Nothing
+        [ CaseBranch (PatCon (Identifier "True") []) [GuardedRhs [] (compileGuards bound guards body fallback)] []
+        , CaseBranch (PatCon (Identifier "False") []) [GuardedRhs [] fallback] []
+        ]
 compileGuards bound (PatGuard pat expression : guards) body fallback =
     let bound' = foldr Set.insert bound (patternBindings pat)
      in Case
@@ -381,12 +406,24 @@ compileGuards bound (PatGuard pat expression : guards) body fallback =
             , CaseBranch PatWild [GuardedRhs [] fallback] []
             ]
 
--- | recognizes guards already known to be true outside local bindings.
-isAlwaysTrueGuard :: Set.Set Identifier -> Expression -> Bool
-isAlwaysTrueGuard bound (Located _ inner) = isAlwaysTrueGuard bound inner
-isAlwaysTrueGuard bound (Variable ident@(Identifier name)) =
-    Set.notMember ident bound && isSourceIdentifier ident && (name == "otherwise" || name == "True")
-isAlwaysTrueGuard _ _ = False
+{- | leaves out the guards of a row that are names defined as true.
+a name that the row itself binds, in a pattern, a local definition or an earlier guard, is not the one that
+the caller knows, and neither is one of the given names around the row.
+-}
+settleGuards :: KnownTrue -> Set.Set Identifier -> ([Pattern], [GuardedRhs], [Statement]) -> ([Pattern], [GuardedRhs], [Statement])
+settleGuards known around (patterns, rhss, wheres) = (patterns, [GuardedRhs (settle rowBound guards) body | GuardedRhs guards body <- rhss], wheres)
+  where
+    rowBound = foldr Set.insert around (concatMap patternBindings patterns ++ concatMap statementBindings wheres)
+    settle bound guards = case guards of
+        BoolGuard condition : rest
+            | isKnown bound condition -> settle bound rest
+            | otherwise -> BoolGuard condition : settle bound rest
+        PatGuard pat expression : rest -> PatGuard pat expression : settle (foldr Set.insert bound (patternBindings pat)) rest
+        [] -> []
+    isKnown bound condition = case condition of
+        Located _ inner -> isKnown bound inner
+        Variable name -> Set.notMember name bound && known name
+        _ -> False
 
 -- | wraps a body in a branch that establishes local declarations.
 wrapWhere :: [Statement] -> Expression -> Expression
@@ -397,7 +434,11 @@ wrapWhere wheres body =
 -- | removes binder names and children to compare constructor shapes.
 patternShape :: Pattern -> Pattern
 patternShape (PatAs _ pat) = patternShape pat
-patternShape (PatCon constructor patterns) = PatCon constructor (replicate (length patterns) PatWild)
+patternShape (PatCon constructor patterns) = PatCon constructor (map childShape patterns)
+  where
+    childShape child = case child of
+        PatHidden _ -> PatHidden (Identifier "_")
+        _ -> PatWild
 patternShape pattern = pattern
 
 -- | returns the immediate child patterns of a constructor.
@@ -416,76 +457,28 @@ specialize _ _ ([], _, _) _ = Nothing
 specialize wanted childArgs (pat : rest, rhss, wheres) scrutinee =
     specializeHead pat rest rhss wheres
   where
-    specializeHead (PatAs name inner) remaining currentRhss currentWheres =
-        case specialize wanted childArgs (inner : remaining, currentRhss, currentWheres) scrutinee of
-            Just (patterns, updatedRhss, updatedWheres) ->
-                Just (patterns, map (substituteRhs name scrutinee) updatedRhss, map (substituteStmt name scrutinee) updatedWheres)
-            Nothing -> Nothing
-    specializeHead PatWild remaining currentRhss currentWheres =
-        Just (replicate (length childArgs) PatWild ++ remaining, currentRhss, currentWheres)
-    specializeHead (PatVar name) remaining currentRhss currentWheres =
-        Just
-            ( replicate (length childArgs) PatWild ++ remaining
-            , map (substituteRhs name scrutinee) currentRhss
-            , map (substituteStmt name scrutinee) currentWheres
-            )
+    specializeHead (PatAs name inner) remaining currentRhss currentWheres = do
+        (patterns, bodies, locals) <- specialize wanted childArgs (inner : remaining, currentRhss, currentWheres) scrutinee
+        pure (substInto scrutinee (PatVar name) patterns bodies locals)
+    specializeHead pattern remaining currentRhss currentWheres
+        | isVariablePattern pattern = Just (substInto scrutinee pattern (replicate (length childArgs) PatWild ++ remaining) currentRhss currentWheres)
     specializeHead candidatePattern remaining currentRhss currentWheres
         | sameShape wanted candidatePattern = Just (patternChildren candidatePattern ++ remaining, currentRhss, currentWheres)
         | otherwise = Nothing
 
--- | substitutes a matched variable through guarded bodies and declarations.
-substInto ::
-    Identifier ->
-    Pattern ->
-    [GuardedRhs] ->
-    [Statement] ->
-    ([GuardedRhs], [Statement])
-substInto scrutinee (PatVar name) rhss wheres =
-    (map (substituteRhs name scrutinee) rhss, map (substituteStmt name scrutinee) wheres)
-substInto scrutinee (PatAs name inner) rhss wheres =
-    let (updatedRhss, updatedWheres) = substInto scrutinee inner rhss wheres
-     in (map (substituteRhs name scrutinee) updatedRhss, map (substituteStmt name scrutinee) updatedWheres)
-substInto _ _ rhss wheres = (rhss, wheres)
-
--- | substitutes through a guarded body unless an earlier guard shadows it.
-substituteRhs :: Identifier -> Identifier -> GuardedRhs -> GuardedRhs
-substituteRhs variable scrutinee (GuardedRhs guards body) =
-    let (updatedGuards, shadowed) = substituteGuards variable scrutinee guards
-        updatedBody = if shadowed then body else substitute variable (Variable scrutinee) body
-     in GuardedRhs updatedGuards updatedBody
-
--- | substitutes through guards until a pattern binds the target name.
-substituteGuards :: Identifier -> Identifier -> [Guard] -> ([Guard], Bool)
-substituteGuards _ _ [] = ([], False)
-substituteGuards variable scrutinee (BoolGuard condition : guards) =
-    let (updatedGuards, shadowed) = substituteGuards variable scrutinee guards
-     in (BoolGuard (substitute variable (Variable scrutinee) condition) : updatedGuards, shadowed)
-substituteGuards variable scrutinee (PatGuard pat expression : guards) =
-    let updatedExpression = substitute variable (Variable scrutinee) expression
-     in if variable `elem` patternBindings pat
-            then (PatGuard pat updatedExpression : guards, True)
-            else
-                let (updatedGuards, shadowed) = substituteGuards variable scrutinee guards
-                 in (PatGuard pat updatedExpression : updatedGuards, shadowed)
-
--- | substitutes through a local statement while preserving declaration names.
-substituteStmt :: Identifier -> Identifier -> Statement -> Statement
-substituteStmt variable scrutinee statement = case statement of
-    TypeSignature name ty -> TypeSignature name (substitute variable (Variable scrutinee) ty)
-    Definition partial name ty definition ->
-        Definition partial name (fmap (substitute variable (Variable scrutinee)) ty) (substitute variable (Variable scrutinee) definition)
-    FunctionDefinition partial name ty clauses ->
-        FunctionDefinition partial name (fmap (substitute variable (Variable scrutinee)) ty) (map (substituteClause variable scrutinee) clauses)
-    FunctionClause clause -> FunctionClause (substituteClause variable scrutinee clause)
-    Evaluation expression -> Evaluation (substitute variable (Variable scrutinee) expression)
-    other -> other
-
--- | substitutes through clause bodies unless one of its patterns shadows.
-substituteClause :: Identifier -> Identifier -> Clause -> Clause
-substituteClause variable scrutinee (Clause name patterns rhss wheres)
-    | variable `elem` concatMap patternBindings patterns = Clause name patterns rhss wheres
-    | otherwise =
-        Clause name patterns (map (substituteRhs variable scrutinee) rhss) (map (substituteStmt variable scrutinee) wheres)
+{- | puts the scrutinee in the place of the variables that a pattern gives to the whole of it, in the rest of a row.
+the patterns that are left and the local definitions bind names around the bodies, so the row is treated as one scope.
+-}
+substInto :: Identifier -> Pattern -> [Pattern] -> [GuardedRhs] -> [Statement] -> ([Pattern], [GuardedRhs], [Statement])
+substInto scrutinee pattern remaining rhss wheres = case pattern of
+    PatVar name -> replaced name (remaining, rhss, wheres)
+    PatHidden name -> replaced name (remaining, rhss, wheres)
+    PatAs name inner -> replaced name (substInto scrutinee inner remaining rhss wheres)
+    _ -> (remaining, rhss, wheres)
+  where
+    replaced name (patterns, bodies, locals) =
+        let Clause _ patterns' bodies' locals' = substituteClause name (Variable scrutinee) (Clause scrutinee patterns bodies locals)
+         in (patterns', bodies', locals')
 
 -- | returns the pattern list carried by a clause row.
 rowPatterns :: ([Pattern], [GuardedRhs], [Statement]) -> [Pattern]
@@ -505,6 +498,7 @@ dropFirstPattern (_ : patterns) = patterns
 isVariablePattern :: Pattern -> Bool
 isVariablePattern (PatVar _) = True
 isVariablePattern PatWild = True
+isVariablePattern (PatHidden _) = True
 isVariablePattern (PatAs _ p) = isVariablePattern p
 isVariablePattern _ = False
 
@@ -512,11 +506,12 @@ isVariablePattern _ = False
 isFallback :: Pattern -> Bool
 isFallback (PatVar _) = True
 isFallback PatWild = True
+isFallback (PatHidden _) = True
 isFallback (PatAs _ p) = isFallback p
 isFallback _ = False
 
 -- | compares constructor shape while ignoring binder names.
 sameShape :: Pattern -> Pattern -> Bool
 sameShape (PatCon a _) (PatCon b _) = a == b
-sameShape (PatLit a) (PatLit b) = a == b
+sameShape (PatLit left) (PatLit right) = left == right
 sameShape _ _ = False

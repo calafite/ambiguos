@@ -1,10 +1,8 @@
 {-# LANGUAGE OverloadedStrings #-}
 
-{-
-author: Walter Linhares
-created: 2026-11-29
-modified: 2026-12-18
--}
+-- author: Walter Linhares
+-- created: 2026-11-29
+-- modified: 2026-12-25
 
 module Regressions (
     testRegressions,
@@ -21,10 +19,11 @@ import qualified Core.Validate as CoreValidate
 import Data.Either (isLeft, isRight)
 import Data.List (isInfixOf)
 import qualified Data.Map.Strict as Map
+import qualified Data.Set as Set
 import Data.Text (Text)
 import qualified Data.Text as Text
 import qualified Data.Text.IO as TextIO
-import Evaluation (Value (..), evaluate)
+import Evaluation (Value (..), evaluate, quote)
 import qualified Module
 import Parser (parseExpressionWith, parseProgramWith)
 import Repl.Load (renderModuleErrorWithSource)
@@ -33,6 +32,7 @@ import System.Exit (exitFailure)
 import TypeChecker (Context (..), TypeDiagnostic (..), checkStatements, emptyContext, synthesize)
 import TypeChecker.Declarations.Data (checkDataDeclaration)
 import TypeChecker.Meta (orderedMetaIds)
+import TypeChecker.RunEnvironment (runtimeEnvironment)
 import TypeChecker.Types (TypeError (..), UnivConstraint (..))
 import TypeChecker.Universe (checkConstraints)
 
@@ -53,13 +53,13 @@ tryDefine context source = case parseProgramWith (contextFixities context) sourc
         Left err -> Left ("type error: " ++ show err)
         Right (updated, _, _) -> Right updated
 
--- | parses, elaborates, and evaluates an expression in the given context.
+-- | parses, elaborates, and evaluates an expression as a run in the given context does.
 tryEval :: Context -> Text -> Either String Value
 tryEval context source = case parseExpressionWith (contextFixities context) source of
     Left err -> Left ("parse error: " ++ show err)
     Right expression -> case synthesize context expression of
         Left err -> Left ("type error: " ++ show err)
-        Right (elaborated, _, _) -> Right (evaluate (contextRuntimeEnv context) elaborated)
+        Right (elaborated, _, _) -> Right (evaluate (runtimeEnvironment context) elaborated)
 
 -- | runs one regression probe and returns all failures it observes.
 runProbe :: Context -> Probe -> IO [String]
@@ -73,7 +73,7 @@ runProbe context probe = case probe of
     Total source -> case tryEval context source of
         Left err -> pure [Text.unpack source ++ ": " ++ err]
         Right value -> do
-            outcome <- Exception.try (Exception.evaluate (length (show value))) :: IO (Either Exception.SomeException Int)
+            outcome <- Exception.try (Exception.evaluate (length (show (quote Set.empty value)))) :: IO (Either Exception.SomeException Int)
             pure [Text.unpack source ++ " threw " ++ show err | Left err <- [outcome]]
     Accepts source -> pure [Text.unpack source ++ " should be accepted: " ++ err | Left err <- [tryDefine context source]]
     Rejects source -> pure [Text.unpack source ++ " should be rejected" | Right _ <- [tryDefine context source]]
@@ -468,6 +468,13 @@ testRegressions prelude = do
                 , Rejects "otherwise = False\nbadGuard :: Bool -> Int\nbadGuard b = case b of { True | otherwise -> 1 ; False -> 2 }"
                 , Rejects "data BadA = MkA (BadB -> Void)\ndata BadB = MkB BadA"
                 , Rejects "data Small :: Type where\n  MkSmall :: Big -> Small\ndata Big :: Type 1 where\n  MkBig :: Type -> Big"
+                , RejectsWith "data V2 (n :: Nat) (a :: Type) :: Type where\n  N2 :: V2 Zero a" "UniverseInconsistency"
+                , RejectsWith "data Shifted (a :: Type) (b :: Type) :: Type where\n  Shift :: Shifted Nat b" "UniverseInconsistency"
+                , RejectsWith "data Mixed (n :: Nat) (a :: Type) :: Type where\n  Keep :: Mixed n a\n  Move :: Mixed Zero Nat" "UniverseInconsistency"
+                , RejectsWith "data Family (n :: Nat) (f :: Nat -> Type) :: Type where\n  MkFamily :: Family Zero f" "UniverseInconsistency"
+                , Accepts "data Indexed (a :: Type) (n :: Nat) :: Type where\n  Start :: Indexed a Zero"
+                , Accepts "data Unused (n :: Nat) (a :: Type) :: Type where\n  Fixed :: Unused Zero Nat"
+                , Accepts "data Raised (n :: Nat) (a :: Type) :: Type 1 where\n  Lift :: Raised Zero a"
                 , Rejects "fLoop x = gLoop x\ngLoop x = fLoop x"
                 , Rejects "swapBad :: Nat -> Nat -> Nat\nswapBad Zero y = y\nswapBad (Succ x) y = swapHelper y (Succ (Succ x))\nswapHelper :: Nat -> Nat -> Nat\nswapHelper x y = swapBad x y"
                 , Accepts "swapOk :: Nat -> Nat -> Nat\nswapOk Zero y = y\nswapOk (Succ x) y = swapOkHelper y x\nswapOkHelper :: Nat -> Nat -> Nat\nswapOkHelper x y = swapOk x y"
@@ -481,10 +488,19 @@ testRegressions prelude = do
                 , RejectsWith "data Wrap (a :: Type) :: Type where\n  MkWrap :: Wrap" "InvalidConstructorReturnType"
                 , RejectsWith "record BadRec :: Type where\n  constructor MkBadRec\n  run :: BadRec -> Void" "NonStrictlyPositive"
                 , Accepts "type ImpEndo {a :: Type} = a -> a\nuseImpEndo :: ImpEndo {Int}\nuseImpEndo x = x"
-                , Rejects "cast :: (Type -> Type) -> (Type 0 -> Type)\ncast f = f"
-                , Rejects "data Contra (a :: Type 1) :: Type 1 where\n  MkContra :: (a -> Void) -> Contra a\ncoerceContra :: Contra Type -> Contra (Type 0)\ncoerceContra x = x"
-                , Accepts "up :: Type 0\nup = Nat"
-                , Accepts "id0 :: (a :: Type 0) -> a -> a\nid0 _ x = x\nokCum :: Nat\nokCum = id0 Nat Zero"
+                , Rejects "cast :: (Type -> Type) -> (Type 1 -> Type)\ncast f = f"
+                , Rejects "data Contra (a :: Type 2) :: Type 2 where\n  MkContra :: (a -> Void) -> Contra a\ncoerceContra :: Contra Type -> Contra (Type 1)\ncoerceContra x = x"
+                , Rejects "lowest :: Type 0\nlowest = Type"
+                , Accepts "above :: Type 1\nabove = Type"
+                , RejectsWith "up :: Type 1\nup = Nat" "TypeMismatch"
+                , RejectsWith "id0 :: (a :: Type 1) -> a -> a\nid0 _ x = x\nokCum :: Nat\nokCum = id0 Nat Zero" "TypeMismatch"
+                , RejectsWith "flat :: Type 1\nflat = Nat -> Nat" "TypeMismatch"
+                , RejectsWith "pick :: {a :: Type 1} -> (x :: a) -> Nat\npick _ = Zero\nuse :: Nat\nuse = pick Zero" "TypeMismatch"
+                , RejectsWith "down :: Type\ndown = Type -> Nat" "TypeMismatch"
+                , Accepts "arrowAbove :: Type 1\narrowAbove = Type -> Nat"
+                , Accepts "id1 :: (a :: Type 1) -> a -> a\nid1 _ x = x\nuseId1 :: Type\nuseId1 = id1 Type Nat"
+                , Accepts "propIsType :: Type\npropIsType = Prop"
+                , Rejects "propAbove :: Type 1\npropAbove = Prop"
                 , Evaluates "(\\a a x -> x) Int Bool 1" "1"
                 , Evaluates "let captureCheck :: (a :: Type) -> (b :: Type) -> a -> b -> a = \\a a x y -> x in captureCheck Int Bool 1 True" "1"
                 , Evaluates "(\\a (x :: a) a (y :: a) -> x) Int 1 Bool True" "1"
@@ -498,7 +514,7 @@ testRegressions prelude = do
                 , RejectsExpression "(case (1 :: Int) as _ return Nat of { 0 -> True; _ -> Zero }) :: Nat"
                 , Evaluates "(case (0 :: Int) as _ return Nat of { 0 -> Zero; _ -> Succ Zero })" "Zero"
                 , RejectsWith "data Weird :: Type 1 where\n  MkWeird :: (Weird :: Type) -> Weird" "InvalidConstructorReturnType"
-                , RejectsWith "data WeirdP (WeirdP :: Type -> Type) :: Type 1 where\n  MkWeirdP :: WeirdP Type" "InvalidConstructorReturnType"
+                , RejectsWith "data WeirdP (WeirdP :: Type 1 -> Type) :: Type 1 where\n  MkWeirdP :: WeirdP Type" "InvalidConstructorReturnType"
                 , RejectsWith "record BadRecField :: Type where\n  BadRecField :: Type" "InvalidConstructorReturnType"
                 , RejectsWith "record BadRecParam (BadRecParam :: Type) :: Type where\n  val :: Int" "InvalidConstructorReturnType"
                 , RejectsWith "record Impred (a :: Type 5) :: Type where\n  val :: a" "UniverseInconsistency"
@@ -535,15 +551,15 @@ testRegressions prelude = do
                 , Evaluates "vhead (vmap (\\x -> x + 1) (VCons 4 VNil))" "5"
                 , Evaluates "vhead2 (VCons2 99 VNil2)" "99"
                 , Evaluates "vhead3 (VCons3 77 VNil3)" "77"
-                , Evaluates "finToNat (FS FZ)" "Succ Zero"
+                , Evaluates "finToNat (FS (FZ {Zero}))" "Succ Zero"
                 , Evaluates "sym (Refl Nat Zero)" "Refl Nat Zero"
                 , Evaluates "trans (Refl Nat Zero) (Refl Nat Zero)" "Refl Nat Zero"
                 , Evaluates "cong Succ (Refl Nat Zero)" "Refl Nat (Succ Zero)"
                 , Evaluates "subst (\\_ -> Int) (Refl Nat Zero) 42" "42"
                 , Evaluates "symExplicit (Refl Nat Zero)" "Refl Nat Zero"
                 , Evaluates "reflVal (Refl Int 9)" "9"
-                , Rejects "vheadBad :: Vec n a -> a\nvheadBad (VCons x _) = x"
-                , Rejects "vheadAbsurd :: Vec (Succ n) a -> a\nvheadAbsurd VNil = VNil"
+                , Rejects "vheadBad :: Vec a n -> a\nvheadBad (VCons x _) = x"
+                , Rejects "vheadAbsurd :: Vec a (Succ n) -> a\nvheadAbsurd VNil = VNil"
                 , Rejects "badId :: Id Nat Zero (Succ Zero) -> Int\nbadId Refl = 0"
                 , Rejects "missingRefl :: Id a x y -> Int\nmissingRefl prf = case prf of {}"
                 , Rejects "getNat :: Maybe Nat -> Nat\ngetNat (Just x) = x\ngetNat Nothing = Zero\nabsurdOccurs :: (v :: Maybe Nat) -> Id (Maybe Nat) v (Just (getNat v)) -> Void\nabsurdOccurs v p = case p of {}"
@@ -793,7 +809,7 @@ testRegressions prelude = do
                 , Evaluates "applyImplicit (\\{_} x -> x)" "3"
                 , Evaluates "((\\{a} x -> x) :: {a :: Type} -> a -> a) 4" "4"
                 , Evaluates "useEq (\\{{d}} x -> x == x)" "True"
-                , Evaluates "(\\{a} (x :: Int) -> x) 5" "5"
+                , Evaluates "(\\{a} (x :: Int) -> x) {Int} 5" "5"
                 , Rejects "notId :: Int\nnotId = applyImplicit (\\{a} x -> 3)"
                 , Rejects "wrongVisibility :: Int\nwrongVisibility = applyExplicit (\\{a} x -> x)"
                 ]
@@ -1148,14 +1164,17 @@ testRegressions prelude = do
     preludeChain <- loadFixture "PreludeChain.amb"
     sysTmp <- getTemporaryDirectory
     let conflictDir = sysTmp ++ "/ambiguos-batch3-module-tests"
-    (conflictRes, hidingConflictRes, twinRes, diamondRes, canonicalRes, hiddenQualifiedRes, overlapInstRes) <-
+    (conflictRes, originsRes, hidingConflictRes, twinRes, diamondRes, canonicalRes, hiddenQualifiedRes, overlapInstRes) <-
         Exception.bracket
-            (createDirectoryIfMissing True conflictDir >> pure conflictDir)
+            (removePathForcibly conflictDir >> createDirectoryIfMissing True conflictDir >> pure conflictDir)
             removePathForcibly
             ( \dir -> do
                 TextIO.writeFile (dir ++ "/ModA.amb") "import prelude\nflag :: Bool\nflag = False\n"
                 TextIO.writeFile (dir ++ "/ModB.amb") "import prelude\nflag :: Bool\nflag = True\n"
                 TextIO.writeFile (dir ++ "/MainConflict.amb") "import prelude\nimport qualified ModA as A\nimport qualified ModB as B\np :: Id Bool B.flag True\np = byRun B.flag\nboth :: Bool\nboth = A.flag || B.flag\n"
+                TextIO.writeFile (dir ++ "/OneA.amb") "import prelude\nflagA :: Bool\nflagA = False\n"
+                TextIO.writeFile (dir ++ "/OneB.amb") "import prelude\nflagB :: Bool\nflagB = True\n"
+                TextIO.writeFile (dir ++ "/MainOrigins.amb") "import prelude\nimport qualified OneA as A\nimport qualified OneB as B\np :: Id Bool B.flagB True\np = byRun B.flagB\nboth :: Bool\nboth = A.flagA || B.flagB\n"
                 TextIO.writeFile (dir ++ "/MainHidingConflict.amb") "import ModA hiding (flag)\nimport ModB\nx :: Bool\nx = flag\n"
                 TextIO.writeFile (dir ++ "/TwinA.amb") "import prelude\nsame :: Int\nsame = 4\n"
                 TextIO.writeFile (dir ++ "/TwinB.amb") "import prelude\nsame :: Int\nsame = 4\n"
@@ -1171,13 +1190,14 @@ testRegressions prelude = do
                 TextIO.writeFile (dir ++ "/InstB.amb") "import prelude\nimport Box\ninstance Eq (Box Int) where\n    MkBox x == MkBox y = x == y\n    MkBox x /= MkBox y = x /= y\n"
                 TextIO.writeFile (dir ++ "/MainOverlap.amb") "import InstA\nimport InstB\n"
                 c1 <- Module.loadModule (dir ++ "/MainConflict.amb")
+                o2 <- Module.loadModule (dir ++ "/MainOrigins.amb")
                 c2 <- Module.loadModule (dir ++ "/MainHidingConflict.amb")
                 t1 <- Module.loadModule (dir ++ "/MainTwin.amb")
                 d1 <- Module.loadModule (dir ++ "/MainDiamond.amb")
                 c3 <- Module.loadModule (dir ++ "/MainCanonical.amb")
                 h1 <- Module.loadModule (dir ++ "/MainHiddenQualified.amb")
                 o1 <- Module.loadModule (dir ++ "/MainOverlap.amb")
-                pure (c1, c2, t1, d1, c3, h1, o1)
+                pure (c1, o2, c2, t1, d1, c3, h1, o1)
             )
     preservedContext <- case tryDefine prelude "kept :: Int\nkept = 7" of
         Left _ -> pure Nothing
@@ -1234,9 +1254,9 @@ testRegressions prelude = do
         rightOpsQualifiedCoreOk = case rightOpsQualifiedUse of
             Left _ -> False
             Right ctx -> validatesInCore ctx
-        qualifiedValuesKeepOrigins = case conflictRes of
+        qualifiedValuesKeepOrigins = case originsRes of
             Right context ->
-                case (tryEval context "A.flag", tryEval context "B.flag", tryEval context "both") of
+                case (tryEval context "A.flagA", tryEval context "B.flagB", tryEval context "both") of
                     (Right (VCon (Identifier "False") []), Right (VCon (Identifier "True") []), Right (VCon (Identifier "True") [])) -> True
                     _ -> False
             Left _ -> False
@@ -1268,13 +1288,13 @@ testRegressions prelude = do
                 ++ ["JSON export escapes backslashes" | not (either (const False) (Text.isInfixOf "\\\\") slashJson)]
                 ++ ["cyclic strict universe constraints are rejected" | isRight (checkConstraints [ULt (UVar 0) (UVar 1), ULt (UVar 1) (UVar 0)])]
                 ++ ["cyclic non-strict universe constraints are accepted" | isLeft (checkConstraints [ULeq (UVar 0) (UVar 1), ULeq (UVar 1) (UVar 0)])]
-                ++ ["satisfiable universe chains are accepted" | isLeft (checkConstraints [ULt (UFixed 0) (UVar 0), ULt (UVar 0) (UVar 1)])]
-                ++ ["universe variables bounded above and below inconsistently are rejected" | isRight (checkConstraints [ULt (UFixed 3) (UVar 0), ULeq (UVar 0) (UFixed 2)])]
-                ++ ["universe variable strictly below base Type is rejected" | isRight (checkConstraints [ULt (UVar 0) (UFixed (-1))])]
-                ++ ["fixed level above RHS UMax is rejected" | isRight (checkConstraints [ULeq (UFixed 1) (UMax (UFixed 0) (UFixed (-1)))])]
-                ++ ["fixed level within RHS UMax is accepted" | isLeft (checkConstraints [ULeq (UFixed 0) (UMax (UFixed (-1)) (UFixed 0))])]
+                ++ ["satisfiable universe chains are accepted" | isLeft (checkConstraints [ULt (UFixed 2) (UVar 0), ULt (UVar 0) (UVar 1)])]
+                ++ ["universe variables bounded above and below inconsistently are rejected" | isRight (checkConstraints [ULt (UFixed 5) (UVar 0), ULeq (UVar 0) (UFixed 4)])]
+                ++ ["universe variable strictly below base Type is rejected" | isRight (checkConstraints [ULt (UVar 0) TypeLevel])]
+                ++ ["fixed level above RHS UMax is rejected" | isRight (checkConstraints [ULeq (UFixed 3) (UMax (UFixed 2) TypeLevel)])]
+                ++ ["fixed level within RHS UMax is accepted" | isLeft (checkConstraints [ULeq (UFixed 2) (UMax TypeLevel (UFixed 2))])]
                 ++ [ "declaring data Void is rejected with ReservedDataTypeName"
-                   | case checkDataDeclaration emptyContext (Identifier "Void") [] (Universe (UFixed (-1))) [(Identifier "FakeVoid", VoidType)] of
+                   | case checkDataDeclaration emptyContext (Identifier "Void") [] (Universe TypeLevel) [(Identifier "FakeVoid", VoidType)] of
                         Left diag -> diagError diag /= ReservedDataTypeName (Identifier "Void")
                         Right _ -> True
                    ]
@@ -1283,8 +1303,8 @@ testRegressions prelude = do
                    ]
                 ++ ["let-wrapped Instance elaborates and validates in Core" | not letInstCoreOk]
                 ++ ["RightOpsQualifiedUse validates in Core" | not rightOpsQualifiedCoreOk]
-                ++ ["two qualified sibling modules with the same display name load independently" | isLeft conflictRes]
-                ++ ["qualified same-name bindings retain their origin-specific values" | not qualifiedValuesKeepOrigins]
+                ++ ["two qualified sibling modules with the same name conflict" | not (case conflictRes of Left (Module.ModuleNameConflict _ _) -> True; _ -> False)]
+                ++ ["qualified bindings keep their origin-specific values" | not qualifiedValuesKeepOrigins]
                 ++ ["equal same-name declarations from sibling modules conflict" | not (case twinRes of Left (Module.ModuleNameConflict _ _) -> True; _ -> False)]
                 ++ [ "two-module hiding conflict on flag is rejected with ModuleNameConflict"
                    | not (case hidingConflictRes of Left (Module.ModuleNameConflict _ _) -> True; _ -> False)
@@ -1686,10 +1706,10 @@ derivingSetup =
         , "  deriving (DecEq)"
         , "someNats :: List (Maybe Nat)"
         , "someNats = [Just Zero, Nothing]"
-        , "IsNo :: {p :: Type} -> Dec p -> Type"
+        , "IsNo :: {p :: Prop} -> Dec p -> Type"
         , "IsNo (Yes _) = Void"
         , "IsNo (No _) = Top"
-        , "refutation :: {p :: Type} -> (d :: Dec p) -> IsNo d -> p -> Void"
+        , "refutation :: {p :: Prop} -> (d :: Dec p) -> IsNo d -> p -> Void"
         , "refutation (No contra) _ = contra"
         , "refutation (Yes _) absurd = abort (p -> Void) absurd"
         ]
@@ -1706,7 +1726,7 @@ proofSetup =
         , "plusZero :: (n :: Nat) -> Id Nat (addition n Zero) n"
         , "plusZero Zero = Refl Nat Zero"
         , "plusZero (Succ k) = cong Succ (plusZero k)"
-        , "decided :: {p :: Type} -> Dec p -> Bool"
+        , "decided :: {p :: Prop} -> Dec p -> Bool"
         , "decided (Yes _) = True"
         , "decided (No _) = False"
         ]
@@ -1714,17 +1734,17 @@ proofSetup =
 indexedSetup :: Text
 indexedSetup =
     Text.unlines
-        [ "data Vec (n :: Nat) (a :: Type) :: Type where"
-        , "  VNil :: Vec Zero a"
-        , "  VCons :: {k :: Nat} -> a -> Vec k a -> Vec (Succ k) a"
-        , "vhead :: Vec (Succ n) a -> a"
+        [ "data Vec (a :: Type) :: Nat -> Type where"
+        , "  VNil :: Vec a Zero"
+        , "  VCons :: {k :: Nat} -> a -> Vec a k -> Vec a (Succ k)"
+        , "vhead :: Vec a (Succ n) -> a"
         , "vhead (VCons x _) = x"
-        , "vtail :: Vec (Succ n) a -> Vec n a"
+        , "vtail :: Vec a (Succ n) -> Vec a n"
         , "vtail (VCons _ xs) = xs"
-        , "vappend :: Vec n a -> Vec m a -> Vec (addition n m) a"
+        , "vappend :: Vec a n -> Vec a m -> Vec a (addition n m)"
         , "vappend VNil ys = ys"
         , "vappend (VCons x xs) ys = VCons x (vappend xs ys)"
-        , "vmap :: (a -> b) -> Vec n a -> Vec n b"
+        , "vmap :: (a -> b) -> Vec a n -> Vec b n"
         , "vmap _ VNil = VNil"
         , "vmap f (VCons x xs) = VCons (f x) (vmap f xs)"
         , "data Vec2 a :: Nat -> Type where"

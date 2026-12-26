@@ -1,7 +1,12 @@
 {-# LANGUAGE OverloadedStrings #-}
+{-# LANGUAGE PatternSynonyms #-}
 
+-- author: Walter Linhares
+-- created: 2026-11-29
+-- modified: 2026-12-25
 module Evaluation.Primitive
     ( primitiveArity
+    , primitiveVisibilities
     , applyPrimOp
     , valueToText
     , maxReferenceArrayLength
@@ -9,8 +14,9 @@ module Evaluation.Primitive
     ) where
 
 import AST (Identifier (..), Literal (..), PrimOp (..), PrimType (..), Visibility (..))
-import Data.Char (chr)
 import Data.Text (Text)
+import FloatLiteral (pattern Ieee)
+import LiteralSemantics (characterFromCode, powerWithinBounds, productWithinBounds)
 import qualified Data.Text as Text
 import Evaluation.Value (Value (..), unwrapGlued)
 
@@ -75,6 +81,23 @@ primitiveArity operation = case operation of
     IOWriteFile -> 2
     IOBind -> 4
 
+{- | how the arguments of an operation are written, in order.
+the type arguments come first and are hidden, and a value of the kernel does not keep that.
+-}
+primitiveVisibilities :: PrimOp -> [Visibility]
+primitiveVisibilities operation = replicate typeArguments Implicit ++ repeat Explicit
+  where
+    typeArguments = case operation of
+        IOBind -> 2
+        _ | operation `elem` [IOPure, IntFold, ArrayNew, ArrayLength, ArrayGet, ArraySet] -> 1
+        _ -> 0
+
+{- | the largest number of rounds of a fold that a check runs.
+a longer fold stays as it is, since the kernel counts no steps. a run has its own budget.
+-}
+maxFoldRounds :: Integer
+maxFoldRounds = 1000000
+
 applyPrimOp :: (Value -> Value -> Value) -> PrimOp -> [Value] -> Value
 applyPrimOp applyValue operation args = case (operation, map unwrapGlued args) of
     (NatToInt, [natVal]) ->
@@ -84,7 +107,7 @@ applyPrimOp applyValue operation args = case (operation, map unwrapGlued args) o
     (_, [VLit (LitInt a), VLit (LitInt b)])
         | Just result <- intBinary operation a b -> result
     (IntNeg, [VLit (LitInt a)]) -> VLit (LitInt (-a))
-    (IntFold, [_ty, VLit (LitInt n), _z, _step]) ->
+    (IntFold, [_ty, VLit (LitInt n), _z, _step]) | n <= maxFoldRounds ->
         case args of
             [_, _, z, step] ->
                 let go i acc
@@ -96,12 +119,14 @@ applyPrimOp applyValue operation args = case (operation, map unwrapGlued args) o
     (BoolEq, [VCon (Identifier "False") [], VCon (Identifier "False") []]) -> boolValue True
     (BoolEq, [VCon (Identifier "True") [], VCon (Identifier "False") []]) -> boolValue False
     (BoolEq, [VCon (Identifier "False") [], VCon (Identifier "True") []]) -> boolValue False
-    (_, [VLit (LitFloat a), VLit (LitFloat b)])
+    (_, [VLit (LitFloat (Ieee a)), VLit (LitFloat (Ieee b))])
         | Just result <- floatBinary operation a b -> result
-    (_, [VLit (LitFloat a)])
+    (_, [VLit (LitFloat (Ieee a))])
         | Just result <- floatUnary operation a -> result
-    (StringAppend, [VLit (LitString a), VLit (LitString b)]) -> VLit (LitString (a <> b))
-    (StringEq, [VLit (LitString a), VLit (LitString b)]) -> boolValue (a == b)
+    (StringAppend, [left, right])
+        | Just a <- valueToText left, Just b <- valueToText right -> VLit (LitString (a <> b))
+    (StringEq, [left, right])
+        | Just a <- valueToText left, Just b <- valueToText right -> boolValue (a == b)
     (StringIndex, [str, VLit (LitInt idx)])
         | Just s <- valueToText str ->
             if idx >= 0 && idx < fromIntegral (Text.length s)
@@ -118,16 +143,18 @@ applyPrimOp applyValue operation args = case (operation, map unwrapGlued args) o
         , Just element <- arrayElement array position ->
             element
     (CharEq, [VLit (LitChar a), VLit (LitChar b)]) -> boolValue (a == b)
-    (IntToFloat, [VLit (LitInt a)]) -> VLit (LitFloat (fromInteger a))
-    (FloatToInt, [VLit (LitFloat a)]) | not (isNaN a || isInfinite a) -> VLit (LitInt (round a))
-    (FloatTruncate, [VLit (LitFloat a)]) | not (isNaN a || isInfinite a) -> VLit (LitInt (truncate a))
+    (IntToFloat, [VLit (LitInt a)]) -> VLit (LitFloat (Ieee (fromInteger a)))
+    (FloatToInt, [VLit (LitFloat (Ieee a))]) | not (isNaN a || isInfinite a) -> VLit (LitInt (round a))
+    (FloatTruncate, [VLit (LitFloat (Ieee a))]) | not (isNaN a || isInfinite a) -> VLit (LitInt (truncate a))
     (IntToString, [VLit (LitInt n)]) -> VLit (LitString (Text.pack (show n)))
-    (FloatToString, [VLit (LitFloat n)]) -> VLit (LitString (Text.pack (show n)))
+    (FloatToString, [VLit (LitFloat (Ieee n))]) -> VLit (LitString (Text.pack (show n)))
     (CharToString, [VLit (LitChar c)]) -> VLit (LitString (Text.singleton c))
-    (StringLength, [VLit (LitString s)]) -> VLit (LitInt (fromIntegral (Text.length s)))
+    (StringLength, [str])
+        | Just s <- valueToText str -> VLit (LitInt (fromIntegral (Text.length s)))
     (CharToInt, [VLit (LitChar c)]) -> VLit (LitInt (fromIntegral (fromEnum c)))
-    (IntToChar, [VLit (LitInt n)]) | n >= 0 && n <= 0x10FFFF -> VLit (LitChar (chr (fromInteger n)))
-    (StringToList, [VLit (LitString s)]) -> textToList s
+    (IntToChar, [VLit (LitInt n)]) | Just character <- characterFromCode n -> VLit (LitChar character)
+    (StringToList, [str])
+        | Just s <- valueToText str -> textToList s
     (ListToString, [str])
         | Just s <- valueToText str -> VLit (LitString s)
     _ -> VPrimOp operation args
@@ -137,10 +164,10 @@ applyPrimOp applyValue operation args = case (operation, map unwrapGlued args) o
     intBinary op a b = case op of
         IntAdd -> Just (VLit (LitInt (a + b)))
         IntSub -> Just (VLit (LitInt (a - b)))
-        IntMul -> Just (VLit (LitInt (a * b)))
+        IntMul -> VLit . LitInt <$> productWithinBounds a b
         IntDiv | b /= 0 -> Just (VLit (LitInt (a `div` b)))
         IntMod | b /= 0 -> Just (VLit (LitInt (a `mod` b)))
-        IntPow | b >= 0 -> Just (VLit (LitInt (a ^ b)))
+        IntPow -> VLit . LitInt <$> powerWithinBounds a b
         IntEq -> Just (boolValue (a == b))
         IntNeq -> Just (boolValue (a /= b))
         IntLt -> Just (boolValue (a < b))
@@ -149,10 +176,10 @@ applyPrimOp applyValue operation args = case (operation, map unwrapGlued args) o
         IntGe -> Just (boolValue (a >= b))
         _ -> Nothing
     floatBinary op a b = case op of
-        FloatAdd -> Just (VLit (LitFloat (a + b)))
-        FloatSub -> Just (VLit (LitFloat (a - b)))
-        FloatMul -> Just (VLit (LitFloat (a * b)))
-        FloatDiv -> Just (VLit (LitFloat (a / b)))
+        FloatAdd -> Just (VLit (LitFloat (Ieee (a + b))))
+        FloatSub -> Just (VLit (LitFloat (Ieee (a - b))))
+        FloatMul -> Just (VLit (LitFloat (Ieee (a * b))))
+        FloatDiv -> Just (VLit (LitFloat (Ieee (a / b))))
         FloatEq -> Just (boolValue (a == b))
         FloatLt -> Just (boolValue (a < b))
         FloatLe -> Just (boolValue (a <= b))
@@ -160,12 +187,12 @@ applyPrimOp applyValue operation args = case (operation, map unwrapGlued args) o
         FloatGe -> Just (boolValue (a >= b))
         _ -> Nothing
     floatUnary op a = case op of
-        FloatNeg -> Just (VLit (LitFloat (-a)))
-        FloatSqrt -> Just (VLit (LitFloat (sqrt a)))
-        FloatSin -> Just (VLit (LitFloat (sin a)))
-        FloatCos -> Just (VLit (LitFloat (cos a)))
-        FloatExp -> Just (VLit (LitFloat (exp a)))
-        FloatLog -> Just (VLit (LitFloat (log a)))
+        FloatNeg -> Just (VLit (LitFloat (Ieee (-a))))
+        FloatSqrt -> Just (VLit (LitFloat (Ieee (sqrt a))))
+        FloatSin -> Just (VLit (LitFloat (Ieee (sin a))))
+        FloatCos -> Just (VLit (LitFloat (Ieee (cos a))))
+        FloatExp -> Just (VLit (LitFloat (Ieee (exp a))))
+        FloatLog -> Just (VLit (LitFloat (Ieee (log a))))
         _ -> Nothing
     natToInteger val = case unwrapGlued val of
         VCon (Identifier "Zero") [] -> Just 0
@@ -174,7 +201,8 @@ applyPrimOp applyValue operation args = case (operation, map unwrapGlued args) o
                 [n] -> (+ 1) <$> natToInteger n
                 _ -> Nothing
         _ -> Nothing
-    textToList = Text.foldr (\c rest -> VCon (Identifier ":") [(Explicit, VLit (LitChar c)), (Explicit, rest)]) (VCon (Identifier "[]") [])
+    textToList = Text.foldr (\c rest -> VCon (Identifier ":") [items, (Explicit, VLit (LitChar c)), (Explicit, rest)]) (VCon (Identifier "[]") [items])
+    items = (Implicit, VPrimType PTChar)
 
 -- | Arrays are kept as their constructing primitive applications and only
 -- observed through these views, so building one allocates nothing. A new array

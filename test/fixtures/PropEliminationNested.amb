@@ -1,0 +1,15 @@
+-- author: Walter Linhares
+-- created: 2026-12-23
+-- modified: 2026-12-23
+import prelude
+
+data Choice :: Prop where
+    LeftChoice :: Choice
+    RightChoice :: Choice
+
+data ChoiceBox :: Prop where
+    ChoiceBoxIntro :: Choice -> ChoiceBox
+
+chooseNested :: ChoiceBox -> Nat
+chooseNested (ChoiceBoxIntro LeftChoice) = Zero
+chooseNested (ChoiceBoxIntro RightChoice) = Succ Zero

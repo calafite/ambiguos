@@ -1,0 +1,14 @@
+-- author: Walter Linhares
+-- created: 2026-12-26
+-- modified: 2026-12-26
+import prelude
+
+type F = Float
+
+g :: Bool -> F -> Bool
+g b 0 | b = False
+g _ 0.0 = True
+g _ _ = False
+
+p :: Id Bool (g False 0.0) False
+p = Refl Bool False

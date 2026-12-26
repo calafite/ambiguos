@@ -1,8 +1,9 @@
 {-# LANGUAGE OverloadedStrings #-}
+{-# LANGUAGE PatternSynonyms #-}
 
 -- author: Walter Linhares
 -- created: 2026-12-07
--- modified: 2026-12-18
+-- modified: 2026-12-25
 
 {- | a pure call-by-value reference evaluator for 'Compiler.LIR'. it is
 independent of "Evaluation" and shares total primitive semantics. io primitives
@@ -26,12 +27,13 @@ import Compiler.LIR (
     LPrimOp (..),
     LVar (..),
  )
-import Data.Char (chr)
 import qualified Data.Map.Lazy as Lazy
 import qualified Data.Map.Strict as Map
+import Data.Maybe (fromMaybe)
 import Data.Text (Text)
 import qualified Data.Text as Text
-import LiteralSemantics (literalPatternMatches)
+import FloatLiteral (pattern Ieee)
+import LiteralSemantics (characterFromCode, literalPatternMatches)
 
 type Env = Lazy.Map LVar LValue
 
@@ -219,29 +221,29 @@ applyPrimitive lmodule primitive values = case primitive of
         (IntGe, [LValLit (LitInt a), LValLit (LitInt b)]) -> boolean (a >= b)
         (BoolEq, [LValCon a [], LValCon b []])
             | all (`elem` [Identifier "True", Identifier "False"]) [conName a, conName b] -> boolean (conName a == conName b)
-        (FloatNeg, [LValLit (LitFloat a)]) -> literal (LitFloat (negate a))
-        (FloatAdd, [LValLit (LitFloat a), LValLit (LitFloat b)]) -> literal (LitFloat (a + b))
-        (FloatSub, [LValLit (LitFloat a), LValLit (LitFloat b)]) -> literal (LitFloat (a - b))
-        (FloatMul, [LValLit (LitFloat a), LValLit (LitFloat b)]) -> literal (LitFloat (a * b))
-        (FloatDiv, [LValLit (LitFloat a), LValLit (LitFloat b)]) -> literal (LitFloat (a / b))
-        (FloatEq, [LValLit (LitFloat a), LValLit (LitFloat b)]) -> boolean (a == b)
-        (FloatLt, [LValLit (LitFloat a), LValLit (LitFloat b)]) -> boolean (a < b)
-        (FloatLe, [LValLit (LitFloat a), LValLit (LitFloat b)]) -> boolean (a <= b)
-        (FloatGt, [LValLit (LitFloat a), LValLit (LitFloat b)]) -> boolean (a > b)
-        (FloatGe, [LValLit (LitFloat a), LValLit (LitFloat b)]) -> boolean (a >= b)
-        (FloatSqrt, [LValLit (LitFloat a)]) -> literal (LitFloat (sqrt a))
-        (FloatSin, [LValLit (LitFloat a)]) -> literal (LitFloat (sin a))
-        (FloatCos, [LValLit (LitFloat a)]) -> literal (LitFloat (cos a))
-        (FloatExp, [LValLit (LitFloat a)]) -> literal (LitFloat (exp a))
-        (FloatLog, [LValLit (LitFloat a)]) -> literal (LitFloat (log a))
-        (IntToFloat, [LValLit (LitInt a)]) -> literal (LitFloat (fromInteger a))
-        (FloatToInt, [LValLit (LitFloat a)]) -> literal (LitInt (if finite a then round a else 0))
-        (FloatTruncate, [LValLit (LitFloat a)]) -> literal (LitInt (if finite a then truncate a else 0))
+        (FloatNeg, [LValLit (LitFloat (Ieee a))]) -> literal (LitFloat (Ieee (negate a)))
+        (FloatAdd, [LValLit (LitFloat (Ieee a)), LValLit (LitFloat (Ieee b))]) -> literal (LitFloat (Ieee (a + b)))
+        (FloatSub, [LValLit (LitFloat (Ieee a)), LValLit (LitFloat (Ieee b))]) -> literal (LitFloat (Ieee (a - b)))
+        (FloatMul, [LValLit (LitFloat (Ieee a)), LValLit (LitFloat (Ieee b))]) -> literal (LitFloat (Ieee (a * b)))
+        (FloatDiv, [LValLit (LitFloat (Ieee a)), LValLit (LitFloat (Ieee b))]) -> literal (LitFloat (Ieee (a / b)))
+        (FloatEq, [LValLit (LitFloat (Ieee a)), LValLit (LitFloat (Ieee b))]) -> boolean (a == b)
+        (FloatLt, [LValLit (LitFloat (Ieee a)), LValLit (LitFloat (Ieee b))]) -> boolean (a < b)
+        (FloatLe, [LValLit (LitFloat (Ieee a)), LValLit (LitFloat (Ieee b))]) -> boolean (a <= b)
+        (FloatGt, [LValLit (LitFloat (Ieee a)), LValLit (LitFloat (Ieee b))]) -> boolean (a > b)
+        (FloatGe, [LValLit (LitFloat (Ieee a)), LValLit (LitFloat (Ieee b))]) -> boolean (a >= b)
+        (FloatSqrt, [LValLit (LitFloat (Ieee a))]) -> literal (LitFloat (Ieee (sqrt a)))
+        (FloatSin, [LValLit (LitFloat (Ieee a))]) -> literal (LitFloat (Ieee (sin a)))
+        (FloatCos, [LValLit (LitFloat (Ieee a))]) -> literal (LitFloat (Ieee (cos a)))
+        (FloatExp, [LValLit (LitFloat (Ieee a))]) -> literal (LitFloat (Ieee (exp a)))
+        (FloatLog, [LValLit (LitFloat (Ieee a))]) -> literal (LitFloat (Ieee (log a)))
+        (IntToFloat, [LValLit (LitInt a)]) -> literal (LitFloat (Ieee (fromInteger a)))
+        (FloatToInt, [LValLit (LitFloat (Ieee a))]) -> literal (LitInt (if finite a then round a else 0))
+        (FloatTruncate, [LValLit (LitFloat (Ieee a))]) -> literal (LitInt (if finite a then truncate a else 0))
         (CharEq, [LValLit (LitChar a), LValLit (LitChar b)]) -> boolean (a == b)
         (CharToInt, [LValLit (LitChar c)]) -> literal (LitInt (fromIntegral (fromEnum c)))
-        (IntToChar, [LValLit (LitInt n)]) -> literal (LitChar (if n >= 0 && n <= 0x10FFFF then chr (fromInteger n) else '\0'))
+        (IntToChar, [LValLit (LitInt n)]) -> literal (LitChar (fromMaybe '\0' (characterFromCode n)))
         (IntToString, [LValLit (LitInt n)]) -> text (Text.pack (show n))
-        (FloatToString, [LValLit (LitFloat n)]) -> text (Text.pack (show n))
+        (FloatToString, [LValLit (LitFloat (Ieee n))]) -> text (Text.pack (show n))
         (CharToString, [LValLit (LitChar c)]) -> text (Text.singleton c)
         (StringLength, [str]) -> maybe mismatch (literal . LitInt . fromIntegral . Text.length) (stringText str)
         (StringAppend, [left, right]) -> case (stringText left, stringText right) of
