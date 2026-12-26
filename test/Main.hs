@@ -102,6 +102,7 @@ import SyntaxTests (testParser, testSyntax)
 import TerminationTests (testTermination)
 import TextIndexTests (testTextIndices)
 import WellFoundedTests (testWellFounded)
+import MeasureFixTests (testMeasureFix)
 
 -- | run the complete unit and regression suite.
 main :: IO ()
@@ -199,6 +200,7 @@ main = do
     testSharedGlobals preludeContext
     testFunctionFields preludeContext
     testWellFounded preludeContext
+    testMeasureFix
     testProofErasure preludeContext
     testModuleMerge
     testPreludeTrust preludeContext

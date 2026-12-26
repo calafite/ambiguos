@@ -1,0 +1,91 @@
+-- author: Walter Linhares
+-- created: 2026-12-26
+-- modified: 2026-12-26
+
+-- recursion on a natural number measure by structural recursion on a bound.
+-- the recursive combinator uses no axiom and computes by reflexivity.
+-- its unfolding equation uses quotient soundness through function extensionality.
+
+import prelude
+
+-- compare two natural numbers to tell whether the first is strictly greater than the second.
+measureGt :: Nat -> Nat -> Bool
+measureGt Zero _ = False
+measureGt (Succ _) Zero = True
+measureGt (Succ a) (Succ b) = measureGt a b
+
+-- the strict order on natural numbers stated as a boolean equation.
+MeasureLt :: Nat -> Nat -> Prop
+MeasureLt y x = Id Bool (measureGt x y) True
+
+-- every natural number is strictly below its successor.
+measureBelowSelf :: (n :: Nat) -> MeasureLt n (Succ n)
+measureBelowSelf Zero = Refl Bool True
+measureBelowSelf (Succ k) = measureBelowSelf k
+
+-- a natural number strictly below another that lies below a successor bound lies below the bound itself.
+measureBelowBound :: (y x n :: Nat) -> MeasureLt y x -> MeasureLt x (Succ n) -> MeasureLt y n
+measureBelowBound y Zero n p q = abort (MeasureLt y n) (idToIsTrue p)
+measureBelowBound y (Succ a) Zero p q = abort (MeasureLt y Zero) (idToIsTrue q)
+measureBelowBound Zero (Succ a) (Succ b) p q = Refl Bool True
+measureBelowBound (Succ c) (Succ a) (Succ b) p q = measureBelowBound c a b p q
+
+-- bounded structural recursion that supplies the functional with recursive results for strictly smaller measures.
+measureStep :: {a :: Type} -> {c :: a -> Type} -> (m :: a -> Nat) -> ((x :: a) -> ((y :: a) -> MeasureLt (m y) (m x) -> c y) -> c x) -> (n :: Nat) -> (x :: a) -> MeasureLt (m x) n -> c x
+measureStep m f Zero x h = abort (c x) (idToIsTrue h)
+measureStep m f (Succ n) x h = f x (\y hy -> measureStep {a} {c} m f n y (measureBelowBound (m y) (m x) n hy h))
+
+-- well founded recursion over any measure into the natural numbers.
+-- it uses no axiom and unfolds by reflexivity when given concrete inputs.
+measureFix :: {a :: Type} -> {c :: a -> Type} -> (m :: a -> Nat) -> ((x :: a) -> ((y :: a) -> MeasureLt (m y) (m x) -> c y) -> c x) -> (x :: a) -> c x
+measureFix m f x = measureStep {a} {c} m f (Succ (m x)) x (measureBelowSelf (m x))
+
+-- pointwise equality between two dependent functions over a type.
+measurePointwise :: (a :: Type) -> (b :: a -> Type) -> ((x :: a) -> b x) -> ((x :: a) -> b x) -> Prop
+measurePointwise a b f g = (x :: a) -> Id (b x) (f x) (g x)
+
+-- apply a quotient class of pointwise equal dependent functions to an argument.
+measureApplyAll :: (a :: Type) -> (b :: a -> Type) -> Quot ((x :: a) -> b x) (measurePointwise a b) -> (x :: a) -> b x
+measureApplyAll a b q x = Quot.lift ((z :: a) -> b z) (measurePointwise a b) (b x) (\k -> k x) (\k l e -> e x) q
+
+-- dependent function extensionality derived from quotient soundness.
+measureFunExt :: (a :: Type) -> (b :: a -> Type) -> (f g :: (x :: a) -> b x) -> ((x :: a) -> Id (b x) (f x) (g x)) -> Id ((x :: a) -> b x) f g
+measureFunExt a b f g h = cong {Quot ((x :: a) -> b x) (measurePointwise a b)} {(x :: a) -> b x} (measureApplyAll a b) (Quot.sound ((x :: a) -> b x) (measurePointwise a b) f g h)
+
+-- pointwise equality between two functions taking a proof argument.
+measurePointwiseProof :: (p :: Prop) -> (b :: Type) -> (p -> b) -> (p -> b) -> Prop
+measurePointwiseProof p b f g = (x :: p) -> Id b (f x) (g x)
+
+-- apply a quotient class of pointwise equal functions of a proof to that proof.
+measureApplyProof :: (p :: Prop) -> (b :: Type) -> Quot (p -> b) (measurePointwiseProof p b) -> p -> b
+measureApplyProof p b q x = Quot.lift (p -> b) (measurePointwiseProof p b) b (\k -> k x) (\k l e -> e x) q
+
+-- function extensionality for functions taking a proof argument, derived from quotient soundness.
+measureProofExt :: (p :: Prop) -> (b :: Type) -> (f g :: p -> b) -> ((x :: p) -> Id b (f x) (g x)) -> Id (p -> b) f g
+measureProofExt p b f g h = cong {Quot (p -> b) (measurePointwiseProof p b)} {p -> b} (measureApplyProof p b) (Quot.sound (p -> b) (measurePointwiseProof p b) f g h)
+
+-- the result of bounded measure recursion is independent of the chosen bound.
+measureBoundEq :: {a :: Type} -> {c :: a -> Type} -> (m :: a -> Nat) -> (f :: (x :: a) -> ((y :: a) -> MeasureLt (m y) (m x) -> c y) -> c x) -> (n k :: Nat) -> (x :: a) -> (p :: MeasureLt (m x) n) -> (q :: MeasureLt (m x) k) -> Id (c x) (measureStep {a} {c} m f n x p) (measureStep {a} {c} m f k x q)
+measureBoundEq m f Zero k x p q = abort (Id (c x) (measureStep {a} {c} m f Zero x p) (measureStep {a} {c} m f k x q)) (idToIsTrue p)
+measureBoundEq m f (Succ n) Zero x p q = abort (Id (c x) (measureStep {a} {c} m f (Succ n) x p) (measureStep {a} {c} m f Zero x q)) (idToIsTrue q)
+measureBoundEq m f (Succ n) (Succ k) x p q =
+    cong {(y :: a) -> MeasureLt (m y) (m x) -> c y} {c x} (f x)
+        (measureFunExt a (\y -> MeasureLt (m y) (m x) -> c y)
+            (\y hy -> measureStep {a} {c} m f n y (measureBelowBound (m y) (m x) n hy p))
+            (\y hy -> measureStep {a} {c} m f k y (measureBelowBound (m y) (m x) k hy q))
+            (\y -> measureProofExt (MeasureLt (m y) (m x)) (c y)
+                (\hy -> measureStep {a} {c} m f n y (measureBelowBound (m y) (m x) n hy p))
+                (\hy -> measureStep {a} {c} m f k y (measureBelowBound (m y) (m x) k hy q))
+                (\hy -> measureBoundEq {a} {c} m f n k y (measureBelowBound (m y) (m x) n hy p) (measureBelowBound (m y) (m x) k hy q))))
+
+-- the unfolding equation for recursion on a measure, proved from quotient soundness alone.
+measureFixEq :: {a :: Type} -> {c :: a -> Type} -> (m :: a -> Nat) -> (f :: (x :: a) -> ((y :: a) -> MeasureLt (m y) (m x) -> c y) -> c x) -> (x :: a) -> Id (c x) (measureFix {a} {c} m f x) (f x (\y _ -> measureFix {a} {c} m f y))
+measureFixEq m f x =
+    cong {(y :: a) -> MeasureLt (m y) (m x) -> c y} {c x} (f x)
+        (measureFunExt a (\y -> MeasureLt (m y) (m x) -> c y)
+            (\y hy -> measureStep {a} {c} m f (m x) y (measureBelowBound (m y) (m x) (m x) hy (measureBelowSelf (m x))))
+            (\y _ -> measureFix {a} {c} m f y)
+            (\y -> measureProofExt (MeasureLt (m y) (m x)) (c y)
+                (\hy -> measureStep {a} {c} m f (m x) y (measureBelowBound (m y) (m x) (m x) hy (measureBelowSelf (m x))))
+                (\_ -> measureFix {a} {c} m f y)
+                (\hy -> measureBoundEq {a} {c} m f (m x) (Succ (m y)) y (measureBelowBound (m y) (m x) (m x) hy (measureBelowSelf (m x))) (measureBelowSelf (m y)))))

@@ -2,7 +2,7 @@
 
 -- author: Walter Linhares
 -- created: 2026-11-29
--- modified: 2026-12-25
+-- modified: 2026-12-26
 
 module SyntaxTests (
     testSyntax,
@@ -562,7 +562,7 @@ testFormatterRoundTrip = do
         sampleFailures = [failure | Just failure <- map (roundTrip defaultFixityEnv) samples]
     programPaths <- do
         fixtures <- listDirectory "test/fixtures"
-        pure (["prelude.amb", "bindings.amb", "chuddy.amb", "filter.amb"] ++ ["test/fixtures/" ++ name | name <- fixtures, ".amb" `isSuffixOf` name])
+        pure (["prelude.amb", "wellfounded.amb", "bindings.amb", "chuddy.amb", "filter.amb"] ++ ["test/fixtures/" ++ name | name <- fixtures, ".amb" `isSuffixOf` name])
     fileFailures <- concat <$> mapM fileRoundTrip programPaths
     mapM_ (putStrLn . ("FAIL: " ++)) (sampleFailures ++ fileFailures)
     assert (null (sampleFailures ++ fileFailures)) "formatting preserves the syntax tree of every sample and repository program"
@@ -1153,7 +1153,7 @@ testParser = do
             reparsed <- orFail ("reparse formatted " ++ path) (parseProgram formatted)
             assert (length reparsed == length stmts) ("formatted " ++ path ++ " preserves top-level statement count")
         )
-        ["prelude.amb", "filter.amb", "chuddy.amb", "bindings.amb"]
+        ["prelude.amb", "wellfounded.amb", "filter.amb", "chuddy.amb", "bindings.amb"]
   where
     testLexerEdgeCases = do
         punctToks <- either (const exitFailure) pure (tokenize "@ \\ :: : => ==> == = <- -> | || ; ( ) [ ] { } ,")

@@ -2,6 +2,7 @@
 
 ## [Unreleased]
 
+- Add `wellfounded.amb` providing recursion on a natural number measure (`measureFix`, `measureFixEq`, `MeasureLt`) via structural recursion on a bound. `measureFix` uses no axioms, unfolds by `Refl` on concrete inputs (such as `half 80`), and agrees across `run`, `byRun`, and compiled native code; `measureFixEq` derives the unfolding equation using `Quot.sound` for function extensionality and no other axiom.
 - Compare the value that a stuck match inspects by meaning and not by spelling, and count two proofs of one proposition as equal wherever two values are compared. `not (g h)` now equals `not (g k)` for proofs `h` and `k` also when one side comes from unfolding a function, as the Core already said.
 - Add kernel accessibility recursion `Acc.fix` and its propositional unfolding equation `Acc.fixEq`, checked against the standard `Acc` datatype in both the elaborator and the independent Core and reported in `check --trust`. Conversion keeps `Acc.fix` stuck; `run`, `byRun`, and compiled native code erase the proof and step `Acc.fix` by its functional (`prelude.amb` still defines `accRec` as before).
 - **Breaking:** Treat constructor order as part of the declaration of built-in `Bool`, `Nat`, `Maybe` and `List`. Their constructor tags are used by the native runtime, and the order is checked in the elaborator and carried into the Core as an independent check. A standalone file that declares any of these types in another order is rejected instead of giving a literal or primitive the wrong runtime meaning.
