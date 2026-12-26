@@ -23,7 +23,14 @@ import Core.BuiltinData (builtinDeclaration)
 import Core.Check.Case (CaseOps (..), inferCase, reduceCase, termToStringLiteral, textAsConstructor)
 import Core.Check.Primitive (ArgumentForm (..), PrimitiveValue (..), argumentForms, primitiveOperation)
 import Core.Error (CoreError (..))
-import Core.Level (Level (..), levelEquivalentChecked, levelIsZero, levelNumeral, levelParameters)
+import Core.Level
+    ( Level (..)
+    , levelEquivalentChecked
+    , levelIsZero
+    , levelNeverZero
+    , levelNumeral
+    , levelParameters
+    )
 import Core.Syntax (CaseAlt (..), DataDecl (coreDataConstructors, coreDataParameterCount, coreDataType), GlobalEnv (..), GlobalRef (..), Term (..), alternativeBody, globalTypeOf, typeSort)
 import Core.Term (applicationSpine, applyMany, isClosedCore, shift, substituteTop)
 import Data.Char (GeneralCategory (Surrogate), generalCategory, ord)
@@ -220,18 +227,28 @@ booleanConstructor env truth = do
     _ <- Map.lookup name constructors
     pure (Global (ConstructorRef owner name))
 
-{- | contract the path eliminator applied to all six arguments, as the reference kernel does for
-an equality eliminator. it fires on reflexivity, and also on any other proof
-whose two ends are definitionally equal, because every proof of such an
-identity is the reflexivity proof. a proof between ends that differ stays
-stuck, so an assumed identity never moves a value across types. the proof is
-never reduced to find out: a proof that reduces to reflexivity has equal ends
-by its type, and one that never stops reducing says nothing more than they do.
+{- | contract a path eliminator at reflexivity. for any other proof, compare its
+ends only when the motive's result sort is known to be positive. a proposition-
+valued motive stays stuck, and the proof is never reduced to decide whether it
+is reflexivity.
 -}
 contractPath :: GlobalEnv -> Scope -> Term -> Normalize (Maybe Term)
 contractPath env scope term = case applicationSpine term of
-    (J, [(Explicit, _), (Explicit, left), _, (Explicit, base), (Explicit, right), (Explicit, proof)]) -> do
-        canonical <- if isReflexivityProof proof then pure True else conv env scope Set.empty Set.empty left right
+    (J, [(Explicit, _), (Explicit, left), (_, motive), (Explicit, base), (Explicit, right), (Explicit, proof)]) -> do
+        canonical <-
+            if isReflexivityProof proof
+                then pure True
+                else do
+                    nested <- nestedEnvironment env
+                    let locals = fromMaybe [] scope
+                    motiveType <- inferOrUnknown nested locals motive
+                    case motiveType of
+                        Nothing -> pure False
+                        Just inferred -> do
+                            resultSort <- liftCore (motiveResultSort nested locals inferred)
+                            case resultSort of
+                                Just (Sort level) | levelNeverZero level -> conv env scope Set.empty Set.empty left right
+                                _ -> pure False
         pure (if canonical then Just base else Nothing)
     _ -> pure Nothing
 
@@ -733,6 +750,7 @@ motiveResultSort :: GlobalEnv -> [Term] -> Term -> Either CoreError (Maybe Term)
 motiveResultSort env locals motiveType = case whnfIn env locals motiveType of
     Right (Sort level) -> Right (Just (Sort level))
     Right (Pi _ domain codomain) -> motiveResultSort env (domain : locals) codomain
+    Left ConversionFuelExhausted -> Left ConversionFuelExhausted
     Left LevelComparisonExhausted -> Left LevelComparisonExhausted
     _ -> Right Nothing
 

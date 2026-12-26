@@ -45,6 +45,62 @@ limitSource =
         , "kept = Succ Zero"
         ]
 
+-- | a valid program whose proof-irrelevant path comparisons previously exhausted conversion.
+jLoopSource :: Text
+jLoopSource =
+    Text.unlines
+        [ "data Truth :: Prop where"
+        , "    TruthIntro :: Truth"
+        , ""
+        , "Every :: Prop"
+        , "Every = (a :: Prop) -> a -> a"
+        , ""
+        , "delta :: Every -> Every"
+        , "delta z = z (Every -> Every) (\\x -> x) z"
+        , ""
+        , "omega :: Every"
+        , "omega = \\a x -> J Prop (Every -> Every) (\\p _ -> p) delta a (propext (\\_ -> x) (\\_ -> delta))"
+        , ""
+        , "Omega :: Every"
+        , "Omega = delta omega"
+        , ""
+        , "ident :: Every"
+        , "ident = \\a x -> x"
+        , ""
+        , "Rel :: Every -> Every -> Prop"
+        , "Rel _ _ = Truth"
+        , ""
+        , "liftA :: Quot Every Rel -> Nat"
+        , "liftA q = Quot.lift Every Rel Nat (\\_ -> Zero) (\\_ _ _ -> Refl Nat Zero) q"
+        , ""
+        , "liftB :: Quot Every Rel -> Nat"
+        , "liftB q = Quot.lift Every Rel Nat (\\_ -> Zero) (\\_ _ _ -> Refl Nat Zero) q"
+        , ""
+        , "claim :: Id Nat (liftA (Omega (Quot Every Rel) (Quot.mk Every Rel ident))) (liftB (Omega (Quot Every Rel) (Quot.mk Every Rel ident)))"
+        , "claim = Refl Nat (liftA (Omega (Quot Every Rel) (Quot.mk Every Rel ident)))"
+        ]
+
+-- | a constructor field whose identity motive mentions an open binder.
+openFieldSource :: Text
+openFieldSource =
+    Text.unlines
+        [ "data Hold :: Type 1 where"
+        , "    MkHold :: (a :: Type) -> (x :: a) -> (p :: Id a x x) -> J a x (\\_ _ -> Type) Nat x p -> Hold"
+        ]
+
+-- | a recursive definition whose constructor field uses an open identity motive.
+openRecursiveSource :: Text
+openRecursiveSource =
+    Text.unlines
+        [ "data Hold :: Type 1 where"
+        , "    Stop :: Hold"
+        , "    MkHold :: (a :: Type) -> (x :: a) -> (p :: Id a x x) -> J a x (\\_ _ -> Type) Nat x p -> Hold -> Hold"
+        , ""
+        , "size :: Hold -> Nat"
+        , "size Stop = Zero"
+        , "size (MkHold _ _ _ _ rest) = Succ (size rest)"
+        ]
+
 -- | a definition whose stored value is replaced by an ill typed one below.
 tamperSource :: Text
 tamperSource = "universeHolder :: Type 1\nuniverseHolder = Type\n"
@@ -54,6 +110,12 @@ testCoreGate :: Context -> IO ()
 testCoreGate preludeContext = do
     limitContext <- checkSource "limit" preludeContext limitSource
     tamperContext <- checkSource "tamper" preludeContext tamperSource
+    jLoopContext <- checkSource "J proof loop" preludeContext jLoopSource
+    fieldContext <- checkSource "open J motive field" preludeContext openFieldSource
+    recursiveContext <- checkSource "open J motive recursive field" preludeContext openRecursiveSource
+    assert (verifyModuleContext [] jLoopContext == Right ()) "a J proof comparison into Prop does not unfold its non-reflexive proof"
+    assert (verifyModuleContext [] fieldContext == Right ()) "a constructor field with an open J motive passes the Core"
+    assert (verifyModuleContext [] recursiveContext == Right ()) "a recursive constructor field with an open J motive passes the Core"
     testModuleGate preludeContext limitContext tamperContext
     testExpressionGate preludeContext
     testCollection limitContext

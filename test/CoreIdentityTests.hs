@@ -2,7 +2,7 @@
 
 -- author: Walter Linhares
 -- created: 2026-12-23
--- modified: 2026-12-24
+-- modified: 2026-12-26
 module CoreIdentityTests (testCoreIdentity) where
 
 import AST (Identifier (..), Visibility (..))
@@ -112,7 +112,7 @@ testEmptyElimination = do
     assert (isLeft (infer env [natType] (apply (apply Abort claim) (Bound 0)))) "the empty eliminator needs a proof of the empty type"
     assert (isLeft (infer env [Void] (apply (apply Abort zero) (Bound 0)))) "the empty eliminator needs a type, not a value"
 
--- | a reduction that does not stop is cut off with the readable budget error in every path that can start one.
+-- | bounded conversion is used for stuck matches, and path elimination checks its motive before comparing ends.
 testBudgetBoundsNestedReduction :: IO ()
 testBudgetBoundsNestedReduction = do
     let selfApplied domain = apply (Lambda Explicit domain (apply (Bound 0) (Bound 0))) (Lambda Explicit domain (apply (Bound 0) (Bound 0)))
@@ -122,13 +122,42 @@ testBudgetBoundsNestedReduction = do
         eliminatorTo right = pathJ natType omega (Lambda Explicit natType (Lambda Explicit (identityOf natType omega (Bound 0)) natType)) zero right (Bound 0)
         eliminator = eliminatorTo otherOmega
         matcher = Case (Bound 0) (Lambda Explicit natType (Lambda Explicit (identityOf natType omega (Bound 0)) natType)) [ReflAlt zero]
-    assert (convertibleIn env locals eliminator zero == Left ConversionFuelExhausted) "ends that never reduce stop the eliminator with the budget error"
-    assert (convertibleIn env [identityOf natType omega omega] (eliminatorTo omega) zero == Right True) "ends that are one term are equal without a reduction"
+    let divergentResult = convertibleIn env locals eliminator zero
+    assert (divergentResult == Right False) ("an unreadable motive leaves the eliminator stuck: " ++ show divergentResult)
+    let equalMotive = Lambda Explicit natType (Lambda Explicit (identityOf natType zero (Bound 0)) natType)
+        equalEliminator = pathJ natType zero equalMotive zero zero (Bound 0)
+        unequalEliminator = pathJ natType zero equalMotive zero (succ' zero) (Bound 0)
+    assert (convertibleIn env [identityOf natType zero zero] equalEliminator zero == Right True) "equal ends contract the eliminator with a well-typed motive"
+    assert
+        (convertibleIn env [identityOf natType zero (succ' zero)] unequalEliminator zero == Right False)
+        "different ends leave the eliminator stuck"
     assert (convertibleIn env locals matcher zero == Left ConversionFuelExhausted) "ends that never reduce stop the match with the budget error"
-    assert (weakHeadNormalize env eliminator == Left ConversionFuelExhausted) "weak head normalisation of the eliminator stops with the budget error"
+    assert (weakHeadNormalize env eliminator == Right eliminator) "weak head normalization leaves an unreadable motive stuck"
+    let chainDefinitions prefix terminal =
+            let names = map (ident . (prefix ++) . show) [0 :: Int .. 60]
+                links = zip names (map (Global . DefinitionRef) (drop 1 names))
+                terminalName = ident (prefix ++ "60")
+             in (ident (prefix ++ "0"), names, Map.fromList (links ++ [(terminalName, terminal)]))
+        (leftName, leftNames, leftDefinitions) = chainDefinitions "left" zero
+        (rightName, rightNames, rightDefinitions) = chainDefinitions "right" (succ' zero)
+        leftEnd = Global (DefinitionRef leftName)
+        rightEnd = Global (DefinitionRef rightName)
+        longMotive = Lambda Explicit natType (Lambda Explicit (identityOf natType leftEnd (Bound 0)) natType)
+        longEliminator = pathJ natType leftEnd longMotive zero rightEnd (Bound 0)
+        longProofType = identityOf natType leftEnd rightEnd
+        chainTypes = Map.fromList [(name, natType) | name <- leftNames ++ rightNames]
+        longEnv =
+            env
+                { globalTypes = Map.union chainTypes (globalTypes env)
+                , globalDefinitions = Map.union (Map.union leftDefinitions rightDefinitions) (globalDefinitions env)
+                , globalReductionBudget = 40
+                }
+    assert
+        (convertibleIn longEnv [longProofType] longEliminator zero == Left ConversionFuelExhausted)
+        "well-typed path comparison propagates exhaustion while reducing its ends"
     let tight = env{globalReductionBudget = 40}
     assert (convertibleIn tight [identityOf natType zero zero] (Bound 0) (reflOf natType zero) == Right True) "a small budget still decides small comparisons"
-    assert (convertibleIn tight locals eliminator zero == Left ConversionFuelExhausted) "a small budget cuts the eliminator off sooner"
+    assert (convertibleIn tight locals eliminator zero == Right False) "an unreadable motive stays stuck with a small budget"
 
 -- | the fixture: natural numbers and a unit type.
 env :: GlobalEnv
