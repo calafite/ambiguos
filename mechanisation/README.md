@@ -7,11 +7,12 @@ Lean 4.37.1, core and `Std` only, no Mathlib. Companion to
 lake build
 ```
 
-`lake build` builds two libraries. `LambdaP` holds the results: no `sorry`, no
+`lake build` builds two development libraries and an audit. `LambdaP` holds the results: no `sorry`, no
 added axiom, no `native_decide`, and at most `propext`, `Classical.choice` and
 `Quot.sound`. `CertifyTests` holds the inputs of the certificate command: it
 calls `native_decide` on purpose, substitutes dishonest runtime code and states
-a false axiom. Never import it.
+a false axiom. Never import it. `LambdaPAudit` checks the axioms of every declaration
+in the `LambdaP` modules.
 
 ## What is proved
 
@@ -124,8 +125,12 @@ rule and side condition of the paper to its Lean clause. No rule of `Full/` is c
 | prop:cycle | `cyclic_inconsistent`, `not_stratified`, `only_the_body`, `kept_not_formed` | `Cyclic.lean` |
 | Remarks after thm:conservativity: depth max N_i, any typed interpretation | `budgets_suffice`, `any_interpretation` | `Remarks.lean` |
 | thm:omega, for the union of the finite parts | `union_conservative`, `union_consistent`, `no_standard` | `Omega.lean` |
+| The union has no standard whole-calculus set interpretation under the stated minimal laws | `SetModel.Standard.fragment`, `no_set_model` | `SetModel.lean` |
+| Each finite part has a whole-calculus set interpretation, without a proof that its types are standard | `finiteModel` | `SetModel.lean` |
+| The raw closed-term model is not standard, and its thunked carrier has an element not represented by any quotation | `finiteModel_not_standard`, `finite_lazy_quote_incomplete` | `FiniteObstruction.lean` |
 | The uniform statement after thm:omega is refuted, with no run fact | `common_refutes`, `union_refutes`, `union_not_uniform`, `instances_not_uniform` | `Uniform.lean` |
-| Every finite part of thm:omega has a standard interpretation | `finite_standard` | `OmegaModel.lean` |
+| Every finite part of thm:omega has a standard fragment interpretation | `finite_standard` | `OmegaModel.lean` |
+| A standard fragment interface evaluates as `Term.eval` and validates its theory; the union has none, while each finite part has one | `FragmentSemantics.eval`, `FragmentSemantics.validates`, `no_fragment_semantics`, `finite_fragment_semantics` | `FragmentBridge.lean` |
 | The runs of thm:omega: `n + 2` unfoldings, linear cost | `check_runs`, `omega_formed`, `has` | `LazyNat.lean` |
 | The equation of the unrolling, at every well-formed prefix | `unroll_succ_holds` | `Remarks.lean` |
 | Substitution for source judgements (part of lem:substitution) | `Judge.rename`, `Judge.subst` | `Substitute.lean` |
@@ -171,9 +176,11 @@ The pure target in `Pure/` differs from the paper's:
   or of Ambiguos into derivations.
 - The model gives the denotation of a boolean. It does not give the paper's
   adequacy theorem, which concludes definitional equality in λP.
-- The set interpretations of thm:omega are those of the fragment in `Stages/Omega.lean`. No set
-  interpretation of the whole calculus is defined, so it is not proved that each of them restricts to the
-  fragment. The header of that file says what a proof needs. `Term.typed` proves that the fragment is typed.
-- thm:interp, thm:converse and thm:unroll, about Lean's own type theory, are not mechanised.
+- `SetModel.lean` defines a whole-calculus interpretation with only the laws used by the proof;
+  it does not require products to be functions. `no_set_model` excludes standard interpretations
+  under these minimal laws. `finiteModel` shows each finite part has an interpretation under the
+  same definition, but it is not proved that any finite part has one with `SetModel.Standard`.
+  `finiteModel_not_standard` proves that the raw quotient model cannot meet those hypotheses.
+- thm:interp, thm:converse and thm:unroll, about Lean's own type theory, are proved in `../lean-theory`.
 - Nothing is proved about Lean's compiler.
 - Nothing relates these definitions to the Haskell implementation.
