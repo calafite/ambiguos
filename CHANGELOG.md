@@ -2,6 +2,7 @@
 
 ## [Unreleased]
 
+- Match a known text by its characters in compiled code. The simplifier compared it with literal branches only, so `f x (c : r) = 5; f _ _ = 0` gave `0` for `f 1 "bx"` after `compile` and `5` with `run`.
 - **Breaking:** Give a float literal its own type, whose equality and order are those of its bits (`FloatLiteral`). Patterns, sets, maps and the removal of duplicates used the comparison of numbers, for which `0.0` and `-0.0` are equal, so `f (Just (-0.0)) = False; f (Just 0.0) = True; f _ = False` was compiled without its second clause for both checkers, and `Refl` proved `Id Bool (f (Just 0.0)) False` while a run gave `True`. Now no part of the program can merge the two. All values that are not a number are one literal, which a pattern never selects. Only the primitive operations on floats compare numbers. An equation `Id Float 0.0 (-0.0)` is an impossible match.
 - **Breaking:** Leave out a guard only when its name is defined as true. Any global called `otherwise` was taken for true, so in a file with `otherwise = False` both checkers proved another value than a run gives. A file without the prelude that uses `otherwise` has to define it. A guard with an own name for true, such as `always = True`, closes a match now too.
 - Refuse a run fact that the Core computes to false (`byRun`). The Core repeated the run and believed it, also where its own reading of the same expression gave another answer.
