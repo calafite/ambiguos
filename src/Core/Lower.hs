@@ -638,7 +638,7 @@ lowerCheckedTermWith allowAmbiguous coreEnv mode0 context0 locals0 coreLocals0 e
             | unread : _ <- filter (not . isFlatBranch) branches
             , not (isIdentity (Map.lookup targetName (contextTypes context))) = do
                 expected <- maybe (Right expectedCore) (\(name, result) -> Just <$> typeTerm context locals coreLocals (substitute name target result)) motive
-                case go ValueMode context locals coreLocals expected (compileCaseBranchesOr (AST.Hole Nothing) targetName branches) of
+                case go ValueMode context locals coreLocals expected (compileCaseBranchesOr (lowersToTrue context locals coreLocals) (AST.Hole Nothing) targetName branches) of
                     Left (UnsupportedExpression (AST.Hole Nothing)) -> Left (UnsupportedCaseBranch unread)
                     result -> result
             | otherwise = case lowerFlatCase context locals coreLocals expectedCore expression targetName target motive branches of
@@ -650,6 +650,11 @@ lowerCheckedTermWith allowAmbiguous coreEnv mode0 context0 locals0 coreLocals0 e
                 UnsupportedReflBranches _ -> True
                 _ -> False
             isIdentity = maybe False ((== AST.Identity) . fst . applicationSpine . weakHeadNormalType (typeConstructorContext context))
+
+        -- whether the core itself computes a name to true, which it asks for the guards of a match.
+        lowersToTrue context locals coreLocals name = case go ValueMode context locals coreLocals Nothing (AST.Variable name) of
+            Right lowered -> whnfMaybe coreEnv lowered == Just (Core.Global (Core.ConstructorRef (Identifier "Bool") (Identifier "True")))
+            Left _ -> False
 
         -- a match at an index that is not a variable, or on an equation whose right end is none, is written
         -- with simpler matches. a term that the core does not accept is dropped, and the failure stays.

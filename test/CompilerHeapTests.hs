@@ -2,7 +2,7 @@
 
 -- author: Walter Linhares
 -- created: 2026-12-08
--- modified: 2026-12-18
+-- modified: 2026-12-25
 
 module CompilerHeapTests (testCompilerHeap) where
 
@@ -15,7 +15,7 @@ import Compiler.LIR (LPrimOp (..))
 import qualified Data.Map.Strict as Map
 import qualified Data.Text as Text
 import GHC.Float (castWord64ToDouble)
-import Support (assert)
+import Support (assert, floatLiteral)
 
 var :: Int -> VarId
 var = VarId
@@ -229,12 +229,12 @@ testCompilerHeap = do
     -- boxed values and heap-producing primitives
     let boxed result = fmap (\r -> (heapValue r, heapAllocations (heapStats r), heapFrees (heapStats r))) result
         literalOf = CValLit
-        staticFloat = declaration "staticFloat" [] (CLet (param 0) (LValArg (ALit (LitFloat 1.5))) (returning 0))
+        staticFloat = declaration "staticFloat" [] (CLet (param 0) (LValArg (ALit (floatLiteral 1.5))) (returning 0))
         staticFloatWrapped = declaration "staticFloatWrapped" [] (CLet (param 0) (LValDirect (ident "staticFloat") []) (returning 0))
         staticString = declaration "staticString" [] (CLet (param 0) (LValArg (ALit (LitString "hello"))) (returning 0))
         bigLiteral = declaration "bigLiteral" [] (CLet (param 0) (LValArg (ALit (LitInt (2 ^ (62 :: Int))))) (returning 0))
         identity1 = declaration "identity1" [param 0] (returning 0)
-        floatAdd = declaration "floatAdd" [] (CLet (param 0) (LValArg (ALit (LitFloat 1.5))) (CLet (param 1) (LValArg (ALit (LitFloat 2.5))) (CLet (param 2) (LValPrim (LPrimPure FloatAdd) [local 0, local 1]) (CDec (var 0) (CDec (var 1) (returning 2))))))
+        floatAdd = declaration "floatAdd" [] (CLet (param 0) (LValArg (ALit (floatLiteral 1.5))) (CLet (param 1) (LValArg (ALit (floatLiteral 2.5))) (CLet (param 2) (LValPrim (LPrimPure FloatAdd) [local 0, local 1]) (CDec (var 0) (CDec (var 1) (returning 2))))))
         stringAppend = declaration "stringAppend" [] (CLet (param 0) (LValArg (ALit (LitString "ab"))) (CLet (param 1) (LValArg (ALit (LitString "cd"))) (CLet (param 2) (LValPrim (LPrimPure StringAppend) [local 0, local 1]) (CDec (var 0) (CDec (var 1) (returning 2))))))
         bigAdd = declaration "bigAdd" [] (CLet (param 0) (LValArg (ALit (LitInt (2 ^ (62 :: Int))))) (CLet (param 1) (LValArg (ALit (LitInt (2 ^ (62 :: Int))))) (CLet (param 2) (LValPrim (LPrimPure IntAdd) [local 0, local 1]) (CDec (var 0) (CDec (var 1) (returning 2))))))
         toList = declaration "toList" [] (CLet (param 0) (LValArg (ALit (LitString "ab"))) (CLet (param 1) (LValPrim (LPrimPure StringToList) [local 0]) (CDec (var 0) (returning 1))))
@@ -250,22 +250,22 @@ testCompilerHeap = do
                     ( CLet
                         (param 1)
                         (LValPrim (LPrimPure FloatAdd) [local 0, local 0])
-                        (CDec (var 0) (CCase (var 1) [AltLit (LitFloat 0.0) (CDec (var 1) (CReturn (lit 1))), AltDefault (CDec (var 1) (CReturn (lit 2)))]))
+                        (CDec (var 0) (CCase (var 1) [AltLit (floatLiteral 0.0) (CDec (var 1) (CReturn (lit 1))), AltDefault (CDec (var 1) (CReturn (lit 2)))]))
                     )
                 )
-        negativeZero = declaration "negativeZero" [] (CLet (param 0) (LValArg (ALit (LitFloat 0.0))) (CLet (param 1) (LValPrim (LPrimPure FloatNeg) [local 0]) (CDec (var 0) (CCase (var 1) [AltLit (LitFloat 0.0) (CDec (var 1) (CReturn (lit 1))), AltDefault (CDec (var 1) (CReturn (lit 2)))]))))
-        notANumber = floatCase "notANumber" (LitFloat (castWord64ToDouble 0x7FF8000000000000))
+        negativeZero = declaration "negativeZero" [] (CLet (param 0) (LValArg (ALit (floatLiteral 0.0))) (CLet (param 1) (LValPrim (LPrimPure FloatNeg) [local 0]) (CDec (var 0) (CCase (var 1) [AltLit (floatLiteral 0.0) (CDec (var 1) (CReturn (lit 1))), AltDefault (CDec (var 1) (CReturn (lit 2)))]))))
+        notANumber = floatCase "notANumber" (floatLiteral (castWord64ToDouble 0x7FF8000000000000))
         run declarations name arguments = simulate defaultHeapOptions declarations name arguments
         chars :: String -> CValue
         chars = foldr (\c rest -> CValCon consTag [CValLit (LitChar c), rest]) nil
-    assert (boxed (run [staticFloat] "staticFloat" []) == Right (literalOf (LitFloat 1.5), 0, 0)) "a source float literal is a static object"
-    assert (boxed (run [staticFloat, staticFloatWrapped] "staticFloatWrapped" []) == Right (literalOf (LitFloat 1.5), 0, 0)) "a static float returned through a call allocates nothing"
+    assert (boxed (run [staticFloat] "staticFloat" []) == Right (literalOf (floatLiteral 1.5), 0, 0)) "a source float literal is a static object"
+    assert (boxed (run [staticFloat, staticFloatWrapped] "staticFloatWrapped" []) == Right (literalOf (floatLiteral 1.5), 0, 0)) "a static float returned through a call allocates nothing"
     assert (boxed (run [staticString] "staticString" []) == Right (literalOf (LitString "hello"), 0, 0)) "a source string literal is a static object"
     assert (boxed (run [bigLiteral] "bigLiteral" []) == Right (literalOf (LitInt (2 ^ (62 :: Int))), 1, 1)) "a source big integer allocates once"
-    assert (boxed (run [identity1] "identity1" [literalOf (LitFloat 2.5)]) == Right (literalOf (LitFloat 2.5), 1, 1)) "an external float argument is one object"
+    assert (boxed (run [identity1] "identity1" [literalOf (floatLiteral 2.5)]) == Right (literalOf (floatLiteral 2.5), 1, 1)) "an external float argument is one object"
     assert (boxed (run [identity1] "identity1" [literalOf (LitString "ab")]) == Right (literalOf (LitString "ab"), 1, 1)) "an external string argument is one object"
     assert (boxed (run [identity1] "identity1" [literalOf (LitString "")]) == Right (literalOf (LitString ""), 0, 0)) "an external empty string is immediate"
-    assert (boxed (run [floatAdd] "floatAdd" []) == Right (literalOf (LitFloat 4.0), 1, 1)) "a float sum allocates one object"
+    assert (boxed (run [floatAdd] "floatAdd" []) == Right (literalOf (floatLiteral 4.0), 1, 1)) "a float sum allocates one object"
     assert (boxed (run [stringAppend] "stringAppend" []) == Right (literalOf (LitString "abcd"), 1, 1)) "a string append allocates one object"
     assert (boxed (run [bigAdd] "bigAdd" []) == Right (literalOf (LitInt (2 ^ (63 :: Int))), 3, 3) && fmap (heapPeakLiveObjects . heapStats) (run [bigAdd] "bigAdd" []) == Right 3) "a boxed integer sum allocates two operands and a result"
     assert (boxed (run [toList] "toList" []) == Right (chars "ab", 2, 2)) "a string becomes freshly allocated cells"

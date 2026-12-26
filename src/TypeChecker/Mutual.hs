@@ -70,6 +70,7 @@ import TypeChecker.Types (
     UnivConstraint (..),
     catchElab,
     claimGlobalNames,
+    definedAsTrue,
     definitionallyEqual,
     extendContextDefinition,
     extendContextMutualDefinitions,
@@ -476,7 +477,7 @@ checkMutualCore ops isTopLevel excludedMetas context items = do
                     freshMeta context (Universe (UVar inferredUniverse))
             let bodyExpr = case bodyOrClauses of
                     Left expr -> expr
-                    Right clauses -> compileClauses elabDecl clauses
+                    Right clauses -> compileClauses (definedAsTrue context) elabDecl clauses
             pure (isPartial, name, mDecl, elabDecl, prepType, bodyExpr)
 
     elaborateItem recCtx (isPartial, name, mDecl, _, prepType, bodyExpr) =

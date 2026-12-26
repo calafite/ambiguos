@@ -2,7 +2,7 @@
 
 -- author: Walter Linhares
 -- created: 2026-12-08
--- modified: 2026-12-23
+-- modified: 2026-12-25
 
 module CompilerLLVMTests (testCompilerLLVM, testLLVMDriver, testLLVMHigherOrder, testLLVMFloats, testLLVMStrings, testLLVMIO, testLLVMArrays) where
 
@@ -19,7 +19,7 @@ import qualified Data.Map.Strict as Map
 import qualified Data.Text as Text
 import qualified Data.Text.IO as TextIO
 import GHC.Float (castWord64ToDouble)
-import Support (assert)
+import Support (assert, floatLiteral)
 import System.Directory (doesFileExist, findExecutable, removeFile)
 import System.Environment (getEnvironment)
 import System.Exit (ExitCode (..))
@@ -219,10 +219,10 @@ testCompilerLLVM = do
                     && positions call ir < positions release ir
                     && positions release ir < positions "br i1 %t" ir
     assert (either (const False) (\ir -> comparesThenReleases ir "amb_string_eq" "ptrtoint (ptr @.amb.str.0 to i64)") (literalCase (LitString "s"))) "a string case compares and releases its static pattern"
-    assert (either (const False) (\ir -> comparesThenReleases ir "amb_float_pattern_eq" "ptrtoint (ptr @.amb.float.0 to i64)") (literalCase (LitFloat 1.5))) "a float pattern compares and releases its static pattern"
+    assert (either (const False) (\ir -> comparesThenReleases ir "amb_float_pattern_eq" "ptrtoint (ptr @.amb.float.0 to i64)") (literalCase (floatLiteral 1.5))) "a float pattern compares and releases its static pattern"
     assert (either (const False) (not . (" = call i64 @amb_string_new" `Text.isInfixOf`)) (literalCase (LitString "s"))) "a static string pattern does not allocate"
-    assert (either (const False) (not . (" = call i64 @amb_float_new" `Text.isInfixOf`)) (literalCase (LitFloat 1.5))) "a static float pattern does not allocate"
-    assert (either (const False) (not . ("amb_dec(i64 %v0)" `Text.isInfixOf`)) (literalCase (LitFloat 1.5))) "the borrowed scrutinee is never released"
+    assert (either (const False) (not . (" = call i64 @amb_float_new" `Text.isInfixOf`)) (literalCase (floatLiteral 1.5))) "a static float pattern does not allocate"
+    assert (either (const False) (not . ("amb_dec(i64 %v0)" `Text.isInfixOf`)) (literalCase (floatLiteral 1.5))) "the borrowed scrutinee is never released"
     let bigModule = rendersTo [declaration "f" [param 0] (CLet (param 1) (LValArg (lit (2 ^ (62 :: Int)))) (CLet (param 2) (LValArg (lit (-(2 ^ (63 :: Int))))) (returning 1)))]
     assert
         ( case bigModule of
@@ -581,12 +581,12 @@ testLLVMHigherOrder = do
 
 floatDeclarations :: [FunDecl]
 floatDeclarations =
-    [ declaration "fCase" [param 0] (CCase (var 0) [AltLit (LitFloat 1.5) (CReturn (lit 1)), AltLit (LitFloat 0.0) (CReturn (lit 2)), AltDefault (CReturn (lit 4))])
-    , declaration "fLit" [param 0] (CLet (param 1) (LValArg (ALit (LitFloat 1.5))) (returning 1))
-    , declaration "fAgain" [param 0] (CLet (param 1) (LValArg (ALit (LitFloat 1.5))) (returning 1))
-    , declaration "fNegZero" [param 0] (CLet (param 1) (LValArg (ALit (LitFloat (-0.0)))) (returning 1))
-    , declaration "fNan" [param 0] (CLet (param 1) (LValArg (ALit (LitFloat (castWord64ToDouble 0x7FF8000000000000)))) (returning 1))
-    , declaration "fInf" [param 0] (CLet (param 1) (LValArg (ALit (LitFloat (castWord64ToDouble 0x7FF0000000000000)))) (returning 1))
+    [ declaration "fCase" [param 0] (CCase (var 0) [AltLit (floatLiteral 1.5) (CReturn (lit 1)), AltLit (floatLiteral 0.0) (CReturn (lit 2)), AltDefault (CReturn (lit 4))])
+    , declaration "fLit" [param 0] (CLet (param 1) (LValArg (ALit (floatLiteral 1.5))) (returning 1))
+    , declaration "fAgain" [param 0] (CLet (param 1) (LValArg (ALit (floatLiteral 1.5))) (returning 1))
+    , declaration "fNegZero" [param 0] (CLet (param 1) (LValArg (ALit (floatLiteral (-0.0)))) (returning 1))
+    , declaration "fNan" [param 0] (CLet (param 1) (LValArg (ALit (floatLiteral (castWord64ToDouble 0x7FF8000000000000)))) (returning 1))
+    , declaration "fInf" [param 0] (CLet (param 1) (LValArg (ALit (floatLiteral (castWord64ToDouble 0x7FF0000000000000)))) (returning 1))
     , declaration "fAdd" [param 0, param 1] (CLet (param 2) (prim FloatAdd [local 0, local 1]) (returning 2))
     , declaration "fMul" [param 0, param 1] (CLet (param 2) (prim FloatMul [local 0, local 1]) (returning 2))
     , declaration "fNeg" [param 0] (CLet (param 1) (prim FloatNeg [local 0]) (returning 1))
@@ -718,6 +718,8 @@ testLLVMIO = do
             [ "data Bool :: Type where"
             , "    False :: Bool"
             , "    True :: Bool"
+            , ""
+            , "otherwise = True"
             , ""
             , "data Unit :: Type where"
             , "    Unit :: Unit"

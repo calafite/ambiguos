@@ -98,6 +98,7 @@ library
                     , Substitution.Substitute
                     , Substitution.AlphaEquivalence
                     , Layout
+                    , FloatLiteral
                     , Lexer
                     , LiteralSemantics
                     , Parser
@@ -234,6 +235,8 @@ test-suite ambiguos-test
                     , CoreBudgetTests
                     , CoreExplainTests
                     , CoreTermTests
+                    , ClauseMeaningTests
+                    , FloatLiteralTests
                     , LocalDefinitionTests
                     , MetavariableScopeTests
                     , PreludeTrustTests

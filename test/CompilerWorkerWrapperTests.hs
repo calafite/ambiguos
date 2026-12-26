@@ -1,5 +1,9 @@
 {-# LANGUAGE OverloadedStrings #-}
 
+-- author: Walter Linhares
+-- created: 2026-12-09
+-- modified: 2026-12-25
+
 module CompilerWorkerWrapperTests (testCompilerWorkerWrapper) where
 
 import AST (Identifier (..), Literal (..), PrimOp (..))
@@ -15,7 +19,7 @@ import Compiler.LIR (LPrimOp (..))
 import qualified Data.Map.Strict as Map
 import qualified Data.Text as Text
 import GHC.Float (castWord64ToDouble)
-import Support (assert)
+import Support (assert, floatLiteral)
 
 var :: Int -> VarId
 var = VarId
@@ -110,7 +114,7 @@ testCompilerWorkerWrapper = do
     let nanOne = castWord64ToDouble 0x7FF8000000000001
         nanTwo = castWord64ToDouble 0x7FF8000000000002
         call n literal = CLet (param n) (LValDirect (ident "times") [ALit literal, local 0])
-        scalars = declaration "caller" [param 0] (call 1 (LitFloat 0.0) (call 2 (LitFloat (-0.0)) (call 3 (LitFloat nanOne) (call 4 (LitFloat nanTwo) (call 5 (LitChar 'a') (call 6 (LitString "s") (returning 6)))))))
+        scalars = declaration "caller" [param 0] (call 1 (floatLiteral 0.0) (call 2 (floatLiteral (-0.0)) (call 3 (floatLiteral nanOne) (call 4 (floatLiteral nanTwo) (call 5 (LitChar 'a') (call 6 (LitString "s") (returning 6)))))))
     case run [times, scalars] of
         Right (after, counts) -> do
             assert (counts == stats 5 5 5 0) "zeros, NaN payloads and a char are distinct keys; a string is not a candidate"
@@ -190,7 +194,7 @@ testCompilerWorkerWrapper = do
         bigTimes = declaration "bigTimes" [param 0, param 1] (CLet (param 2) (prim IntAdd [local 0, local 1]) (returning 2))
         counted =
             declaration "counted" [param 0, param 1]
-                (CLet (param 2) (LValDirect (ident "floatTimes") [ALit (LitFloat 1.5), local 0]) (CLet (param 3) (LValDirect (ident "bigTimes") [lit (2 ^ (70 :: Int)), local 1]) (returning 3)))
+                (CLet (param 2) (LValDirect (ident "floatTimes") [ALit (floatLiteral 1.5), local 0]) (CLet (param 3) (LValDirect (ident "bigTimes") [lit (2 ^ (70 :: Int)), local 1]) (returning 3)))
     case run [floatTimes, bigTimes, counted] of
         Right (after, counts) -> do
             assert (counts == stats 2 2 2 0) "float and big integer literals specialize"

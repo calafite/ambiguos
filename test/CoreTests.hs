@@ -11,7 +11,7 @@ import Core.Syntax (CaseAlt (..), DataDecl (..), GlobalEnv (..), GlobalRef (..),
 import qualified Data.Map.Strict as Map
 import GHC.Float (castWord64ToDouble)
 import StandardData (declarationOf, standardData)
-import Support (assert)
+import Support (assert, floatLiteral)
 
 identityLambda :: Term
 identityLambda = Lambda Explicit typeSort (Lambda Explicit (Bound 0) (Bound 0))
@@ -89,7 +89,7 @@ testCore = do
         "delta and beta reduce a global application"
     assert (convertible withId (Application Explicit (Application Explicit (Global (DefinitionRef idName)) int) (Application Explicit (Application Explicit (Global (DefinitionRef idName)) int) (Literal (LitInt 1)))) (Literal (LitInt 1)) == Right True)
         "nested delta-beta reduction unfolds all occurrences"
-    assert (convertible env (Literal (LitFloat (0 / 0))) (Literal (LitFloat (0 / 0))) == Right True)
+    assert (convertible env (Literal (floatLiteral (0 / 0))) (Literal (floatLiteral (0 / 0))) == Right True)
         "NaN is convertible with NaN"
     assert (convertible withId int (PrimitiveType PTFloat) == Right False) "distinct primitive types differ"
 
@@ -164,9 +164,9 @@ testCore = do
 
     -- bitwise Float equality in Core.Check
     let floatType = PrimitiveType PTFloat
-        negZero = Literal (LitFloat (-0.0))
-        posZero = Literal (LitFloat 0.0)
-        nanFloat = Literal (LitFloat (castWord64ToDouble 0x7FF8000000000000))
+        negZero = Literal (floatLiteral (-0.0))
+        posZero = Literal (floatLiteral 0.0)
+        nanFloat = Literal (floatLiteral (castWord64ToDouble 0x7FF8000000000000))
         floatId l r = Application Explicit (Application Explicit (Application Explicit Identity floatType) l) r
         reflNegZero = Application Explicit (Application Explicit Reflexivity floatType) negZero
     assert (convertible env negZero posZero == Right False) "negative zero and positive zero are not convertible"

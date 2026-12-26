@@ -2,7 +2,7 @@
 
 -- author: Walter Linhares
 -- created: 2026-11-29
--- modified: 2026-12-23
+-- modified: 2026-12-25
 
 module EvaluationTests (
     testEvaluation,
@@ -15,7 +15,7 @@ import qualified Data.Set as Set
 import Evaluation (Neutral (..), Value (..), areDefinitionallyEqual, emptyEnvironment, environmentFromList, evaluate, evaluateWeakHeadNormalForm, insertVar, normalize)
 import Evaluation.Strict (StrictEvalError (..), StrictValue (..), defaultByRunStepLimit, evalStrictClosed)
 import Substitution (alphaEquivalent, freeVariables, substitute)
-import Support (assert, parseOrDie)
+import Support (assert, floatLiteral, parseOrDie)
 
 {- | checks evaluation, quotation, and alpha equivalence across local scopes.
 quoted binders must keep display names while carrying stable identities.
@@ -116,7 +116,7 @@ testEvaluation = do
         -- \| creates an explicit integer argument.
         int literalValue = (Explicit, Literal (LitInt literalValue))
         -- \| creates an explicit floating-point argument.
-        float literalValue = (Explicit, Literal (LitFloat literalValue))
+        float literalValue = (Explicit, Literal (floatLiteral literalValue))
         -- \| checks that an operation remains unreduced for its arguments.
         stuck primitive arguments = case evaluate emptyEnvironment (apply primitive arguments) of
             VPrimOp actualPrimitive _ -> primitive == actualPrimitive
@@ -148,13 +148,13 @@ testEvaluation = do
     assert (stuck IntMod [int 4, int 0]) "modulo by zero remains stuck"
     assert (stuck IntPow [int 2, int (-1)]) "negative integer powers remain stuck"
     assert (stuck IntToChar [int 0x110000]) "out-of-range character conversion remains stuck"
-    assert (evaluate emptyEnvironment (apply FloatNeg [float 1.5]) == VLit (LitFloat (-1.5))) "FloatNeg reduces"
+    assert (evaluate emptyEnvironment (apply FloatNeg [float 1.5]) == VLit (floatLiteral (-1.5))) "FloatNeg reduces"
     assert (evaluate emptyEnvironment (apply FloatTruncate [float (-1.5)]) == VLit (LitInt (-1))) "FloatTruncate reduces"
-    assert (evaluate emptyEnvironment (apply FloatSqrt [float 4]) == VLit (LitFloat 2)) "FloatSqrt reduces"
-    assert (evaluate emptyEnvironment (apply FloatSin [float 0]) == VLit (LitFloat 0)) "FloatSin reduces"
-    assert (evaluate emptyEnvironment (apply FloatCos [float 0]) == VLit (LitFloat 1)) "FloatCos reduces"
-    assert (evaluate emptyEnvironment (apply FloatExp [float 0]) == VLit (LitFloat 1)) "FloatExp reduces"
-    assert (evaluate emptyEnvironment (apply FloatLog [float 1]) == VLit (LitFloat 0)) "FloatLog reduces"
+    assert (evaluate emptyEnvironment (apply FloatSqrt [float 4]) == VLit (floatLiteral 2)) "FloatSqrt reduces"
+    assert (evaluate emptyEnvironment (apply FloatSin [float 0]) == VLit (floatLiteral 0)) "FloatSin reduces"
+    assert (evaluate emptyEnvironment (apply FloatCos [float 0]) == VLit (floatLiteral 1)) "FloatCos reduces"
+    assert (evaluate emptyEnvironment (apply FloatExp [float 0]) == VLit (floatLiteral 1)) "FloatExp reduces"
+    assert (evaluate emptyEnvironment (apply FloatLog [float 1]) == VLit (floatLiteral 0)) "FloatLog reduces"
     assert (evaluate natEnvironment (Application Explicit (PrimOp NatToInt) natExpr) == VLit (LitInt 2)) "NatToInt reduces"
     assert (evaluate emptyEnvironment (apply IntFold [(Implicit, PrimType PTInt), int 3, int 0, (Explicit, foldStep)]) == VLit (LitInt 3)) "IntFold reduces with its four arguments"
     assert
@@ -163,19 +163,19 @@ testEvaluation = do
         )
         "StringIndex reduces"
     assert (evaluate emptyEnvironment (apply StringSlice [floatString "abc", int 1]) == VLit (LitString "bc")) "StringSlice reduces"
-    assert (not (alphaEquivalent (Literal (LitFloat 0.0)) (Literal (LitFloat (-0.0))))) "signed-zero literals remain structurally distinct"
+    assert (not (alphaEquivalent (Literal (floatLiteral 0.0)) (Literal (floatLiteral (-0.0))))) "signed-zero literals remain structurally distinct"
     let floatCase actual =
             Case
                 (Literal actual)
                 Nothing
-                [ CaseBranch (PatLit (LitFloat 0.0)) [GuardedRhs [] (Literal (LitInt 1))] []
+                [ CaseBranch (PatLit (floatLiteral 0.0)) [GuardedRhs [] (Literal (LitInt 1))] []
                 , CaseBranch PatWild [GuardedRhs [] (Literal (LitInt 2))] []
                 ]
         strictCase actual = evalStrictClosed defaultByRunStepLimit Map.empty Set.empty (floatCase actual)
-        nanFloat = LitFloat (0 / 0)
-    assert (evaluate emptyEnvironment (floatCase (LitFloat 0.0)) == VLit (LitInt 1)) "lazy float matching selects an exact zero"
-    assert (evaluate emptyEnvironment (floatCase (LitFloat (-0.0))) == VLit (LitInt 2)) "lazy float matching distinguishes signed zero"
-    assert (case strictCase (LitFloat (-0.0)) of Right (SValLit (LitInt 2), _) -> True; _ -> False) "strict float matching distinguishes signed zero"
+        nanFloat = floatLiteral (0 / 0)
+    assert (evaluate emptyEnvironment (floatCase (floatLiteral 0.0)) == VLit (LitInt 1)) "lazy float matching selects an exact zero"
+    assert (evaluate emptyEnvironment (floatCase (floatLiteral (-0.0))) == VLit (LitInt 2)) "lazy float matching distinguishes signed zero"
+    assert (case strictCase (floatLiteral (-0.0)) of Right (SValLit (LitInt 2), _) -> True; _ -> False) "strict float matching distinguishes signed zero"
     assert (evaluate emptyEnvironment (floatCase nanFloat) == VLit (LitInt 2)) "lazy NaN matching reaches the default"
     assert (case strictCase nanFloat of Right (SValLit (LitInt 2), _) -> True; _ -> False) "strict NaN matching reaches the default"
     let strictConstructors = Set.fromList [Identifier "False", Identifier "True"]
@@ -184,9 +184,9 @@ testEvaluation = do
         -- \| builds a boolean case selected by one exact float pattern.
         floatBooleanCase actual expected =
             Case
-                (Literal (LitFloat actual))
+                (Literal (floatLiteral actual))
                 Nothing
-                [ CaseBranch (PatLit (LitFloat expected)) [GuardedRhs [] (Variable (Identifier "True"))] []
+                [ CaseBranch (PatLit (floatLiteral expected)) [GuardedRhs [] (Variable (Identifier "True"))] []
                 , CaseBranch PatWild [GuardedRhs [] (Variable (Identifier "False"))] []
                 ]
         falseFlagBody = Variable (Identifier "flag")
@@ -271,7 +271,7 @@ testEvaluation = do
     assert (case strictRun erasedNestedCase of Left (StrictRuntimeError _) -> True; _ -> False) "strict cases reject nested constructor selection on an erased field"
     assert (case strictRun ignoredErasedField of Right (SValCon (Identifier "True") [], _) -> True; _ -> False) "strict cases allow erased fields to be ignored"
     assert (case strictRun ignoredImplicit of Right (SValCon (Identifier "True") [], _) -> True; _ -> False) "strict evaluation preserves ignored implicit arguments"
-    assert (alphaEquivalent (Literal (LitFloat (0 / 0))) (Literal (LitFloat (0 / 0)))) "NaN literals are alpha-equivalent"
+    assert (alphaEquivalent (Literal (floatLiteral (0 / 0))) (Literal (floatLiteral (0 / 0)))) "NaN literals are alpha-equivalent"
     assert (alphaEquivalent (PrimType PTInt) (PrimType PTInt) && not (alphaEquivalent (PrimType PTInt) (PrimType PTFloat))) "primitive types compare in alpha-equivalence"
     assert (alphaEquivalent (PrimOp IntAdd) (PrimOp IntAdd) && not (alphaEquivalent (PrimOp IntAdd) (PrimOp IntSub))) "primitive operations compare in alpha-equivalence"
     assert (alphaEquivalent (Projection (Variable (Identifier "r")) (Identifier "x")) (Projection (Variable (Identifier "r")) (Identifier "x"))) "projections compare in alpha-equivalence"

@@ -39,6 +39,7 @@ import TypeChecker.Types (
     UnivConstraint (..),
     catchElab,
     claimGlobalNames,
+    definedAsTrue,
     extendContextDefinition,
     extendContextMutualDefinitions,
     extendContextType,
@@ -369,7 +370,7 @@ checkInstanceDeclaration context className headType methods = do
     let superNames = Set.fromList (Map.findWithDefault [] className (contextClassSuperclasses context))
         methodFields = filter (\f -> Set.notMember (recordFieldName f) superNames) (recordFields info)
         methodFieldNames = Set.fromList (map recordFieldName methodFields)
-        suppliedList = [(name, compileClauses Nothing clauses) | (name, clauses) <- methods]
+        suppliedList = [(name, compileClauses (definedAsTrue context) Nothing clauses) | (name, clauses) <- methods]
         supplied = Map.fromList suppliedList
         defaults = Map.fromList (Map.findWithDefault [] className (contextClassDefaults context))
     case filter (`Set.notMember` methodFieldNames) (map fst suppliedList) of

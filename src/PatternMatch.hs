@@ -6,9 +6,9 @@ created: 2026-11-15
 modified: 2026-12-25
 -}
 
-module PatternMatch (compileCaseBranches, compileCaseBranchesOr, compileClauses, defaultPatternBinder, normalizePattern, throughDefault) where
+module PatternMatch (KnownTrue, compileCaseBranches, compileCaseBranchesOr, compileClauses, defaultPatternBinder, noKnownGuard, normalizePattern, throughDefault) where
 
-import AST (CaseBranch (..), Clause (..), Expression (..), Guard (..), GuardedRhs (..), Identifier (..), Literal (..), Pattern (..), Statement (..), Visibility (..), isSourceIdentifier)
+import AST (CaseBranch (..), Clause (..), Expression (..), Guard (..), GuardedRhs (..), Identifier (..), Literal (..), Pattern (..), Statement (..), Visibility (..))
 import Data.List (nub)
 import qualified Data.Map.Strict as Map
 import Data.Maybe (isJust)
@@ -17,24 +17,36 @@ import qualified Data.Text as Text
 import SourceResolution (resolveExpression)
 import Substitution (freeVariables, freeVariablesRhs, freeVariablesStmt, freshIdentifier, freshLocalIdentifier, patternBindings, statementBindings, substitute, substituteClause)
 
+{- | tells whether a name is defined as true, for the guards of a match.
+
+a guard that is a name with this property is left out, so the match has an answer although no row
+follows. what a name means is known only to the caller, who has its definition; how it is spelled says
+nothing, since every module may define its own.
+-}
+type KnownTrue = Identifier -> Bool
+
+-- | the answer of a caller that has no definitions. it keeps every guard, which never changes what a match gives.
+noKnownGuard :: KnownTrue
+noKnownGuard = const False
+
 {- | compiles clauses and resolves any binders introduced by pattern expansion.
 source binders keep their identities, while generated binders receive fresh
 typed ids before the resulting expression reaches elaboration.
 -}
-compileClauses :: Maybe Expression -> [Clause] -> Expression
-compileClauses maybeType clauses = resolveExpression (compileClausesRaw maybeType clauses)
+compileClauses :: KnownTrue -> Maybe Expression -> [Clause] -> Expression
+compileClauses known maybeType clauses = resolveExpression (compileClausesRaw known maybeType clauses)
 
 -- | converts clause rows to lambdas and nested cases before local resolution.
-compileClausesRaw :: Maybe Expression -> [Clause] -> Expression
-compileClausesRaw _ [] = Hole Nothing
-compileClausesRaw maybeType clauses =
+compileClausesRaw :: KnownTrue -> Maybe Expression -> [Clause] -> Expression
+compileClausesRaw _ _ [] = Hole Nothing
+compileClausesRaw known maybeType clauses =
     foldr
         (\(visibility, name, binderType) body -> Lambda visibility name binderType body)
         (compileMatrixWithBound (Hole Nothing) bound (permuteColumns order args) (map (permuteRow order) rows))
         binders
   where
     binders = clauseBinders maybeType args
-    rows = map clauseRow clauses
+    rows = map (settleGuards known bound . clauseRow) clauses
     order = columnOrder args binders
     signatureBinderNames = case maybeType of
         Just ty -> Set.fromList [name | (_, name, _) <- piBinders ty]
@@ -242,18 +254,18 @@ defaultPatternBinder pat = case pat of
     _ -> Nothing
 
 -- | compiles case branches and resolves generated binders before elaboration.
-compileCaseBranches :: Identifier -> [CaseBranch] -> Expression
-compileCaseBranches scrutinee = compileCaseBranchesOr (Case (Variable scrutinee) Nothing []) scrutinee
+compileCaseBranches :: KnownTrue -> Identifier -> [CaseBranch] -> Expression
+compileCaseBranches known scrutinee = compileCaseBranchesOr known (Case (Variable scrutinee) Nothing []) scrutinee
 
 -- | the same with the term that stands for the case that no branch fits.
-compileCaseBranchesOr :: Expression -> Identifier -> [CaseBranch] -> Expression
-compileCaseBranchesOr noBranch scrutinee branches = resolveExpression compiled
+compileCaseBranchesOr :: KnownTrue -> Expression -> Identifier -> [CaseBranch] -> Expression
+compileCaseBranchesOr known noBranch scrutinee branches = resolveExpression compiled
   where
     compiled =
         compileMatrixWithFallback
             noBranch
             [scrutinee]
-            [([normalizePattern (branchPattern branch)], branchRhss branch, branchWhere branch) | branch <- branches]
+            [settleGuards known (Set.singleton scrutinee) ([normalizePattern (branchPattern branch)], branchRhss branch, branchWhere branch) | branch <- branches]
 
 -- | starts matrix compilation with an empty set of surrounding bindings.
 compileMatrixWithFallback ::
@@ -378,15 +390,13 @@ compileRhss bound (GuardedRhs guards body : rest) fallback =
 -- | compiles guards into cases whose failure continues to the next row.
 compileGuards :: Set.Set Identifier -> [Guard] -> Expression -> Expression -> Expression
 compileGuards _ [] body _ = body
-compileGuards bound (BoolGuard condition : guards) body fallback
-    | isAlwaysTrueGuard bound condition = compileGuards bound guards body fallback
-    | otherwise =
-        Case
-            condition
-            Nothing
-            [ CaseBranch (PatCon (Identifier "True") []) [GuardedRhs [] (compileGuards bound guards body fallback)] []
-            , CaseBranch (PatCon (Identifier "False") []) [GuardedRhs [] fallback] []
-            ]
+compileGuards bound (BoolGuard condition : guards) body fallback =
+    Case
+        condition
+        Nothing
+        [ CaseBranch (PatCon (Identifier "True") []) [GuardedRhs [] (compileGuards bound guards body fallback)] []
+        , CaseBranch (PatCon (Identifier "False") []) [GuardedRhs [] fallback] []
+        ]
 compileGuards bound (PatGuard pat expression : guards) body fallback =
     let bound' = foldr Set.insert bound (patternBindings pat)
      in Case
@@ -396,12 +406,24 @@ compileGuards bound (PatGuard pat expression : guards) body fallback =
             , CaseBranch PatWild [GuardedRhs [] fallback] []
             ]
 
--- | recognizes guards already known to be true outside local bindings.
-isAlwaysTrueGuard :: Set.Set Identifier -> Expression -> Bool
-isAlwaysTrueGuard bound (Located _ inner) = isAlwaysTrueGuard bound inner
-isAlwaysTrueGuard bound (Variable ident@(Identifier name)) =
-    Set.notMember ident bound && isSourceIdentifier ident && (name == "otherwise" || name == "True")
-isAlwaysTrueGuard _ _ = False
+{- | leaves out the guards of a row that are names defined as true.
+a name that the row itself binds, in a pattern, a local definition or an earlier guard, is not the one that
+the caller knows, and neither is one of the given names around the row.
+-}
+settleGuards :: KnownTrue -> Set.Set Identifier -> ([Pattern], [GuardedRhs], [Statement]) -> ([Pattern], [GuardedRhs], [Statement])
+settleGuards known around (patterns, rhss, wheres) = (patterns, [GuardedRhs (settle rowBound guards) body | GuardedRhs guards body <- rhss], wheres)
+  where
+    rowBound = foldr Set.insert around (concatMap patternBindings patterns ++ concatMap statementBindings wheres)
+    settle bound guards = case guards of
+        BoolGuard condition : rest
+            | isKnown bound condition -> settle bound rest
+            | otherwise -> BoolGuard condition : settle bound rest
+        PatGuard pat expression : rest -> PatGuard pat expression : settle (foldr Set.insert bound (patternBindings pat)) rest
+        [] -> []
+    isKnown bound condition = case condition of
+        Located _ inner -> isKnown bound inner
+        Variable name -> Set.notMember name bound && known name
+        _ -> False
 
 -- | wraps a body in a branch that establishes local declarations.
 wrapWhere :: [Statement] -> Expression -> Expression

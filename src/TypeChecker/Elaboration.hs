@@ -51,6 +51,7 @@ import Evaluation.Strict (
     renderStrictError,
     renderStrictValue,
  )
+import FloatLiteral (floatFromNumber)
 import Substitution (freeVariables, freshLocalIdentifier, substitute)
 import TypeChecker.BuiltinData (requireBuiltinData, requireOperationData)
 import TypeChecker.Meta (
@@ -812,7 +813,7 @@ checkExpression :: Context -> Expression -> Expression -> Expression -> Elab Exp
 checkExpression context expression zonkedExpected whnfExpected = case (expression, whnfExpected) of
     (Tuple elements, _) -> checkTuple context elements whnfExpected
     (Literal (LitInt number), PrimType PTInt) -> pure (Literal (LitInt number))
-    (Literal (LitInt number), PrimType PTFloat) -> pure (Literal (LitFloat (fromIntegral number)))
+    (Literal (LitInt number), PrimType PTFloat) -> pure (Literal (LitFloat (floatFromNumber (fromIntegral number))))
     (Literal (LitFloat number), PrimType PTFloat) -> pure (Literal (LitFloat number))
     (Literal (LitChar character), PrimType PTChar) -> pure (Literal (LitChar character))
     (Literal (LitString stringValue), ty) | ty == listCharType -> Literal (LitString stringValue) <$ requireBuiltinData context listCharType

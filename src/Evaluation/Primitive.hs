@@ -1,4 +1,5 @@
 {-# LANGUAGE OverloadedStrings #-}
+{-# LANGUAGE PatternSynonyms #-}
 
 -- author: Walter Linhares
 -- created: 2026-11-29
@@ -14,6 +15,7 @@ module Evaluation.Primitive
 
 import AST (Identifier (..), Literal (..), PrimOp (..), PrimType (..), Visibility (..))
 import Data.Text (Text)
+import FloatLiteral (pattern Ieee)
 import LiteralSemantics (characterFromCode, powerWithinBounds, productWithinBounds)
 import qualified Data.Text as Text
 import Evaluation.Value (Value (..), unwrapGlued)
@@ -117,9 +119,9 @@ applyPrimOp applyValue operation args = case (operation, map unwrapGlued args) o
     (BoolEq, [VCon (Identifier "False") [], VCon (Identifier "False") []]) -> boolValue True
     (BoolEq, [VCon (Identifier "True") [], VCon (Identifier "False") []]) -> boolValue False
     (BoolEq, [VCon (Identifier "False") [], VCon (Identifier "True") []]) -> boolValue False
-    (_, [VLit (LitFloat a), VLit (LitFloat b)])
+    (_, [VLit (LitFloat (Ieee a)), VLit (LitFloat (Ieee b))])
         | Just result <- floatBinary operation a b -> result
-    (_, [VLit (LitFloat a)])
+    (_, [VLit (LitFloat (Ieee a))])
         | Just result <- floatUnary operation a -> result
     (StringAppend, [left, right])
         | Just a <- valueToText left, Just b <- valueToText right -> VLit (LitString (a <> b))
@@ -141,11 +143,11 @@ applyPrimOp applyValue operation args = case (operation, map unwrapGlued args) o
         , Just element <- arrayElement array position ->
             element
     (CharEq, [VLit (LitChar a), VLit (LitChar b)]) -> boolValue (a == b)
-    (IntToFloat, [VLit (LitInt a)]) -> VLit (LitFloat (fromInteger a))
-    (FloatToInt, [VLit (LitFloat a)]) | not (isNaN a || isInfinite a) -> VLit (LitInt (round a))
-    (FloatTruncate, [VLit (LitFloat a)]) | not (isNaN a || isInfinite a) -> VLit (LitInt (truncate a))
+    (IntToFloat, [VLit (LitInt a)]) -> VLit (LitFloat (Ieee (fromInteger a)))
+    (FloatToInt, [VLit (LitFloat (Ieee a))]) | not (isNaN a || isInfinite a) -> VLit (LitInt (round a))
+    (FloatTruncate, [VLit (LitFloat (Ieee a))]) | not (isNaN a || isInfinite a) -> VLit (LitInt (truncate a))
     (IntToString, [VLit (LitInt n)]) -> VLit (LitString (Text.pack (show n)))
-    (FloatToString, [VLit (LitFloat n)]) -> VLit (LitString (Text.pack (show n)))
+    (FloatToString, [VLit (LitFloat (Ieee n))]) -> VLit (LitString (Text.pack (show n)))
     (CharToString, [VLit (LitChar c)]) -> VLit (LitString (Text.singleton c))
     (StringLength, [str])
         | Just s <- valueToText str -> VLit (LitInt (fromIntegral (Text.length s)))
@@ -174,10 +176,10 @@ applyPrimOp applyValue operation args = case (operation, map unwrapGlued args) o
         IntGe -> Just (boolValue (a >= b))
         _ -> Nothing
     floatBinary op a b = case op of
-        FloatAdd -> Just (VLit (LitFloat (a + b)))
-        FloatSub -> Just (VLit (LitFloat (a - b)))
-        FloatMul -> Just (VLit (LitFloat (a * b)))
-        FloatDiv -> Just (VLit (LitFloat (a / b)))
+        FloatAdd -> Just (VLit (LitFloat (Ieee (a + b))))
+        FloatSub -> Just (VLit (LitFloat (Ieee (a - b))))
+        FloatMul -> Just (VLit (LitFloat (Ieee (a * b))))
+        FloatDiv -> Just (VLit (LitFloat (Ieee (a / b))))
         FloatEq -> Just (boolValue (a == b))
         FloatLt -> Just (boolValue (a < b))
         FloatLe -> Just (boolValue (a <= b))
@@ -185,12 +187,12 @@ applyPrimOp applyValue operation args = case (operation, map unwrapGlued args) o
         FloatGe -> Just (boolValue (a >= b))
         _ -> Nothing
     floatUnary op a = case op of
-        FloatNeg -> Just (VLit (LitFloat (-a)))
-        FloatSqrt -> Just (VLit (LitFloat (sqrt a)))
-        FloatSin -> Just (VLit (LitFloat (sin a)))
-        FloatCos -> Just (VLit (LitFloat (cos a)))
-        FloatExp -> Just (VLit (LitFloat (exp a)))
-        FloatLog -> Just (VLit (LitFloat (log a)))
+        FloatNeg -> Just (VLit (LitFloat (Ieee (-a))))
+        FloatSqrt -> Just (VLit (LitFloat (Ieee (sqrt a))))
+        FloatSin -> Just (VLit (LitFloat (Ieee (sin a))))
+        FloatCos -> Just (VLit (LitFloat (Ieee (cos a))))
+        FloatExp -> Just (VLit (LitFloat (Ieee (exp a))))
+        FloatLog -> Just (VLit (LitFloat (Ieee (log a))))
         _ -> Nothing
     natToInteger val = case unwrapGlued val of
         VCon (Identifier "Zero") [] -> Just 0

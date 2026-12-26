@@ -2,7 +2,7 @@
 
 -- author: Walter Linhares
 -- created: 2026-12-08
--- modified: 2026-12-18
+-- modified: 2026-12-25
 
 {- | textual llvm 21 with opaque pointers and i64 runtime values for closed,
 call-prepared first-order lcnf. control flow uses ssa blocks with phi nodes for
@@ -31,7 +31,7 @@ import Data.Text (Text)
 import qualified Data.Text as Text
 import qualified Data.Text.Encoding as Encoding
 import Data.Word (Word64, Word8)
-import GHC.Float (castDoubleToWord64)
+import FloatLiteral (floatBits)
 import Numeric (showHex)
 
 data LLVMError
@@ -119,7 +119,7 @@ stay distinct, numbered in ascending bit order.
 -}
 floatPool :: CModule -> Map Word64 Int
 floatPool cmodule =
-    Map.fromList (zip (Set.toAscList (Set.fromList [castDoubleToWord64 n | LitFloat n <- moduleLiterals cmodule])) [0 ..])
+    Map.fromList (zip (Set.toAscList (Set.fromList [floatBits n | LitFloat n <- moduleLiterals cmodule])) [0 ..])
 
 {- | every integer literal outside the fixnum range, numbered in ascending
 numeric order.
@@ -369,7 +369,7 @@ argument cmodule name env arg = case arg of
             pure boxed
         | otherwise -> failWith (LLVMUnsupportedLiteral name (LitInt n))
     ALit (LitChar c) -> pure (Text.pack (show (ord c * 256 + 6)))
-    ALit (LitFloat number) -> case Map.lookup (castDoubleToWord64 number) (envFloats env) of
+    ALit (LitFloat number) -> case Map.lookup (floatBits number) (envFloats env) of
         Just index -> pure (staticOperand (floatSymbol index))
         Nothing -> failWith (LLVMUnsupportedLiteral name (LitFloat number))
     ALit (LitString text)

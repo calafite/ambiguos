@@ -13,6 +13,7 @@ import AST (Identifier (..), Literal (..), Pattern (..))
 import Control.Applicative (Alternative (..), many, optional)
 import Data.Char (isUpper)
 import qualified Data.Text as Text
+import FloatLiteral (floatFromNumber)
 import Lexer (PosToken (..), Token (..), isConstructorOperator)
 import Parser.Monad (Parser, consumeToken, expectToken, parseIdentifier, parseParenOp, peekPosToken, peekToken, separatedBy)
 
@@ -60,7 +61,7 @@ parsePatternAtom =
             mPt <- peekPosToken
             case mPt of
                 Just (PosToken _ (TokenNatural n)) -> consumeToken *> pure (PatLit (LitInt (fromInteger n)))
-                Just (PosToken _ (TokenFloat n)) -> consumeToken *> pure (PatLit (LitFloat n))
+                Just (PosToken _ (TokenFloat n)) -> consumeToken *> pure (PatLit (LitFloat (floatFromNumber n)))
                 Just (PosToken _ (TokenChar c)) -> consumeToken *> pure (PatLit (LitChar c))
                 Just (PosToken _ (TokenString s)) -> consumeToken *> pure (PatLit (LitString s))
                 Just (PosToken _ TokenUnderscore) -> consumeToken *> pure PatWild
@@ -91,7 +92,7 @@ parseNegativePattern = do
         Just (PosToken _ (TokenNatural n)) ->
             consumeToken *> pure (PatLit (LitInt (negate (fromInteger n))))
         Just (PosToken _ (TokenFloat n)) ->
-            consumeToken *> pure (PatLit (LitFloat (negate n)))
+            consumeToken *> pure (PatLit (LitFloat (floatFromNumber (negate n))))
         _ -> empty
 
 parseTupleOrParenPattern :: Parser Pattern

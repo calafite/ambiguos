@@ -39,6 +39,7 @@ import qualified Data.Set as Set
 import qualified Data.Text as Text
 import Evaluation (Environment, Neutral (..), Value (..), evaluate, insertWheres, unwrapGlued)
 import Evaluation.Value (insertVar)
+import FloatLiteral (floatFromNumber)
 import LiteralSemantics (literalPatternsOverlap)
 import PatternMatch (normalizePattern)
 import Pretty (prettyPrimType)
@@ -313,7 +314,7 @@ checkPrimitivePattern primitiveType context pattern = case pattern of
     PatAs name inner -> do
         (checked, innerContext) <- checkPrimitivePattern primitiveType (named name) inner
         pure (if checked == PatWild then PatVar name else PatAs name checked, innerContext)
-    PatLit (LitInt number) | primitiveType == PTFloat -> pure (PatLit (LitFloat (fromIntegral number)), context)
+    PatLit (LitInt number) | primitiveType == PTFloat -> pure (PatLit (LitFloat (floatFromNumber (fromIntegral number))), context)
     PatLit literal
         | literalPrimitiveType literal == Just primitiveType -> pure (PatLit literal, context)
         | otherwise -> throwError (TypeMismatch (PrimType primitiveType) (literalExpressionType literal))
@@ -687,9 +688,6 @@ unifyDependentIndices context impVars = go []
                     | isListConstructor context c -> takeApart (textEquations text (resolveAlias context c) args2) t u subst rest
                 (Variable c, Literal (LitString text))
                     | isListConstructor context c -> takeApart (map swap <$> textEquations text (resolveAlias context c) args1) t u subst rest
-                (Literal (LitFloat a), Literal (LitFloat b))
-                    | (isNaN a && isNaN b) || a == b -> go subst rest
-                    | otherwise -> pure AbsurdClash
                 (Literal l1, Literal l2)
                     | l1 == l2 -> go subst rest
                     | otherwise -> pure AbsurdClash

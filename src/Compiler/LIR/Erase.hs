@@ -48,6 +48,7 @@ import TypeChecker.Primitives (primitiveOpType)
 import TypeChecker.Types (
     Context (..),
     DataInfo (..),
+    definedAsTrue,
     extendContextDefinition,
     extendContextLet,
     extendContextMutualDefinitions,
@@ -903,7 +904,7 @@ eraseFlatCase context locals expected target targetType motive branches
             <$> eraseAgainst
                 (extendContextType name targetType context)
                 (Map.insert name (RuntimeLocal runtimeVar) locals)
-                (desugarCaseBranches name branches)
+                (desugarCaseBranches (definedAsTrue context) name branches)
                 expected
     | otherwise = eraseSimpleCase context locals expected target targetType motive (throughDefault branches)
 

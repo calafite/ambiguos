@@ -9,7 +9,9 @@ mentions one, such as an identity between the sum of two numbers and its value, 
 independent core must reach the same value or it would reject what the elaborator accepted. this module
 holds the pure rules for integers, natural numbers, truth values, characters and texts. an operation
 with no value, such as a division by zero or a negative power, has none here either and stays
-unevaluated. floats and arrays are left out: the core gives them types and computes nothing with them.
+unevaluated. of the operations on floats only the change of the sign is computed, because it rounds
+nothing and a program writes a negative float with it. arrays are left out: the core gives them types and computes
+nothing with them.
 -}
 module Core.Check.Primitive (
     ArgumentForm (..),
@@ -23,11 +25,13 @@ import AST (PrimOp (..))
 import Data.Maybe (isJust)
 import Data.Text (Text)
 import qualified Data.Text as Text
+import FloatLiteral (FloatLiteral, negatedFloat)
 import LiteralSemantics (characterFromCode, powerWithinBounds, productWithinBounds)
 
 -- | a known argument of an operation, or what an operation computes.
 data PrimitiveValue
     = IntegerValue !Integer
+    | FloatValue !FloatLiteral
     | BooleanValue !Bool
     | CharacterValue !Char
     | TextValue !Text
@@ -38,6 +42,7 @@ data PrimitiveValue
 data ArgumentForm
     = IntegerForm
     | NaturalForm
+    | FloatForm
     | BooleanForm
     | CharacterForm
     | TextForm
@@ -47,6 +52,7 @@ data ArgumentForm
 argumentForms :: PrimOp -> Maybe [ArgumentForm]
 argumentForms operation = case operation of
     IntNeg -> Just [IntegerForm]
+    FloatNeg -> Just [FloatForm]
     IntToChar -> Just [IntegerForm]
     IntToString -> Just [IntegerForm]
     NatToInt -> Just [NaturalForm]
@@ -80,6 +86,7 @@ before or after it starts at its first or last end.
 primitiveOperation :: PrimOp -> [PrimitiveValue] -> Maybe PrimitiveValue
 primitiveOperation operation arguments = case (operation, arguments) of
     (IntNeg, [IntegerValue value]) -> Just (IntegerValue (negate value))
+    (FloatNeg, [FloatValue value]) -> Just (FloatValue (negatedFloat value))
     (IntToChar, [IntegerValue code]) -> CharacterValue <$> characterFromCode code
     (IntToString, [IntegerValue value]) -> Just (TextValue (Text.pack (show value)))
     (NatToInt, [IntegerValue count]) -> Just (IntegerValue count)

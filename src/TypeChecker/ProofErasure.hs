@@ -2,7 +2,7 @@
 
 -- author: Walter Linhares
 -- created: 2026-12-23
--- modified: 2026-12-23
+-- modified: 2026-12-25
 
 {- | what the strict evaluator may leave unevaluated, decided by sort.
 
@@ -27,7 +27,7 @@ import AST (CaseBranch (..), Clause (..), Expression (..), Guard (..), GuardedRh
 import qualified Data.Map.Lazy as Map
 import qualified Data.Set as Set
 import Evaluation.Strict (StrictErasure (..), proofBinderMarker)
-import PatternMatch (compileClauses)
+import PatternMatch (compileClauses, noKnownGuard)
 import Substitution (patternBindings)
 import TypeChecker.Irrelevance (declaresProposition, isProposition, withUnknownBinders)
 import TypeChecker.Meta (stripLocated)
@@ -219,9 +219,9 @@ markStatement context statement = case statement of
          in (scope, Definition partial name (fmap (markType context) written) (markProofBinders scope definition))
     FunctionDefinition partial name written clauses ->
         let scope = bindWritten name written context
-            compiled = markProofBinders scope (compileClauses written clauses)
+            compiled = markProofBinders scope (compileClauses noKnownGuard written clauses)
          in (scope, Definition partial name (fmap (markType context) written) compiled)
     FunctionClause clause ->
         let scope = withUnknownBinders [clauseName clause] context
-         in (scope, Definition False (clauseName clause) Nothing (markProofBinders scope (compileClauses Nothing [clause])))
+         in (scope, Definition False (clauseName clause) Nothing (markProofBinders scope (compileClauses noKnownGuard Nothing [clause])))
     other -> (context, other)

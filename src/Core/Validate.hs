@@ -2,7 +2,7 @@
 
 -- author: Walter Linhares
 -- created: 2026-12-07
--- modified: 2026-12-24
+-- modified: 2026-12-25
 
 {- | independent validation of a core signature: deterministic namespaces,
 well-sorted types, inductive-family telescopes with uniform parameters,
@@ -27,7 +27,7 @@ import Core.Check (CoreError, check, convertible, inferSort, weakHeadNormalize)
 import Core.Check.Case (reduceCase)
 import Core.DatatypeGroup (GroupFault, groupFaults, peelNormalized)
 import Core.DeclarationOrder (dependentsOf, globalReferences)
-import Core.Error (CoreError (ByRunNotClosed, ConversionFuelExhausted, ExpectedSort))
+import Core.Error (CoreError (ByRunComputesFalse, ByRunNotClosed, ConversionFuelExhausted, ExpectedSort))
 import Core.Syntax (DataDecl (..), GlobalEnv (..), GlobalRef (..), Term (..), alternativeBody)
 import Core.Term (applicationSpine, isClosedCore, substituteTop)
 import Core.Termination (unjustifiedDefinitions)
@@ -452,10 +452,19 @@ cyclicWitnesses env = sort [name | CyclicSCC members <- stronglyConnComp nodes, 
     nodes = [(name, name, Set.toAscList (uses name meaning)) | (name, meaning) <- Map.toAscList meanings]
     uses name meaning = Set.intersection (Map.keysSet meanings) (Set.union (definitionRefs meaning) (foldMap definitionRefs (Map.lookup name (globalTypes env))))
 
--- | the errors of the recorded runs: each fact must be a closed term of the booleans.
+{- | the errors of the recorded runs: each fact must be a closed term of the booleans that the core does not compute to false.
+the run and the core read a program in different ways, so a fact that the core can compute itself is
+compared with its own answer. a statement that needs more steps than the budget has is what a run is for, and the
+core has no answer to compare then.
+-}
 runFactErrors :: GlobalEnv -> [ValidationError]
 runFactErrors env = lefts (map checkFact (Map.toAscList (globalRunFacts env)))
   where
     checkFact (factName, boolTerm) = either (Left . InvalidRunFact factName) Right $ do
         unless (isClosedCore boolTerm) (Left (ByRunNotClosed boolTerm))
         check env [] boolTerm (Global (DataRef (Identifier "Bool")))
+        case weakHeadNormalize env boolTerm of
+            Right (Global (ConstructorRef (Identifier "Bool") (Identifier "False"))) -> Left (ByRunComputesFalse boolTerm)
+            Right _ -> Right ()
+            Left ConversionFuelExhausted -> Right ()
+            Left failure -> Left failure

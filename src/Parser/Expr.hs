@@ -2,7 +2,7 @@
 
 -- author: Walter Linhares
 -- created: 2026-11-16
--- modified: 2026-12-23
+-- modified: 2026-12-25
 
 module Parser.Expr (
     parseIdentifier,
@@ -20,6 +20,7 @@ import Control.Applicative (Alternative (..), many, optional)
 import Data.Char (isAlpha, isUpper)
 import qualified Data.Set as Set
 import qualified Data.Text as Text
+import FloatLiteral (floatFromNumber)
 import Lexer (PosToken (..), SourcePos (..), Token (..))
 import {-# SOURCE #-} Parser.Decl (parseOptionalWhere)
 import Parser.Monad (
@@ -113,7 +114,7 @@ parseAtom env = do
         Just (PosToken _ TokenKeywordString) -> Variable (Identifier "String") <$ consumeToken
         Just (PosToken _ TokenKeywordOtherwise) -> Variable (Identifier "otherwise") <$ consumeToken
         Just (PosToken _ (TokenNatural n)) -> Literal (LitInt n) <$ consumeToken
-        Just (PosToken _ (TokenFloat n)) -> Literal (LitFloat n) <$ consumeToken
+        Just (PosToken _ (TokenFloat n)) -> Literal (LitFloat (floatFromNumber n)) <$ consumeToken
         Just (PosToken _ (TokenChar c)) -> Literal (LitChar c) <$ consumeToken
         Just (PosToken _ (TokenString s)) -> Literal (LitString s) <$ consumeToken
         Just (PosToken _ (TokenHole mIdent)) -> Hole mIdent <$ consumeToken

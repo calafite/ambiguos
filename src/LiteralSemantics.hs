@@ -6,14 +6,12 @@ module LiteralSemantics (
     powerWithinBounds,
     productWithinBounds,
     literalPatternMatches,
-    literalPatternsEquivalent,
     literalPatternsOverlap,
-    sameFloatForConversion,
 ) where
 
 import AST (Literal (..))
 import Data.Char (chr)
-import GHC.Float (castDoubleToWord64)
+import FloatLiteral (isNaNFloat)
 import GHC.Num.Integer (integerLog2)
 
 {- | the largest number of binary digits that one multiplication or power may ask for.
@@ -57,25 +55,17 @@ characterFromCode code
     | code >= 0xD800 && code <= 0xDFFF = Nothing
     | otherwise = Just (chr (fromInteger code))
 
-{- | compares float terms according to core conversion semantics.
-NaNs convert to NaNs, while signed zeros remain distinct.
--}
-sameFloatForConversion :: Double -> Double -> Bool
-sameFloatForConversion left right = (isNaN left && isNaN right) || castDoubleToWord64 left == castDoubleToWord64 right
-
-{- | checks whether an actual literal selects a literal pattern.
-Float patterns use bitwise equality and reject every NaN.
+{- | tells whether a literal is selected by a literal pattern.
+it is when the two are the same literal. a pattern that is not a number selects nothing, not even itself; no
+source text can write one, and two of them can be merged because they select the same values.
 -}
 literalPatternMatches :: Literal -> Literal -> Bool
-literalPatternMatches (LitFloat actual) (LitFloat pattern) =
-    not (isNaN actual || isNaN pattern) && castDoubleToWord64 actual == castDoubleToWord64 pattern
-literalPatternMatches actual pattern = actual == pattern
+literalPatternMatches actual expected = actual == expected && not (isUndefinedNumber expected)
+  where
+    isUndefinedNumber literal = case literal of
+        LitFloat number -> isNaNFloat number
+        _ -> False
 
--- | reports whether two literal patterns can select the same runtime value.
+-- | tells whether two literal patterns can select the same value.
 literalPatternsOverlap :: Literal -> Literal -> Bool
 literalPatternsOverlap = literalPatternMatches
-
--- | compares pattern literals by their representation, preserving NaN identity.
-literalPatternsEquivalent :: Literal -> Literal -> Bool
-literalPatternsEquivalent (LitFloat left) (LitFloat right) = sameFloatForConversion left right
-literalPatternsEquivalent left right = left == right

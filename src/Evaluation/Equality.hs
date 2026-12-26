@@ -16,7 +16,6 @@ import Evaluation.Eval (evaluate, instantiateClosure, vApp)
 import Evaluation.Quote (quoteNeutralPair)
 import Evaluation.TypeSort (TypeScope, TypeSort (..), enterBinder, nextVariable, outerScope, scopeDepth, typeSort)
 import Evaluation.Value (Closure, Environment, Neutral (..), Value (..))
-import GHC.Float (castDoubleToWord64)
 import Substitution (alphaEquivalent)
 
 {- | tell whether two expressions have one value, given the declared types of the names in scope.
@@ -82,7 +81,6 @@ equalStructure scope v1 v2 = case (v1, v2) of
     (VUniverse i, VUniverse j) -> i == j
     (VVoidType, VVoidType) -> True
     (VPrimType t1, VPrimType t2) -> t1 == t2
-    (VLit (LitFloat a), VLit (LitFloat b)) -> sameFloat a b
     (VLit (LitString s), VCon (Identifier "[]") args)
         | null [v | (Explicit, v) <- args] -> Text.null s
     (VCon (Identifier "[]") args, VLit (LitString s))
@@ -135,9 +133,6 @@ equalEta :: TypeScope -> Visibility -> Maybe Value -> Closure -> Value -> Bool
 equalEta scope visibility domain closure other =
     let argument = nextVariable scope
      in equalVal (enterBinder domain scope) (instantiateClosure closure argument) (vApp visibility other argument)
-
-sameFloat :: Double -> Double -> Bool
-sameFloat a b = (isNaN a && isNaN b) || castDoubleToWord64 a == castDoubleToWord64 b
 
 {- | compare the written domains of two lambdas.
 

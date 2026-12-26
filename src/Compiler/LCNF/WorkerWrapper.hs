@@ -1,5 +1,9 @@
 {-# LANGUAGE OverloadedStrings #-}
 
+-- author: Walter Linhares
+-- created: 2026-12-09
+-- modified: 2026-12-25
+
 -- | Bounded static scalar-argument worker specialization. A saturated direct or
 -- tail call that passes an Int, Float or Char literal after the dictionary
 -- prefix is redirected to a worker that is a copy of the target without those
@@ -29,7 +33,7 @@ import Data.Set (Set)
 import Data.Text (Text)
 import qualified Data.Text as Text
 import Data.Word (Word64)
-import GHC.Float (castDoubleToWord64, castWord64ToDouble)
+import FloatLiteral (floatBits, floatFromBits)
 
 data WorkerWrapperError
     = WorkerWrapperInvalidInput ![LCNFLintError]
@@ -146,14 +150,14 @@ workerName (Identifier target) index = Identifier (target <> workerMarker <> Tex
 scalarConstant :: Literal -> Maybe ScalarConstant
 scalarConstant literal = case literal of
     LitInt n -> Just (ScalarInt n)
-    LitFloat x -> Just (ScalarFloat (castDoubleToWord64 x))
+    LitFloat x -> Just (ScalarFloat (floatBits x))
     LitChar c -> Just (ScalarChar c)
     LitString _ -> Nothing
 
 constantLiteral :: ScalarConstant -> Literal
 constantLiteral constant = case constant of
     ScalarInt n -> LitInt n
-    ScalarFloat bits -> LitFloat (castWord64ToDouble bits)
+    ScalarFloat bits -> LitFloat (floatFromBits bits)
     ScalarChar c -> LitChar c
 
 -- | The specialization key of an exact saturated call, if it has one.

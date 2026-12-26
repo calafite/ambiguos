@@ -1,6 +1,6 @@
 -- author: Walter Linhares
 -- created: 2026-12-07
--- modified: 2026-12-24
+-- modified: 2026-12-25
 
 -- | normalization of source cases into the flat shape the eraser lowers
 -- directly. the matrix compiler is shared with function clauses, so nested
@@ -11,7 +11,7 @@ module Compiler.LIR.DesugarCase
     ) where
 
 import AST (CaseBranch (..), Expression, GuardedRhs (..), Identifier, Literal (..), Pattern (..))
-import PatternMatch (compileCaseBranches)
+import PatternMatch (KnownTrue, compileCaseBranches)
 
 -- | true when a branch has several or guarded right-hand sides or a pattern
 -- that is not a flat constructor, literal, variable or wildcard. where blocks
@@ -36,5 +36,5 @@ caseNeedsDesugaring = any needsDesugaring
         _ -> False
 
 -- | rewrite the branches as nested flat cases on the given scrutinee name.
-desugarCaseBranches :: Identifier -> [CaseBranch] -> Expression
+desugarCaseBranches :: KnownTrue -> Identifier -> [CaseBranch] -> Expression
 desugarCaseBranches = compileCaseBranches

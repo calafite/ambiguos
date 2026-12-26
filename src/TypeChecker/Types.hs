@@ -14,6 +14,7 @@ module TypeChecker.Types (
     Context (..),
     emptyContext,
     freshContext,
+    definedAsTrue,
     claimGlobalNames,
     typeConstructorContext,
     weakHeadNormalType,
@@ -99,6 +100,7 @@ import Evaluation (
     evaluate,
     evaluateWeakHeadNormalForm,
     insertVar,
+    unwrapGlued,
  )
 import Parser (defaultFixityEnv)
 import SourceResolution (separateBinders, separateTelescope)
@@ -592,6 +594,20 @@ lookupVisible :: Identifier -> Context -> Either TypeError Expression
 lookupVisible identifier context
     | Set.member identifier (contextHidden context) && not (isInternalName identifier) = Left (UnboundVariable identifier)
     | otherwise = lookupContext identifier context
+
+{- | tells whether a name has the truth value true by its definition, for the guards of a match.
+a parameter, a partial definition and a name that is still being checked have no definition here.
+-}
+definedAsTrue :: Context -> Identifier -> Bool
+definedAsTrue context name = isTruthValue && isTrue
+  where
+    isTruthValue = fmap withoutLocation (Map.lookup name (contextTypes context)) == Just (Variable (Identifier "Bool"))
+    isTrue = case unwrapGlued (evaluate (contextEnv context) (Variable name)) of
+        VCon (Identifier "True") [] -> True
+        _ -> False
+    withoutLocation expression = case expression of
+        Located _ inner -> withoutLocation inner
+        _ -> expression
 
 {- | returns the canonical global name used by a qualified import.
 unqualified names retain their own identity.

@@ -31,7 +31,6 @@ import Data.Maybe (fromMaybe)
 import Data.Set (Set)
 import qualified Data.Set as Set
 import qualified Data.Text as Text
-import LiteralSemantics (sameFloatForConversion)
 
 type Normalize = StateT Int (Either CoreError)
 
@@ -172,6 +171,7 @@ primitiveArgument env scope form term = do
     reduced <- whnf env scope Set.empty term
     case (form, applicationSpine reduced) of
         (IntegerForm, _) -> pure (IntegerValue <$> integerLiteral reduced)
+        (FloatForm, (Literal (LitFloat number), [])) -> pure (Just (FloatValue number))
         (CharacterForm, (Literal (LitChar character), [])) -> pure (Just (CharacterValue character))
         (BooleanForm, (Global (ConstructorRef (Identifier "Bool") (Identifier name)), [])) -> pure (Just (BooleanValue (name == "True")))
         (NaturalForm, (Global (ConstructorRef (Identifier "Nat") (Identifier "Zero")), [])) -> pure (Just (IntegerValue 0))
@@ -196,6 +196,7 @@ integerLiteral term = case term of
 primitiveTerm :: GlobalEnv -> PrimitiveValue -> Maybe Term
 primitiveTerm env value = case value of
     IntegerValue number -> Just (Literal (LitInt number))
+    FloatValue number -> Just (Literal (LitFloat number))
     BooleanValue truth -> booleanConstructor env truth
     CharacterValue character -> Just (Literal (LitChar character))
     TextValue text -> Just (Literal (LitString text))
@@ -331,14 +332,14 @@ the core from reading a type, so an open question is asked once more after it.
 conv :: GlobalEnv -> Scope -> Set Identifier -> Set Identifier -> Term -> Term -> Normalize Bool
 conv env scope unfoldedL unfoldedR left right = do
     tick
-    if sameCoreTerm left right
+    if left == right
         then pure True
         else do
             before <- compareAsProofs env scope left right
             settledBy before $ do
                 (l, reducedL) <- whnfNoDelta env scope left
                 (r, reducedR) <- whnfNoDelta env scope right
-                if sameCoreTerm l r
+                if l == r
                     then pure True
                     else do
                         after <- if before == NotReadable then compareAsProofs env scope l r else pure before
@@ -379,7 +380,7 @@ convStructure env scope unfoldedL unfoldedR l r =
         tick
         (l'', reducedL) <- whnfNoDelta env scope l'
         (r'', reducedR) <- whnfNoDelta env scope r'
-        if sameCoreTerm l'' r''
+        if l'' == r''
             then pure True
             else convStructure env scope (if reducedL then Set.empty else nextL) (if reducedR then Set.empty else nextR) l'' r''
 
@@ -403,7 +404,7 @@ convStructure env scope unfoldedL unfoldedR l r =
                 &&^ conv env scope Set.empty Set.empty s1 s2
                 &&^ conv env scope Set.empty Set.empty m1 m2
                 &&^ allM (uncurry (sameAlt s1)) (zip alts1 alts2)
-        _ -> pure (sameCoreTerm l r)
+        _ -> pure (l == r)
 
     -- | tells whether a term is built by a constructor of lists.
     isListCell term = case applicationSpine term of
@@ -423,8 +424,6 @@ convStructure env scope unfoldedL unfoldedR l r =
             | r1 == r2 && c1 == c2 -> do
                 inner <- alternativeScope env scope scrutinee r1 c1
                 conv env inner unfoldedL unfoldedR b1 b2
-        (LiteralAlt (LitFloat a) b1, LiteralAlt (LitFloat b) b2)
-            | sameFloat a b -> conv env scope unfoldedL unfoldedR b1 b2
         (LiteralAlt l1 b1, LiteralAlt l2 b2)
             | l1 == l2 -> conv env scope unfoldedL unfoldedR b1 b2
         (DefaultAlt b1, DefaultAlt b2) -> conv env scope unfoldedL unfoldedR b1 b2
@@ -543,49 +542,6 @@ sortIsProposition env locals ty = case inferSort env locals ty of
 liftCore :: Either CoreError a -> Normalize a
 liftCore = either (StateT . const . Left) pure
 
--- | compare two floats exactly as definitional equality does, bit for bit.
-sameFloat :: Double -> Double -> Bool
-sameFloat = sameFloatForConversion
-
--- | compare core terms structurally, including distinct proposition and type sorts.
-sameCoreTerm :: Term -> Term -> Bool
-sameCoreTerm left right = case (left, right) of
-    (Bound i, Bound j) -> i == j
-    (Global a, Global b) -> a == b
-    (Prop, Prop) -> True
-    (Sort a, Sort b) -> a == b
-    (Lambda v1 d1 b1, Lambda v2 d2 b2) -> v1 == v2 && sameCoreTerm d1 d2 && sameCoreTerm b1 b2
-    (Application v1 f1 a1, Application v2 f2 a2) -> v1 == v2 && sameCoreTerm f1 f2 && sameCoreTerm a1 a2
-    (Pi v1 d1 b1, Pi v2 d2 b2) -> v1 == v2 && sameCoreTerm d1 d2 && sameCoreTerm b1 b2
-    (Let t1 v1 b1, Let t2 v2 b2) -> sameCoreTerm t1 t2 && sameCoreTerm v1 v2 && sameCoreTerm b1 b2
-    (Literal (LitFloat a), Literal (LitFloat b)) -> sameFloat a b
-    (Literal a, Literal b) -> a == b
-    (PrimitiveType a, PrimitiveType b) -> a == b
-    (PrimitiveOp a, PrimitiveOp b) -> a == b
-    (Identity, Identity) -> True
-    (Reflexivity, Reflexivity) -> True
-    (J, J) -> True
-    (Quotient a, Quotient b) -> a == b
-    (Axiom a, Axiom b) -> a == b
-    (Void, Void) -> True
-    (Abort, Abort) -> True
-    (ByRun a, ByRun b) -> sameCoreTerm a b
-    (Case s1 m1 alts1, Case s2 m2 alts2) ->
-        sameCoreTerm s1 s2
-            && sameCoreTerm m1 m2
-            && length alts1 == length alts2
-            && and (zipWith sameCaseAlt alts1 alts2)
-    _ -> False
-
-sameCaseAlt :: CaseAlt -> CaseAlt -> Bool
-sameCaseAlt left right = case (left, right) of
-    (ConstructorAlt r1 c1 b1, ConstructorAlt r2 c2 b2) -> r1 == r2 && c1 == c2 && sameCoreTerm b1 b2
-    (LiteralAlt (LitFloat a) b1, LiteralAlt (LitFloat b) b2) -> sameFloat a b && sameCoreTerm b1 b2
-    (LiteralAlt l1 b1, LiteralAlt l2 b2) -> l1 == l2 && sameCoreTerm b1 b2
-    (DefaultAlt b1, DefaultAlt b2) -> sameCoreTerm b1 b2
-    (ReflAlt b1, ReflAlt b2) -> sameCoreTerm b1 b2
-    _ -> False
-
 -- | decide conversion of two closed terms. a free variable has no known type
 -- here, so proof irrelevance never applies to a term that mentions one.
 convertible :: GlobalEnv -> Term -> Term -> Either CoreError Bool
@@ -679,7 +635,7 @@ infer env locals term = case term of
             trueRef = ConstructorRef boolName (Identifier "True")
         checkBuiltinData env boolName
         check env [] body boolType
-        if any (sameCoreTerm body) (Map.elems (globalRunFacts env))
+        if body `elem` Map.elems (globalRunFacts env)
             then pure (identityApplied boolType body (Global trueRef))
             else Left (UnrecordedByRunFact body)
     Case scrutinee motive alternatives ->

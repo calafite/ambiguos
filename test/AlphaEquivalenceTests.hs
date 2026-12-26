@@ -17,7 +17,7 @@ import AST (CaseBranch (..), Clause (..), Expression (..), Guard (..), GuardedRh
 import qualified Data.Map.Strict as Map
 import Data.Text (Text)
 import qualified Data.Text as Text
-import PatternMatch (compileClauses)
+import PatternMatch (compileClauses, noKnownGuard)
 import ProbeSupport (assertProbes)
 import Substitution (alphaEquivalent, substitute, substituteAll)
 import Support (assert)
@@ -143,7 +143,7 @@ testCompiledRows = mapM_ compiled rows
         ]
     later = row [GuardedRhs [] (Variable field)] []
     compiled (label, clause) =
-        assert (and [alphaEquivalent (compileClauses Nothing [clause (numbered number), later]) (compileClauses Nothing [clause (numbered (-60)), later]) | number <- [-9 .. -6]]) (label ++ ": a compiled row depends on the names of its binders")
+        assert (and [alphaEquivalent (compileClauses noKnownGuard Nothing [clause (numbered number), later]) (compileClauses noKnownGuard Nothing [clause (numbered (-60)), later]) | number <- [-9 .. -6]]) (label ++ ": a compiled row depends on the names of its binders")
 
 -- | functions that take one field of a pair, after some arguments that they do not use.
 taking :: Text -> Text -> Int -> Text

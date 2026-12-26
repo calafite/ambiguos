@@ -52,6 +52,7 @@ import TypeChecker.Types (
     TypeDiagnostic,
     TypeError (..),
     claimGlobalNames,
+    definedAsTrue,
     extendContextDefinition,
     extendContextPartialDefinition,
     extendContextType,
@@ -275,7 +276,7 @@ checkFunctionDefinitionResolved isPartial context name maybeDeclaredType clauses
         firstClause : _
             | Just clause <- List.find ((/= length (clausePats firstClause)) . length . clausePats) clauses ->
                 Left (plainDiagnostic (ArityMismatch name (length (clausePats firstClause)) (length (clausePats clause))))
-            | otherwise -> checkDefinitionWith isPartial context name maybeDeclaredType (`compileClauses` clauses)
+            | otherwise -> checkDefinitionWith isPartial context name maybeDeclaredType (\declared -> compileClauses (definedAsTrue context) declared clauses)
 
 {- | elaborates a declared type using the context's local telescope.
 source references are resolved before universe and meta constraints are created.

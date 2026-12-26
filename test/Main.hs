@@ -67,6 +67,8 @@ import InferenceTests (testInference)
 import IdentityTests (testIdentity)
 import InjectivityTests (testInjectivity)
 import IrrelevanceTests (testIrrelevance)
+import ClauseMeaningTests (testClauseMeaning)
+import FloatLiteralTests (testFloatLiterals)
 import LocalDefinitionTests (testLocalDefinitions)
 import MetavariableScopeTests (testMetavariableScope)
 import ModuleMergeTests (testModuleMerge)
@@ -196,6 +198,8 @@ main = do
     testUnsolvedImplicit preludeContext
     testMetavariableScope preludeContext
     testLocalDefinitions preludeContext
+    testFloatLiterals
+    testClauseMeaning preludeContext
     testRegressions preludeContext
     testProperties preludeContext
     putStrLn "ok"

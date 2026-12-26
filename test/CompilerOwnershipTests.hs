@@ -1,5 +1,9 @@
 {-# LANGUAGE OverloadedStrings #-}
 
+-- author: Walter Linhares
+-- created: 2026-12-08
+-- modified: 2026-12-25
+
 module CompilerOwnershipTests (testCompilerOwnership) where
 
 import AST (Identifier (..), Literal (..), PrimOp (..))
@@ -15,7 +19,7 @@ import Compiler.LIR (LPrimOp (..))
 import Compiler.LIR.Eval (EvalError (..))
 import qualified Data.Map.Strict as Map
 import qualified Data.Text as Text
-import Support (assert)
+import Support (assert, floatLiteral)
 
 var :: Int -> VarId
 var = VarId
@@ -241,11 +245,11 @@ testReferenceCountInsertion = do
         )
         "a jump transfers its arguments, releases old join values and keeps the outer owners"
 
-    let floatFn = declaration "floatFn" [param 0] (CLet (param 1) (LValPrim (LPrimPure FloatAdd) [local 0, ALit (LitFloat 1.5)]) (returning 1))
+    let floatFn = declaration "floatFn" [param 0] (CLet (param 1) (LValPrim (LPrimPure FloatAdd) [local 0, ALit (floatLiteral 1.5)]) (returning 1))
         stringFn = declaration "stringFn" [param 0] (CLet (param 1) (LValCtor succTag [ALit (LitString "s")]) (returning 1))
     assert
         ( countedBody [floatFn] "floatFn"
-            == Just (CLet (param 2) (LValArg (ALit (LitFloat 1.5))) (CLet (param 1) (LValPrim (LPrimPure FloatAdd) [local 0, local 2]) (dec 2 (returning 1))))
+            == Just (CLet (param 2) (LValArg (ALit (floatLiteral 1.5))) (CLet (param 1) (LValPrim (LPrimPure FloatAdd) [local 0, local 2]) (dec 2 (returning 1))))
         )
         "a float borrowed by a primitive is materialized and released"
     assert

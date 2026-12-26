@@ -17,8 +17,9 @@ import qualified Data.Set as Set
 
 import Evaluation (Value (..), emptyEnvironment, environmentNames, evaluate, insertVar, quote)
 import Evaluation.Strict (StrictValue (..), evalStrictClosed)
+import FloatLiteral (floatFromNumber)
 import Parser (parseProgram)
-import PatternMatch (compileCaseBranches, compileClauses)
+import PatternMatch (compileCaseBranches, compileClauses, noKnownGuard)
 import Substitution (alphaEquivalent, freeVariables, freshIdentifier, freshLocalIdentifier)
 import TypeChecker (Context (..), Goal (..), checkStatements, emptyContext, synthesize)
 import TypeChecker.Declarations.Data (checkDataDeclaration, checkMutualDataDeclarationsElab)
@@ -325,7 +326,7 @@ generated pattern names must not remain ordinary source identifiers.
 verifyGeneratedPatternIdentity :: IO ()
 verifyGeneratedPatternIdentity = do
     let clause = Clause (Identifier "match") [PatWild] [GuardedRhs [] (Literal (LitInt 1))] []
-    case compileClauses Nothing [clause] of
+    case compileClauses noKnownGuard Nothing [clause] of
         Lambda _ binder _ _ ->
             assertCondition (isJust (identifierLocalId binder)) "pattern expansion assigns a typed binder id"
         _ -> fail "pattern compilation did not produce its argument lambda"
@@ -336,7 +337,7 @@ all field binders in one branch must be distinct from one another.
 verifyGeneratedConstructorIdentity :: IO ()
 verifyGeneratedConstructorIdentity = do
     let branch = CaseBranch (PatCon (Identifier "Pair") [PatWild, PatWild]) [GuardedRhs [] (Literal (LitInt 1))] []
-    case compileCaseBranches (Identifier "subject") [branch] of
+    case compileCaseBranches noKnownGuard (Identifier "subject") [branch] of
         Case _ _ [CaseBranch (PatCon _ [PatVar first, PatVar second]) _ _] -> do
             assertCondition (isJust (identifierLocalId first)) "first generated field binder has an id"
             assertCondition (isJust (identifierLocalId second)) "second generated field binder has an id"
@@ -357,7 +358,7 @@ verifyGeneratedBindersAvoidSignatureIds = do
                 (Pi Explicit (Identifier "input") (PrimType PTInt) (PrimType PTInt))
         pattern = PatCon (Identifier "Pair") [PatWild, PatWild]
         clause = Clause (Identifier "inspect") [pattern] [GuardedRhs [] (Literal (LitInt 1))] []
-    case compileClauses (Just signature) [clause] of
+    case compileClauses noKnownGuard (Just signature) [clause] of
         Lambda
             Implicit
             compiledBinder
@@ -414,7 +415,7 @@ verifyOuterAccess = do
                     )
                     (PrimType PTFloat)
                 )
-                (Literal (LitFloat 2.5))
+                (Literal (LitFloat (floatFromNumber 2.5)))
     assertCondition (evaluate emptyEnvironment applied == VLit (LitInt 41)) "the outer local remains accessible under a shadowing type binder"
 
 {- | checks a case branch retains an outer local through pattern binding.
@@ -745,7 +746,7 @@ verifyShadowedOtherwiseGuard :: IO ()
 verifyShadowedOtherwiseGuard = do
     let localOtherwise = localIdentifier (LocalId 990) (Identifier "otherwise")
         clause = Clause (Identifier "guarded") [PatWild] [GuardedRhs [BoolGuard (Variable localOtherwise)] (Literal (LitInt 1))] []
-        compiled = compileClauses Nothing [clause]
+        compiled = compileClauses noKnownGuard Nothing [clause]
     assertCondition (Set.member localOtherwise (freeVariables compiled)) "the local otherwise remains referenced by the guard"
 
 {- | rejects a second top-level definition after another declaration intervenes.

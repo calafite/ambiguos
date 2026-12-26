@@ -2,7 +2,7 @@
 
 -- author: Walter Linhares
 -- created: 2026-12-24
--- modified: 2026-12-24
+-- modified: 2026-12-25
 
 {- | the calls that a group of definitions makes to its own members, and what is known of the size of each argument.
 
@@ -38,7 +38,7 @@ import AST (
 import qualified Data.Map.Strict as Map
 import Data.Maybe (fromMaybe)
 import qualified Data.Set as Set
-import PatternMatch (compileClauses)
+import PatternMatch (compileClauses, noKnownGuard)
 import Substitution (freeVariables, patternBindings, statementBindings, substitute)
 import TypeChecker.Meta (stripLocated, unfoldApp)
 import TypeChecker.RecursionFailure (RejectedArgument (..), SizeFailure (..))
@@ -306,8 +306,8 @@ branchCalls scope target (CaseBranch pattern results wheres) =
 statementCalls :: Scope -> Statement -> [CallSite]
 statementCalls scope statement = case statement of
     Definition _ _ signature body -> foldMap (callsIn scope) signature ++ callsIn scope body
-    FunctionDefinition _ _ signature clauses -> foldMap (callsIn scope) signature ++ callsIn scope (compileClauses signature clauses)
-    FunctionClause clause -> callsIn scope (compileClauses Nothing [clause])
+    FunctionDefinition _ _ signature clauses -> foldMap (callsIn scope) signature ++ callsIn scope (compileClauses noKnownGuard signature clauses)
+    FunctionClause clause -> callsIn scope (compileClauses noKnownGuard Nothing [clause])
     TypeSignature _ signature -> callsIn scope signature
     Evaluation expression -> callsIn scope expression
     _ -> []

@@ -11,7 +11,7 @@ import Core.Syntax (CaseAlt (..), DataDecl (..), GlobalEnv (..), GlobalRef (..),
 import qualified Data.Map.Strict as Map
 import GHC.Float (castWord64ToDouble)
 import StandardData (declarationOf)
-import Support (assert)
+import Support (assert, floatLiteral)
 
 int, float, char, stringType :: Term
 int = PrimitiveType PTInt
@@ -88,14 +88,14 @@ testCoreSpecialCase = do
             Left _ -> False
         )
         "an exact integer pattern refines an open dependent branch"
-    let negativeZero = Literal (LitFloat (-0.0))
-        positiveZero = Literal (LitFloat 0.0)
+    let negativeZero = Literal (floatLiteral (-0.0))
+        positiveZero = Literal (floatLiteral 0.0)
         floatMotive = Lambda Explicit float (identityOf float (Bound 0) (Bound 0))
         signedZeroCase =
             Case
                 negativeZero
                 floatMotive
-                [ LiteralAlt (LitFloat 0.0) (apply (apply Reflexivity float) positiveZero)
+                [ LiteralAlt (floatLiteral 0.0) (apply (apply Reflexivity float) positiveZero)
                 , DefaultAlt (apply (apply Reflexivity float) negativeZero)
                 ]
         signedZeroType = identityOf float negativeZero negativeZero
@@ -114,16 +114,16 @@ testCoreSpecialCase = do
     assert (failure [DefaultAlt (lit 1), DefaultAlt (lit 2)] == Left MultipleDefaultAlternatives) "two defaults are reported"
     assert (failure [LiteralAlt (LitInt 0) (lit 1), LiteralAlt (LitInt 0) (lit 2), DefaultAlt (lit 3)] == Left (DuplicateLiteralAlternative (LitInt 0))) "a duplicate literal is reported"
     assert
-        (either (const False) (const True) (infers (floatCase (Literal (LitFloat 1)) [LiteralAlt (LitFloat 0) (lit 1), LiteralAlt (LitFloat (-0.0)) (lit 2), DefaultAlt (lit 3)])))
+        (either (const False) (const True) (infers (floatCase (Literal (floatLiteral 1)) [LiteralAlt (floatLiteral 0) (lit 1), LiteralAlt (floatLiteral (-0.0)) (lit 2), DefaultAlt (lit 3)])))
         "signed-zero patterns do not overlap"
-    let nanAlternatives = [LiteralAlt (LitFloat nan) (lit 1), LiteralAlt (LitFloat nan) (lit 2), DefaultAlt (lit 3)]
-    assert (either (const False) (const True) (infers (floatCase (Literal (LitFloat 1)) nanAlternatives))) "NaN patterns never overlap"
-    assert (same (floatCase (Literal (LitFloat nan)) nanAlternatives) (lit 3)) "a NaN scrutinee reaches the default"
-    assert (same (floatCase (Literal (LitFloat (-0.0))) [LiteralAlt (LitFloat 0) (lit 1), DefaultAlt (lit 2)]) (lit 2)) "negative zero does not match positive zero"
+    let nanAlternatives = [LiteralAlt (floatLiteral nan) (lit 1), LiteralAlt (floatLiteral nan) (lit 2), DefaultAlt (lit 3)]
+    assert (either (const False) (const True) (infers (floatCase (Literal (floatLiteral 1)) nanAlternatives))) "NaN patterns never overlap"
+    assert (same (floatCase (Literal (floatLiteral nan)) nanAlternatives) (lit 3)) "a NaN scrutinee reaches the default"
+    assert (same (floatCase (Literal (floatLiteral (-0.0))) [LiteralAlt (floatLiteral 0) (lit 1), DefaultAlt (lit 2)]) (lit 2)) "negative zero does not match positive zero"
     assert (failure [LiteralAlt (LitChar 'a') (lit 1), DefaultAlt (lit 2)] == Left (LiteralAlternativeType (LitChar 'a') int char)) "a pattern of the wrong type is reported"
     assert (failure [DefaultAlt (lit 1), ConstructorAlt (ConstructorRef (Identifier "Nat") (Identifier "Zero")) 0 (lit 1)] == Left (CaseAlternativeForm (ConstructorAlt (ConstructorRef (Identifier "Nat") (Identifier "Zero")) 0 (lit 1)))) "a constructor alternative in a literal case is reported"
     assert (failure [DefaultAlt (lit 1), ReflAlt (lit 1)] == Left (CaseAlternativeForm (ReflAlt (lit 1)))) "a reflexivity alternative in a literal case is reported"
-    assert (case failure [LiteralAlt (LitInt 0) (Literal (LitFloat 1.5)), DefaultAlt (lit 2)] of Left (TypeMismatch _ _) -> True; _ -> False) "a branch of the wrong type is rejected"
+    assert (case failure [LiteralAlt (LitInt 0) (Literal (floatLiteral 1.5)), DefaultAlt (lit 2)] of Left (TypeMismatch _ _) -> True; _ -> False) "a branch of the wrong type is rejected"
     assert (infers (Case (lit 0) (Lambda Implicit int int) alternatives) == Left (CaseMotiveVisibility 0 Explicit Implicit)) "a motive with the wrong visibility is rejected"
     assert (infers (Case (lit 0) (Lambda Explicit float int) alternatives) == Left (CaseMotiveDomain 0 int float)) "a motive with the wrong domain is rejected"
     assert (infers (Case (lit 0) (Lambda Explicit int (lit 1)) alternatives) == Left (CaseMotiveResultNotType (ExpectedSort int))) "a motive that does not return a type is rejected"
@@ -163,7 +163,7 @@ testCoreSpecialCase = do
     assert (infers (reflCase (Lambda Explicit float (Lambda Explicit float int)) proof [ReflAlt (lit 5)]) == Left (CaseMotiveDomain 0 int float)) "the right-hand side binder must have the identity's type"
     assert (infers (reflCase (Lambda Explicit int (Lambda Explicit int int)) proof [ReflAlt (lit 5)]) == Left (CaseMotiveDomain 1 (identityOf int (lit 1) (Bound 0)) int)) "the proof binder must be the identity"
     assert (infers (reflCase (Lambda Explicit int (Lambda Explicit (identityOf int (lit 1) (Bound 0)) (lit 1))) proof [ReflAlt (lit 5)]) == Left (CaseMotiveResultNotType (ExpectedSort int))) "an equality motive must return a type"
-    assert (case infers (reflCase simpleMotive proof [ReflAlt (Literal (LitFloat 1.5))]) of Left (TypeMismatch _ _) -> True; _ -> False) "a reflexivity branch of the wrong type is rejected"
+    assert (case infers (reflCase simpleMotive proof [ReflAlt (Literal (floatLiteral 1.5))]) of Left (TypeMismatch _ _) -> True; _ -> False) "a reflexivity branch of the wrong type is rejected"
     let openProof = Case (Bound 0) simpleMotive [ReflAlt (lit 5)]
     assert (either (const False) (\ty -> same ty (Pi Explicit (identityOf int (lit 1) (lit 1)) int)) (infers (Lambda Explicit (identityOf int (lit 1) (lit 1)) openProof))) "an equality case on a variable checks under a binder"
     assert (weakHeadNormalize environment openProof == Right openProof) "an equality case on a variable stays stuck"

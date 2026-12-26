@@ -1,5 +1,9 @@
 {-# LANGUAGE OverloadedStrings #-}
 
+-- author: Walter Linhares
+-- created: 2026-12-08
+-- modified: 2026-12-25
+
 module CompilerSimplifyTests (testCompilerSimplify) where
 
 import AST (Identifier (..), Literal (..), PrimOp (..))
@@ -11,7 +15,7 @@ import Compiler.LCNF.Specialize (SpecializeStats (..), specializeDictionaries)
 import Compiler.LIR (LPrimOp (..))
 import qualified Data.Map.Strict as Map
 import qualified Data.Text as Text
-import Support (assert)
+import Support (assert, floatLiteral)
 
 var :: Int -> VarId
 var = VarId
@@ -140,7 +144,7 @@ testCompilerSimplify = do
     assert (simplifyLCNF unusedIntFold == Left (SimplifyInvalid [LCNFInvalidPrimitive (ident "f") (LPrimPure IntFold)])) "IntFold is rejected by lint rather than dropped"
 
     -- limits
-    let floats = CLet (param 1) (prim FloatAdd [ALit (LitFloat 1.5), ALit (LitFloat 2.5)]) (returning 1)
+    let floats = CLet (param 1) (prim FloatAdd [ALit (floatLiteral 1.5), ALit (floatLiteral 2.5)]) (returning 1)
     assert (run floats == Just (floats, stats 0 0 0 0)) "float arithmetic is not folded"
     let overPower = CLet (param 1) (prim IntPow [lit 2, lit 257]) (returning 1)
         wideBase = CLet (param 1) (prim IntPow [lit (2 ^ (100 :: Int)), lit 100]) (returning 1)

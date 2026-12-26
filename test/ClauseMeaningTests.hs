@@ -1,0 +1,138 @@
+{-# LANGUAGE OverloadedStrings #-}
+
+-- author: Walter Linhares
+-- created: 2026-12-25
+-- modified: 2026-12-25
+
+{- | the clauses of a function, the branches of a case and a run mean the same.
+
+clauses and nested patterns are compiled to flat matches for the checkers, and a run reads them as they
+are written. a compilation that takes two literals for one, or a guard for true because of its name, makes
+the core compute another value than the run whose result it believes.
+-}
+module ClauseMeaningTests (testClauseMeaning) where
+
+import AST (Identifier (..))
+import Core.Lower (lowerCheckedContext)
+import Core.Syntax (GlobalEnv (..), GlobalRef (..), Term (..))
+import Core.Validate (validateClosedGlobalEnv)
+import Data.Either (isLeft)
+import qualified Data.Map.Strict as Map
+import Data.Text (Text)
+import qualified Data.Text as Text
+import ProbeSupport (assertProbes, checkText)
+import Support (assert, orFail)
+import TypeChecker (Context, emptyContext)
+
+-- | zeros, guards and forged facts, over the prelude and in files of their own.
+testClauseMeaning :: Context -> IO ()
+testClauseMeaning preludeContext = do
+    assertProbes preludeContext truePrograms falsePrograms
+    assertProbes emptyContext ownTruePrograms ownFalsePrograms
+    _ <- checkText "an equation between the zeros is impossible" preludeContext "apart :: Id Float 0.0 (-0.0) -> Void\napart p = case p of {}\n"
+    testComputedFact preludeContext
+
+-- | a function by clauses and the same function by a case, on two zeros that a comparison of numbers calls equal.
+zeros :: Text
+zeros =
+    Text.unlines
+        [ "byClauses :: Maybe Float -> Bool"
+        , "byClauses (Just (-0.0)) = False"
+        , "byClauses (Just 0.0) = True"
+        , "byClauses _ = False"
+        , ""
+        , "byCase :: Maybe Float -> Bool"
+        , "byCase x = case x of { Just (-0.0) -> False; Just 0.0 -> True; _ -> False }"
+        , ""
+        , "columns :: Float -> Bool -> Nat"
+        , "columns 0.0 True = Zero"
+        , "columns (-0.0) _ = Succ Zero"
+        , "columns 0.0 False = Succ (Succ Zero)"
+        , "columns _ _ = Succ (Succ (Succ Zero))"
+        , ""
+        , "both :: Pair Float Float -> Nat"
+        , "both (Pair 0.0 (-0.0)) = Zero"
+        , "both (Pair (-0.0) 0.0) = Succ Zero"
+        , "both (Pair (whole@(-0.0)) (-0.0)) = Succ (Succ Zero)"
+        , "both _ = Succ (Succ (Succ Zero))"
+        , ""
+        ]
+
+-- | what the functions above give, by computation and by a run.
+truePrograms :: [(String, Text)]
+truePrograms =
+    [ holds "clauses on the positive zero" "Bool" "(byClauses (Just 0.0))" "True"
+    , holds "clauses on the negative zero" "Bool" "(byClauses (Just (-0.0)))" "False"
+    , holds "a case on the positive zero" "Bool" "(byCase (Just 0.0))" "True"
+    , holds "a case on the negative zero" "Bool" "(byCase (Just (-0.0)))" "False"
+    , holds "two columns, the third clause" "Nat" "(columns 0.0 False)" "(Succ (Succ Zero))"
+    , holds "two columns, the second clause" "Nat" "(columns (-0.0) True)" "(Succ Zero)"
+    , holds "two zeros, the second clause" "Nat" "(both (Pair (-0.0) 0.0))" "(Succ Zero)"
+    , holds "two zeros, the third clause" "Nat" "(both (Pair (-0.0) (-0.0)))" "(Succ (Succ Zero))"
+    , holds "two zeros, no clause" "Nat" "(both (Pair 0.0 0.0))" "(Succ (Succ (Succ Zero)))"
+    , ("a run of the clauses", zeros <> "yes :: Id Bool (byClauses (Just 0.0)) True\nyes = byRun (byClauses (Just 0.0))\n")
+    , ("a guard of the prelude", "pick :: Bool -> Nat\npick b\n    | b = Zero\n    | otherwise = Succ Zero\n\nyes :: Id Nat (pick False) (Succ Zero)\nyes = Refl Nat (pick False)\n")
+    , ("a guard that is an own name for true", "always :: Bool\nalways = True\n\npick :: Bool -> Nat\npick b\n    | b = Zero\n    | always = Succ Zero\n\nyes :: Id Nat (pick False) (Succ Zero)\nyes = Refl Nat (pick False)\n")
+    ]
+  where
+    holds label resultType value expected = (label, zeros <> "yes :: Id " <> resultType <> " " <> value <> " " <> expected <> "\nyes = Refl " <> resultType <> " " <> value <> "\n")
+
+-- | what a compilation that merges the zeros would prove.
+falsePrograms :: [(String, Text, Text)]
+falsePrograms =
+    [ claims "clauses on the positive zero" "Bool" "(byClauses (Just 0.0))" "False"
+    , claims "a case on the positive zero" "Bool" "(byCase (Just 0.0))" "False"
+    , claims "two columns" "Nat" "(columns 0.0 False)" "(Succ Zero)"
+    , claims "two zeros" "Nat" "(both (Pair (-0.0) 0.0))" "(Succ (Succ (Succ Zero)))"
+    , ("an equation between a zero and itself is impossible", "apart :: Id Float 0.0 0.0 -> Void\napart p = case p of {}\n", "")
+    , ("the zeros are one number", "same :: Id Float 0.0 (-0.0)\nsame = Refl Float 0.0\n", "Type mismatch")
+    ]
+  where
+    claims label resultType value wrong = (label, zeros <> "no :: Id " <> resultType <> " " <> value <> " " <> wrong <> "\nno = Refl " <> resultType <> " " <> value <> "\n", "Type mismatch")
+
+-- | a file without the prelude, in which the usual name of the last guard is false.
+ownGuard :: Text
+ownGuard =
+    Text.unlines
+        [ "data Bool = False | True"
+        , ""
+        , "otherwise = False"
+        , ""
+        , "byClauses :: Bool -> Bool"
+        , "byClauses True | otherwise = False"
+        , "byClauses _ = True"
+        , ""
+        , "byCase :: Bool -> Bool"
+        , "byCase b = case b of { True | otherwise -> False; _ -> True }"
+        , ""
+        ]
+
+-- | the functions fall through the guard that is false.
+ownTruePrograms :: [(String, Text)]
+ownTruePrograms =
+    [ ("clauses with a guard that is false", ownGuard <> "yes :: Id Bool (byClauses True) True\nyes = Refl Bool (byClauses True)\n")
+    , ("a run of clauses with a guard that is false", ownGuard <> "yes :: Id Bool (byClauses True) True\nyes = byRun (byClauses True)\n")
+    , ("a run of a case with a guard that is false", ownGuard <> "yes :: Id Bool (byCase True) True\nyes = byRun (byCase True)\n")
+    , ("a case with a guard that is false", ownGuard <> "yes :: Id Bool (byCase True) True\nyes = Refl Bool (byCase True)\n")
+    ]
+
+-- | what a compilation that takes the guard for true would prove or accept.
+ownFalsePrograms :: [(String, Text, Text)]
+ownFalsePrograms =
+    [ ("clauses with a guard that is false", ownGuard <> "no :: Id Bool (byClauses True) False\nno = Refl Bool (byClauses True)\n", "Type mismatch")
+    , ("a case with a guard that is false", ownGuard <> "no :: Id Bool (byCase True) False\nno = Refl Bool (byCase True)\n", "Type mismatch")
+    ]
+
+{- | the core computes the statement of a run fact when it can, and refuses the fact when it finds false.
+the facts are put into the lowered module, so neither the elaborator nor the run takes part. a run that
+is too long for the core is what these facts are for, so the core only has nothing to say about it.
+-}
+testComputedFact :: Context -> IO ()
+testComputedFact preludeContext = do
+    checked <- checkText "the module of the fact" preludeContext "flag :: Bool\nflag = True\n\nother :: Bool\nother = not flag\n\ncountDown :: Int -> Int\ncountDown n = if n <= 0 then n else countDown (n - 1)\n\nlong :: Bool\nlong = countDown 5000 == 0\n\nstuck :: Bool -> Bool\nstuck b = b\n"
+    environment <- orFail "the lowered module of the fact" (lowerCheckedContext checked)
+    let verdict name = validateClosedGlobalEnv environment{globalRunFacts = Map.singleton (Identifier "fact") (Global (DefinitionRef (Identifier name)))}
+    assert (verdict "flag" == Right ()) ("a true fact is refused: " ++ show (verdict "flag"))
+    assert (verdict "long" == Right ()) ("a fact that the core cannot compute is refused: " ++ show (verdict "long"))
+    assert (isLeft (verdict "other")) "a fact that the core computes to false is believed"
+    assert (isLeft (verdict "stuck")) "a fact about a function is believed"

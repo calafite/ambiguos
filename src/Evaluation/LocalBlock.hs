@@ -22,7 +22,7 @@ import qualified Data.Map.Strict as Map
 import Data.Maybe (listToMaybe, mapMaybe)
 import Data.Set (Set)
 import qualified Data.Set as Set
-import PatternMatch (compileClauses)
+import PatternMatch (compileClauses, noKnownGuard)
 import Substitution (freeVariables)
 
 -- | one definition of a block, with its clauses compiled to an expression.
@@ -37,8 +37,8 @@ data LocalDefinition = LocalDefinition
 localDefinition :: Statement -> Maybe LocalDefinition
 localDefinition statement = case statement of
     Definition isPartial name declared body -> Just (LocalDefinition isPartial name declared body)
-    FunctionDefinition isPartial name declared clauses -> Just (LocalDefinition isPartial name declared (compileClauses declared clauses))
-    FunctionClause clause -> Just (LocalDefinition False (clauseName clause) Nothing (compileClauses Nothing [clause]))
+    FunctionDefinition isPartial name declared clauses -> Just (LocalDefinition isPartial name declared (compileClauses noKnownGuard declared clauses))
+    FunctionClause clause -> Just (LocalDefinition False (clauseName clause) Nothing (compileClauses noKnownGuard Nothing [clause]))
     _ -> Nothing
 
 -- | the names of a block that their own definition uses, directly or through other definitions of the block.

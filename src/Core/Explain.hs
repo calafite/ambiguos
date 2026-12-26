@@ -69,6 +69,7 @@ explainCoreError coreError = case coreError of
     MissingReflAlternative -> "a match on an identity proof has no alternative for reflexivity"
     DuplicateReflAlternative -> "a match on an identity proof has two alternatives for reflexivity"
     ByRunNotClosed expression -> "a byRun expression is not closed: " <> termText expression
+    ByRunComputesFalse expression -> "a run gave True for this expression, and the core computes it to False: " <> termText expression
     UnrecordedByRunFact expression -> "no run fact is recorded for the byRun expression " <> termText expression
     InvalidCharacter code -> "the code point " <> Text.pack (show code) <> " is a surrogate and not a character"
     NonstandardData name -> "the datatype '" <> prettyIdentifier name <> "' is not the one that literals and primitive operations use"

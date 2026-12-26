@@ -14,7 +14,7 @@ import Compiler.LIR.Pretty (renderLModule)
 import qualified Data.Map.Strict as Map
 import qualified Data.Text as Text
 import GHC.Float (castWord64ToDouble)
-import Support (assert)
+import Support (assert, floatLiteral)
 
 tagFalse, tagTrue, tagZero, tagSucc :: LConTag
 tagFalse = LConTag 0 (Identifier "False") 0
@@ -73,11 +73,11 @@ testCompilerLIR = do
             == [LintDuplicateLiteralAlternative d (LitInt 1)]
         )
         "duplicate literal alternative"
-    let nan = LitFloat (castWord64ToDouble 0x7FF8000000000000)
+    let nan = floatLiteral (castWord64ToDouble 0x7FF8000000000000)
         floatCase literals = lintErrors (LCase (int 1) [LAltLit literal (int 0) | literal <- literals])
     assert (floatCase [nan] == [] && floatCase [nan, nan] == []) "NaN alternatives never overlap"
-    assert (floatCase [LitFloat 0.0, LitFloat (-0.0)] == []) "signed-zero patterns do not overlap"
-    assert (floatCase [LitFloat 1.5, LitFloat 2.5] == []) "distinct floats do not overlap"
+    assert (floatCase [floatLiteral 0.0, floatLiteral (-0.0)] == []) "signed-zero patterns do not overlap"
+    assert (floatCase [floatLiteral 1.5, floatLiteral 2.5] == []) "distinct floats do not overlap"
     assert
         (lintErrors (LCase (int 1) [LAltLit (LitInt 1) (int 0), LAltLit (LitInt 1) (int 1), LAltLit (LitInt 1) (int 2)]) == [LintDuplicateLiteralAlternative d (LitInt 1), LintDuplicateLiteralAlternative d (LitInt 1)])
         "each later repeat is reported"
@@ -134,9 +134,9 @@ testEvaluator = do
     let caseModule = LCase (LCon tagSucc [int 41])
     assert (evaluates (caseModule [LAltCon tagSucc [x] (prim IntAdd [LVarRef x, int 1])]) == lit (LitInt 42)) "constructor alternative binds fields"
     assert (evaluates (LCase (int 3) [LAltLit (LitInt 1) (int 10), LAltDefault (int 20)]) == lit (LitInt 20)) "default handles unmatched literal"
-    assert (evaluates (LCase (LLit (LitFloat (-0.0))) [LAltLit (LitFloat 0.0) (int 10), LAltDefault (int 20)]) == lit (LitInt 20)) "LIR float matching distinguishes signed zero"
-    assert (evaluates (LCase (LLit (LitFloat 0.0)) [LAltLit (LitFloat 0.0) (int 10), LAltDefault (int 20)]) == lit (LitInt 10)) "LIR float matching selects the exact pattern"
-    assert (evaluates (LCase (LLit (LitFloat (0 / 0))) [LAltLit (LitFloat (0 / 0)) (int 10), LAltDefault (int 20)]) == lit (LitInt 20)) "LIR NaN matching reaches the default"
+    assert (evaluates (LCase (LLit (floatLiteral (-0.0))) [LAltLit (floatLiteral 0.0) (int 10), LAltDefault (int 20)]) == lit (LitInt 20)) "LIR float matching distinguishes signed zero"
+    assert (evaluates (LCase (LLit (floatLiteral 0.0)) [LAltLit (floatLiteral 0.0) (int 10), LAltDefault (int 20)]) == lit (LitInt 10)) "LIR float matching selects the exact pattern"
+    assert (evaluates (LCase (LLit (floatLiteral (0 / 0))) [LAltLit (floatLiteral (0 / 0)) (int 10), LAltDefault (int 20)]) == lit (LitInt 20)) "LIR NaN matching reaches the default"
     assert (evaluates (LCase (int 3) [LAltLit (LitInt 1) (int 10)]) == Left (NoMatchingAlternative (LValLit (LitInt 3)))) "no matching alternative"
     assert (evaluates LUnreachable == Left UnreachableReached) "unreachable"
     assert (evaluates (LApp (int 1) (int 2)) == Left (NotAFunction (LValLit (LitInt 1)))) "non-function application"
@@ -149,7 +149,7 @@ testEvaluator = do
     assert (evaluates (prim IntPow [int 2, int 10]) == lit (LitInt 1024)) "power"
     assert (evaluates (prim IntToChar [int (-1)]) == lit (LitChar '\0')) "invalid char"
     assert (evaluates (prim IntToChar [int 0xD800]) == lit (LitChar '\0')) "a surrogate is not a character"
-    assert (evaluates (prim FloatToInt [LLit (LitFloat (1 / 0))]) == lit (LitInt 0)) "infinite float to int"
+    assert (evaluates (prim FloatToInt [LLit (floatLiteral (1 / 0))]) == lit (LitInt 0)) "infinite float to int"
 
     assert (evaluates (prim StringAppend [str "ab", str "c"]) == lit (LitString "abc")) "string append"
     assert (evaluates (prim StringLength [str "abc"]) == lit (LitInt 3)) "string length"
@@ -161,7 +161,7 @@ testEvaluator = do
     assert
         (evaluates (prim StringToList [str "a"]) == Right (LValCon tagCons [LValLit (LitChar 'a'), LValCon tagNil []]))
         "string to list uses registered tags"
-    assert (evaluates (prim FloatToString [LLit (LitFloat 1.5)]) == lit (LitString "1.5")) "float to string"
+    assert (evaluates (prim FloatToString [LLit (floatLiteral 1.5)]) == lit (LitString "1.5")) "float to string"
 
     assert (evaluates (prim NatToInt [LCon tagSucc [LCon tagSucc [LCon tagZero []]]]) == lit (LitInt 2)) "nat to int"
     assert (evaluates (prim IntLt [int 1, int 2]) == Right (LValCon tagTrue [])) "comparison yields registered True"

@@ -2,7 +2,7 @@
 
 -- author: Walter Linhares
 -- created: 2026-11-29
--- modified: 2026-12-23
+-- modified: 2026-12-25
 
 module PropertyTests (
     testProperties,
@@ -25,6 +25,7 @@ import Data.Text (Text)
 import qualified Data.Text as Text
 import Data.Word (Word64)
 import Evaluation (Value (..), areDefinitionallyEqual, emptyEnvironment, evaluate, normalize)
+import FloatLiteral (floatFromNumber)
 import Generator (Generator, Seed (..), chooseInt, elementOf, frequency, listOfLength, resize, runGenerator, sized, smaller)
 import Parser (defaultFixityEnv, negationOperation, parseExpression)
 import Pretty (formatterConfig, prettyExpression, prettyExpressionWith)
@@ -169,7 +170,7 @@ surfaceTerm = sized build
             , (1, Literal . LitInt . fromIntegral <$> chooseInt 0 99)
             , (1, Literal . LitString . Text.pack <$> (chooseInt 0 4 >>= \count -> listOfLength count (elementOf awkwardCharacters)))
             , (1, Literal . LitChar <$> elementOf awkwardCharacters)
-            , (1, pure (Literal (LitFloat 1.5)))
+            , (1, pure (Literal (LitFloat (floatFromNumber 1.5))))
             ]
     operators = map Identifier ["+", "-", "*", "==", "&&"]
     fieldNames = map Identifier ["px", "py", "inner"]

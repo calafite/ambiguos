@@ -3,7 +3,7 @@
 {-
 author: Walter Linhares
 created: 2026-11-16
-modified: 2026-12-24
+modified: 2026-12-25
 -}
 
 module TypeChecker.Declarations (
@@ -32,7 +32,7 @@ import TypeChecker.Declarations.Definition (
 import TypeChecker.Declarations.Record (checkClassDeclaration, checkInstanceDeclaration, checkRecordDeclaration, instancesOverlap)
 import TypeChecker.Deriving (expandDeriving, hasDerivingClause)
 import TypeChecker.Mutual (StatementGroup (..), groupMutualStatements)
-import TypeChecker.Types (Context (..), Goal, TypeDiagnostic, claimGlobalNames)
+import TypeChecker.Types (Context (..), Goal, TypeDiagnostic, claimGlobalNames, definedAsTrue)
 
 {- | expands deriving declarations, checks groups in source order, and
 accumulates names and goals; returns the first type diagnostic on failure.
@@ -106,7 +106,7 @@ checkStatementResolved context statement = case statement of
             updated <- checkClassDeclaration claimedContext name superclasses params fields
             let (_, rename) = separateTelescope [(visibility, parameter, fromMaybe (Universe TypeLevel) kind) | (visibility, parameter, kind) <- params]
                 defaults =
-                    [ (method, rename (compileClauses Nothing clauses))
+                    [ (method, rename (compileClauses (definedAsTrue claimedContext) Nothing clauses))
                     | (method, clauses) <- methods
                     , not (null clauses)
                     ]

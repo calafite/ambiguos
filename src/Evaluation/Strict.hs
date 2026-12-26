@@ -1,4 +1,5 @@
 {-# LANGUAGE OverloadedStrings #-}
+{-# LANGUAGE PatternSynonyms #-}
 
 -- author: Walter Linhares
 -- created: 2026-12-16
@@ -52,8 +53,9 @@ import qualified Data.Set as Set
 import Data.Text (Text)
 import qualified Data.Text as Text
 import Evaluation.Primitive (isIOPrimOp, maxReferenceArrayLength, primitiveArity)
+import FloatLiteral (pattern Ieee)
 import LiteralSemantics (characterFromCode, literalPatternMatches, powerWithinBounds, productWithinBounds)
-import PatternMatch (compileClauses)
+import PatternMatch (compileClauses, noKnownGuard)
 
 data StrictValue
     = SValLit !Literal
@@ -574,10 +576,10 @@ bindStrictWheres env stmts = go env stmts
                         val <- evalLetDefinition curEnv annotation defExpr
                         go (insertStrictLocal name val curEnv) rest
                     FunctionDefinition _ name mType clauses : rest -> do
-                        val <- evalLetDefinition curEnv mType (compileClauses mType clauses)
+                        val <- evalLetDefinition curEnv mType (compileClauses noKnownGuard mType clauses)
                         go (insertStrictLocal name val curEnv) rest
                     FunctionClause clause : rest -> do
-                        val <- evalStrict curEnv (compileClauses Nothing [clause])
+                        val <- evalStrict curEnv (compileClauses noKnownGuard Nothing [clause])
                         go (insertStrictLocal (clauseName clause) val curEnv) rest
                     _ : rest -> go curEnv rest
 
@@ -591,8 +593,8 @@ bindStrictWheres env stmts = go env stmts
     asFunctionWhere (Definition _ name annotation defExpr)
         | annotation /= Just proofBinderMarker = lambdaItem name defExpr
     asFunctionWhere (FunctionDefinition _ name mType clauses)
-        | mType /= Just proofBinderMarker = lambdaItem name (compileClauses mType clauses)
-    asFunctionWhere (FunctionClause clause) = lambdaItem (clauseName clause) (compileClauses Nothing [clause])
+        | mType /= Just proofBinderMarker = lambdaItem name (compileClauses noKnownGuard mType clauses)
+    asFunctionWhere (FunctionClause clause) = lambdaItem (clauseName clause) (compileClauses noKnownGuard Nothing [clause])
     asFunctionWhere _ = Nothing
 
     lambdaItem name defExpr = case stripAnnLoc defExpr of
@@ -784,15 +786,15 @@ applyStrictPrimOp operation args
         (BoolEq, [SValCon (Identifier "False") [], SValCon (Identifier "False") []]) -> pure (boolVal True)
         (BoolEq, [SValCon (Identifier "True") [], SValCon (Identifier "False") []]) -> pure (boolVal False)
         (BoolEq, [SValCon (Identifier "False") [], SValCon (Identifier "True") []]) -> pure (boolVal False)
-        (_, [SValLit (LitFloat a), SValLit (LitFloat b)])
+        (_, [SValLit (LitFloat (Ieee a)), SValLit (LitFloat (Ieee b))])
             | Just result <- floatBinaryStrict operation a b -> pure result
-        (_, [SValLit (LitFloat a)])
+        (_, [SValLit (LitFloat (Ieee a))])
             | Just result <- floatUnaryStrict operation a -> pure result
-        (IntToFloat, [SValLit (LitInt a)]) -> pure (SValLit (LitFloat (fromInteger a)))
-        (FloatToInt, [SValLit (LitFloat a)])
+        (IntToFloat, [SValLit (LitInt a)]) -> pure (SValLit (LitFloat (Ieee (fromInteger a))))
+        (FloatToInt, [SValLit (LitFloat (Ieee a))])
             | isNaN a || isInfinite a -> throwStrict (StrictRuntimeError "primFloatToInt: non-finite Float")
             | otherwise -> pure (SValLit (LitInt (round a)))
-        (FloatTruncate, [SValLit (LitFloat a)])
+        (FloatTruncate, [SValLit (LitFloat (Ieee a))])
             | isNaN a || isInfinite a -> throwStrict (StrictRuntimeError "primFloatTruncate: non-finite Float")
             | otherwise -> pure (SValLit (LitInt (truncate a)))
         (CharEq, [SValLit (LitChar a), SValLit (LitChar b)]) -> pure (boolVal (a == b))
@@ -801,7 +803,7 @@ applyStrictPrimOp operation args
             | Just character <- characterFromCode n -> pure (SValLit (LitChar character))
             | otherwise -> throwStrict (StrictRuntimeError "primIntToChar: code point out of range")
         (IntToString, [SValLit (LitInt n)]) -> pure (SValLit (LitString (Text.pack (show n))))
-        (FloatToString, [SValLit (LitFloat n)]) -> pure (SValLit (LitString (Text.pack (show n))))
+        (FloatToString, [SValLit (LitFloat (Ieee n))]) -> pure (SValLit (LitString (Text.pack (show n))))
         (CharToString, [SValLit (LitChar c)]) -> pure (SValLit (LitString (Text.singleton c)))
         (StringAppend, [a, b])
             | Just sa <- strictValueToText a
@@ -867,10 +869,10 @@ applyStrictPrimOp operation args
         IntGe -> Just (boolVal (a >= b))
         _ -> Nothing
     floatBinaryStrict op a b = case op of
-        FloatAdd -> Just (SValLit (LitFloat (a + b)))
-        FloatSub -> Just (SValLit (LitFloat (a - b)))
-        FloatMul -> Just (SValLit (LitFloat (a * b)))
-        FloatDiv -> Just (SValLit (LitFloat (a / b)))
+        FloatAdd -> Just (SValLit (LitFloat (Ieee (a + b))))
+        FloatSub -> Just (SValLit (LitFloat (Ieee (a - b))))
+        FloatMul -> Just (SValLit (LitFloat (Ieee (a * b))))
+        FloatDiv -> Just (SValLit (LitFloat (Ieee (a / b))))
         FloatEq -> Just (boolVal (a == b))
         FloatLt -> Just (boolVal (a < b))
         FloatLe -> Just (boolVal (a <= b))
@@ -878,12 +880,12 @@ applyStrictPrimOp operation args
         FloatGe -> Just (boolVal (a >= b))
         _ -> Nothing
     floatUnaryStrict op a = case op of
-        FloatNeg -> Just (SValLit (LitFloat (-a)))
-        FloatSqrt -> Just (SValLit (LitFloat (sqrt a)))
-        FloatSin -> Just (SValLit (LitFloat (sin a)))
-        FloatCos -> Just (SValLit (LitFloat (cos a)))
-        FloatExp -> Just (SValLit (LitFloat (exp a)))
-        FloatLog -> Just (SValLit (LitFloat (log a)))
+        FloatNeg -> Just (SValLit (LitFloat (Ieee (-a))))
+        FloatSqrt -> Just (SValLit (LitFloat (Ieee (sqrt a))))
+        FloatSin -> Just (SValLit (LitFloat (Ieee (sin a))))
+        FloatCos -> Just (SValLit (LitFloat (Ieee (cos a))))
+        FloatExp -> Just (SValLit (LitFloat (Ieee (exp a))))
+        FloatLog -> Just (SValLit (LitFloat (Ieee (log a))))
         _ -> Nothing
     strictNatToInteger val = case val of
         SValCon (Identifier "Zero") [] -> Just 0
@@ -907,7 +909,7 @@ strictValueToText val = case val of
 renderStrictValue :: StrictValue -> Text
 renderStrictValue val = case val of
     SValLit (LitInt n) -> Text.pack (show n)
-    SValLit (LitFloat n) -> Text.pack (show n)
+    SValLit (LitFloat (Ieee n)) -> Text.pack (show n)
     SValLit (LitChar c) -> Text.pack (show c)
     SValLit (LitString s) -> Text.pack (show s)
     SValCon (Identifier name) [] -> name

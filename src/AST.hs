@@ -3,7 +3,7 @@
 {-
 author: Walter Linhares
 created: 2026-10-31
-modified: 2026-12-24
+modified: 2026-12-25
 -}
 
 module AST (
@@ -52,6 +52,7 @@ module AST (
 import Data.Text (Text)
 import qualified Data.Text as Text
 import Diagnostics (SourceSpan (..))
+import FloatLiteral (FloatLiteral)
 
 newtype LocalId = LocalId Integer
     deriving (Eq, Ord, Show)
@@ -176,7 +177,7 @@ typeRank = 1
 
 data Literal
     = LitInt !Integer
-    | LitFloat !Double
+    | LitFloat !FloatLiteral
     | LitChar !Char
     | LitString !Text
     deriving (Eq, Show)

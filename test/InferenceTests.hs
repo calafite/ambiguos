@@ -17,7 +17,7 @@ import qualified Data.Text as Text
 import Evaluation (Neutral (..), Value (..), environmentLookup, evaluate, executeIO, insertVar)
 import qualified Module
 import Parser (parseProgram)
-import Support (assert, assertType, defineOrDie, evalOrDie, loadOrDie, orFail, parseOrDie)
+import Support (assert, assertType, defineOrDie, evalOrDie, floatLiteral, loadOrDie, orFail, parseOrDie)
 import TypeChecker (Context (..), Goal (..), caseSplitGoal, checkStatement, checkStatements, emptyContext, lookupContext, renderGoals, renderTypeDiagnostic, synthesize)
 import TypeChecker.Types (UnivConstraint (..), runElab)
 import TypeChecker.Universe (solveConstraints)
@@ -146,7 +146,7 @@ testInference = do
         Left _ -> pure ()
         Right _ -> assert False "invalid arithmetic is rejected"
     floatSum <- evalOrDie preludeContext "1.5 + 1"
-    assert (floatSum == VLit (LitFloat 2.5)) "mixed int/float arithmetic coerces to float"
+    assert (floatSum == VLit (floatLiteral 2.5)) "mixed int/float arithmetic coerces to float"
     polymorphicContext <- defineOrDie inferredContext2 "myId x = x\nmyApply f x = f x"
     assertType polymorphicContext "myId" "{a :: Type} -> (x :: a) -> a"
     assertType polymorphicContext "myApply" "{a :: Type} -> {b :: Type} -> (f :: a -> b) -> (x :: a) -> b"

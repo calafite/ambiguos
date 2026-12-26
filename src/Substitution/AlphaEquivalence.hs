@@ -16,7 +16,6 @@ module Substitution.AlphaEquivalence (
 import AST (CaseBranch (..), Clause (..), Expression (..), Guard (..), GuardedRhs (..), Identifier, Pattern (..), Statement (..))
 import Data.Map.Strict (Map)
 import qualified Data.Map.Strict as Map
-import LiteralSemantics (literalPatternsEquivalent)
 import Substitution.FreeVariables (patternBindings, statementBindings)
 
 -- | the binders around the two sides, each with the depth at which it was met.
@@ -73,7 +72,7 @@ sameExpression scope leftExpression rightExpression =
         (ByRun left, ByRun right) -> same left right
         (Hole _, Hole _) -> True
         (MetaVar left, MetaVar right) -> left == right
-        (Literal left, Literal right) -> literalPatternsEquivalent left right
+        (Literal left, Literal right) -> left == right
         (PrimType left, PrimType right) -> left == right
         (PrimOp left, PrimOp right) -> left == right
         (Projection left leftField, Projection right rightField) -> leftField == rightField && same left right
@@ -151,7 +150,7 @@ samePattern leftPattern rightPattern = case (leftPattern, rightPattern) of
     (PatHidden _, PatHidden _) -> True
     (PatWild, PatWild) -> True
     (PatAs _ left, PatAs _ right) -> samePattern left right
-    (PatLit left, PatLit right) -> literalPatternsEquivalent left right
+    (PatLit left, PatLit right) -> left == right
     (PatCon left leftFields, PatCon right rightFields) -> left == right && sameList samePattern leftFields rightFields
     (PatTuple left, PatTuple right) -> sameList samePattern left right
     (PatList left, PatList right) -> sameList samePattern left right

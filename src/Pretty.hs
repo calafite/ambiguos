@@ -2,7 +2,7 @@
 
 -- author: Walter Linhares
 -- created: 2026-10-31
--- modified: 2026-12-24
+-- modified: 2026-12-25
 
 module Pretty
     ( PrettyConfig (..)
@@ -51,6 +51,7 @@ import Data.Text (Text)
 import qualified Data.Text as Text
 import qualified Data.Set as Set
 import Numeric (showHex)
+import FloatLiteral (isNegativeFloat)
 import Lexer (isConstructorOperator)
 import Parser (FixityEnv, defaultFixityEnv, fixityOf, negationOperation)
 import Substitution (freeVariables)
@@ -579,9 +580,10 @@ escapeChar quote x = case x of
         let digits = Text.pack (showHex n "")
          in Text.replicate (width - Text.length digits) "0" <> digits
 
+-- | tell whether a literal is written with a minus and so needs parentheses as an argument.
 isNegativeLiteral :: Literal -> Bool
 isNegativeLiteral (LitInt n) = n < 0
-isNegativeLiteral (LitFloat n) = n < 0
+isNegativeLiteral (LitFloat n) = isNegativeFloat n
 isNegativeLiteral _ = False
 
 prettyPrimType :: PrimType -> Text

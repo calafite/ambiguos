@@ -29,7 +29,7 @@ import Repl.State (emptyReplState)
 import System.Directory (listDirectory)
 import System.Exit (exitFailure)
 import Substitution (alphaEquivalent)
-import Support (assert, orFail, parseOrDie, stripExpressionLocations, stripStatementLocations, unwrap)
+import Support (assert, floatLiteral, orFail, parseOrDie, stripExpressionLocations, stripStatementLocations, unwrap)
 
 -- | check lexing, parsing, printing and formatting of the surface syntax.
 testSyntax :: IO ()
@@ -357,7 +357,7 @@ testNegation = do
     expressionParsesAs "(-x y)" (neg (app (var "x") (var "y")))
     expressionParsesAs "- p.px" (neg (Projection (var "p") (Identifier "px")))
     expressionParsesAs "-1" (neg (int 1))
-    expressionParsesAs "-1.5" (app (PrimOp FloatNeg) (Literal (LitFloat 1.5)))
+    expressionParsesAs "-1.5" (app (PrimOp FloatNeg) (Literal (floatLiteral 1.5)))
     expressionParsesAs "(- 1)" (neg (int 1))
     expressionParsesAs "- a * b" (neg (infixOp "*" (var "a") (var "b")))
     expressionParsesAs "- a + b" (infixOp "+" (neg (var "a")) (var "b"))
@@ -368,8 +368,8 @@ testNegation = do
     expressionParsesAs "f (-x) y" (app (app (var "f") (neg (var "x"))) (var "y"))
     expressionParsesAs "(-f) x" (app (neg (var "f")) (var "x"))
     expressionParsesAs "- - x" (neg (neg (var "x")))
-    expressionParsesAs "-1.5 * x" (app (PrimOp FloatNeg) (infixOp "*" (Literal (LitFloat 1.5)) (var "x")))
-    expressionParsesAs "-f 1.5" (neg (app (var "f") (Literal (LitFloat 1.5))))
+    expressionParsesAs "-1.5 * x" (app (PrimOp FloatNeg) (infixOp "*" (Literal (floatLiteral 1.5)) (var "x")))
+    expressionParsesAs "-f 1.5" (neg (app (var "f") (Literal (floatLiteral 1.5))))
     sectionNegated <- parseOrDie "(-x +)"
     expectedSection <- parseOrDie "\\y -> (-x) + y"
     assert (alphaEquivalent sectionNegated expectedSection) ("(-x +) is a left section of a negation, got " ++ show sectionNegated)
@@ -386,7 +386,7 @@ testNegation = do
     printsAs (infixOp "+" (neg (var "a")) (var "b")) "-a + b"
     printsAs (infixOp "-" (var "a") (neg (var "b"))) "a - -b"
     printsAs (app (var "f") (neg (var "x"))) "f (-x)"
-    printsAs (app (PrimOp FloatNeg) (infixOp "*" (Literal (LitFloat 1.5)) (var "x"))) "-1.5 * x"
+    printsAs (app (PrimOp FloatNeg) (infixOp "*" (Literal (floatLiteral 1.5)) (var "x"))) "-1.5 * x"
 
 -- | @:@ is built-in syntax with Haskell's fixity, @infixr 5@.
 testConsFixity :: IO ()
@@ -1105,7 +1105,7 @@ testParser = do
     typedAgain <- parseOrDie typedText
     assert (alphaEquivalent typedLambda typedAgain) "typed lambda pretty output reparses"
     assert (prettyExpression (PrimOp FloatAdd) == "primFloatAdd") "primitive operation names pretty print correctly"
-    assert (prettyExpression (Application Explicit (Variable (Identifier "f")) (Literal (LitFloat (-1.5)))) == "f (-1.5)") "negative float arguments are parenthesized"
+    assert (prettyExpression (Application Explicit (Variable (Identifier "f")) (Literal (floatLiteral (-1.5)))) == "f (-1.5)") "negative float arguments are parenthesized"
     let customFixities = Map.insert (Identifier "%%") (Fixity AssocRight 8) (prettyFixities defaultPrettyConfig)
         customConfig = defaultPrettyConfig { prettyFixities = customFixities }
         rightNested = Application Explicit (Application Explicit (Variable (Identifier "%%")) (Variable (Identifier "a")))

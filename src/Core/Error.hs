@@ -35,6 +35,7 @@ data CoreError
     | MissingReflAlternative
     | DuplicateReflAlternative
     | ByRunNotClosed !Term
+    | ByRunComputesFalse !Term
     | UnrecordedByRunFact !Term
     | NonstandardData !Identifier
     | InvalidCharacter !Int

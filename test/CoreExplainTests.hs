@@ -2,11 +2,11 @@
 
 -- author: Walter Linhares
 -- created: 2026-12-23
--- modified: 2026-12-23
+-- modified: 2026-12-25
 
 module CoreExplainTests (testCoreExplain) where
 
-import AST (CaseBranch (..), Identifier (..), Literal (..), Pattern (..), PrimOp (..), Visibility (..))
+import AST (CaseBranch (..), Identifier (..), Pattern (..), PrimOp (..), Visibility (..))
 import Core.Error (CoreError (..))
 import Core.Explain (explainCoreError, explainLowerError, explainValidationError)
 import Core.Lower (LowerError (..))
@@ -17,7 +17,7 @@ import Data.Text (Text)
 import qualified Data.Text as Text
 import IrrelevanceTests (sharedTrees)
 import Parser (parseProgram)
-import Support (assert, orFail)
+import Support (assert, floatLiteral, orFail)
 import TypeChecker (Context, checkStatements)
 
 -- | check that failures of the core read as sentences in surface syntax.
@@ -67,8 +67,8 @@ costlyTypes = sharedTrees "Type" "Leaf" 14 <> "idw :: W p14 -> W q14\nidw w = w\
 testUncomputedPrimitive :: Context -> IO ()
 testUncomputedPrimitive preludeContext = do
     let name = Identifier "sum"
-        floatSum = Application Explicit (Application Explicit (PrimitiveOp FloatAdd) (Literal (LitFloat 1.0))) (Literal (LitFloat 2.0))
-        explained = explainValidationError (InvalidGlobalDefinition name (TypeMismatch floatSum (Literal (LitFloat 3.0))))
+        floatSum = Application Explicit (Application Explicit (PrimitiveOp FloatAdd) (Literal (floatLiteral 1.0))) (Literal (floatLiteral 2.0))
+        explained = explainValidationError (InvalidGlobalDefinition name (TypeMismatch floatSum (Literal (floatLiteral 3.0))))
     assert ("the definition 'sum'" `Text.isInfixOf` explained) "an uncomputed operation names the definition"
     assert ("does not compute the primitive operation FloatAdd" `Text.isInfixOf` explained) "an uncomputed operation is named"
     assert (not ("TypeMismatch" `Text.isInfixOf` explained)) "the explanation hides the raw mismatch"
