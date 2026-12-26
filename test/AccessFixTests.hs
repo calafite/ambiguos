@@ -60,6 +60,7 @@ testAccessFix preludeContext = do
     testReplPrintingEnds replBase
     testLinearAccessFixSearch replBase
     testInconsistentContextAndCycle replBase
+    testByRunErasedTypeAndSingleProofMatch replBase
 
 -- | extra declarations shared by accepted and refused surface probes.
 accessFixPreamble :: Text
@@ -1052,6 +1053,76 @@ testInconsistentContextAndCycle replBase = do
     assert (isJust (factFailure cyclicCtx cycleBool)) ("factFailure must refuse cyclic Acc.fix: " ++ show (factFailure cyclicCtx cycleBool))
     let strictCycle = evalStrictClosedErased (strictErasure cyclicCtx) 200 (contextValues cyclicCtx) (constructorNames cyclicCtx) cycleBool
     assert (strictCycle == Left (StrictStepLimitExceeded 200)) ("cyclic Acc.fix strict evaluation must hit step limit 200: " ++ show strictCycle)
+
+{- | byRun accepts a datatype name as an erased argument and skips evaluating the
+scrutinee of a single-branch proof match, while still refusing reads of data
+fields hidden in a proof.
+-}
+testByRunErasedTypeAndSingleProofMatch :: Context -> IO ()
+testByRunErasedTypeAndSingleProofMatch replBase = do
+    assertAccepted
+        replBase
+        ( "byRun with Acc.fix on a named proposition datatype"
+        , Text.unlines
+            [ "data TrueP :: Prop where"
+            , "    MkTrueP :: TrueP"
+            , ""
+            , "data EmptyPropRel (x :: Prop) (y :: Prop) :: Prop where {}"
+            , ""
+            , "propAcc :: (p :: Prop) -> Acc Prop EmptyPropRel p"
+            , "propAcc p = AccIntro {Prop} {EmptyPropRel} p (\\y h -> case h of {})"
+            , ""
+            , "propFixBool :: Bool"
+            , "propFixBool = Acc.fix Prop EmptyPropRel (\\_ -> Bool) (\\x rec -> True) TrueP (propAcc TrueP)"
+            , ""
+            , "pPropFix :: Id Bool propFixBool True"
+            , "pPropFix = byRun propFixBool"
+            ]
+        )
+    assertAccepted
+        replBase
+        ( "byRun with inline two-constructor proposition match inside single-branch proof match"
+        , Text.unlines
+            [ "data TrueProp :: Prop where"
+            , "    MkTrue :: TrueProp"
+            , ""
+            , "data Two :: Prop where"
+            , "    LeftTwo :: Two"
+            , "    RightTwo :: Two"
+            , ""
+            , "useTwo :: Bool"
+            , "useTwo = case (case LeftTwo of { LeftTwo -> MkTrue; RightTwo -> MkTrue }) of"
+            , "    MkTrue -> True"
+            , ""
+            , "pUseTwo :: Id Bool useTwo True"
+            , "pUseTwo = byRun useTwo"
+            , ""
+            , "useTwoRefl :: Bool"
+            , "useTwoRefl = case (case LeftTwo as _ return Id Bool True True of { LeftTwo -> Refl Bool True; RightTwo -> Refl Bool True }) of"
+            , "    Refl -> True"
+            , ""
+            , "pUseTwoRefl :: Id Bool useTwoRefl True"
+            , "pUseTwoRefl = byRun useTwoRefl"
+            ]
+        )
+    assertRejected
+        replBase
+        ( "byRun still refuses reading a data field hidden in an AccIntro proof"
+        , Text.unlines
+            [ "accIndex :: (x :: Nat) -> Acc Nat NatLt x -> Nat"
+            , "accIndex x (AccIntro y _) = y"
+            , ""
+            , "badStep :: (x :: Nat) -> ((y :: Nat) -> NatLt y x -> Nat) -> Nat"
+            , "badStep x _ = accIndex x (natAcc x)"
+            , ""
+            , "badRead :: Bool"
+            , "badRead = natEq (Acc.fix Nat NatLt (\\_ -> Nat) badStep four (natAcc four)) four"
+            , ""
+            , "badReadByRun :: Id Bool badRead True"
+            , "badReadByRun = byRun badRead"
+            ]
+        , "is a data field of a proof, fixed by an index and not kept at run time"
+        )
 
 -- | run an action inside a clean temporary directory under the system temp directory.
 withScratchDir :: String -> (FilePath -> IO a) -> IO a

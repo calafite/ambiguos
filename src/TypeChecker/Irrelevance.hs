@@ -15,6 +15,7 @@ module TypeChecker.Irrelevance (
     declaresProposition,
     isProposition,
     isPropConstructor,
+    knownType,
     proofTypes,
     withUnknownBinders,
 ) where
