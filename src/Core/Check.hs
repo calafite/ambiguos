@@ -778,24 +778,27 @@ sortLevel Prop = Right propRank
 sortLevel (Sort level) | level >= typeRank = Right level
 sortLevel term = Left (ExpectedSort term)
 
--- | check a term against a type. the type of the term must be convertible to
--- the expected one: sorts are not cumulative, so a type of one universe is not
--- a type of another, and the sort of propositions is only itself.
+{- | check a term against a type. the type of the term must be convertible to
+the expected one: sorts are not cumulative, so a type of one universe is not
+a type of another, and the sort of propositions is only itself.
+-}
 check :: GlobalEnv -> [Term] -> Term -> Term -> Either CoreError ()
 check env locals term expected = do
     actual <- infer env locals term
     accepted <- convertibleIn env locals actual expected
     when (not accepted) (Left (TypeMismatch expected actual))
 
--- | refuse a type of a literal or an operation when a datatype that it names is
--- not declared exactly as the core reads it. the constructors are compared too,
--- since a literal is a member that none of them builds.
+{- | refuse a type of a literal or an operation when a datatype that it names is
+not declared exactly as the core reads it. the constructors are compared too,
+since a literal is a member that none of them builds.
+-}
 checkBuiltinData :: GlobalEnv -> Identifier -> Either CoreError ()
 checkBuiltinData env name = case Map.lookup name (globalDataDeclarations env) of
     Nothing -> Left (UnboundGlobal (DataRef name))
-    declared
-        | declared == builtinDeclaration name -> Right ()
-        | otherwise -> Left (NonstandardData name)
+    Just declared -> case builtinDeclaration name of
+        Just (expectedOrder, expected)
+            | Map.lookup name (globalDataConstructorOrder env) == Just expectedOrder && declared == expected -> Right ()
+        _ -> Left (NonstandardData name)
 
 -- | the datatypes that a term mentions.
 termDataRefs :: Term -> [Identifier]

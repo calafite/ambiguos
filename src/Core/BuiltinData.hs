@@ -20,8 +20,8 @@ import AST (Identifier (..), Visibility (..))
 import Core.Syntax (DataDecl (..), GlobalRef (..), Term (..), typeSort)
 import qualified Data.Map.Strict as Map
 
--- | the declaration that a name of the literals and primitive operations must have, or nothing for any other name.
-builtinDeclaration :: Identifier -> Maybe DataDecl
+-- | the declaration and constructor order that each standard name must have, or nothing for other names.
+builtinDeclaration :: Identifier -> Maybe ([Identifier], DataDecl)
 builtinDeclaration name = case name of
     Identifier "Unit" -> Just (plain [(Identifier "Unit", itself)])
     Identifier "Bool" -> Just (plain [(Identifier "False", itself), (Identifier "True", itself)])
@@ -31,6 +31,9 @@ builtinDeclaration name = case name of
     _ -> Nothing
   where
     itself = Global (DataRef name)
+    {- applies the datatype to one bound parameter. -}
     applied = Application Explicit itself . Bound
-    plain constructors = DataDecl typeSort 0 (Map.fromList constructors)
-    overType constructors = DataDecl (Pi Explicit typeSort typeSort) 1 (Map.map (Pi Implicit typeSort) (Map.fromList constructors))
+    {- builds a declaration for a datatype without parameters. -}
+    plain constructors = (map fst constructors, DataDecl typeSort 0 (Map.fromList constructors))
+    {- builds a declaration for a datatype with one type parameter. -}
+    overType constructors = (map fst constructors, DataDecl (Pi Explicit typeSort typeSort) 1 (Map.map (Pi Implicit typeSort) (Map.fromList constructors)))

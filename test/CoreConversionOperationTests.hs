@@ -18,7 +18,7 @@ import Core.Syntax (GlobalEnv (..), GlobalRef (..), Term (..), emptyGlobalEnv)
 import Core.Term (applyMany)
 import Data.Text (Text)
 import ProbeSupport (assertProbes)
-import StandardData (standardData)
+import StandardData (standardData, standardDataOrder)
 import Support (assert)
 import TypeChecker (Context)
 
@@ -108,4 +108,4 @@ testUnknownArguments = do
     unknown = Global (DefinitionRef (Identifier "unknown"))
     text = Literal . LitString
     cell first rest = applyMany (constructor "List" ":") [(Implicit, PrimitiveType PTChar), (Explicit, first), (Explicit, rest)]
-    environment = emptyGlobalEnv{globalDataDeclarations = standardData}
+    environment = emptyGlobalEnv{globalDataDeclarations = standardData, globalDataConstructorOrder = standardDataOrder}

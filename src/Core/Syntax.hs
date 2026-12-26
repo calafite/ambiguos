@@ -94,6 +94,8 @@ data GlobalEnv = GlobalEnv
     { globalTypes :: !(Map Identifier Term) -- ordinary constants and definitions
     , globalDefinitions :: !(Map Identifier Term)
     , globalDataDeclarations :: !(Map Identifier DataDecl)
+    , globalDataConstructorOrder :: !(Map Identifier [Identifier])
+    -- ^ declaration order for each datatype, retained separately from its lookup map.
     , globalPartialWitnesses :: !(Map Identifier Term)
     , globalPartialBodies :: !(Map Identifier Term) -- the real bodies of partial constants, type checked but never unfolded
     , globalRunFacts :: !(Map Identifier Term)
@@ -110,7 +112,7 @@ defaultReductionBudget = 10000
 
 -- | the environment with no declarations, definitions or facts.
 emptyGlobalEnv :: GlobalEnv
-emptyGlobalEnv = GlobalEnv Map.empty Map.empty Map.empty Map.empty Map.empty Map.empty defaultReductionBudget
+emptyGlobalEnv = GlobalEnv Map.empty Map.empty Map.empty Map.empty Map.empty Map.empty Map.empty defaultReductionBudget
 
 {- | an unambiguous reference to a global: a definition or constant, a
 datatype, or a constructor qualified by its owning datatype.

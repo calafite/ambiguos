@@ -34,14 +34,14 @@ data Field
     deriving (Eq)
 
 -- | the number of parameters of each standard datatype, with the fields of its constructors.
-standardShapes :: Map.Map Identifier (Int, Map.Map Identifier [Field])
+standardShapes :: Map.Map Identifier (Int, [Identifier], Map.Map Identifier [Field])
 standardShapes =
     Map.fromList
-        [ (Identifier "Unit", (0, Map.fromList [(Identifier "Unit", [])]))
-        , (Identifier "Bool", (0, Map.fromList [(Identifier "False", []), (Identifier "True", [])]))
-        , (Identifier "Nat", (0, Map.fromList [(Identifier "Zero", []), (Identifier "Succ", [Itself])]))
-        , (Identifier "Maybe", (1, Map.fromList [(Identifier "Nothing", []), (Identifier "Just", [Element])]))
-        , (Identifier "List", (1, Map.fromList [(Identifier "[]", []), (Identifier ":", [Element, Itself])]))
+        [ (Identifier "Unit", (0, [Identifier "Unit"], Map.fromList [(Identifier "Unit", [])]))
+        , (Identifier "Bool", (0, [Identifier "False", Identifier "True"], Map.fromList [(Identifier "False", []), (Identifier "True", [])]))
+        , (Identifier "Nat", (0, [Identifier "Zero", Identifier "Succ"], Map.fromList [(Identifier "Zero", []), (Identifier "Succ", [Itself])]))
+        , (Identifier "Maybe", (1, [Identifier "Nothing", Identifier "Just"], Map.fromList [(Identifier "Nothing", []), (Identifier "Just", [Element])]))
+        , (Identifier "List", (1, [Identifier "[]", Identifier ":"], Map.fromList [(Identifier "[]", []), (Identifier ":", [Element, Itself])]))
         ]
 
 {- | refuse a type of a literal or an operation when a datatype that it names is not the standard one.
@@ -78,11 +78,12 @@ it lives in the lowest universe of types, and it has exactly the standard constr
 isStandard :: Identifier -> DataInfo -> Bool
 isStandard name info = case Map.lookup name standardShapes of
     Nothing -> False
-    Just (parameterCount, constructors) ->
+    Just (parameterCount, constructorOrder, constructors) ->
         length (dataParams info) == parameterCount
             && all (\(visibility, _, kind) -> visibility == Explicit && kind == Universe TypeLevel) (dataParams info)
             && null (dataIndices info)
             && dataUniverse info == Universe TypeLevel
+            && map fst (dataConstructors info) == constructorOrder
             && Map.fromList [(constructor, constructorFields name parameters constructorType) | (constructor, constructorType) <- dataConstructors info] == Map.map Just constructors
   where
     parameters = [parameter | (_, parameter, _) <- dataParams info]

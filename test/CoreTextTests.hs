@@ -19,7 +19,7 @@ import Core.Term (applyMany)
 import qualified Data.Map.Strict as Map
 import Data.Text (Text)
 import ProbeSupport (assertProbes)
-import StandardData (ident, standardData)
+import StandardData (ident, standardData, standardDataOrder)
 import Support (assert)
 import TypeChecker (Context)
 
@@ -38,6 +38,7 @@ environment :: GlobalEnv
 environment =
     emptyGlobalEnv
         { globalDataDeclarations = standardData
+        , globalDataConstructorOrder = standardDataOrder
         , globalDefinitions = Map.singleton (ident "later") (matching (text "x") (text "b") (text ""))
         , globalTypes = Map.singleton (ident "later") characters
         }

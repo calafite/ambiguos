@@ -197,4 +197,5 @@ environment =
             Map.singleton
                 (Identifier "Bool")
                 (DataDecl typeSort 0 (Map.fromList [(Identifier "False", booleanType), (Identifier "True", booleanType)]))
+        , globalDataConstructorOrder = Map.singleton (Identifier "Bool") [Identifier "False", Identifier "True"]
         }

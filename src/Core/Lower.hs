@@ -272,6 +272,7 @@ lowerCaseEnvironment context locals = do
             { Core.globalTypes = ordinaryTypes
             , Core.globalDefinitions = Map.restrictKeys (dataDefinitionBodies context) (Map.keysSet ordinaryTypes `Set.difference` localSet)
             , Core.globalDataDeclarations = declarations
+            , Core.globalDataConstructorOrder = Map.map (map fst . dataConstructors) declaredData
             }
 
 {- | lower the bodies of the total definitions that datatype declarations depend
@@ -360,7 +361,12 @@ lowerItemsCollecting context declarations = (itemFailures ++ factFailures, final
                     ]
          in Set.toAscList (Set.union directOrdinary viaData)
     itemSccs = stronglyConnComp [(name, name, itemDeps name) | name <- ordinaryNames]
-    baseEnv = Core.emptyGlobalEnv{Core.globalDataDeclarations = declarations, Core.globalReductionBudget = fromMaybe Core.defaultReductionBudget (contextCoreBudget context)}
+    baseEnv =
+        Core.emptyGlobalEnv
+            { Core.globalDataDeclarations = declarations
+            , Core.globalDataConstructorOrder = Map.map (map fst . dataConstructors) (Map.difference (contextData context) (contextData emptyContext))
+            , Core.globalReductionBudget = fromMaybe Core.defaultReductionBudget (contextCoreBudget context)
+            }
 
     (itemFailures, envWithItems) = foldl lowerGroup ([], baseEnv) itemSccs
     (factFailures, finalEnvironment) = foldl lowerFact ([], envWithItems) (contextRunFacts context)

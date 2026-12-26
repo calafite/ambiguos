@@ -32,7 +32,7 @@ identityOf :: Term -> Term -> Term -> Term
 identityOf ty left right = apply (apply (apply Identity ty) left) right
 
 environment :: GlobalEnv
-environment = emptyGlobalEnv{globalDataDeclarations = Map.singleton (Identifier "List") (declarationOf "List")}
+environment = emptyGlobalEnv{globalDataDeclarations = Map.singleton (Identifier "List") (declarationOf "List"), globalDataConstructorOrder = Map.singleton (Identifier "List") [Identifier "[]", Identifier ":"]}
 
 -- | runs the core special-case regression tests.
 testCoreSpecialCase :: IO ()

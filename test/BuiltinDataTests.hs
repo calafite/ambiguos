@@ -22,8 +22,8 @@ import Data.Either (isLeft, isRight)
 import qualified Data.Map.Strict as Map
 import Data.Text (Text)
 import qualified Data.Text as Text
-import ProbeSupport (assertProbes, checkText)
-import StandardData (dataType, declarationOf, ident, standardData)
+import ProbeSupport (assertProbes, assertRejected, checkText)
+import StandardData (dataType, declarationOf, ident, standardData, standardDataOrder)
 import Support (assert)
 import TypeChecker (emptyContext, synthesize)
 
@@ -38,6 +38,7 @@ testBuiltinData = do
 -- | an operation that is already elaborated needs the standard datatypes as much as its name does.
 testElaborated :: IO ()
 testElaborated = do
+    assertRejected emptyContext ("reversed built-in constructor order", "data Bool = True | False\nsame :: Bool\nsame = primIntEq 1 1\n", "The datatype 'Bool' is not the one")
     usual <- checkText "truth values" emptyContext "data Bool = False | True\n"
     other <- checkText "one truth value" emptyContext "data Bool = Yes\n"
     assert (isRight (synthesize usual (PrimOp IntEq))) "a comparison has a type over the standard truth values"
@@ -46,9 +47,7 @@ testElaborated = do
 -- | the standard datatypes, declared by the program in other ways that mean the same.
 acceptedProbes :: [(String, Text)]
 acceptedProbes =
-    [ ("a list with its constructors in the other order", "data List (a :: Type) :: Type where\n    (:) :: a -> List a -> List a\n    [] :: List a\n\nword :: List Char\nword = \"ab\"\n")
-    , ("a list with another parameter name", "data List b = [] | (:) b (List b)\n\nword :: List Char\nword = \"\"\n")
-    , ("truth values in the other order", "data Bool = True | False\n\nsame :: Bool\nsame = primIntEq 1 1\n")
+    [ ("a list with another parameter name", "data List b = [] | (:) b (List b)\n\nword :: List Char\nword = \"\"\n")
     , ("every datatype of the primitives", lists <> "data Bool = False | True\n\ndata Maybe a = Nothing | Just a\n\ndata Unit = Unit\n\nfirst :: Maybe Char\nfirst = primStringIndex \"ab\" 0\n\nwrite :: IO Unit\nwrite = primIOPutStrLn (primIntToString 3)\n\nequal :: Bool\nequal = primStringEq \"a\" \"b\"\n")
     , ("other datatypes of these names without a use", "data List a = Nil | Cons a (List a)\n\ndata Bool = Yes\n\ndata Maybe a = None\n\ndata Unit = One | Two\n\nsize :: Int\nsize = 1 + 2\n")
     , ("a negation that is declared before its operator is used", "data Bool = False | True\n\nnot :: Bool -> Bool\nnot b = b\n\nvalue :: Bool\nvalue = 1 /= 2\n")
@@ -61,7 +60,11 @@ acceptedProbes =
 -- | uses of a datatype that is not the standard one, and operators whose class or function has another type.
 refusedProbes :: [(String, Text, Text)]
 refusedProbes =
-    [ ("a string where a list is never empty", neverEmpty <> "noList :: List Char -> Void\nnoList l = case l of { x : xs -> noList xs }\n\nboom :: Void\nboom = noList \"\"\n", notStandard "List")
+    [ ("a list with its constructors in the other order", "data List (a :: Type) :: Type where\n    (:) :: a -> List a -> List a\n    [] :: List a\n\nword :: List Char\nword = \"ab\"\n", notStandard "List")
+    , ("truth values in the other order", "data Bool = True | False\n\nsame :: Bool\nsame = primIntEq 1 1\n", notStandard "Bool")
+    , ("numbers in the other order", "data Nat = Succ Nat | Zero\n\ncount :: Int\ncount = primNatToInt Zero\n", notStandard "Nat")
+    , ("optional values in the other order", lists <> "data Maybe a = Just a | Nothing\n\nfirst :: Maybe Char\nfirst = primStringIndex \"ab\" 0\n", notStandard "Maybe")
+    , ("a string where a list is never empty", neverEmpty <> "noList :: List Char -> Void\nnoList l = case l of { x : xs -> noList xs }\n\nboom :: Void\nboom = noList \"\"\n", notStandard "List")
     , ("a hidden field before a character", "data Nat = Zero | Succ Nat\n\ndata List (a :: Type) :: Type where\n    [] :: List a\n    (:) :: {h :: Nat} -> a -> List a -> List a\n\nsame :: Id (List Char) ((:) {Char} {Zero} 'a' []) ((:) {Char} {Succ Zero} 'a' [])\nsame = Refl (List Char) ((:) {Char} {Zero} 'a' [])\n", notStandard "List")
     , ("truth values with a parameter", "data Bool (a :: Type) = False | True\n\nsame = primIntEq 1 1\n", notStandard "Bool")
     , ("optional values over propositions", lists <> "data Maybe (a :: Prop) :: Type where\n    Nothing :: Maybe a\n    Just :: a -> Maybe a\n\nfirst = primStringIndex \"a\" 0\n", notStandard "Maybe")
@@ -186,7 +189,15 @@ testCoreUses = do
     assert (infer (with "List" emptyList) [] (PrimitiveOp StringEq) == Left (NonstandardData (ident "List"))) "a comparison of strings is typed over other lists"
     assert (infer (with "Bool" emptyBool) [] (PrimitiveOp StringEq) == Left (NonstandardData (ident "Bool"))) "a comparison of strings is typed over other truth values"
     assert (isRight (infer (with "Maybe" emptyList) [] (PrimitiveOp StringEq))) "an operation depends on a datatype that it does not use"
+    assert (infer reversed [] (PrimitiveOp IntEq) == Left (NonstandardData (ident "Bool"))) "the core refuses a datatype whose constructor order differs"
+    assert (infer reversedNat [] (PrimitiveOp NatToInt) == Left (NonstandardData (ident "Nat"))) "the core refuses reordered natural constructors"
+    assert (infer reversedMaybe [] (PrimitiveOp StringIndex) == Left (NonstandardData (ident "Maybe"))) "the core refuses reordered optional constructors"
+    assert (infer reversedList [] (Literal (LitString "")) == Left (NonstandardData (ident "List"))) "the core refuses reordered list constructors"
   where
+    reversed = standard{globalDataConstructorOrder = Map.insert (ident "Bool") [ident "True", ident "False"] standardDataOrder}
+    reversedNat = standard{globalDataConstructorOrder = Map.insert (ident "Nat") [ident "Succ", ident "Zero"] standardDataOrder}
+    reversedMaybe = standard{globalDataConstructorOrder = Map.insert (ident "Maybe") [ident "Just", ident "Nothing"] standardDataOrder}
+    reversedList = standard{globalDataConstructorOrder = Map.insert (ident "List") [ident ":", ident "[]"] standardDataOrder}
     emptyList = (declarationOf "List"){coreDataConstructors = Map.empty}
     emptyBool = (declarationOf "Bool"){coreDataConstructors = Map.empty}
 
@@ -199,6 +210,7 @@ standard :: GlobalEnv
 standard =
     emptyGlobalEnv
         { globalDataDeclarations = standardData
+        , globalDataConstructorOrder = standardDataOrder
         , globalRunFacts = Map.singleton (ident "fact") (constructor "Bool" "True")
         }
 

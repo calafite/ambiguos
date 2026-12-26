@@ -8,6 +8,7 @@
 module StandardData (
     declarationOf,
     standardData,
+    standardDataOrder,
     ident,
     dataType,
 ) where
@@ -20,6 +21,17 @@ import qualified Data.Text as Text
 -- | every datatype that a literal or a primitive operation names.
 standardData :: Map.Map Identifier DataDecl
 standardData = Map.fromList [(ident name, declarationOf name) | name <- ["List", "Bool", "Maybe", "Unit", "Nat"]]
+
+-- | the declaration order for every datatype that a literal or primitive operation names.
+standardDataOrder :: Map.Map Identifier [Identifier]
+standardDataOrder =
+    Map.fromList
+        [ (ident "List", map ident ["[]", ":"])
+        , (ident "Bool", map ident ["False", "True"])
+        , (ident "Maybe", map ident ["Nothing", "Just"])
+        , (ident "Unit", map ident ["Unit"])
+        , (ident "Nat", map ident ["Zero", "Succ"])
+        ]
 
 -- | the standard declaration of a name.
 declarationOf :: String -> DataDecl

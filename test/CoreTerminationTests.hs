@@ -78,6 +78,11 @@ environment :: [(String, Term)] -> [(String, Term, Term)] -> GlobalEnv
 environment assumed definitions =
     emptyGlobalEnv
         { globalDataDeclarations = Map.fromList [(ident name, declared) | (name, declared) <- fixtureTypes]
+        , globalDataConstructorOrder =
+            Map.fromList
+                [ (ident "Bool", map ident ["False", "True"])
+                , (ident "Nat", map ident ["Zero", "Succ"])
+                ]
         , globalTypes = Map.fromList ([(ident name, declaredType) | (name, declaredType) <- assumed] ++ [(ident name, declaredType) | (name, declaredType, _) <- definitions])
         , globalDefinitions = Map.fromList [(ident name, body) | (name, _, body) <- definitions]
         }

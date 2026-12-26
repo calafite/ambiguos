@@ -10,7 +10,7 @@ import Core.Check (CoreError (..), check, convertible, infer)
 import Core.Syntax (CaseAlt (..), DataDecl (..), GlobalEnv (..), GlobalRef (..), Term (..), emptyGlobalEnv, typeAt, typeSort)
 import qualified Data.Map.Strict as Map
 import GHC.Float (castWord64ToDouble)
-import StandardData (declarationOf, standardData)
+import StandardData (declarationOf, standardData, standardDataOrder)
 import Support (assert, floatLiteral)
 
 identityLambda :: Term
@@ -92,7 +92,7 @@ allPrimOps =
     ]
 
 signatureEnv :: GlobalEnv
-signatureEnv = emptyGlobalEnv{globalDataDeclarations = standardData}
+signatureEnv = emptyGlobalEnv{globalDataDeclarations = standardData, globalDataConstructorOrder = standardDataOrder}
 
 wellFormedSignature :: GlobalEnv -> Term -> Bool
 wellFormedSignature kernelEnv constant =
@@ -233,16 +233,28 @@ testCore = do
 
     -- built-in DataRef kind checks
     assert (infer env [] (Literal (LitString "hi")) == Left (UnboundGlobal (DataRef (Identifier "List")))) "LitString requires List in env"
-    let badListEnv = env{globalDataDeclarations = Map.singleton (Identifier "List") (DataDecl typeSort 0 Map.empty)}
+    let badListEnv =
+            env
+                { globalDataDeclarations = Map.singleton (Identifier "List") (DataDecl typeSort 0 Map.empty)
+                , globalDataConstructorOrder = Map.singleton (Identifier "List") [Identifier "[]", Identifier ":"]
+                }
     assert (infer badListEnv [] (Literal (LitString "hi")) == Left (NonstandardData (Identifier "List"))) "LitString rejects List with wrong kind"
     assert (infer env [] (PrimitiveOp IntAdd) /= Left (UnboundGlobal (DataRef (Identifier "Bool")))) "IntAdd works in minimal env without Bool"
     assert (infer env [] (PrimitiveOp NatToInt) == Left (UnboundGlobal (DataRef (Identifier "Nat")))) "NatToInt requires Nat in env"
     assert (infer env [] (PrimitiveOp IntEq) == Left (UnboundGlobal (DataRef (Identifier "Bool")))) "IntEq requires Bool in env"
     assert (infer env [] (PrimitiveOp StringIndex) == Left (UnboundGlobal (DataRef (Identifier "List")))) "StringIndex requires List and Maybe in env"
-    let listOnlyEnv = env{globalDataDeclarations = Map.singleton (Identifier "List") (declarationOf "List")}
+    let listOnlyEnv =
+            env
+                { globalDataDeclarations = Map.singleton (Identifier "List") (declarationOf "List")
+                , globalDataConstructorOrder = Map.singleton (Identifier "List") [Identifier "[]", Identifier ":"]
+                }
     assert (infer listOnlyEnv [] (PrimitiveOp StringIndex) == Left (UnboundGlobal (DataRef (Identifier "Maybe")))) "StringIndex rejects missing Maybe"
     assert (infer env [] (ByRun (Literal (LitInt 1))) == Left (UnboundGlobal (DataRef (Identifier "Bool")))) "ByRun requires Bool in env"
-    let boolNoTrueEnv = env{globalDataDeclarations = Map.singleton (Identifier "Bool") (DataDecl typeSort 0 Map.empty)}
+    let boolNoTrueEnv =
+            env
+                { globalDataDeclarations = Map.singleton (Identifier "Bool") (DataDecl typeSort 0 Map.empty)
+                , globalDataConstructorOrder = Map.singleton (Identifier "Bool") [Identifier "False", Identifier "True"]
+                }
     assert
         (infer boolNoTrueEnv [] (ByRun (Literal (LitInt 1))) == Left (NonstandardData (Identifier "Bool")))
         "ByRun requires Bool.True in env"
@@ -261,7 +273,11 @@ testCore = do
         consChar c rest = Application Explicit (Application Explicit (Application Implicit (Global (ConstructorRef (Identifier "List") (Identifier ":"))) (PrimitiveType PTChar)) (Literal (LitChar c))) rest
         strType = Application Explicit (Global (DataRef (Identifier "List"))) (PrimitiveType PTChar)
         strCase s = Case s (Lambda Explicit strType int) [LiteralAlt (LitString "") (Literal (LitInt 1)), LiteralAlt (LitString "hi") (Literal (LitInt 2)), DefaultAlt (Literal (LitInt 3))]
-        listEnv = env{globalDataDeclarations = Map.singleton (Identifier "List") listDecl}
+        listEnv =
+            env
+                { globalDataDeclarations = Map.singleton (Identifier "List") listDecl
+                , globalDataConstructorOrder = Map.singleton (Identifier "List") [Identifier "[]", Identifier ":"]
+                }
     assert (convertible listEnv (strCase nilChar) (Literal (LitInt 1)) == Right True) "List [] reduces in string literal case"
     assert (convertible listEnv (strCase (consChar 'h' (consChar 'i' nilChar))) (Literal (LitInt 2)) == Right True) "nested List (:) reduces in string literal case"
 
