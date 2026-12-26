@@ -1,6 +1,6 @@
 -- author: Walter Linhares
 -- created: 2026-12-24
--- modified: 2026-12-25
+-- modified: 2026-12-26
 
 {- | whether a type, given as a value, is a proposition.
 
@@ -109,6 +109,7 @@ neutralType scope neutral = case neutral of
             _ -> Nothing
     NJ _ _ motive _ right proof -> Just (vApp Explicit (vApp Explicit motive right) (VNeutral proof))
     NQuotLift _ _ target _ _ _ -> Just target
+    NAccessFix _ _ motive _ point _ -> Just (vApp Explicit motive point)
     NAbort target _ -> Just target
     NLocal name statements environment -> evaluate (insertWheres environment statements) <$> typeInBlock name statements
     _ -> Nothing

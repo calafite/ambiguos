@@ -2,7 +2,7 @@
 
 -- author: Walter Linhares
 -- created: 2026-12-24
--- modified: 2026-12-25
+-- modified: 2026-12-26
 
 {- | the termination of the definitions of a core environment.
 
@@ -251,6 +251,7 @@ callsIn reading scope term = case term of
     J -> []
     Quotient _ -> []
     Axiom _ -> []
+    Access _ -> []
     Void -> []
     Abort -> []
 

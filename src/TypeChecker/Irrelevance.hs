@@ -2,7 +2,7 @@
 
 -- author: Walter Linhares
 -- created: 2026-12-23
--- modified: 2026-12-24
+-- modified: 2026-12-26
 
 {- | elaborator side of definitional proof irrelevance.
 
@@ -23,7 +23,7 @@ import AST (Expression (..), Identifier, QuotientConstant (..), Visibility (..))
 import qualified Data.Map.Strict as Map
 import Substitution (freshLocalIdentifier, substitute)
 import TypeChecker.Meta (orderedMetaIds, stripLocated, unfoldApp)
-import TypeChecker.Primitives (axiomSignature, lowestTypeSort, pathSignature)
+import TypeChecker.Primitives (accessSignature, axiomSignature, lowestTypeSort, pathSignature)
 import TypeChecker.Types (Context (..), DataInfo (..), extendContextType, resolveAlias, typeConstructorContext, weakHeadNormalType)
 import TypeChecker.Universe (isPropLevel)
 
@@ -92,6 +92,7 @@ knownType context expression = case stripLocated expression of
     Abort -> pathSignature Abort lowestTypeSort lowestTypeSort
     Quotient constant -> pathSignature (Quotient constant) lowestTypeSort lowestTypeSort
     Axiom constant -> Just (axiomSignature constant)
+    Access constant -> Just (accessSignature constant)
     Application visibility function argument -> do
         functionType <- knownType context function
         instantiate context visibility argument functionType

@@ -3,7 +3,7 @@
 {-
 author: Walter Linhares
 created: 2026-11-29
-modified: 2026-12-25
+modified: 2026-12-26
 -}
 
 module Substitution.FreeVariables (
@@ -34,6 +34,7 @@ freeVariables expression = case expression of
     J -> Set.empty
     Quotient _ -> Set.empty
     Axiom _ -> Set.empty
+    Access _ -> Set.empty
     VoidType -> Set.empty
     Abort -> Set.empty
     ByRun e -> freeVariables e

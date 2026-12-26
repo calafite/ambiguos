@@ -19,7 +19,7 @@ module Core.Syntax (
     typeAt,
 ) where
 
-import AST (AxiomConstant, Identifier, Literal, PrimOp, PrimType, QuotientConstant, Visibility, typeRank)
+import AST (AccessConstant, AxiomConstant, Identifier, Literal, PrimOp, PrimType, QuotientConstant, Visibility, typeRank)
 import Core.Level (Level (..))
 import Data.Map.Strict (Map)
 import qualified Data.Map.Strict as Map
@@ -43,6 +43,7 @@ data Term
     | J
     | Quotient !QuotientConstant
     | Axiom !AxiomConstant
+    | Access !AccessConstant
     | Void
     | Abort
     | ByRun !Term

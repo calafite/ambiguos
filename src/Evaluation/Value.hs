@@ -2,7 +2,7 @@
 
 -- author: Walter Linhares
 -- created: 2026-11-29
--- modified: 2026-12-25
+-- modified: 2026-12-26
 
 module Evaluation.Value (
     Environment,
@@ -30,7 +30,7 @@ module Evaluation.Value (
     unwrapGlued,
 ) where
 
-import AST (BindingKey, CaseBranch (..), Expression (..), Identifier (..), Literal (..), PrimOp (..), PrimType (..), AxiomConstant, QuotientConstant, Statement, UniverseLevel (..), Visibility (..), bindingKey, identifierForBindingKey, isSourceIdentifier)
+import AST (AccessConstant, AxiomConstant, BindingKey, CaseBranch (..), Expression (..), Identifier (..), Literal (..), PrimOp (..), PrimType (..), QuotientConstant, Statement, UniverseLevel (..), Visibility (..), bindingKey, identifierForBindingKey, isSourceIdentifier)
 import qualified Data.Map.Lazy as Map
 import Data.Set (Set)
 import qualified Data.Set as Set
@@ -65,6 +65,7 @@ data Value
     | VPrimJ ![Value]
     | VPrimAbort ![Value]
     | VPrimQuotient !QuotientConstant ![Value]
+    | VPrimAccess !AccessConstant ![Value]
     | VAxiom !AxiomConstant
     | VNeutral !Neutral
     | VGlued !Neutral Value
@@ -80,6 +81,7 @@ data Neutral
     | NCase !Neutral ![CaseBranch] !Environment
     | NJ !Value !Value !Value !Value !Value !Neutral
     | NQuotLift !Value !Value !Value !Value !Value !Neutral
+    | NAccessFix !Value !Value !Value !Value !Value !Value
     | NAbort !Value !Neutral
     | NStuck !Value
     | NPrimOp !PrimOp ![Value]
@@ -200,6 +202,7 @@ neutralBlocked neutral = case neutral of
     NApp function _ argument -> neutralBlocked function || blockedOnSkippedField argument
     NCase scrutinee _ _ -> neutralBlocked scrutinee
     NJ _ _ _ _ _ proof -> neutralBlocked proof
+    NAccessFix a r c f x _ -> any blockedOnSkippedField [a, r, c, f, x]
     NAbort _ proof -> neutralBlocked proof
     NStuck inner -> blockedOnSkippedField inner
     NPrimOp _ arguments -> any blockedOnSkippedField arguments

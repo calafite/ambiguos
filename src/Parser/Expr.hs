@@ -2,7 +2,7 @@
 
 -- author: Walter Linhares
 -- created: 2026-11-16
--- modified: 2026-12-25
+-- modified: 2026-12-26
 
 module Parser.Expr (
     parseIdentifier,
@@ -105,6 +105,7 @@ parseAtom env = do
         Just (PosToken _ TokenKeywordJ) -> J <$ consumeToken
         Just (PosToken _ (TokenQuotient constant)) -> Quotient constant <$ consumeToken
         Just (PosToken _ (TokenAxiom constant)) -> Axiom constant <$ consumeToken
+        Just (PosToken _ (TokenAccess constant)) -> Access constant <$ consumeToken
         Just (PosToken _ TokenKeywordVoid) -> VoidType <$ consumeToken
         Just (PosToken _ TokenKeywordAbort) -> Abort <$ consumeToken
         Just (PosToken _ TokenKeywordByRun) -> consumeToken *> (ByRun <$> parseAtomicExpression env)

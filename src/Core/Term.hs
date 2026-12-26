@@ -44,6 +44,7 @@ shift amount cutoff term = case term of
     J -> term
     Quotient _ -> term
     Axiom _ -> term
+    Access _ -> term
     Void -> term
     Abort -> term
     ByRun body -> ByRun (shift amount cutoff body)
@@ -79,6 +80,7 @@ instantiate depth replacement term = case term of
     J -> term
     Quotient _ -> term
     Axiom _ -> term
+    Access _ -> term
     Void -> term
     Abort -> term
     ByRun body -> ByRun (go body)
@@ -136,6 +138,7 @@ isClosedCore = go 0
         J -> True
         Quotient _ -> True
         Axiom _ -> True
+        Access _ -> True
         Void -> True
         Abort -> True
         ByRun body -> go depth body

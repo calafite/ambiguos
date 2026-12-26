@@ -16,7 +16,7 @@ module Core.Check (
     substituteTop,
 ) where
 
-import AST (AxiomConstant (..), Identifier (..), Literal (..), PrimOp (..), PrimType (..), QuotientConstant (..), Visibility (..))
+import AST (AccessConstant (..), AxiomConstant (..), Identifier (..), Literal (..), PrimOp (..), PrimType (..), QuotientConstant (..), Visibility (..))
 import Control.Monad (unless, when, zipWithM)
 import Control.Monad.State.Strict (StateT (..), evalStateT, get, put)
 import Core.BuiltinData (builtinDeclaration)
@@ -643,6 +643,9 @@ infer env locals term = case term of
     J -> Right (jTypeOver typeSort)
     Quotient constant -> Right (quotientSignature constant typeSort)
     Axiom constant -> Right (axiomSignature constant)
+    Access constant -> do
+        checkBuiltinData env (Identifier "Acc")
+        Right (accessSignature constant)
     Void -> Right typeSort
     Abort -> Right (abortTypeOver typeSort)
     ByRun body -> do
@@ -906,6 +909,73 @@ axiomSignature constant = case constant of
             $ Pi Explicit (Pi Explicit (Bound 1) (Bound 1))
             $ Pi Explicit (Pi Explicit (Bound 1) (Bound 3))
             $ identityApplied Prop (Bound 3) (Bound 2)
+
+{- | the signature of an accessibility constant, stated by the core itself.
+
+the carrier type and the result family live in the lowest type universe, and
+the relation returns propositions. the equation asserts the one-step unfolding
+of accessibility recursion with explicit domains on both step lambdas.
+-}
+accessSignature :: AccessConstant -> Term
+accessSignature constant = case constant of
+    AccessFix ->
+        Pi Explicit typeSort
+            $ Pi Explicit (Pi Explicit (Bound 0) (Pi Explicit (Bound 1) Prop))
+            $ Pi Explicit (Pi Explicit (Bound 1) typeSort)
+            $ Pi Explicit stepType
+            $ Pi Explicit (Bound 3)
+            $ Pi Explicit (accApplied (Bound 4) (Bound 3) (Bound 0))
+            $ Application Explicit (Bound 3) (Bound 1)
+    AccessFixEq ->
+        Pi Explicit typeSort
+            $ Pi Explicit (Pi Explicit (Bound 0) (Pi Explicit (Bound 1) Prop))
+            $ Pi Explicit (Pi Explicit (Bound 1) typeSort)
+            $ Pi Explicit stepType
+            $ Pi Explicit (Bound 3)
+            $ Pi Explicit (accApplied (Bound 4) (Bound 3) (Bound 0))
+            $ Pi Explicit kType
+            $ identityApplied (Application Explicit (Bound 4) (Bound 2)) lhs rhs
+  where
+    accApplied carrier relation element =
+        applyMany (Global (DataRef (Identifier "Acc"))) [(Explicit, carrier), (Explicit, relation), (Explicit, element)]
+    stepType =
+        Pi Explicit (Bound 2)
+            $ Pi Explicit
+                ( Pi Explicit (Bound 3)
+                    $ Pi Explicit (Application Explicit (Application Explicit (Bound 3) (Bound 0)) (Bound 1))
+                    $ Application Explicit (Bound 3) (Bound 1)
+                )
+            $ Application Explicit (Bound 2) (Bound 1)
+    kType =
+        Pi Explicit (Bound 5)
+            $ Pi Explicit (Application Explicit (Application Explicit (Bound 5) (Bound 0)) (Bound 2))
+            $ accApplied (Bound 7) (Bound 6) (Bound 1)
+    lhs =
+        applyMany
+            (Access AccessFix)
+            [ (Explicit, Bound 6)
+            , (Explicit, Bound 5)
+            , (Explicit, Bound 4)
+            , (Explicit, Bound 3)
+            , (Explicit, Bound 2)
+            , (Explicit, Bound 1)
+            ]
+    rhs =
+        Application
+            Explicit
+            (Application Explicit (Bound 3) (Bound 2))
+            ( Lambda Explicit (Bound 6)
+                $ Lambda Explicit (Application Explicit (Application Explicit (Bound 6) (Bound 0)) (Bound 3))
+                $ applyMany
+                    (Access AccessFix)
+                    [ (Explicit, Bound 8)
+                    , (Explicit, Bound 7)
+                    , (Explicit, Bound 6)
+                    , (Explicit, Bound 5)
+                    , (Explicit, Bound 1)
+                    , (Explicit, Application Explicit (Application Explicit (Bound 2) (Bound 1)) (Bound 0))
+                    ]
+            )
 
 {- | the signature of a quotient constant over a carrier of the given sort.
 

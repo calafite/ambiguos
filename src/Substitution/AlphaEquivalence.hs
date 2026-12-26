@@ -1,6 +1,6 @@
 -- author: Walter Linhares
 -- created: 2026-11-29
--- modified: 2026-12-25
+-- modified: 2026-12-26
 
 {- | equality of expressions up to the names of their binders.
 
@@ -67,6 +67,7 @@ sameExpression scope leftExpression rightExpression =
         (J, J) -> True
         (Quotient left, Quotient right) -> left == right
         (Axiom left, Axiom right) -> left == right
+        (Access left, Access right) -> left == right
         (VoidType, VoidType) -> True
         (Abort, Abort) -> True
         (ByRun left, ByRun right) -> same left right

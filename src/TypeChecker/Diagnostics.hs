@@ -2,7 +2,7 @@
 
 -- author: Walter Linhares
 -- created: 2026-11-16
--- modified: 2026-12-25
+-- modified: 2026-12-26
 
 module TypeChecker.Diagnostics (
     renderGoals,
@@ -351,7 +351,7 @@ renderTypeError rawMetaNames typeError =
             ReservedDataTypeName (Identifier dName) ->
                 "Cannot declare built-in data type '" <> dName <> "'"
             NonstandardData (Identifier dName) ->
-                "The datatype '" <> dName <> "' is not the one that literals and primitive operations use; import the prelude or declare it as there"
+                "The datatype '" <> dName <> "' is not the one that literals, primitive operations and built-in constants use; import the prelude or declare it as there"
             ReservedListConstructor (Identifier dName) (Identifier constructor) ->
                 "The datatype '" <> dName <> "' cannot have the constructor '" <> constructor <> "', which belongs to the standard list; give it another name"
             CannotRedefineName (Identifier name) ->

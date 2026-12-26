@@ -37,6 +37,8 @@ import CoreFunctionFieldTests (testCoreFunctionFields)
 import CoreIdentityTests (testCoreIdentity)
 import CoreQuotientTests (testCoreQuotients)
 import CorePropextTests (testCorePropext)
+import CoreAccessFixTests (testCoreAccessFix)
+import AccessFixTests (testAccessFix)
 import CorePrimitiveTests (testCorePrimitives)
 import CoreLevelTests (testCoreLevels)
 import CoreSortLevelTests (testSortLevels)
@@ -137,6 +139,7 @@ main = do
     testCoreTermination
     testCoreQuotients
     testCorePropext
+    testCoreAccessFix
     testCorePrimitives
     testCoreLevels
     testSortLevels
@@ -188,6 +191,7 @@ main = do
     testInjectivity preludeContext
     testQuotients preludeContext
     testPropext preludeContext
+    testAccessFix preludeContext
     testProofConversion preludeContext
     testDeclarationOrder preludeContext
     testTermination preludeContext

@@ -2,13 +2,13 @@
 
 -- author: Walter Linhares
 -- created: 2026-11-29
--- modified: 2026-12-25
+-- modified: 2026-12-26
 module Evaluation.Equality
     ( areConvertible
     , areDefinitionallyEqual
     ) where
 
-import AST (Expression, Identifier (..), Literal (..), Visibility (..))
+import AST (AccessConstant (..), Expression, Identifier (..), Literal (..), Visibility (..))
 import Control.Applicative ((<|>))
 import Data.Text (Text)
 import qualified Data.Text as Text
@@ -117,6 +117,10 @@ equalStructure scope v1 v2 = case (v1, v2) of
         equalValList scope args1 args2
     (VPrimQuotient constant1 args1, VPrimQuotient constant2 args2) ->
         constant1 == constant2 && equalValList scope args1 args2
+    (VPrimAccess AccessFixEq args1, VPrimAccess AccessFixEq args2) ->
+        length args1 == length args2 && equalValList scope (take 5 args1) (take 5 args2)
+    (VPrimAccess constant1 args1, VPrimAccess constant2 args2) ->
+        constant1 == constant2 && equalValList scope args1 args2
     (VAxiom constant1, VAxiom constant2) -> constant1 == constant2
     (VNeutral n1, VNeutral n2) -> equalNeutral scope n1 n2
     _ -> False
@@ -171,6 +175,8 @@ equalNeutral scope (NQuotLift a1 r1 b1 f1 _ q1) (NQuotLift a2 r2 b2 f2 _ q2) =
         , equalVal scope f1 f2
         , equalNeutral scope q1 q2
         ]
+equalNeutral scope (NAccessFix a1 r1 c1 f1 x1 _) (NAccessFix a2 r2 c2 f2 x2 _) =
+    equalValList scope [a1, r1, c1, f1, x1] [a2, r2, c2, f2, x2]
 equalNeutral scope (NAbort t1 v1) (NAbort t2 v2) =
     equalVal scope t1 t2 && equalNeutral scope v1 v2
 equalNeutral scope (NStuck x) (NStuck y) = equalVal scope x y

@@ -2,7 +2,7 @@
 
 -- author: Walter Linhares
 -- created: 2026-11-16
--- modified: 2026-12-25
+-- modified: 2026-12-26
 
 module TypeChecker.Unify
     ( unify
@@ -162,6 +162,8 @@ unify ctx e1 e2 = do
         (Reflexivity, Reflexivity) -> pure ()
         (J, J) -> pure ()
         (Quotient left, Quotient right) | left == right -> pure ()
+        (Axiom left, Axiom right) | left == right -> pure ()
+        (Access left, Access right) | left == right -> pure ()
         (VoidType, VoidType) -> pure ()
         (Abort, Abort) -> pure ()
         (ByRun b1, ByRun b2) -> unify ctx b1 b2

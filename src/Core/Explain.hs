@@ -74,7 +74,7 @@ explainCoreError coreError = case coreError of
     ByRunComputesFalse expression -> "a run gave True for this expression, and the core computes it to False: " <> termText expression
     UnrecordedByRunFact expression -> "no run fact is recorded for the byRun expression " <> termText expression
     InvalidCharacter code -> "the code point " <> Text.pack (show code) <> " is a surrogate and not a character"
-    NonstandardData name -> "the datatype '" <> prettyIdentifier name <> "' is not the one that literals and primitive operations use"
+    NonstandardData name -> "the datatype '" <> prettyIdentifier name <> "' is not the one that literals, primitive operations and built-in constants use"
 
 {- | render a validation failure, naming where an exhausted budget happened.
 

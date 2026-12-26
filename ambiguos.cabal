@@ -233,6 +233,7 @@ test-suite ambiguos-test
                     , CoreFunctionFieldTests
                     , CoreQuotientTests
                     , CorePropextTests
+                    , CoreAccessFixTests
                     , CorePrimitiveTests
                     , CoreLevelTests
                     , CoreSortLevelTests
@@ -254,6 +255,7 @@ test-suite ambiguos-test
                     , PropGuardTests
                     , CoreGateTests
                     , PropextTests
+                    , AccessFixTests
                     , ProofConversionTests
                     , CoreCaseTests
                     , CoreSpecialCaseTests

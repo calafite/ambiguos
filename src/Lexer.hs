@@ -3,7 +3,7 @@
 
 -- author: Walter Linhares
 -- created: 2026-10-31
--- modified: 2026-12-25
+-- modified: 2026-12-26
 
 module Lexer (
     SourcePos (..),
@@ -18,7 +18,7 @@ module Lexer (
     isConstructorOperator,
 ) where
 
-import AST (AxiomConstant, Identifier (..), QuotientConstant, axiomConstants, axiomName, quotientConstants, quotientName)
+import AST (AccessConstant, AxiomConstant, Identifier (..), QuotientConstant, accessConstants, accessName, axiomConstants, axiomName, quotientConstants, quotientName)
 import Automata.DFA (compileNFAToDFA, matchPrefixDFA)
 import Automata.NFA (compileRegexToNFA)
 import Automata.Types (DFA, Regex (..), matchAny)
@@ -82,6 +82,7 @@ data Token
     | TokenKeywordInstance
     | TokenQuotient !QuotientConstant
     | TokenAxiom !AxiomConstant
+    | TokenAccess !AccessConstant
     | TokenKeywordInt
     | TokenKeywordFloat
     | TokenKeywordChar
@@ -228,6 +229,7 @@ prettyOtherToken tok = case tok of
     TokenIdentifier (Identifier ident) -> "'" <> ident <> "'"
     TokenQuotient constant -> "'" <> quotientName constant <> "'"
     TokenAxiom constant -> "'" <> axiomName constant <> "'"
+    TokenAccess constant -> "'" <> accessName constant <> "'"
     _ -> error "prettyOtherToken: keyword token"
 
 compileRegex :: Regex -> DFA
@@ -371,10 +373,22 @@ take it and nothing can pass for the axiom. any other identifier keeps its token
 -}
 axiomToken :: Token -> Token
 axiomToken token = case token of
-    TokenIdentifier name -> maybe token TokenAxiom (lookup name axiomSpellings)
+    TokenIdentifier name -> maybe (accessToken token) TokenAxiom (lookup name axiomSpellings)
     _ -> token
   where
     axiomSpellings = [(Identifier (axiomName constant), constant) | constant <- axiomConstants]
+
+{- | turn the identifier that spells an accessibility constant into its own token.
+
+only the two fixed spellings become accessibility constants, leaving the type
+name and any other qualified name under that module untouched.
+-}
+accessToken :: Token -> Token
+accessToken token = case token of
+    TokenIdentifier name -> maybe token TokenAccess (lookup name accessSpellings)
+    _ -> token
+  where
+    accessSpellings = [(Identifier (accessName constant), constant) | constant <- accessConstants]
 
 -- | a whole run of operator characters: a reserved symbol if all of it is
 -- one, otherwise an operator.

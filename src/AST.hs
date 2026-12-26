@@ -3,7 +3,7 @@
 {-
 author: Walter Linhares
 created: 2026-10-31
-modified: 2026-12-25
+modified: 2026-12-26
 -}
 
 module AST (
@@ -32,6 +32,10 @@ module AST (
     CaseBranch (..),
     Clause (..),
     Expression (..),
+    AccessConstant (..),
+    accessConstants,
+    accessArity,
+    accessName,
     QuotientConstant (..),
     AxiomConstant (..),
     axiomName,
@@ -335,6 +339,7 @@ data Expression
     | J
     | Quotient !QuotientConstant
     | Axiom !AxiomConstant
+    | Access !AccessConstant
     | VoidType
     | Abort
     | ByRun Expression
@@ -364,6 +369,34 @@ axiomConstants = [minBound .. maxBound]
 axiomName :: AxiomConstant -> Text
 axiomName constant = case constant of
     AxiomPropext -> Text.pack "propext"
+
+{- | the two constants for accessibility recursion and its unfolding equation.
+
+accessibility recursion eliminates an accessibility proof into any type in the
+lowest universe, and its equation states the one-step unfolding of that
+recursor.
+-}
+data AccessConstant
+    = AccessFix
+    | AccessFixEq
+    deriving (Eq, Ord, Show, Enum, Bounded)
+
+-- | every accessibility constant, in the order of the declaration.
+accessConstants :: [AccessConstant]
+accessConstants = [minBound .. maxBound]
+
+-- | how many explicit arguments an accessibility constant takes before it
+-- stands for its result.
+accessArity :: AccessConstant -> Int
+accessArity constant = case constant of
+    AccessFix -> 6
+    AccessFixEq -> 7
+
+-- | the name an accessibility constant is written with in source text.
+accessName :: AccessConstant -> Text
+accessName constant = case constant of
+    AccessFix -> Text.pack "Acc.fix"
+    AccessFixEq -> Text.pack "Acc.fixEq"
 
 {- | the five constants that make up quotient types.
 

@@ -2,7 +2,7 @@
 
 -- author: Walter Linhares
 -- created: 2026-11-16
--- modified: 2026-12-25
+-- modified: 2026-12-26
 
 module TypeChecker.Elaboration (
     tupleValue,
@@ -72,6 +72,7 @@ import TypeChecker.PropGuard (guardPropElimination, inspectsConstructors, verify
 import TypeChecker.ProofErasure (strictErasure)
 import TypeChecker.Primitives (
     isPathConstant,
+    accessSignature,
     axiomSignature,
     lowestTypeSort,
     numericOperator,
@@ -152,6 +153,8 @@ builtinTypeSignature :: Expression -> Maybe Expression
 builtinTypeSignature expression = case expression of
     PrimType PTIO -> Just primitiveTypeArity
     PrimType PTArray -> Just primitiveTypeArity
+    Axiom constant -> Just (axiomSignature constant)
+    Access constant -> Just (accessSignature constant)
     _ -> pathSignature expression lowestTypeSort lowestTypeSort
 
 tupleValue :: [Expression] -> Expression
@@ -189,6 +192,7 @@ synthesizeElab context expression = case expression of
     J -> synthesizeUnappliedConstant expression
     Quotient _ -> synthesizeUnappliedConstant expression
     Axiom constant -> pure (expression, axiomSignature constant)
+    Access constant -> (expression, accessSignature constant) <$ requireBuiltinData context (accessSignature constant)
     Abort -> synthesizeUnappliedConstant expression
     VoidType -> pure (VoidType, Universe TypeLevel)
     ByRun rawBool -> synthesizeByRun context rawBool
