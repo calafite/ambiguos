@@ -3,7 +3,7 @@
 
 -- author: Walter Linhares
 -- created: 2026-11-16
--- modified: 2026-12-25
+-- modified: 2026-12-26
 
 module TypeChecker.PatternCheck (
     checkCaseBranches,
@@ -34,9 +34,9 @@ import Control.Monad.State.Strict (get, put)
 import qualified Data.List as List
 import qualified Data.Map.Strict as Map
 import Data.Maybe (listToMaybe)
-import Data.Tuple (swap)
 import qualified Data.Set as Set
 import qualified Data.Text as Text
+import Data.Tuple (swap)
 import Evaluation (Environment, Neutral (..), Value (..), evaluate, insertWheres, unwrapGlued)
 import Evaluation.Value (insertVar)
 import FloatLiteral (floatFromNumber)
@@ -716,7 +716,7 @@ unifyDependentIndices context impVars = go []
         DifferentForms -> pure AbsurdClash
         UnknownForm -> pure (StuckUnify t u)
 
-    {- | settle an equation in which at least one side is a type former.
+    {- \| settle an equation in which at least one side is a type former.
 
     a type former is neither injective nor disjoint from another one, so the
     equation is never taken apart to refine a variable, however many

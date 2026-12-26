@@ -3,7 +3,7 @@
 {-
 author: Walter Linhares
 created: 2026-11-15
-modified: 2026-12-25
+modified: 2026-12-26
 -}
 
 module PatternMatch (KnownTrue, compileCaseBranches, compileCaseBranchesOr, compileClauses, defaultPatternBinder, noKnownGuard, normalizePattern, throughDefault) where

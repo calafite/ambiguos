@@ -2,7 +2,7 @@
 
 -- author: Walter Linhares
 -- created: 2026-12-25
--- modified: 2026-12-25
+-- modified: 2026-12-26
 
 {- | the clauses of a function, the branches of a case and a run mean the same.
 
@@ -86,7 +86,6 @@ mixedLiteralFalse =
         , "bad :: Id Bool (mixed 0.0) False"
         , "bad = Refl Bool False"
         ]
-
 
 -- | a function by clauses and the same function by a case, on two zeros that a comparison of numbers calls equal.
 zeros :: Text
