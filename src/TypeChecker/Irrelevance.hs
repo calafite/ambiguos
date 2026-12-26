@@ -20,7 +20,7 @@ module TypeChecker.Irrelevance (
     withUnknownBinders,
 ) where
 
-import AST (Expression (..), Identifier, QuotientConstant (..), Visibility (..))
+import AST (Expression (..), Identifier (..), QuotientConstant (..), Visibility (..))
 import qualified Data.Map.Strict as Map
 import Substitution (freshLocalIdentifier, substitute)
 import TypeChecker.Meta (orderedMetaIds, stripLocated, unfoldApp)
@@ -74,18 +74,33 @@ proofTypes context left right = do
   where
     hasUnsolved = not . null . orderedMetaIds
 
+{- | tell whether a non-local name denotes a declared datatype or record,
+directly or through an alias. such a name has no certain reading as a term
+without an expected type, even when a constructor shares its name.
+-}
+isDatatypeName :: Context -> Identifier -> Bool
+isDatatypeName context name
+    | name `elem` contextLocals context = False
+    | otherwise =
+        let canonical = resolveAlias context name
+         in Map.member canonical (contextData context) || Map.member canonical (contextRecords context)
+
 {- | read the type of an expression straight from the context.
 
 variables and applications of them are understood: an application needs its
-function type to be a product with the same visibility. a function whose
-parameter type is written has the product type of that parameter over the type
-of its body. the path eliminator and the empty eliminator are read through their
-signatures, whose result is the motive or the type they are given. every other
-form answers nothing.
+function type to be a product with the same visibility. a name that denotes a
+datatype (including one shared with a constructor, directly or through an alias)
+answers nothing because it has no certain reading as a term without an expected
+type. a function whose parameter type is written has the product type of that
+parameter over the type of its body. the path eliminator and the empty
+eliminator are read through their signatures, whose result is the motive or the
+type they are given. every other form answers nothing.
 -}
 knownType :: Context -> Expression -> Maybe Expression
 knownType context expression = case stripLocated expression of
-    Variable name -> Map.lookup name (contextTypes context)
+    Variable name
+        | isDatatypeName context name -> Nothing
+        | otherwise -> Map.lookup name (contextTypes context)
     Application Explicit function endpoint
         | (Reflexivity, [(Explicit, domain)]) <- unfoldApp function ->
             Just (Application Explicit (Application Explicit (Application Explicit Identity domain) endpoint) endpoint)
@@ -94,6 +109,18 @@ knownType context expression = case stripLocated expression of
     Quotient constant -> pathSignature (Quotient constant) lowestTypeSort lowestTypeSort
     Axiom constant -> Just (axiomSignature constant)
     Access constant -> Just (accessSignature constant)
+    ByRun boolExpr ->
+        Just
+            ( Application
+                Explicit
+                ( Application
+                    Explicit
+                    (Application Explicit Identity (Variable (Identifier "Bool")))
+                    boolExpr
+                )
+                (Variable (Identifier "True"))
+            )
+    Case target (Just (binder, motiveType)) _ -> Just (substitute binder target motiveType)
     Application visibility function argument -> do
         functionType <- knownType context function
         instantiate context visibility argument functionType

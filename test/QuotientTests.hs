@@ -2,7 +2,7 @@
 
 -- author: Walter Linhares
 -- created: 2026-12-23
--- modified: 2026-12-23
+-- modified: 2026-12-26
 module QuotientTests (testQuotients) where
 
 import AST (CaseBranch (..), Expression (..), GuardedRhs (..), Identifier (..), Literal (..), Pattern (..), QuotientConstant (..), Visibility (..))
@@ -263,7 +263,7 @@ testSoundnessIsNotReflexivity = do
     assert (isStuck matched) ("a match on reflexivity must not select a later branch for a proof from soundness: " ++ show matched)
   where
     isStuck value = case value of
-        VNeutral (NCase _ _ _) -> True
+        VNeutral (NCase _ _ _ _) -> True
         _ -> False
 
 -- | the strict evaluator takes a class as its representative and lifts by applying the function.

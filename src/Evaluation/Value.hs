@@ -80,7 +80,7 @@ data Neutral
     | NMetaVar !Int
     | NHole !(Maybe Identifier)
     | NApp !Neutral !Visibility !Value
-    | NCase !Neutral ![CaseBranch] !Environment
+    | NCase !Neutral (Maybe Value) ![CaseBranch] !Environment
     | NJ !Value !Value !Value !Value !Value !Neutral
     | NQuotLift !Value !Value !Value !Value !Value !Neutral
     | NAccessFix !Value !Value !Value !Value !Value !Value
@@ -204,7 +204,7 @@ neutralBlocked :: Neutral -> Bool
 neutralBlocked neutral = case neutral of
     NVar name -> name == skippedFieldName
     NApp function _ argument -> neutralBlocked function || blockedOnSkippedField argument
-    NCase scrutinee _ _ -> neutralBlocked scrutinee
+    NCase scrutinee _ _ _ -> neutralBlocked scrutinee
     NJ _ _ _ _ _ proof -> neutralBlocked proof
     NAccessFix a r c f x _ -> any blockedOnSkippedField [a, r, c, f, x]
     NAbort _ proof -> neutralBlocked proof
