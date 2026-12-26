@@ -1,7 +1,7 @@
 /-
 author: Walter Linhares
 created: 2026-12-23
-modified: 2026-12-24
+modified: 2026-12-25
 -/
 
 import LambdaP.Simulation
@@ -14,6 +14,7 @@ import LambdaP.SharedHits
 import LambdaP.Derivation
 import LambdaP.Countdown
 import LambdaP.Replay
+import LambdaP.References
 import LambdaP.Pure.Theorems
 import LambdaP.Full.Examples
 import LambdaP.Full.Laws

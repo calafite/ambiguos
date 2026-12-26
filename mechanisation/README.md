@@ -26,7 +26,8 @@ a false axiom. Never import it.
 | A sharing run has an unshared run with the same value | `Shared.unshare`, `run_fact_shared` | `Sharing.lean`, `Realisability.lean` |
 | A sharing run which stores counts with its values computes the unshared unfolding count exactly | `Counted.replay` | `Replay.lean` |
 | The count of a sharing run is not a depth bound | `shared_count_unsound` | `Examples.lean` |
-| Nor is the number of all references of a sharing run, hits included | `SharedHits.too_shallow` | `SharedHits.lean` |
+| A sharing run has one number of references to partial constants, hits included, and the count agrees with the sharing evaluator | `shared_iff_referenced`, `Referenced.deterministic` | `References.lean` |
+| That number is not a depth bound either, on untyped code (typed below) | `SharedHits.too_shallow` | `SharedHits.lean` |
 | Thunked natural number: 28 steps and 5 unfoldings at three; depth one false, depth three true | `lazy_counts`, `lazy_shallow`, `lazy_three` | `Examples.lean` |
 | Tightness of the depth bound, for every count | `depth_tight` | `Examples.lean` |
 | The successful run behind the cyclic run fact, and no run for the other orientation | `dropped_runs`, `kept_diverges` | `Cycle.lean` |
