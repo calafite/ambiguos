@@ -13,6 +13,7 @@ module Repl.Load (
     cmdReload,
 ) where
 
+import AST (Identifier (..))
 import qualified Control.Exception as Exception
 import Control.Monad.IO.Class (liftIO)
 import Data.IORef (IORef, modifyIORef', readIORef)
@@ -88,6 +89,8 @@ renderModuleError fallbackPath moduleError = case moduleError of
         renderParseErrorWithSource (Just filePath) Nothing parseError
     Module.ModuleTypeError filePath diagnostic ->
         renderTypeDiagnostic (Just filePath) Nothing diagnostic
+    Module.ModuleSignatureWithoutDefinition filePath name ->
+        Text.pack filePath <> ": signature for '" <> unIdentifier name <> "' has no definition"
     Module.ModuleUnsolvedGoals filePath goals ->
         Text.pack filePath <> ": unsolved goal(s):\n" <> renderGoals goals
     Module.ModuleNameConflict filePath message ->
