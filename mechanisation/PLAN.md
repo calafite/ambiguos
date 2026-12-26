@@ -1295,6 +1295,12 @@ the equations are reused. `lazy_test` holds for every number, and `lazy_three` i
 five unfoldings. The paper gives the step counts for its implementation, and they agree with the evaluator of
 the calculus.
 
+Open, and only a remark in `Stages/Omega.lean`: every set interpretation restricts to the fragment of
+`no_standard`. The development has no definition of a set interpretation of the whole calculus. It would have
+to give sets to every context, type and term, the universes and all families included, and a definition made
+up for this one theorem would hide what it leaves out. The header of the file lists the four steps. The part
+which needs no such definition is proved: `Term.typed`, the terms of the fragment are typed.
+
 # Lean's own theory
 
 A feasibility study (2026-12-23) of thm:interp, thm:converse and thm:unroll. Nothing in this package proves

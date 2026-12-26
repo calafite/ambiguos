@@ -1,7 +1,7 @@
 /-
 author: Walter Linhares
 created: 2026-12-23
-modified: 2026-12-23
+modified: 2026-12-25
 -/
 
 import LambdaP.Stages.LazyNat
@@ -18,8 +18,23 @@ for each literal without a branch, so a derivation over infinitely many facts co
 in each premise. the union asks that one finite part has the whole derivation.
 
 an interpretation is stated on a typed fragment: variables, constructors, the value of a thunk and
-the two constants. every set interpretation in which these types are standard gives one by
-restriction, so the theorem refutes all of them. `OmegaModel` shows that each finite part has one.
+the two constants. it is not proved that a set interpretation of the whole calculus restricts to the
+fragment, because this development defines no such interpretation. a proof needs four things.
+
+1. a definition: a set of environments for each context, a set for each type and an element for each
+   term at an environment, which respect substitution and conversion, with the equations of every
+   former, the universes and the families included, and with identity as equality.
+2. the standard types as hypotheses: bijections of the interpreted types of the fragment with the
+   sets of `Kind.set`, which carry the constructors to those of the sets, and the interpreted
+   application of a thunk to the application of functions.
+3. by induction on a term of the fragment: its interpretation is carried to the value of
+   `Term.eval`, when the two constants have the values which the bijections give to theirs.
+4. from 3, the equations and the identities of the theory hold between the values, which is
+   `Interpretation.Validates`.
+
+the terms of the fragment are typed in the calculus (`Term.typed`), so such an interpretation has an
+element for each of them. `OmegaModel` shows that each finite part has an interpretation on the
+fragment.
 -/
 
 set_option autoImplicit false
@@ -121,6 +136,46 @@ def Term.tm {Γ : List Kind} {k : Kind} : Term Γ k → Tm
   | .force g u => .app true g.tm u.tm
   | .nonstandard => LazyNat.nonstandard
   | .test n a => LazyNat.test n.tm a.tm
+
+/-- a variable of the fragment has the type of its kind. -/
+theorem Kind.lookup {Γ : List Kind} {i : Nat} {k : Kind} (found : Γ[i]? = some k) :
+    Lookup (Γ.map Kind.type) i k.type := by
+  have closed : ∀ k : Kind, k.type.shift = k.type := fun k => by cases k <;> rfl
+  induction Γ generalizing i with
+  | nil => cases found
+  | cons k' Γ ih =>
+    cases i with
+    | zero =>
+      cases found
+      have out := Lookup.here (Γ := Γ.map Kind.type) (A := k.type)
+      rwa [closed] at out
+    | succ i =>
+      have out := Lookup.there (B := k'.type) (ih found)
+      rwa [closed] at out
+
+/-- **the terms of the fragment are typed in the calculus**, in every finite part of the union. -/
+theorem Term.typed (N : Nat) {Γ : List Kind} {k : Kind} (t : Term Γ k) :
+    Judge strict base (omega N) (Γ.map Kind.type) (.typed t.tm k.type) := by
+  have nat := families_in (omega N)
+  have bool := boolRules nat.numbers.booleans (Γ.map Kind.type)
+  induction t with
+  | var i found => exact .var (Kind.lookup found)
+  | star => exact (nat.star_typed _).source rfl
+  | yes => exact bool.2.1.source rfl
+  | no => exact bool.2.2.source rfl
+  | zero => exact (nat.numbers.zero _).source rfl
+  | succ n ih =>
+    exact .con (F := LambdaP.Full.Computation.naturals)
+      (C := ⟨[.recursive true [] 0 .nil], .nil⟩) nat.numbers.numbers rfl rfl .nil (.cons ih .nil)
+      ((nat.numbers.type _).source rfl)
+  | lz => exact (nat.lz_typed _).source rfl
+  | ls g ih =>
+    exact .con (F := lazyFamily) (C := ⟨[.recursive true [(true, unitType)] 0 .nil], .nil⟩)
+      nat.lazy rfl rfl .nil (.cons ih .nil) ((nat.lazy_form _).source rfl)
+  | force g u ihg ihu => exact Judge.app ihg ihu
+  | nonstandard => exact partial_typed N _
+  | test n a ihn iha =>
+    exact Judge.app (Judge.app ((nat.const_typed (defined_in N) _).source rfl) ihn) iha
 
 /-- an element of the standard sets for the partial constant and for the test. -/
 structure Interpretation where

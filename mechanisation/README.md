@@ -171,6 +171,9 @@ The pure target in `Pure/` differs from the paper's:
   or of Ambiguos into derivations.
 - The model gives the denotation of a boolean. It does not give the paper's
   adequacy theorem, which concludes definitional equality in λP.
+- The set interpretations of thm:omega are those of the fragment in `Stages/Omega.lean`. No set
+  interpretation of the whole calculus is defined, so it is not proved that each of them restricts to the
+  fragment. The header of that file says what a proof needs. `Term.typed` proves that the fragment is typed.
 - thm:interp, thm:converse and thm:unroll, about Lean's own type theory, are not mechanised.
 - Nothing is proved about Lean's compiler.
 - Nothing relates these definitions to the Haskell implementation.
