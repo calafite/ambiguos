@@ -1,0 +1,129 @@
+-- author: Walter Linhares
+-- created: 2026-12-25
+-- modified: 2026-12-25
+module Core.Level
+    ( Level (..)
+    , levelEquivalent
+    , levelAtMost
+    , levelIsZero
+    , levelNeverZero
+    , instantiateLevel
+    , levelParameters
+    ) where
+
+import AST (Identifier)
+import qualified Data.Map.Strict as Map
+import qualified Data.Set as Set
+
+-- | a universe level, possibly depending on a named parameter.
+data Level
+    = LevelZero
+    | LevelSucc !Level
+    | LevelMax !Level !Level
+    | LevelIMax !Level !Level
+    | LevelParameter !Identifier
+    deriving (Eq, Ord, Show)
+
+-- | a maximum of a constant and parameter offsets.
+data Bound = Bound !Integer !(Map.Map Identifier Integer)
+
+-- | collect the parameters mentioned by a level.
+levelParameters :: Level -> Set.Set Identifier
+levelParameters level = case level of
+    LevelZero -> Set.empty
+    LevelSucc inner -> levelParameters inner
+    LevelMax left right -> Set.union (levelParameters left) (levelParameters right)
+    LevelIMax left right -> Set.union (levelParameters left) (levelParameters right)
+    LevelParameter name -> Set.singleton name
+
+-- | collect parameters that can decide an imax branch.
+guardParameters :: Level -> Set.Set Identifier
+guardParameters level = case level of
+    LevelZero -> Set.empty
+    LevelSucc inner -> guardParameters inner
+    LevelMax left right -> Set.union (guardParameters left) (guardParameters right)
+    LevelIMax left right -> Set.union (guardParameters left) (levelParameters right)
+    LevelParameter _ -> Set.empty
+
+-- | interpret a level on a region with fixed zero and positive parameters.
+boundUnder :: Set.Set Identifier -> Set.Set Identifier -> Level -> Bound
+boundUnder zeros positives level = case level of
+    LevelZero -> Bound 0 Map.empty
+    LevelSucc inner -> case boundUnder zeros positives inner of
+        Bound constant offsets -> Bound (constant + 1) (Map.map (+ 1) offsets)
+    LevelMax left right -> joinBounds (boundUnder zeros positives left) (boundUnder zeros positives right)
+    LevelIMax left right ->
+        let result = boundUnder zeros positives right
+         in if boundZero result then Bound 0 Map.empty else joinBounds (boundUnder zeros positives left) result
+    LevelParameter name
+        | Set.member name zeros -> Bound 0 Map.empty
+        | Set.member name positives -> Bound 1 (Map.singleton name 0)
+        | otherwise -> Bound 0 (Map.singleton name 0)
+
+-- | take the maximum of two bounds.
+joinBounds :: Bound -> Bound -> Bound
+joinBounds (Bound left leftOffsets) (Bound right rightOffsets) =
+    Bound (max left right) (Map.unionWith max leftOffsets rightOffsets)
+
+-- | decide whether a bound is identically zero on its region.
+boundZero :: Bound -> Bool
+boundZero (Bound constant offsets) = constant == 0 && Map.null offsets
+
+-- | decide whether one bound is covered by another over the region.
+covered :: Set.Set Identifier -> Bound -> Bound -> Bool
+covered positives (Bound constant offsets) (Bound limit limits) =
+    constant <= maximum (limit : [offset + if Set.member name positives then 1 else 0 | (name, offset) <- Map.toList limits])
+        && all coveredOffset (Map.toList offsets)
+  where
+    -- | compare the offset of one parameter against its matching bound.
+    coveredOffset (name, offset) = maybe False (offset <=) (Map.lookup name limits)
+
+{- | decide order under all assignments, refusing comparisons with too many guards.
+every assignment belongs to exactly one region determined by which guard parameters
+are zero. within a region every imax chooses the same branch, leaving a maximum of
+a constant and independent parameter offsets. comparing those offsets and the least
+possible constant is necessary and sufficient, since any parameter can grow without
+bound. there are at most 4096 regions; beyond twelve guards the answer is false,
+which refuses a potentially valid comparison but never accepts a false one.
+-}
+levelAtMost :: Level -> Level -> Bool
+levelAtMost left right
+    | Set.size guards > 12 = False
+    | otherwise = all holds (Set.toList (Set.powerSet guards))
+  where
+    guards = Set.union (guardParameters left) (guardParameters right)
+    -- | check one region of the parameter space.
+    holds zeros =
+        let positives = Set.difference guards zeros
+         in covered positives (boundUnder zeros positives left) (boundUnder zeros positives right)
+
+-- | decide equality under all assignments, refusing when the work limit is reached.
+levelEquivalent :: Level -> Level -> Bool
+levelEquivalent left right = left == right || (levelAtMost left right && levelAtMost right left)
+
+-- | decide whether every assignment makes a level zero.
+levelIsZero :: Level -> Bool
+levelIsZero level = case level of
+    LevelZero -> True
+    LevelSucc _ -> False
+    LevelMax left right -> levelIsZero left && levelIsZero right
+    LevelIMax _ right -> levelIsZero right
+    LevelParameter _ -> False
+
+-- | decide whether every assignment makes a level positive.
+levelNeverZero :: Level -> Bool
+levelNeverZero level = case level of
+    LevelZero -> False
+    LevelSucc _ -> True
+    LevelMax left right -> levelNeverZero left || levelNeverZero right
+    LevelIMax _ right -> levelNeverZero right
+    LevelParameter _ -> False
+
+-- | replace parameters simultaneously, leaving other parameters unchanged.
+instantiateLevel :: Map.Map Identifier Level -> Level -> Level
+instantiateLevel levels level = case level of
+    LevelZero -> LevelZero
+    LevelSucc inner -> LevelSucc (instantiateLevel levels inner)
+    LevelMax left right -> LevelMax (instantiateLevel levels left) (instantiateLevel levels right)
+    LevelIMax left right -> LevelIMax (instantiateLevel levels left) (instantiateLevel levels right)
+    LevelParameter name -> Map.findWithDefault level name levels

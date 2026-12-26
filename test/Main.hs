@@ -38,6 +38,7 @@ import CoreIdentityTests (testCoreIdentity)
 import CoreQuotientTests (testCoreQuotients)
 import CorePropextTests (testCorePropext)
 import CorePrimitiveTests (testCorePrimitives)
+import CoreLevelTests (testCoreLevels)
 import CoreProofConversionTests (testCoreProofConversion)
 import CoreReadingTests (testCoreReading)
 import BinderRenamingTests (testBinderRenaming)
@@ -136,6 +137,7 @@ main = do
     testCoreQuotients
     testCorePropext
     testCorePrimitives
+    testCoreLevels
     testCoreProofConversion
     testCoreIrrelevance
     testCoreSpecialCase
