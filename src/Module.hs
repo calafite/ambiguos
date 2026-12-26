@@ -12,7 +12,7 @@ module Module (
     parseModuleWithImports,
 ) where
 
-import AST (Expression (..), Identifier (..), ImportSpec (..), RecordField (..), RecordInfo (..), Statement (..), Visibility (..))
+import AST (Clause (..), Expression (..), Identifier (..), ImportSpec (..), RecordField (..), RecordInfo (..), Statement (..), Visibility (..))
 import Control.Monad (filterM, foldM)
 import Core.Gate (verifyModuleContext)
 import qualified Data.List as List
@@ -36,6 +36,7 @@ data ModuleError
     | CircularImport [FilePath]
     | ModuleParseError FilePath ParseError
     | ModuleTypeError FilePath TypeDiagnostic
+    | ModuleSignatureWithoutDefinition FilePath Identifier
     | ModuleUnsolvedGoals FilePath [Goal]
     | ModuleNameConflict FilePath Text
     | ModuleCoreValidationError FilePath Text
@@ -109,14 +110,34 @@ loadFile initialCtx searchPaths stack cache requested = do
                 case prepared of
                     (Left err, c) -> pure (Left err, c)
                     (Right (base, importGoals, statements), c) ->
-                        case checkStatements (withStandardOperators content (scopeContext base)) statements of
-                            Left err -> pure (Left (ModuleTypeError path err), c)
-                            Right (ctx, declaredNames, localGoals) ->
-                                let assigned = assignModuleBindings path base ctx{contextTrustedNames = contextTrustedNames (scopeContext base)} declaredNames
-                                    loaded = trustStandardPrelude path content assigned
-                                 in case verifyModuleContext localGoals (scopeContext assigned) of
-                                        Left message -> pure (Left (ModuleCoreValidationError path message), c)
-                                        Right () -> pure (Right (loaded, importGoals ++ localGoals), Map.insert path loaded c)
+                        case firstOrphanSignature statements of
+                            Just name -> pure (Left (ModuleSignatureWithoutDefinition path name), c)
+                            Nothing ->
+                                case checkStatements (withStandardOperators content (scopeContext base)) statements of
+                                    Left err -> pure (Left (ModuleTypeError path err), c)
+                                    Right (ctx, declaredNames, localGoals) ->
+                                        let assigned = assignModuleBindings path base ctx{contextTrustedNames = contextTrustedNames (scopeContext base)} declaredNames
+                                            loaded = trustStandardPrelude path content assigned
+                                         in case verifyModuleContext localGoals (scopeContext assigned) of
+                                                Left message -> pure (Left (ModuleCoreValidationError path message), c)
+                                                Right () -> pure (Right (loaded, importGoals ++ localGoals), Map.insert path loaded c)
+
+{- | returns the first top-level signature without a matching definition.
+all declarations are scanned together, so signatures for mutually recursive
+functions remain valid even when their bodies follow both signatures.
+-}
+firstOrphanSignature :: [Statement] -> Maybe Identifier
+firstOrphanSignature statements = List.find (`Set.notMember` definedNames) signatureNames
+  where
+    signatureNames = [name | TypeSignature name _ <- statements]
+    definedNames = Set.fromList (concatMap statementDefinitions statements)
+
+-- | returns the name defined by a top-level value or function statement.
+statementDefinitions :: Statement -> [Identifier]
+statementDefinitions (Definition _ name _ _) = [name]
+statementDefinitions (FunctionClause (Clause name _ _ _)) = [name]
+statementDefinitions (FunctionDefinition _ name _ _) = [name]
+statementDefinitions _ = []
 
 {- | a context in which the operators of the standard prelude have their usual reading while its own text is checked.
 the names are taken out again before the prelude is verified, where nothing may be trusted yet.

@@ -22,6 +22,7 @@ declaration and both modules, a plain type error, or a successful load.
 data Expectation
     = Conflict Text [Text]
     | TypeRejected
+    | SignatureMissing Text
     | Loads
 
 -- | one set of module files, the entry module, and the result it must give.
@@ -233,6 +234,30 @@ scenarios =
         , ("R2.amb", ["import prelude", "record R2 :: Type where", "    val :: Unit"])
         ]
         ["import qualified R1 as A", "import qualified R2 as B"]
+    , Scenario
+        "a top-level signature without a definition"
+        [("Orphan.amb", ["import prelude", "assumed :: Id Bool True False"])]
+        "Orphan.amb"
+        (SignatureMissing "assumed")
+    , Scenario
+        "an imported module has a signature without a definition"
+        [ ("Orphan.amb", ["import prelude", "assumed :: Id Bool True False"])
+        , ("main.amb", ["import prelude", "import Orphan"])
+        ]
+        "main.amb"
+        (SignatureMissing "assumed")
+    , loads
+        "a signature followed by its body"
+        []
+        ["import prelude", "localIdentity :: Nat -> Nat", "localIdentity x = x"]
+    , loads
+        "a class method signature has no top-level definition"
+        []
+        ["import prelude", "class Unprovided a where", "    require :: a -> Unit"]
+    , loads
+        "a partial signature has a partial definition"
+        []
+        ["import prelude", "partial spinId :: Id Nat Zero Zero -> Id Nat Zero Zero", "spinId p = spinId p"]
     , loads
         "qualified values with distinct names keep their own values"
         [ ("OneA.amb", ["import prelude", "flagA :: Bool", "flagA = False"])
@@ -264,6 +289,10 @@ judge scenario result = case (scenarioExpectation scenario, result) of
     (Loads, Left err) -> [label ++ ": expected a clean load, got " ++ show err]
     (TypeRejected, Left (Module.ModuleTypeError _ _)) -> []
     (TypeRejected, other) -> [label ++ ": expected a type error, got " ++ summarize other]
+    (SignatureMissing name, Left err)
+        | name `Text.isInfixOf` Text.pack (show err) -> []
+        | otherwise -> [label ++ ": expected an error naming " ++ Text.unpack name ++ ", got " ++ show err]
+    (SignatureMissing name, Right _) -> [label ++ ": expected an error naming " ++ Text.unpack name ++ ", but the module loaded"]
     (Conflict name modules, Left (Module.ModuleNameConflict _ message))
         | all (`Text.isInfixOf` message) (quoted name : modules) -> []
         | otherwise -> [label ++ ": the message should name " ++ show name ++ " and " ++ show modules ++ ": " ++ Text.unpack message]
