@@ -3,7 +3,7 @@
 ## [Unreleased]
 
 - **Breaking:** Treat constructor order as part of the declaration of built-in `Bool`, `Nat`, `Maybe` and `List`. Their constructor tags are used by the native runtime, and the order is checked in the elaborator and carried into the Core as an independent check. A standalone file that declares any of these types in another order is rejected instead of giving a literal or primitive the wrong runtime meaning.
-- Normalize integer patterns as float patterns when a match column admits the same float literal. Clause matrices no longer send `f 0.0` to a wildcard because an earlier `0` pattern was compiled separately; nested patterns and pattern guards retain the float literal after checking as well.
+- Normalize literal patterns against their column type before compiling a clause matrix. Integer patterns in Float columns round first, including nested patterns, so large integers that round to the same float cannot be split into separate branches and merged later.
 
 - Let the Core read a recursive local function. `f n m = go m where { go Zero = n; go (Succ k) = go k }` was refused since every unread definition is an error. Such a function, also one of several that call each other and one inside another, becomes a definition of its own in the Core, with the variables that it captures as first arguments, so its type and its termination are checked by the rules for all definitions. A `partial` local definition stays unread.
 - Match a known text by its characters in compiled code. The simplifier compared it with literal branches only, so `f x (c : r) = 5; f _ _ = 0` gave `0` for `f 1 "bx"` after `compile` and `5` with `run`.

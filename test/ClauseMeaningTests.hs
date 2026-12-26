@@ -20,6 +20,7 @@ import Data.Either (isLeft)
 import qualified Data.Map.Strict as Map
 import Data.Text (Text)
 import qualified Data.Text as Text
+import qualified Data.Text.IO as TextIO
 import ProbeSupport (assertAccepted, assertProbes, assertRejected, checkText)
 import Support (assert, orFail)
 import TypeChecker (Context, emptyContext)
@@ -33,6 +34,7 @@ testClauseMeaning preludeContext = do
     assertRejected preludeContext ("an integer pattern cannot hide a later float clause", mixedLiteralFalse, "Type mismatch")
     assertRejected preludeContext ("a float literal stays invalid in an integer column", invalidIntLiteral, "Type mismatch")
     assertAccepted preludeContext ("integer and float patterns agree in clauses and a case", mixedLiteralTrue)
+    testFloatPatterns preludeContext
     testComputedFact preludeContext
 
 -- | the integer and float literals cannot share an integer pattern column.
@@ -61,6 +63,29 @@ mixedLiteralTrue =
         , "clauseProof = Refl Bool True"
         , "caseProof :: Id Bool (byCase 0.0) True"
         , "caseProof = Refl Bool True"
+        , ""
+        , "roundedClauses :: Bool -> Float -> Bool"
+        , "roundedClauses b 9007199254740992 | b = False"
+        , "roundedClauses _ 9007199254740993 = True"
+        , "roundedClauses _ _ = False"
+        , ""
+        , "roundedCase :: Bool -> Float -> Bool"
+        , "roundedCase b value = case value of { 9007199254740992 | b -> False; 9007199254740993 -> True; _ -> False }"
+        , "roundedClauseProof :: Id Bool (roundedClauses False 9007199254740992.0) True"
+        , "roundedClauseProof = Refl Bool True"
+        , "roundedCaseProof :: Id Bool (roundedCase False 9007199254740992.0) True"
+        , "roundedCaseProof = Refl Bool True"
+        , ""
+        , "inferredClauses 0.0 | False = False"
+        , "inferredClauses 0 = True"
+        , "inferredClauses _ = False"
+        , "inferredProof :: Id Bool (inferredClauses 0.0) True"
+        , "inferredProof = Refl Bool True"
+        , ""
+        , "localInferred :: Float -> Bool"
+        , "localInferred value = inner value where { inner 0.0 | False = False; inner 0 = True; inner _ = False }"
+        , "localInferredProof :: Id Bool (localInferred 0.0) True"
+        , "localInferredProof = Refl Bool True"
         , ""
         , "nested :: Bool"
         , "nested = case Just 0.0 of { Just 0 -> True; _ -> False }"
@@ -177,6 +202,50 @@ ownFalsePrograms =
     [ ("clauses with a guard that is false", ownGuard <> "no :: Id Bool (byClauses True) False\nno = Refl Bool (byClauses True)\n", "Type mismatch")
     , ("a case with a guard that is false", ownGuard <> "no :: Id Bool (byCase True) False\nno = Refl Bool (byCase True)\n", "Type mismatch")
     ]
+
+{- | runs the saved programs about integer patterns in float columns.
+each true proof must be accepted by both checkers, and each false proof must be refused.
+-}
+testFloatPatterns :: Context -> IO ()
+testFloatPatterns context = do
+    programs <- traverse readFloatPair floatPatternNames
+    let accepted = [(name <> " true proof", trueSource) | (name, trueSource, _) <- programs]
+        refused = [(name <> " false proof", falseSource, "") | (name, _, falseSource) <- programs]
+    assertProbes context accepted refused
+
+-- | names the fourteen pairs of saved integer/float pattern programs.
+floatPatternNames :: [String]
+floatPatternNames =
+    [ "alias"
+    , "bigints"
+    , "bigints_nested"
+    , "case_nested"
+    , "column2"
+    , "column2_nested"
+    , "mix"
+    , "mix_rev"
+    , "negative"
+    , "nested"
+    , "patguard"
+    , "polydata"
+    , "three"
+    , "where"
+    ]
+
+-- | loads both proofs for one saved pattern program.
+readFloatPair :: String -> IO (String, Text, Text)
+readFloatPair name = do
+    trueSource <- readFloatSource name "T"
+    falseSource <- readFloatSource name "F"
+    pure (name, trueSource, falseSource)
+
+-- | reads one saved source after removing its import, already present in the test context.
+readFloatSource :: String -> String -> IO Text
+readFloatSource name result = withoutPrelude <$> TextIO.readFile ("test/fixtures/intfloat2/" ++ name ++ "__" ++ result ++ ".amb")
+
+-- | removes the prelude import from a fixture that is checked with the existing prelude context.
+withoutPrelude :: Text -> Text
+withoutPrelude = Text.unlines . filter (/= "import prelude") . Text.lines
 
 {- | the core computes the statement of a run fact when it can, and refuses the fact when it finds false.
 the facts are put into the lowered module, so neither the elaborator nor the run takes part. a run that

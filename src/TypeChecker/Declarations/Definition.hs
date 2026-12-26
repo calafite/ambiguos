@@ -3,7 +3,7 @@
 {-
 author: Walter Linhares
 created: 2026-11-29
-modified: 2026-12-25
+modified: 2026-12-26
 -}
 
 module TypeChecker.Declarations.Definition (
@@ -22,7 +22,7 @@ module TypeChecker.Declarations.Definition (
 
 import AST
 import Control.Monad (unless, void, when)
-import Control.Monad.State.Strict (gets)
+import Control.Monad.State.Strict (gets, modify)
 import qualified Data.List as List
 import qualified Data.Set as Set
 import PatternMatch (compileClauses)
@@ -35,14 +35,15 @@ import TypeChecker.Mutual (
     ElabOps (..),
     checkMutualDefinitionsElab,
     checkPartialWitness,
-    settledPartialWitness,
     elaborateDeclaredTypeWith,
     elaborateSignatureWith,
     finishElaborationStrictWith,
     finishElaborationWith,
     freeTypeVariables,
     generalizeType,
+    settledPartialWitness,
  )
+import TypeChecker.PatternCheck (hasNumericClausePatterns, inferClauseType, normalizeClausePatterns)
 import TypeChecker.Termination (checkTerminationElab)
 import TypeChecker.Types (
     Context (..),
@@ -173,31 +174,33 @@ checkDefinition isPartial context name maybeDeclaredType bodyTerm = do
     _ <- claimGlobalNames [name] context
     case maybeDeclaredType of
         Nothing ->
-            checkDefinitionWith isPartial context name Nothing (const (resolveExpressionIn (contextLocals context) bodyTerm))
+            let resolvedBody = resolveExpressionIn (contextLocals context) bodyTerm
+             in checkDefinitionWith isPartial context name Nothing Nothing resolvedBody (\_ _ -> pure resolvedBody)
         Just declaredType ->
             let (resolvedType, resolvedBody) =
                     resolveExpressionPairIn (contextLocals context) declaredType bodyTerm
-             in checkDefinitionWith isPartial context name (Just resolvedType) (const resolvedBody)
+             in checkDefinitionWith isPartial context name (Just resolvedType) Nothing resolvedBody (\_ _ -> pure resolvedBody)
 
 {- | checks a definition body and updates its context.
-recursive references use the declared type while values remain unevaluated. the body is given as a function of
-the elaborated type, since clauses are compiled by it. the type and the body are elaborated in one run, so
-a hole of the type is still known when the body is checked.
+recursive references use the declared type while values remain unevaluated. typed clause bodies are built from
+normalized patterns; unannotated clauses first infer their function type, then are normalized and checked against it.
 -}
 checkDefinitionWith ::
     Bool ->
     Context ->
     Identifier ->
     Maybe Expression ->
-    (Maybe Expression -> Expression) ->
+    Maybe [Clause] ->
+    Expression ->
+    (Context -> Maybe Expression -> Elab Expression) ->
     Either TypeDiagnostic (Context, Expression, [Goal])
-checkDefinitionWith isPartial context name maybeDeclaredType bodyFor =
+checkDefinitionWith isPartial context name maybeDeclaredType maybeClauses reserveBody bodyFor =
     let traceMsg = "while checking definition '" <> prettyIdentifier name <> "'"
      in runElab
             context
             ( localTrace traceMsg $
                 do
-                    reserveNumbers (concatMap expressionIdentifiers (bodyFor Nothing : maybe [] pure maybeDeclaredType))
+                    reserveNumbers (concatMap expressionIdentifiers (reserveBody : maybe [] pure maybeDeclaredType))
                     (zonkedBody, finalType) <-
                         case maybeDeclaredType of
                             Just declaredType -> do
@@ -207,7 +210,8 @@ checkDefinitionWith isPartial context name maybeDeclaredType bodyFor =
                                         (extendContextType name elabDeclType context)
                                             { contextActiveDefinitions = Set.insert name (contextActiveDefinitions context)
                                             }
-                                elabBody <- checkElab recursiveContext (nameSignatureParameters recursiveContext elabDeclType (bodyFor (Just elabDeclType))) elabDeclType
+                                elabBodyTerm <- bodyFor recursiveContext (Just elabDeclType)
+                                elabBody <- checkElab recursiveContext (nameSignatureParameters recursiveContext elabDeclType elabBodyTerm) elabDeclType
                                 finishElaborationStrict
                                 zonkedBodyTerm <- zonk elabBody
                                 zonkedFinalType <- zonk elabDeclType
@@ -221,10 +225,28 @@ checkDefinitionWith isPartial context name maybeDeclaredType bodyFor =
                                         (extendContextType name inferredType context)
                                             { contextActiveDefinitions = Set.insert name (contextActiveDefinitions context)
                                             }
-                                (elabBody, rawType) <- synthesizeElab recursiveContext (bodyFor Nothing)
-                                unify recursiveContext inferredType rawType
+                                elabBody <- case maybeClauses of
+                                    Just clauses
+                                        | hasNumericClausePatterns clauses -> do
+                                            functionType <- inferClauseType recursiveContext clauses
+                                            unify recursiveContext inferredType functionType
+                                            runFactsBefore <- gets elabRunFacts
+                                            normalized <- normalizeClausePatterns synthesizeElab recursiveContext functionType clauses
+                                            modify (\state -> state{elabRunFacts = runFactsBefore})
+                                            let normalizedBody = compileClauses (definedAsTrue context) (Just functionType) normalized
+                                            checkElab recursiveContext (nameSignatureParameters recursiveContext functionType normalizedBody) functionType
+                                    Just _ -> do
+                                        bodyTerm <- bodyFor recursiveContext Nothing
+                                        (elaboratedBody, rawType) <- synthesizeElab recursiveContext bodyTerm
+                                        unify recursiveContext inferredType rawType
+                                        pure elaboratedBody
+                                    Nothing -> do
+                                        bodyTerm <- bodyFor recursiveContext Nothing
+                                        (elaboratedBody, rawType) <- synthesizeElab recursiveContext bodyTerm
+                                        unify recursiveContext inferredType rawType
+                                        pure elaboratedBody
                                 finishElaboration
-                                zonkedType <- zonk rawType
+                                zonkedType <- zonk inferredType
                                 zonkedBodyTerm <- zonk elabBody
                                 zonkedFinalType <- zonk zonkedType
                                 unless isPartial (checkTerminationElab context name zonkedFinalType zonkedBodyTerm)
@@ -276,7 +298,22 @@ checkFunctionDefinitionResolved isPartial context name maybeDeclaredType clauses
         firstClause : _
             | Just clause <- List.find ((/= length (clausePats firstClause)) . length . clausePats) clauses ->
                 Left (plainDiagnostic (ArityMismatch name (length (clausePats firstClause)) (length (clausePats clause))))
-            | otherwise -> checkDefinitionWith isPartial context name maybeDeclaredType (\declared -> compileClauses (definedAsTrue context) declared clauses)
+            | otherwise ->
+                let reserveBody =
+                        Case
+                            (Tuple [])
+                            Nothing
+                            [CaseBranch (PatTuple (clausePats clause)) (clauseRhss clause) (clauseWhere clause) | clause <- clauses]
+                    bodyFor recursiveContext declared = do
+                        normalized <- case declared of
+                            Just functionType -> do
+                                runFactsBefore <- gets elabRunFacts
+                                checked <- normalizeClausePatterns synthesizeElab recursiveContext functionType clauses
+                                modify (\state -> state{elabRunFacts = runFactsBefore})
+                                pure checked
+                            Nothing -> pure clauses
+                        pure (compileClauses (definedAsTrue context) declared normalized)
+                 in checkDefinitionWith isPartial context name maybeDeclaredType (Just clauses) reserveBody bodyFor
 
 {- | elaborates a declared type using the context's local telescope.
 source references are resolved before universe and meta constraints are created.

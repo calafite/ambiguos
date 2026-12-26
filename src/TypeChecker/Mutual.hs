@@ -2,7 +2,7 @@
 
 -- author: Walter Linhares
 -- created: 2026-11-29
--- modified: 2026-12-25
+-- modified: 2026-12-26
 
 module TypeChecker.Mutual (
     ElabOps (..),
@@ -59,6 +59,7 @@ import TypeChecker.Meta (
     solvePattern,
     zonk,
  )
+import TypeChecker.PatternCheck (hasNumericClausePatterns, inferClauseType, normalizeClausePatterns)
 import TypeChecker.Termination (checkMutualTerminationElab, checkTerminationElab)
 import TypeChecker.Types (
     Context (..),
@@ -343,12 +344,12 @@ checkMutualCore ops isTopLevel excludedMetas context items = do
     checkNoDependentMutualPartial
         [(isPartial, name, declTy) | (isPartial, name, Just declTy, _) <- items]
 
-    -- prepares each definition's expected type and compiled body.
+    -- prepares each definition's expected type and source body.
     prepared <- traverse prepareItem items
-    let cliqueNames = Set.fromList [name | (_, name, _, _, _, _) <- prepared]
+    let cliqueNames = Set.fromList [name | (_, name, _, _, _) <- prepared]
         sharedRecursiveContext =
             ( foldr
-                (\(_, name, _, _, prepType, _) ctx -> extendContextType name prepType ctx)
+                (\(_, name, _, prepType, _) ctx -> extendContextType name prepType ctx)
                 context
                 prepared
             )
@@ -358,7 +359,7 @@ checkMutualCore ops isTopLevel excludedMetas context items = do
     -- elaborates all bodies in the shared recursive context.
     elaborated <- traverse (elaborateItem sharedRecursiveContext) prepared
 
-    let anyUnannotated = any (\(_, _, mDecl, _, _, _) -> Maybe.isNothing mDecl) prepared
+    let anyUnannotated = any (\(_, _, mDecl, _, _) -> Maybe.isNothing mDecl) prepared
     if isTopLevel
         then
             if anyUnannotated
@@ -475,19 +476,36 @@ checkMutualCore ops isTopLevel excludedMetas context items = do
                 Nothing -> do
                     inferredUniverse <- freshUnivVar
                     freshMeta context (Universe (UVar inferredUniverse))
-            let bodyExpr = case bodyOrClauses of
-                    Left expr -> expr
-                    Right clauses -> compileClauses (definedAsTrue context) elabDecl clauses
-            pure (isPartial, name, mDecl, elabDecl, prepType, bodyExpr)
+            pure (isPartial, name, mDecl, prepType, bodyOrClauses)
 
-    elaborateItem recCtx (isPartial, name, mDecl, _, prepType, bodyExpr) =
+    elaborateItem recCtx (isPartial, name, mDecl, prepType, bodyOrClauses) =
         localTrace ("while checking definition '" <> prettyIdentifier name <> "'") $ do
-            elabBody <- case mDecl of
-                Just _ -> opCheck ops recCtx (nameSignatureParameters recCtx prepType bodyExpr) prepType
-                Nothing -> do
-                    (b, rawTy) <- opSynthesize ops recCtx bodyExpr
-                    unify recCtx prepType rawTy
-                    pure b
+            elabBody <- case (mDecl, bodyOrClauses) of
+                (Just _, Right clauses) -> do
+                    runFactsBefore <- gets elabRunFacts
+                    normalized <- normalizeClausePatterns (opSynthesize ops) recCtx prepType clauses
+                    modify (\state -> state{elabRunFacts = runFactsBefore})
+                    let normalizedBody = compileClauses (definedAsTrue context) (Just prepType) normalized
+                    opCheck ops recCtx (nameSignatureParameters recCtx prepType normalizedBody) prepType
+                (Just _, Left bodyExpr) -> opCheck ops recCtx (nameSignatureParameters recCtx prepType bodyExpr) prepType
+                (Nothing, Right clauses)
+                    | not (hasNumericClausePatterns clauses) -> do
+                        let rawBody = compileClauses (definedAsTrue context) Nothing clauses
+                        (elaboratedBody, rawType) <- opSynthesize ops recCtx rawBody
+                        unify recCtx prepType rawType
+                        pure elaboratedBody
+                (Nothing, Right clauses) -> do
+                    functionType <- inferClauseType recCtx clauses
+                    unify recCtx prepType functionType
+                    runFactsBefore <- gets elabRunFacts
+                    normalized <- normalizeClausePatterns (opSynthesize ops) recCtx functionType clauses
+                    modify (\state -> state{elabRunFacts = runFactsBefore})
+                    let normalizedBody = compileClauses (definedAsTrue context) (Just functionType) normalized
+                    opCheck ops recCtx (nameSignatureParameters recCtx functionType normalizedBody) functionType
+                (Nothing, Left bodyExpr) -> do
+                    (elaboratedBody, rawType) <- opSynthesize ops recCtx bodyExpr
+                    unify recCtx prepType rawType
+                    pure elaboratedBody
             pure (isPartial, name, mDecl, prepType, elabBody)
 
 {- | the witness of a partial definition whose type is settled, checked like the definition itself.

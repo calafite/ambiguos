@@ -7,6 +7,9 @@
 
 module TypeChecker.PatternCheck (
     checkCaseBranches,
+    hasNumericClausePatterns,
+    inferClauseType,
+    normalizeClausePatterns,
     isConNonAbsurd,
     isIdentityReflPossible,
     IndexUnifyResult (..),
@@ -15,6 +18,7 @@ module TypeChecker.PatternCheck (
 
 import AST (
     CaseBranch (..),
+    Clause (..),
     Expression (..),
     Guard (..),
     GuardedRhs (..),
@@ -29,7 +33,7 @@ import AST (
     explicitPatterns,
     hiddenPatternNames,
  )
-import Control.Monad (filterM, foldM, join)
+import Control.Monad (filterM, foldM, join, replicateM)
 import Control.Monad.State.Strict (get, put)
 import qualified Data.List as List
 import qualified Data.Map.Strict as Map
@@ -46,7 +50,7 @@ import Pretty (prettyPrimType)
 import SourceResolution (renameBranchBinders)
 import Substitution (alphaEquivalent, freeVariables, patternBindings, statementBindings, substitute, substituteBranch)
 import TypeChecker.Irrelevance (isPropConstructor, isProposition)
-import TypeChecker.Meta (freshNamedMeta, orderedMetaIds, stripLocated, unfoldApp, zonk)
+import TypeChecker.Meta (freshMeta, freshNamedMeta, orderedMetaIds, stripLocated, unfoldApp, zonk)
 import TypeChecker.Types (
     Context (..),
     DataInfo (..),
@@ -64,6 +68,7 @@ import TypeChecker.Types (
     weakHeadNormalType,
  )
 import TypeChecker.Unify (interchangeableProofs, unify)
+import TypeChecker.Universe (freshUnivVar)
 
 checkCaseBranches ::
     (Context -> Expression -> Elab (Expression, Expression)) ->
@@ -90,6 +95,129 @@ checkCaseBranches synthesizeElab' checkElab' checkWheres' context elabTarget whn
                 checkClassCaseBranches synthesizeElab' checkElab' checkWheres' context elabTarget targetType expType mMotive branches
             | otherwise ->
                 checkDataCaseBranches synthesizeElab' checkElab' checkWheres' context elabTarget targetType expType mMotive branches
+
+-- | builds an inferred telescope so every clause pattern can be typed before compilation.
+inferClauseType :: Context -> [Clause] -> Elab Expression
+inferClauseType context clauses = do
+    level <- freshUnivVar
+    let arity = maximum (0 : map (length . clausePats) clauses)
+        argumentNames = map (inferredArgumentName clauses) [0 .. arity - 1]
+        typeKind = Universe (UVar level)
+    argumentTypes <- replicateM arity (freshMeta context typeKind)
+    resultType <- freshMeta context typeKind
+    pure (buildClauseTelescope (zip argumentNames argumentTypes) resultType)
+
+-- | selects the source variable for one inferred argument when available.
+inferredArgumentName :: [Clause] -> Int -> Identifier
+inferredArgumentName clauses index = case [name | clause <- clauses, PatVar name <- take 1 (drop index (clausePats clause))] of
+    name : _ -> name
+    [] -> Identifier ("_arg" <> Text.pack (show index))
+
+-- | builds explicit function binders around the inferred result type.
+buildClauseTelescope :: [(Identifier, Expression)] -> Expression -> Expression
+buildClauseTelescope [] resultType = resultType
+buildClauseTelescope ((argument, argumentType) : rest) resultType =
+    Pi Explicit argument argumentType (buildClauseTelescope rest resultType)
+
+-- | reports whether a clause matrix contains literals whose type affects equality.
+hasNumericClausePatterns :: [Clause] -> Bool
+hasNumericClausePatterns clauses = any (any patternHasNumericLiteral . clausePats) clauses
+
+{- | gives each function-clause pattern its column type before matrix compilation.
+nested patterns use the same checker as case branches, so integers in float columns round first.
+guards without local where bindings receive that same treatment before their cases are made.
+-}
+normalizeClausePatterns ::
+    (Context -> Expression -> Elab (Expression, Expression)) ->
+    Context ->
+    Expression ->
+    [Clause] ->
+    Elab [Clause]
+normalizeClausePatterns synthesizeElab' context functionType clauses
+    | hasNumericClausePatterns clauses =
+        traverse (normalizeClause synthesizeElab' context functionType) clauses
+    | otherwise = pure clauses
+
+-- | detects the integer and float literals whose equality depends on their column type.
+patternHasNumericLiteral :: Pattern -> Bool
+patternHasNumericLiteral pattern = case pattern of
+    PatLit (LitInt _) -> True
+    PatLit (LitFloat _) -> True
+    PatAs _ nested -> patternHasNumericLiteral nested
+    PatCon _ children -> any patternHasNumericLiteral children
+    PatTuple children -> any patternHasNumericLiteral children
+    PatList children -> any patternHasNumericLiteral children
+    _ -> False
+
+-- | checks one clause's patterns and any guards whose local context is already available.
+normalizeClause ::
+    (Context -> Expression -> Elab (Expression, Expression)) ->
+    Context ->
+    Expression ->
+    Clause ->
+    Elab Clause
+normalizeClause synthesizeElab' context functionType clause = do
+    let resolvedClause = resolveClauseAliases context clause
+    (patternContext, patterns) <- normalizePatternColumns context functionType (clausePats resolvedClause)
+    rhss <-
+        if null (clauseWhere resolvedClause)
+            then traverse (normalizeClauseRhs synthesizeElab' patternContext) (clauseRhss resolvedClause)
+            else pure (clauseRhss resolvedClause)
+    pure resolvedClause{clausePats = patterns, clauseRhss = rhss}
+
+-- | resolves constructor aliases while retaining the separate argument patterns.
+resolveClauseAliases :: Context -> Clause -> Clause
+resolveClauseAliases context clause =
+    clause
+        { clausePats = map (resolvePatternAliases context) (clausePats clause)
+        , clauseRhss = map resolveRhsAliases (clauseRhss clause)
+        }
+  where
+    -- \| resolves constructor names in one guarded right-hand side.
+    resolveRhsAliases (GuardedRhs guards body) = GuardedRhs (map resolveGuardAlias guards) body
+
+    -- \| resolves the constructor in one pattern guard.
+    resolveGuardAlias (PatGuard pattern expression) = PatGuard (resolvePatternAliases context pattern) expression
+    resolveGuardAlias other = other
+
+-- | walks the function telescope in order and assigns the type of each explicit column.
+normalizePatternColumns :: Context -> Expression -> [Pattern] -> Elab (Context, [Pattern])
+normalizePatternColumns context _ [] = pure (context, [])
+normalizePatternColumns context functionType patterns = do
+    zonkedType <- zonk functionType
+    case weakHeadNormalType context zonkedType of
+        Pi visibility parameter domain codomain
+            | visibility /= Explicit ->
+                normalizePatternColumns (extendContextType parameter domain context) codomain patterns
+            | pattern : rest <- patterns -> do
+                inferredDomain <- inferMetaTargetType context domain [CaseBranch (inferencePattern pattern) [] []]
+                (patternContext, _, normalizedPattern) <- bindNestedPattern context pattern inferredDomain
+                let nextContext = extendContextType parameter inferredDomain patternContext
+                (finalContext, checkedRest) <- normalizePatternColumns nextContext codomain rest
+                pure (finalContext, normalizedPattern : checkedRest)
+        _ -> pure (context, patterns)
+
+-- | normalizes pattern guards in sequence, extending scope after each successful pattern.
+normalizeClauseRhs ::
+    (Context -> Expression -> Elab (Expression, Expression)) ->
+    Context ->
+    GuardedRhs ->
+    Elab GuardedRhs
+normalizeClauseRhs synthesizeElab' context (GuardedRhs guards body) = do
+    (checkedGuards, _) <- foldM (normalizeClauseGuard synthesizeElab') ([], context) guards
+    pure (GuardedRhs checkedGuards body)
+
+-- | gives a pattern guard the type of its expression before compiling it to a case.
+normalizeClauseGuard ::
+    (Context -> Expression -> Elab (Expression, Expression)) ->
+    ([Guard], Context) ->
+    Guard ->
+    Elab ([Guard], Context)
+normalizeClauseGuard _ (guards, context) guard@(BoolGuard _) = pure (guards ++ [guard], context)
+normalizeClauseGuard synthesizeElab' (guards, context) (PatGuard pattern expression) = do
+    (_, patternType) <- synthesizeElab' context expression
+    (patternContext, _, normalizedPattern) <- bindNestedPattern context pattern patternType
+    pure (guards ++ [PatGuard normalizedPattern expression], patternContext)
 
 {- | leaves out every checked branch that can never run, because an earlier one fits whenever it does.
 the first branch that fits is the one that counts, so such a branch says nothing about the match. every
@@ -169,6 +297,13 @@ resolvePatternAliases context = go . normalizePattern
         PatList elements -> PatList (map go elements)
         _ -> pattern
 
+-- | exposes the constructor or literal below as-patterns for column type inference.
+inferencePattern :: Pattern -> Pattern
+inferencePattern pattern = case normalizePattern pattern of
+    PatAs _ nested -> inferencePattern nested
+    normalized -> normalized
+
+-- | infers a target meta from the first constructor or literal branch.
 inferMetaTargetType :: Context -> Expression -> [CaseBranch] -> Elab Expression
 inferMetaTargetType context targetType branches = case targetType of
     MetaVar i -> do
@@ -188,6 +323,7 @@ inferMetaTargetType context targetType branches = case targetType of
                     pure inferred
                 Nothing -> pure targetType
     _ -> pure targetType
+
 firstBranchConstructor :: [CaseBranch] -> Maybe Identifier
 firstBranchConstructor [] = Nothing
 firstBranchConstructor (CaseBranch (PatCon constructor _) _ _ : _) = Just constructor
@@ -314,10 +450,9 @@ checkPrimitivePattern primitiveType context pattern = case pattern of
     PatAs name inner -> do
         (checked, innerContext) <- checkPrimitivePattern primitiveType (named name) inner
         pure (if checked == PatWild then PatVar name else PatAs name checked, innerContext)
-    PatLit (LitInt number) | primitiveType == PTFloat -> pure (PatLit (LitFloat (floatFromNumber (fromIntegral number))), context)
-    PatLit literal
-        | literalPrimitiveType literal == Just primitiveType -> pure (PatLit literal, context)
-        | otherwise -> throwError (TypeMismatch (PrimType primitiveType) (literalExpressionType literal))
+    PatLit literal -> do
+        checkedLiteral <- normalizeLiteralPattern context literal (PrimType primitiveType)
+        pure (PatLit checkedLiteral, context)
     _ -> throwError (CannotMatchOnNonDataType (PrimType primitiveType))
   where
     named name = extendContextType name (PrimType primitiveType) context
@@ -1020,6 +1155,17 @@ checkLiteralPattern context literal targetTy = do
             | otherwise -> throwError (TypeMismatch wTy (literalExpressionType literal))
         _ -> throwError (TypeMismatch wTy (literalExpressionType literal))
 
+{- | checks a literal against its column type and gives an integer the float value it denotes there.
+this is the only conversion used by primitive, nested, and guard patterns.
+-}
+normalizeLiteralPattern :: Context -> Literal -> Expression -> Elab Literal
+normalizeLiteralPattern context literal targetType = do
+    checkLiteralPattern context literal targetType
+    zonkedType <- zonk targetType
+    pure $ case (weakHeadNormalType context zonkedType, literal) of
+        (PrimType PTFloat, LitInt number) -> LitFloat (floatFromNumber (fromIntegral number))
+        _ -> literal
+
 {- | checks a branch for one constructor. its fields come into scope, and what the indices of the matched
 value show about them is used in their types and in the result.
 -}
@@ -1146,10 +1292,7 @@ bindNestedPattern context pattern ty = case normalizePattern pattern of
         (innerContext, refinements, checked) <- bindNestedPattern (extendContextType name ty context) inner ty
         pure (innerContext, refinements, PatAs name checked)
     PatLit literal -> do
-        checkLiteralPattern context literal ty
-        let effectiveLiteral = case (weakHeadNormalType context ty, literal) of
-                (PrimType PTFloat, LitInt number) -> LitFloat (floatFromNumber (fromIntegral number))
-                _ -> literal
+        effectiveLiteral <- normalizeLiteralPattern context literal ty
         pure (context, [], PatLit effectiveLiteral)
     PatCon (Identifier "Refl") children -> do
         let wTy = weakHeadNormalType context ty
