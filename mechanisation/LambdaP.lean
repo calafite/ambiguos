@@ -222,6 +222,7 @@ import LambdaP.Stages.LazyNat
 import LambdaP.Stages.Omega
 import LambdaP.Stages.OmegaModel
 import LambdaP.Stages.FragmentBridge
+import LambdaP.Stages.SetModel
 import LambdaP.Stages.Uniform
 import LambdaP.Stages.Substitute
 import LambdaP.Stages.Calls
