@@ -1,0 +1,26 @@
+# author: Walter Linhares
+# created: 2026-12-23
+# modified: 2026-12-23
+name = "LeanTheory"
+defaultTargets = ["LeanTheory", "Audit"]
+# the toolchain is newer than the one which Lean4Lean names, so lake must not change it.
+fixedToolchain = true
+
+[[require]]
+name = "lean4lean"
+git = "https://github.com/digama0/lean4lean"
+rev = "d0d21c1f65677ea6b6cbf302e3c5f4b5d55c1436"
+
+# Lean4Lean asks for Batteries v4.36.0. a requirement of the root package has priority over
+# the same requirement of a dependency, so this line selects the version for our toolchain.
+[[require]]
+name = "batteries"
+git = "https://github.com/leanprover-community/batteries"
+rev = "v4.37.0"
+
+[[lean_lib]]
+name = "LeanTheory"
+
+# fails the build when a declaration rests on an axiom which is not one of the three standard ones.
+[[lean_lib]]
+name = "Audit"
