@@ -2,7 +2,7 @@
 
 -- author: Walter Linhares
 -- created: 2026-12-23
--- modified: 2026-12-25
+-- modified: 2026-12-26
 
 module CoreGateTests (testCoreGate) where
 
@@ -11,6 +11,7 @@ import AST (Expression (MetaVar, Universe, Variable), Identifier (..), UniverseL
 import Core.Error (CoreError (..))
 import Core.Finding (CoreFinding (..), coreErrorFinding, lowerFinding, validationFinding)
 import Core.Gate (coreFailures, verifyExpression, verifyModuleContext)
+import Core.Level (Level (..))
 import Core.Lower (LowerError (..), lowerCheckedContextCollecting)
 import Core.Syntax (DataDecl (..), GlobalEnv (..), GlobalRef (..), Term (..), emptyGlobalEnv, typeAt, typeSort)
 import Core.Validate (ValidationError (..), collectGlobalEnvErrors)
@@ -217,7 +218,7 @@ testClassification = do
         mismatch = TypeMismatch typeSort (Pi Explicit typeSort typeSort)
         stops = not . findingIsGoal . validationFinding
         inPlaces failure = [InvalidGlobalType name failure, InvalidGlobalDefinition name failure, InvalidDataType name failure, InvalidConstructorType name name failure, InvalidPartialWitness name failure, InvalidPartialBody name failure, InvalidRunFact name failure]
-        refusals = [NonTerminatingCoreDefinition name, UnjustifiedGlobalAxiom name, DefinitionWithoutType name, ConstructorFieldUniverseTooLarge name name 2 1, NonStrictlyPositive name name name, DuplicateGlobalName name [], CyclicPartialWitness name]
+        refusals = [NonTerminatingCoreDefinition name, UnjustifiedGlobalAxiom name, DefinitionWithoutType name, ConstructorFieldUniverseTooLarge name name (LevelNumeral 2) (LevelSucc LevelZero), NonStrictlyPositive name name name, DuplicateGlobalName name [], CyclicPartialWitness name]
     assert (all stops (inPlaces ConversionFuelExhausted)) "an exhausted budget does not stop a program"
     assert (all stops (inPlaces mismatch)) "a mismatch does not stop a program"
     assert (all stops (inPlaces (MissingCaseAlternatives name []))) "a match without an alternative does not stop a program"

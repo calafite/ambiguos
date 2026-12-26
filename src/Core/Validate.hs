@@ -2,7 +2,7 @@
 
 -- author: Walter Linhares
 -- created: 2026-12-07
--- modified: 2026-12-25
+-- modified: 2026-12-26
 
 {- | independent validation of a core signature: deterministic namespaces,
 well-sorted types, inductive-family telescopes with uniform parameters,
@@ -20,14 +20,15 @@ module Core.Validate (
     collectClosedGlobalEnvErrors,
 ) where
 
-import AST (Identifier (..), Visibility (..), typeRank)
+import AST (Identifier (..), Visibility (..))
 import Control.Monad (forM_, unless, when)
 import Control.Monad.State.Strict (StateT (..), evalStateT, get, put)
 import Core.Check (CoreError, check, convertible, inferSort, weakHeadNormalize)
 import Core.Check.Case (reduceCase)
 import Core.DatatypeGroup (GroupFault, groupFaults, peelNormalized)
 import Core.DeclarationOrder (dependentsOf, globalReferences)
-import Core.Error (CoreError (ByRunComputesFalse, ByRunNotClosed, ConversionFuelExhausted, ExpectedSort))
+import Core.Error (CoreError (ByRunComputesFalse, ByRunNotClosed, ConversionFuelExhausted, ExpectedSort, LevelComparisonExhausted))
+import Core.Level (Level, levelAtMostChecked, levelIsZero)
 import Core.Syntax (DataDecl (..), GlobalEnv (..), GlobalRef (..), Term (..), alternativeBody)
 import Core.Term (applicationSpine, isClosedCore, substituteTop)
 import Core.Termination (unjustifiedDefinitions)
@@ -58,7 +59,7 @@ data ValidationError
     | ConstructorResultVisibility !Identifier !Identifier !Int !Visibility !Visibility
     | NonUniformDataParameter !Identifier !Identifier !Int !Term !Term
     | ConstructorParameterDomainMismatch !Identifier !Identifier !Int !Term !Term
-    | ConstructorFieldUniverseTooLarge !Identifier !Identifier !Int !Int
+    | ConstructorFieldUniverseTooLarge !Identifier !Identifier !Level !Level
     | NonStrictlyPositive !Identifier !Identifier !Identifier
     | UnevenDatatypeGroup !GroupFault
     | DatatypeInResultArgument !Identifier !Identifier !GlobalRef
@@ -189,8 +190,7 @@ dataHeader env name declaration = do
     either (Left . InvalidDataType name) (const (Right ())) (inferSort env [] (coreDataType declaration))
     (binders, result) <- either (Left . InvalidDataType name) Right (peelNormalized env (coreDataType declaration))
     dataSort <- case result of
-        Prop -> Right Prop
-        Sort level | level >= typeRank -> Right (Sort level)
+        Sort level -> Right (Sort level)
         _ -> Left (DataResultNotSort name result)
     let total = length binders
         parameters = coreDataParameterCount declaration
@@ -250,11 +250,12 @@ checkConstructorBinder env header constructor position locals domain
     name = headerName header
     invalid = either (Left . InvalidConstructorType name constructor) Right
     checkFieldSort dataSort fieldSort = case (dataSort, fieldSort) of
-        (Prop, _) -> Right ()
-        (Sort _, Prop) -> Right ()
         (Sort dataLevel, Sort fieldLevel)
-            | fieldLevel <= dataLevel -> Right ()
-            | otherwise -> Left (ConstructorFieldUniverseTooLarge name constructor fieldLevel dataLevel)
+            | levelIsZero dataLevel -> Right ()
+            | otherwise -> case levelAtMostChecked fieldLevel dataLevel of
+                Left _ -> invalid (Left LevelComparisonExhausted)
+                Right True -> Right ()
+                Right False -> Left (ConstructorFieldUniverseTooLarge name constructor fieldLevel dataLevel)
         _ -> Left (InvalidConstructorType name constructor (ExpectedSort fieldSort))
 
 {- | collect every datatype reachable through a term and its transparent

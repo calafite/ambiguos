@@ -235,6 +235,7 @@ test-suite ambiguos-test
                     , CorePropextTests
                     , CorePrimitiveTests
                     , CoreLevelTests
+                    , CoreSortLevelTests
                     , CoreIrrelevanceTests
                     , CoreBudgetTests
                     , CoreExplainTests

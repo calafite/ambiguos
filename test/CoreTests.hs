@@ -2,7 +2,7 @@
 
 -- author: Walter Linhares
 -- created: 2026-12-07
--- modified: 2026-12-25
+-- modified: 2026-12-26
 module CoreTests (testCore) where
 
 import AST (Identifier (..), Literal (..), PrimOp (..), PrimType (..), Visibility (..))
@@ -51,8 +51,7 @@ signatureEnv = emptyGlobalEnv{globalDataDeclarations = standardData}
 wellFormedSignature :: GlobalEnv -> Term -> Bool
 wellFormedSignature kernelEnv constant =
     case infer kernelEnv [] constant >>= infer kernelEnv [] of
-        Right (Sort level) -> level >= -1
-        Right Prop -> True
+        Right (Sort _) -> True
         _ -> False
 
 testCore :: IO ()

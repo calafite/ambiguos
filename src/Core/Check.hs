@@ -2,7 +2,7 @@
 
 -- author: Walter Linhares
 -- created: 2026-12-07
--- modified: 2026-12-25
+-- modified: 2026-12-26
 
 module Core.Check (
     CoreError (..),
@@ -16,14 +16,15 @@ module Core.Check (
     substituteTop,
 ) where
 
-import AST (AxiomConstant (..), Identifier (..), Literal (..), PrimOp (..), PrimType (..), QuotientConstant (..), Visibility (..), propRank, typeRank)
-import Control.Monad (when, zipWithM)
+import AST (AxiomConstant (..), Identifier (..), Literal (..), PrimOp (..), PrimType (..), QuotientConstant (..), Visibility (..))
+import Control.Monad (unless, when, zipWithM)
 import Control.Monad.State.Strict (StateT (..), evalStateT, get, put)
 import Core.BuiltinData (builtinDeclaration)
 import Core.Check.Case (CaseOps (..), inferCase, reduceCase, termToStringLiteral, textAsConstructor)
 import Core.Check.Primitive (ArgumentForm (..), PrimitiveValue (..), argumentForms, primitiveOperation)
 import Core.Error (CoreError (..))
-import Core.Syntax (CaseAlt (..), DataDecl (coreDataConstructors, coreDataParameterCount), GlobalEnv (..), GlobalRef (..), Term (..), alternativeBody, globalTypeOf, typeSort)
+import Core.Level (Level (..), levelEquivalentChecked, levelIsZero, levelNumeral, levelParameters)
+import Core.Syntax (CaseAlt (..), DataDecl (coreDataConstructors, coreDataParameterCount, coreDataType), GlobalEnv (..), GlobalRef (..), Term (..), alternativeBody, globalTypeOf, typeSort)
 import Core.Term (applicationSpine, applyMany, isClosedCore, shift, substituteTop)
 import Data.Char (GeneralCategory (Surrogate), generalCategory, ord)
 import qualified Data.Map.Strict as Map
@@ -385,6 +386,7 @@ convStructure env scope unfoldedL unfoldedR l r =
             else convStructure env scope (if reducedL then Set.empty else nextL) (if reducedR then Set.empty else nextR) l'' r''
 
     structural = case (l, r) of
+        (Sort leftLevel, Sort rightLevel) -> liftCore (either (const (Left LevelComparisonExhausted)) Right (levelEquivalentChecked leftLevel rightLevel))
         (Lambda v1 d1 b1, Lambda v2 d2 b2) ->
             pure (v1 == v2) &&^ conv env scope Set.empty Set.empty d1 d2 &&^ conv env (enterBinder d1 scope) Set.empty Set.empty b1 b2
         (Lambda v d b, other) -> convEta v d b other False
@@ -528,13 +530,16 @@ inferOrUnknown :: GlobalEnv -> [Term] -> Term -> Normalize (Maybe Term)
 inferOrUnknown env locals term = case infer env locals term of
     Right inferred -> pure (Just inferred)
     Left ConversionFuelExhausted -> liftCore (Left ConversionFuelExhausted)
+    Left LevelComparisonExhausted -> liftCore (Left LevelComparisonExhausted)
     Left _ -> pure Nothing
 
 -- | tell whether the inferred sort of a type is the proposition sort.
 -- a type without a sort answers no, and an exhausted budget fails.
 sortIsProposition :: GlobalEnv -> [Term] -> Term -> Either CoreError Bool
 sortIsProposition env locals ty = case inferSort env locals ty of
-    Right sort -> Right (sort == Prop)
+    Right (Sort level) -> Right (levelIsZero level)
+    Right _ -> Right False
+    Left LevelComparisonExhausted -> Left LevelComparisonExhausted
     Left ConversionFuelExhausted -> Left ConversionFuelExhausted
     Left _ -> Right False
 
@@ -572,10 +577,7 @@ infer env locals term = case term of
         | i >= 0, i < length locals -> Right (shift (i + 1) 0 (locals !! i))
         | otherwise -> Left (UnboundBound i)
     Global name -> maybe (Left (UnboundGlobal name)) Right (globalTypeOf env name)
-    Sort level
-        | level >= typeRank -> Right (Sort (level + 1))
-        | otherwise -> Left (ExpectedSort term)
-    Prop -> Right typeSort
+    Sort level -> Right (Sort (successorLevel level))
     Pi _ domain codomain -> do
         domainSort <- inferSort env locals domain
         codomainSort <- inferSort env (domain : locals) codomain
@@ -601,6 +603,7 @@ infer env locals term = case term of
             _ -> check env locals argument domain
     Let annotation value body -> case inferOpaqueLet env locals term of
         Right found -> Right found
+        Left LevelComparisonExhausted -> Left LevelComparisonExhausted
         Left _ -> do
             _ <- inferSort env locals annotation
             check env locals value annotation
@@ -700,24 +703,25 @@ checkLiftTarget env locals target = () <$ inferSort env locals target
 checkMotive :: GlobalEnv -> [Term] -> Term -> Term -> Either CoreError ()
 checkMotive env locals motive expected = do
     motiveType <- infer env locals motive
-    case motiveResultSort env locals motiveType of
+    result <- motiveResultSort env locals motiveType
+    case result of
         Just resultSort | Just adapted <- withResultSort resultSort expected -> check env locals motive adapted
         _ -> check env locals motive expected
 
 -- | the sort a motive type ends in after its binders, when it ends in one.
-motiveResultSort :: GlobalEnv -> [Term] -> Term -> Maybe Term
+motiveResultSort :: GlobalEnv -> [Term] -> Term -> Either CoreError (Maybe Term)
 motiveResultSort env locals motiveType = case whnfIn env locals motiveType of
-    Right Prop -> Just Prop
-    Right (Sort level) | level >= typeRank -> Just (Sort level)
+    Right (Sort level) -> Right (Just (Sort level))
     Right (Pi _ domain codomain) -> motiveResultSort env (domain : locals) codomain
-    _ -> Nothing
+    Left LevelComparisonExhausted -> Left LevelComparisonExhausted
+    _ -> Right Nothing
 
 -- | replace the lowest type sort a motive type ends in by the given sort.
 -- a type that does not end in the lowest type sort has no such variant.
 withResultSort :: Term -> Term -> Maybe Term
 withResultSort resultSort motiveType = case motiveType of
     Pi visibility domain codomain -> Pi visibility domain <$> withResultSort resultSort codomain
-    Sort level | level == typeRank -> Just resultSort
+    Sort (LevelSucc LevelZero) -> Just resultSort
     _ -> Nothing
 
 {- | infer the type of a let, or of a let directly inside another, with every variable as an unknown of its type.
@@ -739,24 +743,31 @@ inferSort :: GlobalEnv -> [Term] -> Term -> Either CoreError Term
 inferSort env locals term = do
     ty <- infer env locals term >>= whnfIn env locals
     case ty of
-        Prop -> Right Prop
-        Sort level | level >= typeRank -> Right (Sort level)
+        Sort level -> Right (Sort level)
         _ -> Left (ExpectedSort ty)
 
--- | form a product sort, using proposition as the lowest domain level.
--- malformed sort terms return the original expected-sort failure.
-productSort :: Term -> Term -> Either CoreError Term
-productSort _ Prop = Right Prop
-productSort domainSort codomainSort = do
-    domainLevel <- sortLevel domainSort
-    codomainLevel <- sortLevel codomainSort
-    pure (Sort (max domainLevel codomainLevel))
+-- | construct the successor, retaining a compact representation for closed ranks.
+successorLevel :: Level -> Level
+successorLevel level
+    | Set.null (levelParameters level), Just numeral <- levelNumeral level =
+        if numeral == 0 then LevelSucc LevelZero else LevelNumeral (fromInteger (numeral + 1))
+    | otherwise = LevelSucc level
 
--- | extract a numeric universe level without conflating it with proposition sort.
-sortLevel :: Term -> Either CoreError Int
-sortLevel Prop = Right propRank
-sortLevel (Sort level) | level >= typeRank = Right level
-sortLevel term = Left (ExpectedSort term)
+-- | retain closed levels compactly while leaving symbolic levels intact.
+closedLevel :: Level -> Level
+closedLevel level
+    | Set.null (levelParameters level), Just numeral <- levelNumeral level = case numeral of
+        0 -> LevelZero
+        1 -> LevelSucc LevelZero
+        _ -> LevelNumeral (fromInteger numeral)
+    | otherwise = level
+
+-- | form the impredicative product sort from two valid sorts.
+productSort :: Term -> Term -> Either CoreError Term
+productSort (Sort domainLevel) (Sort codomainLevel) = Right (Sort (closedLevel (LevelIMax domainLevel codomainLevel)))
+productSort domainSort codomainSort = case domainSort of
+    Sort _ -> Left (ExpectedSort codomainSort)
+    _ -> Left (ExpectedSort domainSort)
 
 -- | check a term against a type. the type of the term must be convertible to
 -- the expected one: sorts are not cumulative, so a type of one universe is not
@@ -771,11 +782,43 @@ check env locals term expected = do
 -- not declared exactly as the core reads it. the constructors are compared too,
 -- since a literal is a member that none of them builds.
 checkBuiltinData :: GlobalEnv -> Identifier -> Either CoreError ()
-checkBuiltinData env name = case Map.lookup name (globalDataDeclarations env) of
-    Nothing -> Left (UnboundGlobal (DataRef name))
-    declared
-        | declared == builtinDeclaration name -> Right ()
-        | otherwise -> Left (NonstandardData name)
+checkBuiltinData env name = case (Map.lookup name (globalDataDeclarations env), builtinDeclaration name) of
+    (Nothing, _) -> Left (UnboundGlobal (DataRef name))
+    (Just declared, Just expected) -> do
+        same <- builtinShape declared expected
+        unless same (Left (NonstandardData name))
+    _ -> Left (NonstandardData name)
+
+-- | compare the trusted datatype shape, using semantic equality only for levels.
+builtinShape :: DataDecl -> DataDecl -> Either CoreError Bool
+builtinShape declared expected
+    | coreDataParameterCount declared /= coreDataParameterCount expected = Right False
+    | Map.keysSet actualConstructors /= Map.keysSet expectedConstructors = Right False
+    | otherwise = do
+        sameType <- builtinTerm (coreDataType declared) (coreDataType expected)
+        if sameType
+            then and <$> sequence [builtinTerm actual wanted | (actual, wanted) <- zip (Map.elems actualConstructors) (Map.elems expectedConstructors)]
+            else Right False
+  where
+    actualConstructors = coreDataConstructors declared
+    expectedConstructors = coreDataConstructors expected
+
+-- | compare the structure of a trusted signature without unfolding definitions.
+builtinTerm :: Term -> Term -> Either CoreError Bool
+builtinTerm left right
+    | left == right = Right True
+    | otherwise = case (left, right) of
+        (Sort first, Sort second) -> either (const (Left LevelComparisonExhausted)) Right (levelEquivalentChecked first second)
+        (Pi first domain body, Pi second expectedDomain expectedBody)
+            | first == second -> both (builtinTerm domain expectedDomain) (builtinTerm body expectedBody)
+        (Application first function argument, Application second expectedFunction expectedArgument)
+            | first == second -> both (builtinTerm function expectedFunction) (builtinTerm argument expectedArgument)
+        _ -> Right False
+  where
+    -- | stop on a mismatch while preserving comparison failures.
+    both first second = do
+        matched <- first
+        if matched then second else Right False
 
 -- | the datatypes that a term mentions.
 termDataRefs :: Term -> [Identifier]

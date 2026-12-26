@@ -2,7 +2,7 @@
 
 -- author: Walter Linhares
 -- created: 2026-12-23
--- modified: 2026-12-25
+-- modified: 2026-12-26
 
 {- | readable text for failures of the independent core.
 
@@ -25,6 +25,7 @@ import qualified AST
 import Core.Check.Primitive (isComputed)
 import Core.DatatypeGroup (GroupFault (..))
 import Core.Error (CoreError (..))
+import Core.Level (Level (..), levelNumeral)
 import Core.Lower (LowerError (..), coreToSurface)
 import Core.Syntax (CaseAlt (..), GlobalRef (..), Term (..), alternativeBody)
 import Core.Validate (GlobalNamespace, ValidationError (..))
@@ -42,6 +43,7 @@ followed by its distance from the term.
 explainCoreError :: CoreError -> Text
 explainCoreError coreError = case coreError of
     ConversionFuelExhausted -> budgetSentence
+    LevelComparisonExhausted -> levelLimitSentence
     UnboundBound position -> "variable number " <> Text.pack (show position) <> " is not bound"
     UnboundGlobal reference -> "the name " <> quotedReference reference <> " is not declared"
     ExpectedSort found -> "expected a type or a proposition, but found " <> termText found
@@ -83,9 +85,11 @@ is worded in surface syntax.
 explainValidationError :: ValidationError -> Text
 explainValidationError validationError = case budgetPlace validationError of
     Just place -> "could not finish checking " <> place <> ": " <> budgetSentence
-    Nothing -> case primitivePlace validationError of
-        Just (place, operation) -> "could not finish checking " <> place <> ": " <> primitiveSentence operation
-        Nothing -> validationSentence validationError
+    Nothing -> case levelLimitPlace validationError of
+        Just place -> "could not finish checking " <> place <> ": " <> levelLimitSentence
+        Nothing -> case primitivePlace validationError of
+            Just (place, operation) -> "could not finish checking " <> place <> ": " <> primitiveSentence operation
+            Nothing -> validationSentence validationError
 
 -- | the sentence for a validation failure that has no special explanation.
 validationSentence :: ValidationError -> Text
@@ -142,6 +146,8 @@ explainLowerError :: LowerError -> Text
 explainLowerError lowerError = case lowerError of
     UnsupportedExpression expression -> "the core cannot read the expression " <> prettyExpression expression
     UnsupportedUniverse level -> "the core cannot read the universe " <> prettyExpression (AST.Universe level)
+    UnsupportedCoreSort level -> "the source language cannot represent the core universe " <> prettySort level
+    CoreLevelComparisonExhausted -> levelLimitSentence
     MissingLambdaDomain name -> "the type of the parameter " <> prettyIdentifier name <> " of a function is not written, and the core needs it"
     MissingLetType name -> "the type of the local definition " <> prettyIdentifier name <> " is not known, and the core needs it"
     MissingConstructorType owner name -> "the type of the constructor " <> prettyIdentifier name <> " of " <> prettyIdentifier owner <> " is not known"
@@ -166,12 +172,38 @@ branchText branch = prettyPattern (branchPattern branch) <> " -> ..."
 
 -- | a term in surface syntax.
 termText :: Term -> Text
-termText term = Text.replace "?Prop" "Prop" (prettyExpression (coreToSurface Set.empty [] term))
+termText (Sort level) = prettySort level
+termText term
+    | Text.isInfixOf "?UnrepresentableLevel" rendered = Text.pack (show term)
+    | otherwise = Text.replace "?Prop" "Prop" rendered
+  where
+    rendered = prettyExpression (coreToSurface Set.empty [] term)
 
--- | a sort rank as the user writes the universe, so the lowest type universe
--- is shown with no numeral.
-prettySort :: Int -> Text
-prettySort = prettyExpression . AST.Universe . AST.UFixed
+-- | display a sort without discarding its universe level.
+prettySort :: Level -> Text
+prettySort level = case levelNumeral level of
+    Just 0 -> "Prop"
+    Just 1 -> "Type"
+    Just n -> "Type " <> Text.pack (show (n - 1))
+    Nothing -> "Sort " <> prettyLevelAtom level
+
+-- | render a universe level expression without outer parentheses.
+prettyLevel :: Level -> Text
+prettyLevel level = case level of
+    LevelZero -> "0"
+    LevelNumeral n -> Text.pack (show n)
+    LevelParameter name -> prettyIdentifier name
+    LevelSucc inner -> prettyLevelAtom inner <> " + 1"
+    LevelMax left right -> "max " <> prettyLevelAtom left <> " " <> prettyLevelAtom right
+    LevelIMax left right -> "imax " <> prettyLevelAtom left <> " " <> prettyLevelAtom right
+
+-- | render a universe level atom, parenthesizing compound forms.
+prettyLevelAtom :: Level -> Text
+prettyLevelAtom level = case level of
+    LevelZero -> "0"
+    LevelNumeral n -> Text.pack (show n)
+    LevelParameter name -> prettyIdentifier name
+    _ -> "(" <> prettyLevel level <> ")"
 
 -- | a number as text.
 number :: Int -> Text
@@ -211,17 +243,29 @@ quotedReference reference = case reference of
 budgetSentence :: Text
 budgetSentence = "comparing two terms used up the conversion step budget, so the checker cannot tell whether they are equal; the terms are too large or too costly to compare"
 
+-- | the sentence that explains an exhausted universe level decision limit.
+levelLimitSentence :: Text
+levelLimitSentence = "comparing universe levels exceeded the decision limit, so the checker could not finish"
+
+-- | the place a core error happened, when a validation failure wraps that cause.
+errorPlace :: CoreError -> ValidationError -> Maybe Text
+errorPlace target validationError = case validationError of
+    InvalidGlobalType name cause | cause == target -> Just (quoted "the type of" name)
+    InvalidGlobalDefinition name cause | cause == target -> Just (quoted "the definition" name)
+    InvalidDataType name cause | cause == target -> Just (quoted "the datatype" name)
+    InvalidConstructorType owner constructor cause | cause == target -> Just (quoted "the constructor" constructor <> " of " <> quotedName owner)
+    InvalidPartialWitness name cause | cause == target -> Just (quoted "the witness of" name)
+    InvalidPartialBody name cause | cause == target -> Just (quoted "the body of" name)
+    InvalidRunFact name cause | cause == target -> Just (quoted "the run fact" name)
+    _ -> Nothing
+
 -- | the place an exhausted budget was spent on, when a validation failure is one.
 budgetPlace :: ValidationError -> Maybe Text
-budgetPlace validationError = case validationError of
-    InvalidGlobalType name ConversionFuelExhausted -> Just (quoted "the type of" name)
-    InvalidGlobalDefinition name ConversionFuelExhausted -> Just (quoted "the definition" name)
-    InvalidDataType name ConversionFuelExhausted -> Just (quoted "the datatype" name)
-    InvalidConstructorType owner constructor ConversionFuelExhausted -> Just (quoted "the constructor" constructor <> " of " <> quotedName owner)
-    InvalidPartialWitness name ConversionFuelExhausted -> Just (quoted "the witness of" name)
-    InvalidPartialBody name ConversionFuelExhausted -> Just (quoted "the body of" name)
-    InvalidRunFact name ConversionFuelExhausted -> Just (quoted "the run fact" name)
-    _ -> Nothing
+budgetPlace = errorPlace ConversionFuelExhausted
+
+-- | the place a level comparison limit was reached, when a validation failure is one.
+levelLimitPlace :: ValidationError -> Maybe Text
+levelLimitPlace = errorPlace LevelComparisonExhausted
 
 -- | the sentence that explains a comparison the core cannot finish because it does not compute an operation.
 primitiveSentence :: PrimOp -> Text

@@ -2,26 +2,57 @@
 
 -- author: Walter Linhares
 -- created: 2026-12-25
--- modified: 2026-12-25
+-- modified: 2026-12-26
 module CoreLevelTests (testCoreLevels) where
 
 import AST (Identifier (..))
-import Core.Level (Level (..), LevelError (..), instantiateLevel, levelAtMost, levelAtMostChecked, levelEquivalent, levelEquivalentChecked, levelIsZero, levelNeverZero, levelParameters)
+import Core.Level (Level (..), LevelError (..), instantiateLevel, levelAtMost, levelAtMostChecked, levelEquivalent, levelEquivalentChecked, levelIsZero, levelNeverZero, levelNumeral, levelParameters)
 import qualified Data.Map.Strict as Map
 import qualified Data.Set as Set
 import qualified Data.Text as Text
 import qualified Data.Text.IO as TextIO
+import Numeric.Natural (Natural)
 import Support (assert)
 import Text.ParserCombinators.ReadP (ReadP, char, eof, readP_to_S, skipSpaces, (<++))
 
--- | exercise fixed laws, simultaneous substitution, and deterministic semantic comparisons.
+-- | exercise fixed laws, compact numerals, substitution, and semantic comparisons.
 testCoreLevels :: IO ()
 testCoreLevels = do
     testFixed
+    testCompactFixed
     testSubstitution
     testRegions
     testRandom
+    testCompactRandom
     testCorpus
+
+-- | recursively replace each compact numeral with nested successors on zero.
+expandNumerals :: Level -> Level
+expandNumerals level = case level of
+    LevelZero -> LevelZero
+    LevelNumeral count -> expandCount count
+    LevelSucc inner -> LevelSucc (expandNumerals inner)
+    LevelMax left right -> LevelMax (expandNumerals left) (expandNumerals right)
+    LevelIMax left right -> LevelIMax (expandNumerals left) (expandNumerals right)
+    LevelParameter name -> LevelParameter name
+  where
+    -- | build a successor chain of the given length on zero.
+    expandCount :: Natural -> Level
+    expandCount 0 = LevelZero
+    expandCount count = LevelSucc (expandCount (count - 1))
+
+-- | recursively collapse closed successor chains on zero into compact numerals.
+compactNumerals :: Level -> Level
+compactNumerals level = case level of
+    LevelZero -> LevelZero
+    LevelNumeral numeral -> LevelNumeral numeral
+    LevelSucc inner -> case compactNumerals inner of
+        LevelZero -> LevelNumeral 1
+        LevelNumeral count -> LevelNumeral (count + 1)
+        compacted -> LevelSucc compacted
+    LevelMax left right -> LevelMax (compactNumerals left) (compactNumerals right)
+    LevelIMax left right -> LevelIMax (compactNumerals left) (compactNumerals right)
+    LevelParameter name -> LevelParameter name
 
 -- | check fixed boundary cases for each level constructor.
 testFixed :: IO ()
@@ -52,6 +83,32 @@ testFixed = do
         nestedRight = LevelSucc (LevelIMax (LevelIMax zero (LevelIMax w v)) (LevelIMax (LevelSucc u) u))
     assert (not (levelAtMost nestedLeft nestedRight)) "nested left guards are collected"
 
+-- | check fixed boundary cases and large ranks for compact numerals.
+testCompactFixed :: IO ()
+testCompactFixed = do
+    let numeralZero = LevelNumeral 0
+        numeralOne = LevelNumeral 1
+        largeRank = LevelNumeral 100000000
+        previousRank = LevelNumeral 99999999
+        nextRank = LevelNumeral 100000001
+        paramU = LevelParameter (Identifier "u")
+    assert (levelIsZero numeralZero) "compact zero is zero"
+    assert (not (levelNeverZero numeralZero)) "compact zero is not positive"
+    assert (levelEquivalent numeralZero LevelZero) "compact zero matches zero"
+    assert (levelNumeral numeralZero == Just 0) "compact zero evaluates to zero"
+    assert (not (levelIsZero numeralOne)) "compact one is not zero"
+    assert (levelNeverZero numeralOne) "compact one is positive"
+    assert (levelEquivalent numeralOne (LevelSucc LevelZero)) "compact one matches successor of zero"
+    assert (levelNumeral numeralOne == Just 1) "compact one evaluates to one"
+    assert (levelEquivalent largeRank (LevelSucc previousRank)) "large numeral matches successor"
+    assert (levelAtMost largeRank nextRank && not (levelAtMost nextRank largeRank)) "large numeral strictly below next rank"
+    assert (levelEquivalent (LevelMax largeRank paramU) (LevelMax paramU (LevelSucc previousRank))) "large numeral maximum commutes"
+    assert (levelIsZero (LevelIMax largeRank LevelZero)) "large numeral imax zero is zero"
+    assert (levelNumeral (LevelIMax largeRank LevelZero) == Just 0) "large numeral imax zero evaluates to zero"
+    assert (levelEquivalent (LevelIMax paramU largeRank) (LevelMax paramU largeRank)) "large numeral positive imax is maximum"
+    assert (levelIsZero (LevelIMax paramU LevelZero)) "symbolic zero imax is still zero"
+    assert (levelNumeral (LevelIMax paramU LevelZero) == Nothing) "symbolic zero imax is not closed"
+
 -- | check simultaneous replacement and preservation of semantic equality.
 testSubstitution :: IO ()
 testSubstitution = do
@@ -67,9 +124,29 @@ testSubstitution = do
 -- | reject expensive comparisons without reporting a false positive.
 testRegions :: IO ()
 testRegions = do
-    let guarded count = LevelIMax LevelZero (foldr LevelMax LevelZero [LevelParameter (Identifier ("guard" <> fromStringNumber number)) | number <- [1 .. count]])
+    let guardedWith prefix count = LevelIMax LevelZero (foldr LevelMax LevelZero [LevelParameter (Identifier (prefix <> fromStringNumber number)) | number <- [1 .. count]])
+        guarded = guardedWith "guard"
         twelve = guarded 12
         thirteen = guarded 13
+        sixLeft = guardedWith "leftGuard" 6
+        sixRight = guardedWith "rightGuard" 6
+        sevenLeft = guardedWith "leftGuard" 7
+        nestedThirteen =
+            LevelSucc
+                ( LevelMax
+                    (guardedWith "nestA" 5)
+                    ( LevelIMax
+                        (guardedWith "nestB" 4)
+                        ( LevelSucc
+                            ( LevelMax
+                                (LevelParameter (Identifier "nestC1"))
+                                (LevelIMax (LevelParameter (Identifier "nestC2")) (LevelMax (LevelParameter (Identifier "nestC3")) (LevelParameter (Identifier "nestC4"))))
+                            )
+                        )
+                    )
+                )
+        nonGuardsForward = foldr LevelMax LevelZero [LevelParameter (Identifier ("free" <> fromStringNumber number)) | number <- [1 .. 20]]
+        nonGuardsReverse = foldl (flip LevelMax) LevelZero [LevelParameter (Identifier ("free" <> fromStringNumber number)) | number <- [1 .. 20]]
     assert (levelAtMost twelve (LevelMax twelve LevelZero)) "twelve guards accepted"
     assert (not (levelAtMost thirteen (LevelMax thirteen LevelZero))) "thirteen guards refused"
     assert (not (levelEquivalent thirteen (LevelMax thirteen LevelZero))) "thirteen guards refuse equality"
@@ -78,6 +155,15 @@ testRegions = do
     assert (levelAtMostChecked LevelZero thirteen == Left LevelDecisionLimit) "checked order reports right guards"
     assert (levelEquivalentChecked thirteen (LevelMax thirteen LevelZero) == Left LevelDecisionLimit) "checked equality reports limit"
     assert (levelEquivalentChecked thirteen thirteen == Right True) "checked identical levels need no search"
+    assert (levelAtMostChecked sixLeft sixRight == Right False) "split twelve guards decide false order"
+    assert (levelAtMostChecked sixLeft (LevelMax sixLeft sixRight) == Right True) "split twelve guards decide true order"
+    assert (levelEquivalentChecked sixLeft sixRight == Right False) "split twelve guards decide false equality"
+    assert (levelEquivalentChecked (LevelMax sixLeft sixRight) (LevelMax sixRight sixLeft) == Right True) "split twelve guards decide true equality"
+    assert (levelAtMostChecked sevenLeft sixRight == Left LevelDecisionLimit) "split thirteen guards order hits limit"
+    assert (levelEquivalentChecked sevenLeft sixRight == Left LevelDecisionLimit) "split thirteen guards equality hits limit"
+    assert (levelAtMostChecked nestedThirteen LevelZero == Left LevelDecisionLimit) "nested thirteen guards order hits limit"
+    assert (levelEquivalentChecked nestedThirteen LevelZero == Left LevelDecisionLimit) "nested thirteen guards equality hits limit"
+    assert (levelEquivalentChecked nonGuardsForward nonGuardsReverse == Right True) "twenty non-guard parameters are accepted"
 
 -- | convert a natural number to text for a deterministic identifier.
 fromStringNumber :: Int -> Text.Text
@@ -86,7 +172,8 @@ fromStringNumber = Text.pack . show
 -- | compare both decisions with exhaustive evaluation over a fixed finite grid.
 testRandom :: IO ()
 testRandom = do
-    let samples = take 2000 (pairs 1741)
+    let standardLeaves = LevelZero : map (LevelParameter . Identifier) ["u", "v", "w"]
+        samples = take 2000 (pairsWith standardLeaves 1741)
         same (left, right) = all (\assignment -> evaluate assignment left == evaluate assignment right) assignments
         ordered (left, right) = all (\assignment -> evaluate assignment left <= evaluate assignment right) assignments
     assert (length (filter same samples) >= 100) "random equality class has at least 100"
@@ -95,15 +182,49 @@ testRandom = do
   where
     -- | compare one generated pair and its substituted commutative maximum.
     checkPair (left, right) = do
-        let values = [(evaluate assignment left, evaluate assignment right) | assignment <- assignments]
-            substitution = Map.fromList [(Identifier "u", right), (Identifier "v", left)]
+        let substitution = Map.fromList [(Identifier "u", right), (Identifier "v", left)]
             first = instantiateLevel substitution (LevelMax left right)
             second = instantiateLevel substitution (LevelMax right left)
         assert (levelEquivalent first second) "random substitution preserves equivalence"
-        assert (levelEquivalent left right == all (uncurry (==)) values) "random equality agrees with grid"
-        assert (levelAtMost left right == all (uncurry (<=)) values) "random order agrees with grid"
-        assert (levelIsZero left == all ((== 0) . fst) values) "random zero agrees with grid"
-        assert (levelNeverZero left == all ((> 0) . fst) values) "random positive agrees with grid"
+        assertGridAgreement "random" left right
+
+-- | compare compact numeral trees against expanded trees and the finite grid oracle.
+testCompactRandom :: IO ()
+testCompactRandom = do
+    let compactLeaves =
+            [LevelZero, LevelNumeral 0, LevelNumeral 1, LevelNumeral 2, LevelNumeral 3, LevelNumeral 5]
+                ++ map (LevelParameter . Identifier) ["u", "v", "w"]
+        samples = take 2000 (pairsWith compactLeaves 2903)
+    mapM_ checkCompactPair samples
+  where
+    -- | verify compact decisions match both expanded trees and grid evaluation.
+    checkCompactPair (left, right) = do
+        let oldLeft = expandNumerals left
+            oldRight = expandNumerals right
+            substitution =
+                Map.fromList
+                    [ (Identifier "u", LevelSucc right)
+                    , (Identifier "v", LevelNumeral 2)
+                    , (Identifier "w", LevelMax (LevelParameter (Identifier "u")) (LevelNumeral 1))
+                    ]
+        assert (levelEquivalent left right == levelEquivalent oldLeft oldRight) "compact random equality matches expanded"
+        assert (levelAtMost left right == levelAtMost oldLeft oldRight) "compact random order matches expanded"
+        assert (levelEquivalentChecked left right == levelEquivalentChecked oldLeft oldRight) "compact random checked equality matches expanded"
+        assert (levelAtMostChecked left right == levelAtMostChecked oldLeft oldRight) "compact random checked order matches expanded"
+        assert (levelIsZero left == levelIsZero oldLeft) "compact random zero matches expanded"
+        assert (levelNeverZero left == levelNeverZero oldLeft) "compact random positive matches expanded"
+        assert (levelParameters left == levelParameters oldLeft) "compact random parameters match expanded"
+        assert (levelEquivalent (instantiateLevel substitution left) (instantiateLevel substitution oldLeft)) "compact random substitution preserves equivalence"
+        assertGridAgreement "compact random" left right
+
+-- | verify that symbolic decisions match exhaustive evaluation on the finite grid.
+assertGridAgreement :: String -> Level -> Level -> IO ()
+assertGridAgreement label left right = do
+    let values = [(evaluate assignment left, evaluate assignment right) | assignment <- assignments]
+    assert (levelEquivalent left right == all (uncurry (==)) values) (label ++ " equality agrees with grid")
+    assert (levelAtMost left right == all (uncurry (<=)) values) (label ++ " order agrees with grid")
+    assert (levelIsZero left == all ((== 0) . fst) values) (label ++ " zero agrees with grid")
+    assert (levelNeverZero left == all ((> 0) . fst) values) (label ++ " positive agrees with grid")
 
 -- | enumerate the fixed assignments used by the semantic oracle.
 assignments :: [Map.Map Identifier Integer]
@@ -116,30 +237,33 @@ assignments = [Map.fromList (zip names values) | first <- grid, second <- grid, 
 evaluate :: Map.Map Identifier Integer -> Level -> Integer
 evaluate assignment level = case level of
     LevelZero -> 0
+    LevelNumeral numeral -> toInteger numeral
     LevelSucc inner -> 1 + evaluate assignment inner
     LevelMax left right -> max (evaluate assignment left) (evaluate assignment right)
     LevelIMax left right -> let result = evaluate assignment right in if result == 0 then 0 else max (evaluate assignment left) result
     LevelParameter name -> Map.findWithDefault 0 name assignment
 
--- | generate deterministic level pairs without a random package.
-pairs :: Integer -> [(Level, Level)]
-pairs seed = let (left, next) = generate 4 seed; (right, rest) = generate 4 next in (left, right) : pairs rest
+-- | generate deterministic level pairs from the given leaf pool.
+pairsWith :: [Level] -> Integer -> [(Level, Level)]
+pairsWith leaves seed = let (left, next) = generateWith leaves 4 seed; (right, rest) = generateWith leaves 4 next in (left, right) : pairsWith leaves rest
 
--- | produce a bounded random syntax tree and the next generator state.
-generate :: Int -> Integer -> (Level, Integer)
-generate depth seed
-    | depth == 0 = (leaves !! fromInteger ((next `div` 65536) `mod` 4), next)
+-- | produce a bounded random syntax tree from the given leaves and next generator state.
+generateWith :: [Level] -> Int -> Integer -> (Level, Integer)
+generateWith leaves depth seed
+    | depth == 0 = (pickLeaf next, next)
     | otherwise = case (next `div` 65536) `mod` 5 of
         0 -> (LevelZero, next)
-        1 -> (leaves !! fromInteger ((afterLeft `div` 65536) `mod` 4), afterLeft)
+        1 -> (pickLeaf afterLeft, afterLeft)
         2 -> (LevelSucc left, afterLeft)
         3 -> (LevelMax left right, afterRight)
         _ -> (LevelIMax left right, afterRight)
   where
     next = advance seed
-    (left, afterLeft) = generate (depth - 1) next
-    (right, afterRight) = generate (depth - 1) afterLeft
-    leaves = LevelZero : map (LevelParameter . Identifier) ["u", "v", "w"]
+    (left, afterLeft) = generateWith leaves (depth - 1) next
+    (right, afterRight) = generateWith leaves (depth - 1) afterLeft
+    leafCount = toInteger (length leaves)
+    -- | select one leaf deterministically from the generator state.
+    pickLeaf state = leaves !! fromInteger ((state `div` 65536) `mod` leafCount)
 
 -- | check all saved Lean kernel and library acceptances against our decisions.
 testCorpus :: IO ()
@@ -154,9 +278,18 @@ testCorpus = do
             left <- parseLevel leftText
             right <- parseLevel rightText
             let label = "corpus row " ++ show number
+                compactLeft = compactNumerals left
+                compactRight = compactNumerals right
             assert (kernelEqual /= "true" || levelEquivalent left right) (label ++ " kernel equality")
             assert (libraryEqual /= "true" || levelEquivalent left right) (label ++ " library equality")
             assert (kernelField /= "true" || levelIsZero left || levelAtMost right left) (label ++ " field check")
+            assert (levelEquivalent compactLeft compactRight == levelEquivalent left right) (label ++ " compact equality")
+            assert (levelAtMost compactLeft compactRight == levelAtMost left right) (label ++ " compact order")
+            assert (levelAtMost compactRight compactLeft == levelAtMost right left) (label ++ " compact reverse order")
+            assert (levelEquivalentChecked compactLeft compactRight == levelEquivalentChecked left right) (label ++ " compact checked equality")
+            assert (levelAtMostChecked compactLeft compactRight == levelAtMostChecked left right) (label ++ " compact checked order")
+            assert (levelIsZero compactLeft == levelIsZero left) (label ++ " compact zero")
+            assert (levelNeverZero compactLeft == levelNeverZero left) (label ++ " compact positive")
         _ -> fail ("malformed corpus row " ++ show number)
 
 -- | parse one complete corpus expression or fail on malformed data.
