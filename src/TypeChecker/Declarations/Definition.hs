@@ -233,8 +233,9 @@ checkDefinitionWith isPartial context name maybeDeclaredType maybeClauses reserv
                                             runFactsBefore <- gets elabRunFacts
                                             normalized <- normalizeClausePatterns synthesizeElab recursiveContext functionType clauses
                                             modify (\state -> state{elabRunFacts = runFactsBefore})
-                                            let normalizedBody = compileClauses (definedAsTrue context) (Just functionType) normalized
-                                            checkElab recursiveContext (nameSignatureParameters recursiveContext functionType normalizedBody) functionType
+                                            zonkedFunctionType <- zonk functionType
+                                            let normalizedBody = compileClauses (definedAsTrue context) (Just zonkedFunctionType) normalized
+                                            checkElab recursiveContext (nameSignatureParameters recursiveContext zonkedFunctionType normalizedBody) zonkedFunctionType
                                     Just _ -> do
                                         bodyTerm <- bodyFor recursiveContext Nothing
                                         (elaboratedBody, rawType) <- synthesizeElab recursiveContext bodyTerm

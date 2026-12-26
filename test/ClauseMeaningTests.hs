@@ -35,6 +35,7 @@ testClauseMeaning preludeContext = do
     assertRejected preludeContext ("a float literal stays invalid in an integer column", invalidIntLiteral, "Type mismatch")
     assertAccepted preludeContext ("integer and float patterns agree in clauses and a case", mixedLiteralTrue)
     testFloatPatterns preludeContext
+    testInferredNumericPatterns preludeContext
     testComputedFact preludeContext
 
 -- | the integer and float literals cannot share an integer pattern column.
@@ -246,6 +247,31 @@ readFloatSource name result = withoutPrelude <$> TextIO.readFile ("test/fixtures
 -- | removes the prelude import from a fixture that is checked with the existing prelude context.
 withoutPrelude :: Text -> Text
 withoutPrelude = Text.unlines . filter (/= "import prelude") . Text.lines
+
+{- | checks nested numeric literals in unannotated clause telescopes.
+accepted programs must pass both the elaborator and the core, and mixed numeric types keep their diagnostic.
+-}
+testInferredNumericPatterns :: Context -> IO ()
+testInferredNumericPatterns context = assertProbes context accepted refused
+  where
+    accepted =
+        [ ("a number inside a tuple", Text.unlines ["h (0, True) = Succ Zero", "h _ = Zero"])
+        , ("the tuple control with no number", Text.unlines ["h (True, True) = Succ Zero", "h _ = Zero"])
+        , ("g6 numeric patterns remain accepted", Text.unlines ["k 0 = Succ Zero", "k _ = Zero", "j (Just 0) = Succ Zero", "j _ = Zero", "l (0 : _) = Succ Zero", "l _ = Zero", "m 0 True = Succ Zero", "m _ _ = Zero"])
+        , ("numbers inside nested tuples", Text.unlines ["h ((0, True), (False, 0)) = Succ Zero", "h _ = Zero"])
+        , ("a number inside a data constructor with two parameters", Text.unlines ["h (Pair 0 True) = Succ Zero", "h _ = Zero"])
+        , ("a number inside a list constructor", Text.unlines ["h (0 : _) = Succ Zero", "h _ = Zero"])
+        , ("a number inside an as-pattern", Text.unlines ["h whole@(0, True) = Succ Zero", "h _ = Zero"])
+        , ("a number in a later clause", Text.unlines ["h [] = Zero", "h (0 : _) = Succ Zero", "h _ = Zero"])
+        , ("a number in a recursive definition", Text.unlines ["h Zero (0, True) = Zero", "h (Succ n) value = Succ (h n value)", "h _ _ = Zero"])
+        , ("a number in mutually recursive definitions", Text.unlines ["evenCase Zero (0, True) = True", "evenCase (Succ n) value = oddCase n value", "evenCase _ _ = False", "oddCase Zero (0, True) = False", "oddCase (Succ n) value = evenCase n value", "oddCase _ _ = True"])
+        , ("a number in an unannotated local definition", Text.unlines ["outer input = inner input where", "    inner (0, True) = Succ Zero", "    inner _ = Zero"])
+        , ("a second column constrained by the function column", Text.unlines ["applyAt function 0 = function 0", "applyAt _ _ = Zero"])
+        , ("a variable and number in one tuple", Text.unlines ["p (x, 0) = x", "p (_, _) = Zero"])
+        ]
+    refused =
+        [ ("mixed integer and float tuple patterns keep their type mismatch", Text.unlines ["h (0, True) = Succ Zero", "h (0.0, False) = Zero", "h _ = Zero"], "Expected: Int  |  Actual: Float")
+        ]
 
 {- | the core computes the statement of a run fact when it can, and refuses the fact when it finds false.
 the facts are put into the lowered module, so neither the elaborator nor the run takes part. a run that
