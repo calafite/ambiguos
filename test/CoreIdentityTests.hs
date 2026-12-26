@@ -122,6 +122,19 @@ testBudgetBoundsNestedReduction = do
         eliminatorTo right = pathJ natType omega (Lambda Explicit natType (Lambda Explicit (identityOf natType omega (Bound 0)) natType)) zero right (Bound 0)
         eliminator = eliminatorTo otherOmega
         matcher = Case (Bound 0) (Lambda Explicit natType (Lambda Explicit (identityOf natType omega (Bound 0)) natType)) [ReflAlt zero]
+    let localProofType = identityOf natType zero zero
+        localCaseType = Case (Bound 0) (Lambda Explicit localProofType natType) [ReflAlt natType]
+        localTypes = [localCaseType, localProofType]
+        localNatCase =
+            Case
+                (Bound 0)
+                (Lambda Explicit natType natType)
+                [ ConstructorAlt (ConstructorRef (ident "Nat") (ident "Zero")) 0 zero
+                , ConstructorAlt (ConstructorRef (ident "Nat") (ident "Succ")) 1 zero
+                ]
+    let scopedResultType = Application Explicit (Lambda Explicit natType natType) (Bound 0)
+        scopedCaseResult = infer env localTypes localNatCase
+    assert (scopedCaseResult == Right scopedResultType) ("case scrutinee types normalize with their local proof scope: " ++ show scopedCaseResult)
     let divergentResult = convertibleIn env locals eliminator zero
     assert (divergentResult == Right False) ("an unreadable motive leaves the eliminator stuck: " ++ show divergentResult)
     let equalMotive = Lambda Explicit natType (Lambda Explicit (identityOf natType zero (Bound 0)) natType)

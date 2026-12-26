@@ -12,6 +12,7 @@ module Core.Check (
     convertible,
     convertibleIn,
     weakHeadNormalize,
+    whnfIn,
     shift,
     substituteTop,
 ) where
@@ -677,7 +678,7 @@ infer env locals term = case term of
             else Left (UnrecordedByRunFact body)
     Case scrutinee motive alternatives ->
         inferCase
-            CaseOps{caseInfer = infer env, caseCheck = check env, caseWhnf = whnfPure env, caseConvertible = convertibleIn env}
+            CaseOps{caseInfer = infer env, caseCheck = check env, caseWhnf = whnfIn env, caseConvertible = convertibleIn env}
             env
             locals
             scrutinee

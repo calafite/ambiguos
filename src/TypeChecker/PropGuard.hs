@@ -2,7 +2,7 @@
 
 -- author: Walter Linhares
 -- created: 2026-12-23
--- modified: 2026-12-23
+-- modified: 2026-12-26
 
 {- | elaborator side of the proposition elimination rule.
 
@@ -129,7 +129,7 @@ caseOperations coreEnvironment =
     CaseOps
         { caseInfer = Core.infer coreEnvironment
         , caseCheck = Core.check coreEnvironment
-        , caseWhnf = Core.weakHeadNormalize coreEnvironment
+        , caseWhnf = Core.whnfIn coreEnvironment
         , caseConvertible = Core.convertibleIn coreEnvironment
         }
 
