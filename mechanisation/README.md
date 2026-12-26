@@ -28,7 +28,7 @@ a false axiom. Never import it.
 | The count of a sharing run is not a depth bound | `shared_count_unsound` | `Examples.lean` |
 | A sharing run has one number of references to partial constants, hits included, and the count agrees with the sharing evaluator | `shared_iff_referenced`, `Referenced.deterministic` | `References.lean` |
 | That number is not a depth bound either, on untyped code (typed below) | `SharedHits.too_shallow` | `SharedHits.lean` |
-| Thunked natural number: 28 steps and 5 unfoldings at three; depth one false, depth three true | `lazy_counts`, `lazy_shallow`, `lazy_three` | `Examples.lean` |
+| Thunked natural number, on untyped code (typed below): 28 steps and 5 unfoldings at three; depth one false, depth three true | `lazy_counts`, `lazy_shallow`, `lazy_three` | `Examples.lean` |
 | Tightness of the depth bound, for every count | `depth_tight` | `Examples.lean` |
 | The successful run behind the cyclic run fact, and no run for the other orientation | `dropped_runs`, `kept_diverges` | `Cycle.lean` |
 | An analogue over a Lean datatype of the thunked-natural theorem | `finite_facts`, `not_uniform` | `Thunked.lean` |
