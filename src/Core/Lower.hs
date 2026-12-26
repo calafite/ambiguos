@@ -239,7 +239,15 @@ innermost first.
 -}
 lowerCheckedTermWithType :: Context -> [Identifier] -> Maybe Expression -> Expression -> Either LowerError Term
 lowerCheckedTermWithType context locals expected expression = do
-    env <- lowerCaseEnvironment context locals
+    let (motiveTypes, scrutineeTerms) = case expression of
+            AST.Case scrutinee motive _ ->
+                let typeRoots = case motive of
+                        Nothing -> []
+                        Just (_, motiveType) -> [motiveType]
+                 in (typeRoots, [scrutinee])
+            _ -> ([], [])
+        typeTerms = maybeToList expected ++ motiveTypes
+    env <- lowerCaseEnvironment context locals typeTerms scrutineeTerms
     coreLocals <- initialCoreLocalsWith True env context locals
     expectedCore <- traverse (lowerCheckedTermWith True env TypeMode context locals coreLocals Nothing) expected
     lowerCheckedTermWith True env ValueMode context locals coreLocals expectedCore expression
@@ -247,27 +255,28 @@ lowerCheckedTermWithType context locals expected expression = do
 -- | lowers a type in the same way, where a name that a datatype shares with a constructor is the datatype.
 lowerCheckedType :: Context -> [Identifier] -> Expression -> Either LowerError Term
 lowerCheckedType context locals expression = do
-    env <- lowerCaseEnvironment context locals
+    env <- lowerCaseEnvironment context locals [expression] []
     coreLocals <- initialCoreLocalsWith True env context locals
     lowerCheckedTermWith True env TypeMode context locals coreLocals Nothing expression
 
 {- | builds the environment used to check one case in the middle of
-elaboration: every datatype declaration plus the types of the global names that
-lower cleanly. bodies are left out, because a case needs only types, and
-in-progress local definitions may still hold unsolved metavariables; the one
-exception is the definitions a datatype declaration depends on, which the core
-must unfold to see the sort or telescope they hide. names in the given local
-scope are excluded.
+elaboration: every datatype declaration plus the types and bodies needed by the
+case, result type and local types. bodies are left out when they do not lower,
+partial constants are never unfolded, and names in the local scope are excluded.
+explicit roots are extended through the types of referenced names.
 -}
-lowerCaseEnvironment :: Context -> [Identifier] -> Either LowerError GlobalEnv
-lowerCaseEnvironment context locals = do
+lowerCaseEnvironment :: Context -> [Identifier] -> [Expression] -> [Expression] -> Either LowerError GlobalEnv
+lowerCaseEnvironment context locals typeTerms scrutineeTerms = do
     declarations <- lowerDataDeclarations context
     let declaredData = Map.difference (contextData context) (contextData emptyContext)
         constructorNames = Set.fromList [con | info <- Map.elems declaredData, (con, _) <- dataConstructors info]
         primitiveNames = Map.keysSet (contextTypes emptyContext)
         aliasNames = Map.keysSet (contextAliases context)
         dataNames = Map.keysSet (contextData context)
-        localSet = Set.fromList locals
+        localTypes = concatMap (maybeToList . (`Map.lookup` contextTypes context)) locals
+        referencedTypes = Set.unions (map freeVariables (typeTerms ++ localTypes))
+        referencedScrutineeNames = Set.unions (map freeVariables scrutineeTerms) `Set.difference` localSet
+        caseRoots = closeTypeNames referencedTypes referencedScrutineeNames
         ordinaryTypes =
             Map.fromList
                 [ (name, loweredTy)
@@ -279,21 +288,42 @@ lowerCaseEnvironment context locals = do
                 , Set.notMember name localSet
                 , Right loweredTy <- [lowerContextTerm context [] ty]
                 ]
+        caseEnvironment =
+            Core.emptyGlobalEnv
+                { Core.globalTypes = ordinaryTypes
+                , Core.globalDataDeclarations = declarations
+                , Core.globalDataConstructorOrder = Map.map (map fst . dataConstructors) declaredData
+                }
     pure
-        Core.emptyGlobalEnv
-            { Core.globalTypes = ordinaryTypes
-            , Core.globalDefinitions = Map.restrictKeys (dataDefinitionBodies context) (Map.keysSet ordinaryTypes `Set.difference` localSet)
-            , Core.globalDataDeclarations = declarations
-            , Core.globalDataConstructorOrder = Map.map (map fst . dataConstructors) declaredData
+        caseEnvironment
+            { Core.globalDefinitions =
+                Map.restrictKeys
+                    (dataDefinitionBodies context caseEnvironment caseRoots)
+                    (Map.keysSet ordinaryTypes `Set.difference` localSet)
             }
+  where
+    localSet = Set.fromList locals
+    closeTypeNames typeNames termNames =
+        let inspectedNames = Set.union typeNames termNames
+            dependencies =
+                Set.unions
+                    [ freeVariables typeExpression
+                    | name <- Set.toList inspectedNames
+                    , Just typeExpression <- [Map.lookup (resolveAlias context name) (contextTypes context)]
+                    ]
+            expanded =
+                Set.difference
+                    (Set.map (resolveAlias context) (Set.difference (Set.union typeNames dependencies) localSet))
+                    localSet
+         in if expanded == typeNames then typeNames else closeTypeNames expanded termNames
 
-{- | lower the bodies of the total definitions that datatype declarations depend
-on, directly or through other definitions. a body that does not lower is left
-out, so the case check meets an unknown name instead of a wrong one. partial
-constants are never unfolded.
+{- | lower the bodies of total definitions reached by datatype declarations and
+by the explicit roots and types needed for one case. a body that does not lower
+is left out, so the case check meets an unknown name instead of a wrong one.
+partial constants are never unfolded.
 -}
-dataDefinitionBodies :: Context -> Map Identifier Term
-dataDefinitionBodies context =
+dataDefinitionBodies :: Context -> GlobalEnv -> Set Identifier -> Map Identifier Term
+dataDefinitionBodies context coreEnvironment caseRoots =
     Map.fromList [(name, body) | name <- Set.toList reachable, Right body <- [lowerBody name]]
   where
     declared = Map.difference (contextData context) (contextData emptyContext)
@@ -304,14 +334,17 @@ dataDefinitionBodies context =
                 : [freeVariables domain | (_, _, domain) <- dataParams info ++ dataIndices info]
                 ++ map (freeVariables . snd) (dataConstructors info)
             )
-    roots = Set.map (resolveAlias context) (Set.unions (map dataMentions (Map.elems declared)))
+    dataRoots = Set.map (resolveAlias context) (Set.unions (map dataMentions (Map.elems declared)))
+    roots = Set.union dataRoots caseRoots
     reachable = close (Set.intersection candidates roots) Set.empty
     close frontier seen = case Set.minView (frontier `Set.difference` seen) of
         Nothing -> seen
         Just (name, rest) ->
             let mentioned = maybe Set.empty (Set.map (resolveAlias context) . freeVariables) (Map.lookup name (contextValues context))
              in close (Set.union rest (Set.intersection candidates mentioned)) (Set.insert name seen)
-    lowerBody name = maybe (Left (MissingLetType name)) (lowerContextTerm context []) (Map.lookup name (contextValues context))
+    lowerBody name = case (Map.lookup name (contextValues context), Map.lookup name (Core.globalTypes coreEnvironment)) of
+        (Just body, Just bodyType) -> lowerCheckedTermWith True coreEnvironment ValueMode context [] [] (Just bodyType) body
+        _ -> Left (MissingLetType name)
 
 lowerCheckedContext :: Context -> Either LowerError GlobalEnv
 lowerCheckedContext context = case lowerCheckedContextCollecting context of
