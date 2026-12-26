@@ -3,7 +3,7 @@
 
 -- author: Walter Linhares
 -- created: 2026-11-29
--- modified: 2026-12-25
+-- modified: 2026-12-26
 
 module Evaluation.Eval (
     instantiateClosure,
@@ -13,7 +13,7 @@ module Evaluation.Eval (
     vApp,
 ) where
 
-import AST (CaseBranch (..), Expression (..), Guard (..), GuardedRhs (..), Identifier (..), Literal (..), Pattern (..), PrimOp (..), QuotientConstant (..), Statement (..), Visibility (..), explicitPatterns, hiddenPatternNames, quotientArity)
+import AST (AccessConstant (..), CaseBranch (..), Expression (..), Guard (..), GuardedRhs (..), Identifier (..), Literal (..), Pattern (..), PrimOp (..), QuotientConstant (..), Statement (..), Visibility (..), accessArity, explicitPatterns, hiddenPatternNames, quotientArity)
 import Data.Maybe (mapMaybe)
 import qualified Data.Set as Set
 import qualified Data.Text as Text
@@ -71,6 +71,8 @@ evaluate env expression = case expression of
         VPrimQuotient constant []
     Axiom constant ->
         VAxiom constant
+    Access constant ->
+        VPrimAccess constant []
     VoidType ->
         VVoidType
     Abort ->
@@ -318,6 +320,7 @@ vApp visibility function argument = case function of
     VPrimAbort args ->
         appendAndApply 2 VPrimAbort applyAbort args argument
     VPrimQuotient constant args -> applyQuotient constant args argument
+    VPrimAccess constant args -> applyAccess constant args argument
     VNeutral neutral -> VNeutral (NApp neutral visibility argument)
     other -> VNeutral (NApp (NStuck other) visibility argument)
   where
@@ -359,6 +362,17 @@ evalQuotientLift args = case args of
         VPrimQuotient QuotientMake [_, _, element] -> vApp Explicit function element
         _ -> VNeutral (NQuotLift carrier relation target function respect (stuckNeutral quotient))
     _ -> VPrimQuotient QuotientLift args
+
+{- | applies an accessibility constant to one more argument.
+
+both accessibility constants stay stuck in conversion, and a full six-argument
+application of the recursor builds a neutral eliminator term.
+-}
+applyAccess :: AccessConstant -> [Value] -> Value -> Value
+applyAccess constant args argument
+    | length args >= accessArity constant = VNeutral (NApp (NStuck (VPrimAccess constant args)) Explicit argument)
+    | constant == AccessFix, [a, r, c, f, x] <- args = VNeutral (NAccessFix a r c f x argument)
+    | otherwise = VPrimAccess constant (args ++ [argument])
 
 fuseListConstructor :: Identifier -> [(Visibility, Value)] -> Maybe Value
 fuseListConstructor (Identifier ":") args =

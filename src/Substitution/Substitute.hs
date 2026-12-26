@@ -1,6 +1,6 @@
 -- author: Walter Linhares
 -- created: 2026-11-29
--- modified: 2026-12-25
+-- modified: 2026-12-26
 
 {- | substitution of expressions for variables, for several variables at once.
 
@@ -89,6 +89,7 @@ inExpression replacement expression
         J -> expression
         Quotient _ -> expression
         Axiom _ -> expression
+        Access _ -> expression
         VoidType -> expression
         Abort -> expression
         Literal _ -> expression

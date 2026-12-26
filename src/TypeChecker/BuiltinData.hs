@@ -24,7 +24,7 @@ import Control.Monad (unless, when)
 import qualified Data.Map.Strict as Map
 import qualified Data.Set as Set
 import Substitution (freeVariables)
-import TypeChecker.Meta (unfoldApp)
+import TypeChecker.Meta (stripLocated, unfoldApp)
 import TypeChecker.Types (Context (..), DataInfo (..), Elab, TypeError (..), throwError)
 
 -- | what a field of a standard constructor holds: a member of the parameter, or of the datatype itself.
@@ -44,12 +44,17 @@ standardShapes =
         , (Identifier "List", (1, [Identifier "[]", Identifier ":"], Map.fromList [(Identifier "[]", []), (Identifier ":", [Element, Itself])]))
         ]
 
-{- | refuse a type of a literal or an operation when a datatype that it names is not the standard one.
-a name that is not declared, or that stands for another type, is refused as well.
+-- | the names of the standard datatypes checked before typing literals, operations, or built-in constants.
+standardDataNames :: Set.Set Identifier
+standardDataNames = Set.insert (Identifier "Acc") (Map.keysSet standardShapes)
+
+{- | refuse a type of a literal, an operation, or a built-in constant when a
+datatype that it names is not the standard one. a name that is not declared,
+or that stands for another type, is refused as well.
 -}
 requireBuiltinData :: Context -> Expression -> Elab ()
 requireBuiltinData context builtinType =
-    mapM_ requireStandard (Set.toList (Set.intersection (Map.keysSet standardShapes) (freeVariables builtinType)))
+    mapM_ requireStandard (Set.toList (Set.intersection standardDataNames (freeVariables builtinType)))
   where
     requireStandard name = unless (maybe False (isStandard name) (Map.lookup name (contextData context))) (throwError (NonstandardData name))
 
@@ -76,17 +81,54 @@ checkListConstructors dataName info =
 it lives in the lowest universe of types, and it has exactly the standard constructors.
 -}
 isStandard :: Identifier -> DataInfo -> Bool
-isStandard name info = case Map.lookup name standardShapes of
-    Nothing -> False
-    Just (parameterCount, constructorOrder, constructors) ->
-        length (dataParams info) == parameterCount
-            && all (\(visibility, _, kind) -> visibility == Explicit && kind == Universe TypeLevel) (dataParams info)
-            && null (dataIndices info)
-            && dataUniverse info == Universe TypeLevel
-            && map fst (dataConstructors info) == constructorOrder
-            && Map.fromList [(constructor, constructorFields name parameters constructorType) | (constructor, constructorType) <- dataConstructors info] == Map.map Just constructors
+isStandard name info
+    | name == Identifier "Acc" = isStandardAcc info
+    | otherwise = case Map.lookup name standardShapes of
+        Nothing -> False
+        Just (parameterCount, constructorOrder, constructors) ->
+            length (dataParams info) == parameterCount
+                && all (\(visibility, _, kind) -> visibility == Explicit && kind == Universe TypeLevel) (dataParams info)
+                && null (dataIndices info)
+                && dataUniverse info == Universe TypeLevel
+                && map fst (dataConstructors info) == constructorOrder
+                && Map.fromList [(constructor, constructorFields name parameters constructorType) | (constructor, constructorType) <- dataConstructors info] == Map.map Just constructors
   where
     parameters = [parameter | (_, parameter, _) <- dataParams info]
+
+{- | tell whether a declaration has the standard accessibility shape without
+unfolding definitions, accepting renamed non-shadowing binders.
+-}
+isStandardAcc :: DataInfo -> Bool
+isStandardAcc info = case (dataParams info, dataIndices info, stripLocated (dataUniverse info), dataConstructors info) of
+    ([(Explicit, a, paramA), (Explicit, r, paramR)], [_], Pi Explicit _ domX codX, [(Identifier "AccIntro", conType)])
+        | stripLocated paramA == Universe TypeLevel
+        , Pi Explicit b1 dom1 paramCod1 <- stripLocated paramR
+        , b1 /= a
+        , stripLocated dom1 == Variable a
+        , Pi Explicit _ dom2 cod2 <- stripLocated paramCod1
+        , stripLocated dom2 == Variable a
+        , stripLocated cod2 == Universe PropLevel
+        , stripLocated domX == Variable a
+        , stripLocated codX == Universe PropLevel
+        , Pi Explicit x domX1 conCod1 <- stripLocated conType
+        , x /= a && x /= r
+        , stripLocated domX1 == Variable a
+        , Pi Explicit h domH result <- stripLocated conCod1
+        , h /= a && h /= r && h /= x
+        , Pi Explicit y domY codY <- stripLocated domH
+        , y /= a && y /= r && y /= x
+        , stripLocated domY == Variable a
+        , Pi Explicit ry domR codH <- stripLocated codY
+        , ry /= a && ry /= r && ry /= y
+        , unfoldStripped domR == (Variable r, [(Explicit, Variable y), (Explicit, Variable x)])
+        , unfoldStripped codH == (Variable (Identifier "Acc"), [(Explicit, Variable a), (Explicit, Variable r), (Explicit, Variable y)])
+        , unfoldStripped result == (Variable (Identifier "Acc"), [(Explicit, Variable a), (Explicit, Variable r), (Explicit, Variable x)]) ->
+            True
+    _ -> False
+  where
+    unfoldStripped expression =
+        let (hd, args) = unfoldApp (stripLocated expression)
+         in (stripLocated hd, [(visibility, stripLocated arg) | (visibility, arg) <- args])
 
 {- | the fields of a constructor, given the name of its datatype and its parameters, or nothing when a field
 or the result is anything else than a parameter or the datatype at its own parameters.

@@ -2,6 +2,7 @@
 
 ## [Unreleased]
 
+- Add recursion on an accessibility proof as a constant, `Acc.fix`, with its unfolding equation `Acc.fixEq` as an axiom. Both checkers state the two types on their own, require the standard `Acc`, keep `Acc.fix` stuck in conversion, and list both names in `check --trust`. A program that runs `Acc.fix` is refused with an error for now.
 - **Breaking:** Treat constructor order as part of the declaration of built-in `Bool`, `Nat`, `Maybe` and `List`. Their constructor tags are used by the native runtime, and the order is checked in the elaborator and carried into the Core as an independent check. A standalone file that declares any of these types in another order is rejected instead of giving a literal or primitive the wrong runtime meaning.
 - Normalize literal patterns against their column type before compiling a clause matrix. Integer patterns in Float columns round first, including nested patterns, so large integers that round to the same float cannot be split into separate branches and merged later.
 

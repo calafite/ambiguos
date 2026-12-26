@@ -2,7 +2,7 @@
 
 -- author: Walter Linhares
 -- created: 2026-10-31
--- modified: 2026-12-25
+-- modified: 2026-12-26
 
 module Pretty
     ( PrettyConfig (..)
@@ -42,6 +42,7 @@ import AST
     , fieldOfFieldFunction
     , quotientName
     , axiomName
+    , accessName
     , recordUpdateBinder
     )
 import Data.Char (isAlphaNum, isUpper, ord)
@@ -324,6 +325,7 @@ prettyWithConfig c p e
         J -> "J"
         Quotient constant -> quotientName constant
         Axiom constant -> axiomName constant
+        Access constant -> accessName constant
         VoidType -> "Void"
         Abort -> "abort"
         ByRun expr -> parenthesizeIf (p > 10) ("byRun " <> prettyWithConfig c 11 expr)

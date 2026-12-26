@@ -3,7 +3,7 @@
 {-
 author: Walter Linhares
 created: 2026-11-29
-modified: 2026-12-25
+modified: 2026-12-26
 -}
 
 module Evaluation.Quote (
@@ -14,7 +14,7 @@ module Evaluation.Quote (
     normalize,
 ) where
 
-import AST (CaseBranch (..), Clause (..), Expression (..), Guard (..), GuardedRhs (..), Identifier (..), Literal (..), Pattern (..), PrimOp, QuotientConstant (..), Statement (..), Visibility (..))
+import AST (AccessConstant (..), CaseBranch (..), Clause (..), Expression (..), Guard (..), GuardedRhs (..), Identifier (..), Literal (..), Pattern (..), PrimOp, QuotientConstant (..), Statement (..), Visibility (..))
 import Data.Map.Strict (Map)
 import qualified Data.Map.Strict as Map
 import Data.Set (Set)
@@ -97,6 +97,8 @@ quoteAt depth val = case val of
         foldAppExplicit Abort (map (quoteAt depth) args)
     VPrimQuotient constant args ->
         foldAppExplicit (Quotient constant) (map (quoteAt depth) args)
+    VPrimAccess constant args ->
+        foldAppExplicit (Access constant) (map (quoteAt depth) args)
     VAxiom constant -> pureQR (Axiom constant)
     VPrimIdentity args ->
         foldAppExplicit Identity (map (quoteAt depth) args)
@@ -193,6 +195,8 @@ quoteNeutralRes depth neutralTerm = case neutralTerm of
             , quoteAt depth respect
             , quoteNeutralRes depth quotient
             ]
+    NAccessFix a r c f x h ->
+        foldAppExplicit (Access AccessFix) (map (quoteAt depth) [a, r, c, f, x, h])
     NAbort ty v ->
         combineQR
             (Application Explicit)
@@ -396,6 +400,7 @@ isEliminatorNeutral neu = case neu of
     NCase{} -> True
     NJ{} -> True
     NQuotLift{} -> True
+    NAccessFix{} -> True
     NAbort{} -> True
     NPrimOp{} -> True
     NApp fn _ _ -> isEliminatorNeutral fn
@@ -474,6 +479,8 @@ quoteWeakHeadSub outerEnv val = case val of
         foldl (Application Explicit) Abort (map (quoteWeakHeadSub outerEnv) args)
     VPrimQuotient constant args ->
         foldl (Application Explicit) (Quotient constant) (map (quoteWeakHeadSub outerEnv) args)
+    VPrimAccess constant args ->
+        foldl (Application Explicit) (Access constant) (map (quoteWeakHeadSub outerEnv) args)
     VAxiom constant -> Axiom constant
     VPrimIdentity args ->
         foldl (Application Explicit) Identity (map (quoteWeakHeadSub outerEnv) args)
@@ -560,6 +567,8 @@ quoteWeakHeadNeutral outerEnv neutralTerm = case neutralTerm of
             , quoteWeakHeadSub outerEnv respect
             , quoteWeakHeadNeutral outerEnv quotient
             ]
+    NAccessFix a r c f x h ->
+        foldl (Application Explicit) (Access AccessFix) (map (quoteWeakHeadSub outerEnv) [a, r, c, f, x, h])
     NAbort ty v ->
         Application Explicit (Application Explicit Abort (quoteWeakHeadSub outerEnv ty)) (quoteWeakHeadNeutral outerEnv v)
     NStuck v -> quoteWeakHeadSub outerEnv v

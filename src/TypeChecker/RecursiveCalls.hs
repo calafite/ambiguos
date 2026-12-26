@@ -2,7 +2,7 @@
 
 -- author: Walter Linhares
 -- created: 2026-12-24
--- modified: 2026-12-25
+-- modified: 2026-12-26
 
 {- | the calls that a group of definitions makes to its own members, and what is known of the size of each argument.
 
@@ -223,6 +223,7 @@ callsIn scope expression = case expression of
     J -> []
     Quotient _ -> []
     Axiom _ -> []
+    Access _ -> []
     VoidType -> []
     Abort -> []
     Hole _ -> []

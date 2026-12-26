@@ -23,7 +23,7 @@ module Core.Gate (
     axiomUses,
 ) where
 
-import AST (AxiomConstant (..), CaseBranch (..), Clause (..), Expression (..), Guard (..), GuardedRhs (..), Identifier (..), QuotientConstant (..), RecordField (..), RecordInfo (..), Statement (..), axiomName, quotientName)
+import AST (AccessConstant (..), AxiomConstant (..), CaseBranch (..), Clause (..), Expression (..), Guard (..), GuardedRhs (..), Identifier (..), QuotientConstant (..), RecordField (..), RecordInfo (..), Statement (..), accessName, axiomName, quotientName)
 import qualified Core.Check as Core
 import Core.Finding (CoreFinding (..), coreErrorFinding, explainUnread, lowerFinding, renderFinding, runFinding, validationFinding)
 import Core.Lower (LowerError (CoreLevelComparisonExhausted), lowerCheckedContextCollecting, lowerCheckedTermWithType, lowerCheckedType)
@@ -121,8 +121,9 @@ dependentNames owned = grow Set.empty . Set.toList
 an axiom gives a closed proof of a statement that no computation produces, so a
 definition that uses one, directly or through other definitions, keeps its
 type but its proof does not compute, and the trust footprint of a module lists
-every definition that depends on it. the axioms are propext and the soundness
-of quotients, listed in that order, and an axiom nothing uses is left out.
+every definition that depends on it. the axioms are propext, the soundness
+of quotients, accessibility recursion and its unfolding equation, listed in
+that order, and an axiom nothing uses is left out.
 
 a name depends on an axiom when its type, its value, its witness, the
 declaration of the data type or record it belongs to, or the default methods of
@@ -143,6 +144,8 @@ axiomUses context =
     axioms =
         [ (axiomName AxiomPropext, directUses (Axiom AxiomPropext))
         , (quotientName QuotientSound, directUses (Quotient QuotientSound))
+        , (accessName AccessFix, directUses (Access AccessFix))
+        , (accessName AccessFixEq, directUses (Access AccessFixEq))
         ]
     owned = ownedExpressions context
     directUses axiom = Set.fromList [name | (name, expressions) <- Map.toList owned, any (anyExpression (== axiom)) expressions]

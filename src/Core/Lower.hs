@@ -156,6 +156,7 @@ lowerWith resolve = go
         AST.J -> Right Core.J
         AST.Quotient constant -> Right (Core.Quotient constant)
         AST.Axiom constant -> Right (Core.Axiom constant)
+        AST.Access constant -> Right (Core.Access constant)
         AST.VoidType -> Right Core.Void
         AST.Abort -> Right Core.Abort
         AST.ByRun body -> Core.ByRun <$> go locals body
@@ -634,6 +635,7 @@ lowerCheckedTermLifting lifting allowAmbiguous coreEnv mode0 context0 locals0 co
                     AST.J -> Right Core.J
                     AST.Quotient constant -> Right (Core.Quotient constant)
                     AST.Axiom constant -> Right (Core.Axiom constant)
+                    AST.Access constant -> Right (Core.Access constant)
                     AST.VoidType -> Right Core.Void
                     AST.Abort -> Right Core.Abort
                     AST.ByRun body ->
@@ -1569,6 +1571,7 @@ coreToSurface taken0 locals0 = go (Set.union taken0 (Set.fromList disambiguated)
         Core.J -> AST.J
         Core.Quotient constant -> AST.Quotient constant
         Core.Axiom constant -> AST.Axiom constant
+        Core.Access constant -> AST.Access constant
         Core.Void -> AST.VoidType
         Core.Abort -> AST.Abort
         Core.ByRun body -> AST.ByRun (go taken locals body)

@@ -313,6 +313,8 @@ Top-level declarations cannot replace a name already declared or imported, inclu
 | `Quot.ind A r P m q` | Induction for a motive `P :: Quot A r -> Prop`; there is no elimination into `Type` other than `Quot.lift` |
 | `Quot.sound A r a b h` | Axiom: `h :: r a b` gives `Id (Quot A r) (Quot.mk A r a) (Quot.mk A r b)` |
 | `propext f g` | Axiom: `f :: p -> q` and `g :: q -> p` give `Id Prop p q`, with `p` and `q` implicit propositions; nothing computes with it |
+| `Acc.fix a r c f x h` | Recursion on a proof `h :: Acc a r x`, for `a :: Type` and `c :: a -> Type`; stays stuck in conversion and cannot run yet |
+| `Acc.fixEq a r c f x h k` | Axiom: `Acc.fix a r c f x h` equals `f x (\y ry -> Acc.fix a r c f y (k y ry))` |
 | `Void` | Empty (uninhabited) type |
 | `abort A v` | Ex falso quodlibet eliminator from `Void` to `A` |
 | `Int`, `Float`, `Char`, `String` | Built-in arbitrary-precision integer, floating-point, character, and `[Char]` types |

@@ -2,7 +2,7 @@
 
 -- author: Walter Linhares
 -- created: 2026-11-29
--- modified: 2026-12-25
+-- modified: 2026-12-26
 
 module PropertyTests (
     testProperties,
@@ -437,6 +437,7 @@ stripLocations expression = case expression of
     J -> expression
     Quotient _ -> expression
     Axiom _ -> expression
+    Access _ -> expression
     VoidType -> expression
     Abort -> expression
     Hole _ -> expression

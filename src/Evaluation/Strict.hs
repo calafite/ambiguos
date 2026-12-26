@@ -3,7 +3,7 @@
 
 -- author: Walter Linhares
 -- created: 2026-12-16
--- modified: 2026-12-25
+-- modified: 2026-12-26
 
 module Evaluation.Strict (
     StrictValue (..),
@@ -22,6 +22,7 @@ module Evaluation.Strict (
 ) where
 
 import AST (
+    AccessConstant (..),
     BindingKey,
     CaseBranch (..),
     Clause (..),
@@ -271,6 +272,8 @@ evalStrict env expression = case unfoldStrictApp expression of
         J -> pure (SValJ [])
         Quotient constant -> pure (strictQuotientHead constant)
         Axiom _ -> pure SValProof
+        Access AccessFix -> throwStrict (StrictRuntimeError "Acc.fix cannot be evaluated at run time yet")
+        Access AccessFixEq -> pure SValProof
         Hole _ -> throwStrict (StrictRuntimeError "encountered unsolved hole during strict evaluation")
         MetaVar _ -> throwStrict (StrictRuntimeError "encountered unsolved metavariable during strict evaluation")
         Literal lit -> pure (SValLit lit)

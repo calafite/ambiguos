@@ -2,7 +2,7 @@
 
 -- author: Walter Linhares
 -- created: 2026-11-16
--- modified: 2026-12-25
+-- modified: 2026-12-26
 
 module TypeChecker.Primitives (
     primitiveTypes,
@@ -12,6 +12,7 @@ module TypeChecker.Primitives (
     isPathConstant,
     pathSignature,
     axiomSignature,
+    accessSignature,
     lowestTypeSort,
     propositionSort,
     numericOperator,
@@ -22,6 +23,7 @@ module TypeChecker.Primitives (
 ) where
 
 import AST (
+    AccessConstant (..),
     AxiomConstant (..),
     Expression (..),
     Identifier (..),
@@ -255,6 +257,69 @@ axiomSignature constant = case constant of
                     Pi Explicit (Identifier "_") (Pi Explicit (Identifier "_") (Variable (Identifier "p")) (Variable (Identifier "q"))) $
                         Pi Explicit (Identifier "_") (Pi Explicit (Identifier "_") (Variable (Identifier "q")) (Variable (Identifier "p"))) $
                             Application Explicit (Application Explicit (Application Explicit Identity (Universe propositionSort)) (Variable (Identifier "p"))) (Variable (Identifier "q"))
+
+{- | the type of an accessibility constant.
+
+the carrier type and the result family live in the lowest type universe, and
+the relation returns propositions. the unfolding equation states the one-step
+unfolding of accessibility recursion with explicit domains on both step lambdas.
+-}
+accessSignature :: AccessConstant -> Expression
+accessSignature constant = resolveExpression $ case constant of
+    AccessFix ->
+        Pi Explicit aName (Universe lowestTypeSort)
+            $ Pi Explicit rName relationType
+            $ Pi Explicit cName familyType
+            $ Pi Explicit fName stepType
+            $ Pi Explicit xName aVar
+            $ Pi Explicit hName (accOf aVar rVar xVar)
+            $ apply cVar xVar
+    AccessFixEq ->
+        Pi Explicit aName (Universe lowestTypeSort)
+            $ Pi Explicit rName relationType
+            $ Pi Explicit cName familyType
+            $ Pi Explicit fName stepType
+            $ Pi Explicit xName aVar
+            $ Pi Explicit hName (accOf aVar rVar xVar)
+            $ Pi Explicit kName kType
+            $ identityOf (apply cVar xVar) lhs rhs
+  where
+    aName = Identifier "a"
+    rName = Identifier "r"
+    cName = Identifier "c"
+    fName = Identifier "f"
+    xName = Identifier "x"
+    yName = Identifier "y"
+    hName = Identifier "h"
+    kName = Identifier "k"
+    ryName = Identifier "ry"
+    aVar = Variable aName
+    rVar = Variable rName
+    cVar = Variable cName
+    fVar = Variable fName
+    xVar = Variable xName
+    yVar = Variable yName
+    hVar = Variable hName
+    kVar = Variable kName
+    ryVar = Variable ryName
+    apply = Application Explicit
+    relationType = Pi Explicit (Identifier "_") aVar (Pi Explicit (Identifier "_") aVar (Universe propositionSort))
+    familyType = Pi Explicit (Identifier "_") aVar (Universe lowestTypeSort)
+    stepType =
+        Pi Explicit xName aVar
+            $ Pi Explicit (Identifier "_") (Pi Explicit yName aVar (Pi Explicit (Identifier "_") (apply (apply rVar yVar) xVar) (apply cVar yVar)))
+            $ apply cVar xVar
+    accOf carrier relation element = apply (apply (apply (Variable (Identifier "Acc")) carrier) relation) element
+    kType = Pi Explicit yName aVar (Pi Explicit (Identifier "_") (apply (apply rVar yVar) xVar) (accOf aVar rVar yVar))
+    identityOf domain left right = apply (apply (apply Identity domain) left) right
+    lhs = apply (apply (apply (apply (apply (apply (Access AccessFix) aVar) rVar) cVar) fVar) xVar) hVar
+    rhs =
+        apply
+            (apply fVar xVar)
+            ( Lambda Explicit yName (Just aVar)
+                $ Lambda Explicit ryName (Just (apply (apply rVar yVar) xVar))
+                $ apply (apply (apply (apply (apply (apply (Access AccessFix) aVar) rVar) cVar) fVar) yVar) (apply (apply kVar yVar) ryVar)
+            )
 
 {- | the signature of a path constant over a type of the given sort.
 
