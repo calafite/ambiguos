@@ -2,7 +2,7 @@
 
 -- author: Walter Linhares
 -- created: 2026-12-08
--- modified: 2026-12-25
+-- modified: 2026-12-26
 
 {- | typing and reduction of @case@ on constructors, literals and equality
 proofs. it sits beside the generic kernel and reaches it only through the
@@ -17,9 +17,10 @@ module Core.Check.Case (
     validatePropElimination,
 ) where
 
-import AST (Identifier (..), Literal (..), PrimType (PTChar), Visibility (..), typeRank)
+import AST (Identifier (..), Literal (..), PrimType (PTChar), Visibility (..))
 import Control.Monad (foldM_, unless, when)
 import Core.Error (CoreError (..))
+import Core.Level (levelIsZero, levelNeverZero)
 import Core.Syntax (CaseAlt (..), DataDecl (..), GlobalEnv (..), GlobalRef (..), Term (..), alternativeBody, globalTypeOf)
 import Core.Term (applicationSpine, applyMany, shift, substituteTop)
 import Data.Graph (SCC (..), stronglyConnComp)
@@ -188,6 +189,12 @@ inferCase ops env locals scrutinee motive alternatives
         ReflAlt _ -> True
         _ -> False
 
+-- | recognize a sort that is zero under every assignment.
+isPropSort :: Term -> Bool
+isPropSort term = case term of
+    Sort level -> levelIsZero level
+    _ -> False
+
 -- | infer constructor cases and enforce prop elimination before checking branches.
 inferConstructorCase :: CaseOps -> GlobalEnv -> [Term] -> Term -> Term -> [CaseAlt] -> Either CoreError Term
 inferConstructorCase ops env locals scrutinee motive alternatives = do
@@ -209,7 +216,7 @@ inferConstructorCase ops env locals scrutinee motive alternatives = do
     checkMotive ops locals dataName parameterVisibilities indexVisibilities parameters indexTelescope motiveType
     let motiveResult = applyMany motive (indexApplication indices ++ [(Explicit, scrutinee)])
     resultSort <- caseInfer ops locals motiveResult >>= caseWhnf ops
-    when (resultSort /= Prop) (checkPropElimination ops env locals dataName declaration)
+    when (not (isPropSort resultSort)) (checkPropElimination ops env locals dataName declaration)
     checkAlternatives ops env locals dataName declaration parameters motive alternatives
     pure motiveResult
 
@@ -244,13 +251,11 @@ checkMotiveResult :: CaseOps -> [Term] -> Term -> Either CoreError ()
 checkMotiveResult ops locals result = do
     normalized <- caseWhnf ops result
     case normalized of
-        Prop -> Right ()
-        Sort level | level >= typeRank -> Right ()
+        Sort _ -> Right ()
         Pi _ _ _ -> do
             resultSort <- caseInfer ops locals normalized >>= caseWhnf ops
             case resultSort of
-                Prop -> Right ()
-                Sort level | level >= typeRank -> Right ()
+                Sort _ -> Right ()
                 _ -> Left (CaseMotiveResultNotType (ExpectedSort normalized))
         _ -> Left (CaseMotiveResultNotType (ExpectedSort normalized))
 
@@ -259,11 +264,12 @@ checkPropElimination :: CaseOps -> GlobalEnv -> [Term] -> Identifier -> DataDecl
 checkPropElimination ops env locals dataName declaration = do
     (_, resultSort) <- peelTelescope ops (coreDataType declaration)
     normalizedSort <- caseWhnf ops resultSort
-    if normalizedSort /= Prop
-        then Right ()
-        else do
+    case normalizedSort of
+        Sort level | levelNeverZero level -> Right ()
+        Sort _ -> do
             allowed <- propSubsingleton ops env locals dataName declaration
             unless allowed (Left (PropEliminationForbidden dataName))
+        _ -> Left (ExpectedSort normalizedSort)
 
 -- | apply the kernel's proposition elimination rule to one datatype.
 validatePropElimination :: CaseOps -> GlobalEnv -> [Term] -> Identifier -> Either CoreError ()
@@ -301,7 +307,7 @@ constructorSubsingleton ops locals declaration constructorType = do
                 then Right True
                 else do
                     fieldSort <- caseInfer ops context fieldDomain >>= caseWhnf ops
-                    pure (fieldSort == Prop)
+                    pure (isPropSort fieldSort)
         let fieldIndex = Bound (binderCount - position - 1)
             fieldIsIndex = position < coreDataParameterCount declaration || fieldIndex `elem` indexArguments
         laterFields <- checkFields (position + 1) (fieldDomain : context) rest indexArguments binderCount
@@ -405,7 +411,7 @@ checkSimpleMotive ops locals = go 0 locals
 checkLiteralPropElimination :: CaseOps -> GlobalEnv -> [Term] -> Term -> Term -> Either CoreError ()
 checkLiteralPropElimination ops env locals scrutineeType motiveResult = do
     resultSort <- caseInfer ops locals motiveResult >>= caseWhnf ops
-    when (resultSort /= Prop) $
+    when (not (isPropSort resultSort)) $
         case fst (applicationSpine scrutineeType) of
             Global (DataRef dataName) -> case Map.lookup dataName (globalDataDeclarations env) of
                 Just declaration -> checkPropElimination ops env locals dataName declaration

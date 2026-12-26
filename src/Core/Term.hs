@@ -1,6 +1,6 @@
 -- author: Walter Linhares
 -- created: 2026-12-08
--- modified: 2026-12-25
+-- modified: 2026-12-26
 
 -- | de bruijn operations on core terms: shifting, substitution and application
 -- spines. case alternatives bind as many variables as their binder count.
@@ -14,6 +14,7 @@ module Core.Term
     ) where
 
 import AST (Visibility)
+import Core.Level (levelParameters)
 import Core.Syntax (Term (..), alternativeBinders, alternativeBody, withAlternativeBody)
 import Data.Set (Set)
 import qualified Data.Set as Set
@@ -122,8 +123,7 @@ isClosedCore = go 0
     go depth term = case term of
         Bound i -> i >= 0 && i < depth
         Global _ -> True
-        Prop -> True
-        Sort _ -> True
+        Sort level -> Set.null (levelParameters level)
         Lambda _ domain body -> go depth domain && go (depth + 1) body
         Application _ function argument -> go depth function && go depth argument
         Pi _ domain codomain -> go depth domain && go (depth + 1) codomain

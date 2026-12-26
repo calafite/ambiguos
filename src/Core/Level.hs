@@ -1,6 +1,6 @@
 -- author: Walter Linhares
 -- created: 2026-12-25
--- modified: 2026-12-25
+-- modified: 2026-12-26
 module Core.Level
     ( Level (..)
     , LevelError (..)
@@ -12,15 +12,18 @@ module Core.Level
     , levelNeverZero
     , instantiateLevel
     , levelParameters
+    , levelNumeral
     ) where
 
 import AST (Identifier)
 import qualified Data.Map.Strict as Map
 import qualified Data.Set as Set
+import Numeric.Natural (Natural)
 
 -- | a universe level, possibly depending on a named parameter.
 data Level
     = LevelZero
+    | LevelNumeral !Natural
     | LevelSucc !Level
     | LevelMax !Level !Level
     | LevelIMax !Level !Level
@@ -34,10 +37,24 @@ data LevelError = LevelDecisionLimit
 -- | a maximum of a constant and parameter offsets.
 data Bound = Bound !Integer !(Map.Map Identifier Integer)
 
+-- | evaluate a closed universe level as a numeral.
+levelNumeral :: Level -> Maybe Integer
+levelNumeral level = case level of
+    LevelZero -> Just 0
+    LevelNumeral numeral -> Just (toInteger numeral)
+    LevelSucc inner -> (+ 1) <$> levelNumeral inner
+    LevelMax left right -> max <$> levelNumeral left <*> levelNumeral right
+    LevelIMax left right -> do
+        leftValue <- levelNumeral left
+        rightValue <- levelNumeral right
+        pure (if rightValue == 0 then 0 else max leftValue rightValue)
+    LevelParameter _ -> Nothing
+
 -- | collect the parameters mentioned by a level.
 levelParameters :: Level -> Set.Set Identifier
 levelParameters level = case level of
     LevelZero -> Set.empty
+    LevelNumeral _ -> Set.empty
     LevelSucc inner -> levelParameters inner
     LevelMax left right -> Set.union (levelParameters left) (levelParameters right)
     LevelIMax left right -> Set.union (levelParameters left) (levelParameters right)
@@ -47,6 +64,7 @@ levelParameters level = case level of
 guardParameters :: Level -> Set.Set Identifier
 guardParameters level = case level of
     LevelZero -> Set.empty
+    LevelNumeral _ -> Set.empty
     LevelSucc inner -> guardParameters inner
     LevelMax left right -> Set.union (guardParameters left) (guardParameters right)
     LevelIMax left right -> Set.union (guardParameters left) (levelParameters right)
@@ -64,6 +82,7 @@ guardLimit = 12
 boundUnder :: Set.Set Identifier -> Set.Set Identifier -> Level -> Bound
 boundUnder zeros positives level = case level of
     LevelZero -> Bound 0 Map.empty
+    LevelNumeral numeral -> Bound (toInteger numeral) Map.empty
     LevelSucc inner -> case boundUnder zeros positives inner of
         Bound constant offsets -> Bound (constant + 1) (Map.map (+ 1) offsets)
     LevelMax left right -> joinBounds (boundUnder zeros positives left) (boundUnder zeros positives right)
@@ -134,6 +153,7 @@ levelEquivalentChecked left right
 levelIsZero :: Level -> Bool
 levelIsZero level = case level of
     LevelZero -> True
+    LevelNumeral numeral -> numeral == 0
     LevelSucc _ -> False
     LevelMax left right -> levelIsZero left && levelIsZero right
     LevelIMax _ right -> levelIsZero right
@@ -143,6 +163,7 @@ levelIsZero level = case level of
 levelNeverZero :: Level -> Bool
 levelNeverZero level = case level of
     LevelZero -> False
+    LevelNumeral numeral -> numeral /= 0
     LevelSucc _ -> True
     LevelMax left right -> levelNeverZero left || levelNeverZero right
     LevelIMax _ right -> levelNeverZero right
@@ -152,6 +173,7 @@ levelNeverZero level = case level of
 instantiateLevel :: Map.Map Identifier Level -> Level -> Level
 instantiateLevel levels level = case level of
     LevelZero -> LevelZero
+    LevelNumeral numeral -> LevelNumeral numeral
     LevelSucc inner -> LevelSucc (instantiateLevel levels inner)
     LevelMax left right -> LevelMax (instantiateLevel levels left) (instantiateLevel levels right)
     LevelIMax left right -> LevelIMax (instantiateLevel levels left) (instantiateLevel levels right)

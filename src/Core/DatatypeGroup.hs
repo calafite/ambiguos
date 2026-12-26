@@ -1,6 +1,6 @@
 -- author: Walter Linhares
 -- created: 2026-12-24
--- modified: 2026-12-25
+-- modified: 2026-12-26
 
 {- | what the members of a mutual group of datatypes must have in common.
 
@@ -22,7 +22,8 @@ module Core.DatatypeGroup (
 
 import AST (Identifier, Visibility)
 import Core.Check (convertible, inferSort, weakHeadNormalize)
-import Core.Error (CoreError)
+import Core.Error (CoreError (..))
+import Core.Level (levelAtMostChecked, levelIsZero)
 import Core.Syntax (DataDecl (..), GlobalEnv (..), GlobalRef (..), Term (..))
 import Core.Term (applicationSpine)
 import qualified Data.Map.Strict as Map
@@ -64,16 +65,18 @@ groupFaults env names = do
     members <- sequence [readMember env name declaration | name <- names, Just declaration <- [Map.lookup name (globalDataDeclarations env)]]
     fixed <- fixedParameters env members
     indices <- traverse (largeIndices env fixed) members
-    pure (sortFaults members ++ concat indices)
+    sorts <- sortFaults env members
+    pure (sorts ++ concat indices)
 
 -- | the members that live in another sort than the first one.
-sortFaults :: [Member] -> [GroupFault]
-sortFaults members =
-    [ GroupSortsDiffer (memberName first) (memberSort first) (memberName other) (memberSort other)
-    | first : others <- [members]
-    , other <- others
-    , memberSort first /= memberSort other
-    ]
+sortFaults :: GlobalEnv -> [Member] -> Either (Identifier, CoreError) [GroupFault]
+sortFaults _ [] = Right []
+sortFaults env (first : others) = concat <$> traverse compareMember others
+  where
+    -- | compare the result sorts without converting exhaustion into inequality.
+    compareMember other = do
+        same <- attributed (memberName other) (convertible env (memberSort first) (memberSort other))
+        pure [GroupSortsDiffer (memberName first) (memberSort first) (memberName other) (memberSort other) | not same]
 
 -- | read the kind of one member.
 readMember :: GlobalEnv -> Identifier -> DataDecl -> Either (Identifier, CoreError) Member
@@ -120,15 +123,16 @@ largeIndices env fixed owner = concat <$> traverse tooLarge (drop fixed (zip3 [0
     scopes = scanl (flip (:)) [] parameters
     tooLarge (position, locals, domain) = do
         domainSort <- attributed (memberName owner) (inferSort env locals domain)
-        pure [GroupIndexTooLarge (memberName owner) position domainSort (memberSort owner) | not (fitsIn domainSort (memberSort owner))]
+        fits <- attributed (memberName owner) (fitsIn domainSort (memberSort owner))
+        pure [GroupIndexTooLarge (memberName owner) position domainSort (memberSort owner) | not fits]
 
 -- | whether a constructor of a datatype in the second sort may hold a field whose type lives in the first one.
-fitsIn :: Term -> Term -> Bool
+fitsIn :: Term -> Term -> Either CoreError Bool
 fitsIn fieldSort dataSort = case (fieldSort, dataSort) of
-    (_, Prop) -> True
-    (Prop, Sort _) -> True
-    (Sort fieldLevel, Sort dataLevel) -> fieldLevel <= dataLevel
-    _ -> False
+    (Sort fieldLevel, Sort dataLevel)
+        | levelIsZero dataLevel -> Right True
+        | otherwise -> either (const (Left LevelComparisonExhausted)) Right (levelAtMostChecked fieldLevel dataLevel)
+    _ -> Right False
 
 -- | name the datatype whose type the core could not finish reading.
 attributed :: Identifier -> Either CoreError a -> Either (Identifier, CoreError) a
