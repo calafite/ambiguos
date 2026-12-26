@@ -2,7 +2,7 @@
 
 -- author: Walter Linhares
 -- created: 2026-12-23
--- modified: 2026-12-23
+-- modified: 2026-12-26
 module ModuleMergeTests (testModuleMerge) where
 
 import qualified Control.Exception as Exception
@@ -72,75 +72,132 @@ form must conflict, and unrelated or shared modules must keep loading.
 -}
 scenarios :: [Scenario]
 scenarios =
-    [ conflict "qualified imports of one type name" "E" ["LibE.amb", "LibF.amb"] mainFiles
+    [ conflict
+        "qualified imports of one type name"
+        "E"
+        ["LibE.amb", "LibF.amb"]
+        mainFiles
         [ "import qualified LibE as E"
         , "import qualified LibF as F"
         , ""
         , "bad :: Void"
         , "bad = E.absurdE F.MkE"
         ]
-    , conflict "qualified imports in the other order" "E" ["LibE.amb", "LibF.amb"] mainFiles
+    , conflict
+        "qualified imports in the other order"
+        "E"
+        ["LibE.amb", "LibF.amb"]
+        mainFiles
         [ "import qualified LibF as F"
         , "import qualified LibE as E"
         , ""
         , "bad :: Void"
         , "bad = E.absurdE F.MkE"
         ]
-    , conflict "unqualified imports" "E" ["LibE.amb", "LibF.amb"] mainFiles
+    , conflict
+        "unqualified imports"
+        "E"
+        ["LibE.amb", "LibF.amb"]
+        mainFiles
         ["import LibE", "import LibF"]
-    , conflict "aliased imports" "E" ["LibE.amb", "LibF.amb"] mainFiles
+    , conflict
+        "aliased imports"
+        "E"
+        ["LibE.amb", "LibF.amb"]
+        mainFiles
         ["import qualified LibE as X", "import qualified LibF as Y"]
-    , conflict "selective imports that skip the type" "E" ["LibE.amb", "LibF.amb"] mainFiles
+    , conflict
+        "selective imports that skip the type"
+        "E"
+        ["LibE.amb", "LibF.amb"]
+        mainFiles
         ["import LibE (absurdE)", "import LibF (MkE)"]
-    , conflict "hiding imports that hide the type" "E" ["LibE.amb", "LibF.amb"] mainFiles
+    , conflict
+        "hiding imports that hide the type"
+        "E"
+        ["LibE.amb", "LibF.amb"]
+        mainFiles
         ["import LibE hiding (E)", "import LibF hiding (E)"]
-    , conflict "one side reached through an intermediate module" "E" ["LibE.amb", "LibF.amb"]
+    , conflict
+        "one side reached through an intermediate module"
+        "E"
+        ["LibE.amb", "LibF.amb"]
         ( mainFiles
             ++ [("Mid.amb", ["import qualified LibE as E", "", "viaMid :: E.E -> Void", "viaMid = E.absurdE"])]
         )
         ["import qualified Mid as M", "import qualified LibF as F"]
-    , conflict "both sides reached through intermediate modules" "E" ["LibE.amb", "LibF.amb"]
+    , conflict
+        "both sides reached through intermediate modules"
+        "E"
+        ["LibE.amb", "LibF.amb"]
         ( mainFiles
             ++ [("MidE.amb", ["import LibE"]), ("MidF.amb", ["import LibF"])]
         )
         ["import qualified MidE as M", "import qualified MidF as N"]
-    , conflict "a definition that stands for a type" "T" ["TA.amb", "TB.amb"]
+    , conflict
+        "a definition that stands for a type"
+        "T"
+        ["TA.amb", "TB.amb"]
         [ ("TA.amb", ["import prelude", "T :: Type", "T = Void", "ta :: T -> Void", "ta x = x"])
         , ("TB.amb", ["import prelude", "T :: Type", "T = Bool", "tb :: T", "tb = True"])
         ]
         ["import prelude", "import qualified TA as A", "import qualified TB as B", "bad :: Void", "bad = A.ta B.tb"]
-    , conflict "two definitions of one name that conflate" "flag" ["ModA.amb", "ModB.amb"]
+    , conflict
+        "two definitions of one name that conflate"
+        "flag"
+        ["ModA.amb", "ModB.amb"]
         [ ("ModA.amb", ["import prelude", "flag :: Bool", "flag = False"])
         , ("ModB.amb", ["import prelude", "flag :: Bool", "flag = True"])
         ]
         ["import prelude", "import qualified ModA as A", "import qualified ModB as B", "bad :: Id Bool A.flag B.flag", "bad = Refl"]
-    , conflict "constructors of one name in different types" "K" ["G1.amb", "G2.amb"]
+    , conflict
+        "constructors of one name in different types"
+        "K"
+        ["G1.amb", "G2.amb"]
         [ ("G1.amb", ["data G1 :: Type where", "    K :: G1"])
         , ("G2.amb", ["data G2 :: Type where", "    K :: G2"])
         ]
         ["import qualified G1 as A", "import qualified G2 as B"]
-    , conflict "records of one name" "R" ["R1.amb", "R2.amb"]
+    , conflict
+        "records of one name"
+        "R"
+        ["R1.amb", "R2.amb"]
         [ ("R1.amb", ["import prelude", "record R :: Type where", "    val :: Void"])
         , ("R2.amb", ["import prelude", "record R :: Type where", "    val :: Unit"])
         ]
         ["import qualified R1 as A", "import qualified R2 as B"]
-    , conflict "classes of one name" "C" ["C1.amb", "C2.amb"]
+    , conflict
+        "classes of one name"
+        "C"
+        ["C1.amb", "C2.amb"]
         [ ("C1.amb", ["import prelude", "class C a where", "    m :: a -> Void"])
         , ("C2.amb", ["import prelude", "class C a where", "    m :: a -> Unit"])
         ]
         ["import qualified C1 as A", "import qualified C2 as B"]
-    , conflict "type synonyms of one name" "S" ["S1.amb", "S2.amb"]
+    , conflict
+        "type synonyms of one name"
+        "S"
+        ["S1.amb", "S2.amb"]
         [ ("S1.amb", ["import prelude", "type S = Void"])
         , ("S2.amb", ["import prelude", "type S = Bool"])
         ]
         ["import qualified S1 as A", "import qualified S2 as B"]
-    , conflict "a module that redeclares a prelude type" "Bool" ["prelude.amb", "MyBool.amb"]
+    , conflict
+        "a module that redeclares a prelude type"
+        "Bool"
+        ["prelude.amb", "MyBool.amb"]
         [("MyBool.amb", ["data Bool :: Type where", "    Yes :: Bool"])]
         ["import qualified prelude as P", "import qualified MyBool as M"]
-    , conflict "a module that redeclares a prelude constructor" "True" ["prelude.amb", "MyFlag.amb"]
+    , conflict
+        "a module that redeclares a prelude constructor"
+        "True"
+        ["prelude.amb", "MyFlag.amb"]
         [("MyFlag.amb", ["data Flag :: Type where", "    True :: Flag"])]
         ["import qualified prelude as P", "import qualified MyFlag as M"]
-    , conflict "a number and a proposition of one name" "w" ["W1.amb", "W2.amb"]
+    , conflict
+        "a number and a proposition of one name"
+        "w"
+        ["W1.amb", "W2.amb"]
         [ ("W1.amb", ["import prelude", "w :: Nat", "w = Zero"])
         , ("W2.amb", ["import prelude", "data P :: Prop where", "    MkP :: P", "w :: P", "w = MkP"])
         ]
@@ -151,26 +208,33 @@ scenarios =
         (("LibE.amb", emptyLibrary) : [("main.amb", ["import qualified LibE as E", "data E :: Type where", "    MkE :: E"])])
         "main.amb"
         TypeRejected
-    , loads "a diamond that reaches one module twice"
+    , loads
+        "a diamond that reaches one module twice"
         [ ("Common.amb", commonLibrary)
         , ("L.amb", ["import Common", "lv :: Q", "lv = MkQ"])
         , ("R.amb", ["import Common", "rv :: Q", "rv = MkQ"])
         ]
         ["import qualified L as A", "import qualified R as B", "import qualified Common as C", "", "ok :: C.Q", "ok = A.lv"]
-    , loads "one module under three aliases"
+    , loads
+        "one module under three aliases"
         [("Common.amb", commonLibrary)]
         ["import qualified Common as A", "import qualified Common as B", "import Common", "", "ok :: Q", "ok = A.MkQ"]
-    , loads "modules with disjoint names"
+    , loads
+        "modules with disjoint names"
         [ ("D1.amb", ["import prelude", "data Q1 :: Type where", "    MkQ1 :: Q1"])
         , ("D2.amb", ["import prelude", "data Q2 :: Type where", "    MkQ2 :: Q2"])
         ]
         ["import D1", "import D2", "", "ok :: Q1", "ok = MkQ1"]
-    , conflict "records whose field selectors share a name" "val" ["R1.amb", "R2.amb"]
+    , conflict
+        "records whose field selectors share a name"
+        "val"
+        ["R1.amb", "R2.amb"]
         [ ("R1.amb", ["import prelude", "record R1 :: Type where", "    val :: Void"])
         , ("R2.amb", ["import prelude", "record R2 :: Type where", "    val :: Unit"])
         ]
         ["import qualified R1 as A", "import qualified R2 as B"]
-    , loads "qualified values with distinct names keep their own values"
+    , loads
+        "qualified values with distinct names keep their own values"
         [ ("OneA.amb", ["import prelude", "flagA :: Bool", "flagA = False"])
         , ("OneB.amb", ["import prelude", "flagB :: Bool", "flagB = True"])
         ]
