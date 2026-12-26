@@ -228,3 +228,4 @@ import LambdaP.Stages.ExampleCall
 import LambdaP.Stages.Counts
 import LambdaP.Stages.Cyclic
 import LambdaP.Stages.References
+import LambdaP.Stages.LazyBlock

@@ -1288,6 +1288,13 @@ counted by hand. Standard axioms only. No rule and no definition of the calculus
 - `Stages/Tight.lean`: `numeral_code`, `case_source` and `body_value` now hold in every signature over the
   base, so both files use them.
 
+The test of sec:lazy was also checked on untyped code only (`Examples.lean`), and the typed test of
+`Stages/LazyNat.lean` is a definition with the recursor, with another cost. `Stages/LazyBlock.lean` has the
+test as a structural block, as the paper writes it. Its kernel term is the one of `LazyNat`, so the typing and
+the equations are reused. `lazy_test` holds for every number, and `lazy_three` is the case of 28 steps and
+five unfoldings. The paper gives the step counts for its implementation, and they agree with the evaluator of
+the calculus.
+
 # Lean's own theory
 
 A feasibility study (2026-12-23) of thm:interp, thm:converse and thm:unroll. Nothing in this package proves
