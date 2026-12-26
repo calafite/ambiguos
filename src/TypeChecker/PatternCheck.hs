@@ -1286,7 +1286,15 @@ returns what the match shows about the variables of the indices, and the pattern
 every field, see checkedPattern.
 -}
 bindNestedPattern :: Context -> Pattern -> Expression -> Elab (Context, [(Identifier, Expression)], Pattern)
-bindNestedPattern context pattern ty = case normalizePattern pattern of
+bindNestedPattern context pattern ty = do
+    inferredType <- inferMetaTargetType context ty [CaseBranch (inferencePattern pattern) [] []]
+    bindPattern context pattern inferredType
+
+{- | binds the fields of a pattern after its target type is known.
+the returned context includes every binder and the returned pattern names every field.
+-}
+bindPattern :: Context -> Pattern -> Expression -> Elab (Context, [(Identifier, Expression)], Pattern)
+bindPattern context pattern ty = case normalizePattern pattern of
     PatVar name -> pure (extendContextType name ty context, [], PatVar name)
     PatAs name inner -> do
         (innerContext, refinements, checked) <- bindNestedPattern (extendContextType name ty context) inner ty

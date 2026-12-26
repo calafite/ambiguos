@@ -500,8 +500,9 @@ checkMutualCore ops isTopLevel excludedMetas context items = do
                     runFactsBefore <- gets elabRunFacts
                     normalized <- normalizeClausePatterns (opSynthesize ops) recCtx functionType clauses
                     modify (\state -> state{elabRunFacts = runFactsBefore})
-                    let normalizedBody = compileClauses (definedAsTrue context) (Just functionType) normalized
-                    opCheck ops recCtx (nameSignatureParameters recCtx functionType normalizedBody) functionType
+                    zonkedFunctionType <- zonk functionType
+                    let normalizedBody = compileClauses (definedAsTrue context) (Just zonkedFunctionType) normalized
+                    opCheck ops recCtx (nameSignatureParameters recCtx zonkedFunctionType normalizedBody) zonkedFunctionType
                 (Nothing, Left bodyExpr) -> do
                     (elaboratedBody, rawType) <- opSynthesize ops recCtx bodyExpr
                     unify recCtx prepType rawType
