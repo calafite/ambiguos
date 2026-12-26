@@ -30,6 +30,7 @@ import qualified AST
 import Control.Monad (foldM, unless, when, zipWithM)
 import qualified Core.Check as Core
 import Core.Error (CoreError (PropEliminationForbidden))
+import Core.Lift (LocalGroup, groupAt, liftedDefinitions, localGroup, replaceMembers)
 import Core.Syntax (DataDecl (..), GlobalEnv (..), Term)
 import qualified Core.Syntax as Core
 import qualified Core.Term as Core
@@ -47,7 +48,7 @@ import Core.IndexEquation (ConstructorShape (..), Equation (..), equationType, r
 import PatternMatch (compileCaseBranchesOr, defaultPatternBinder, throughDefault)
 import Substitution (freeVariables, freshLocalIdentifier, freshLocalIdentifiers, patternBindings, substitute, substituteAll, substituteBranch)
 import TypeChecker.UniformParameters (uniformPrefixCount)
-import TypeChecker.Types (Context (..), DataInfo (..), emptyContext, extendContextDefinition, extendContextType, resolveAlias, typeConstructorContext, weakHeadNormalType)
+import TypeChecker.Types (Context (..), DataInfo (..), emptyContext, extendContextDefinition, extendContextMutualDefinitions, extendContextType, resolveAlias, typeConstructorContext, weakHeadNormalType)
 
 data LowerError
     = UnsupportedExpression !Expression
@@ -67,7 +68,11 @@ data LowerError
     | UnsupportedCaseIndex !Expression
     | ShadowedCaseIndex !Identifier
     | UnsupportedReflBranches ![CaseBranch]
+    | UnliftedLocals ![Identifier] !LocalGroup
     deriving (Eq, Show)
+
+-- | the groups of recursive local functions that are definitions already, with their names there.
+type Lifted = [(LocalGroup, [Identifier])]
 
 data NameMode
     = ValueMode
@@ -387,24 +392,24 @@ lowerItemsCollecting context declarations = (itemFailures ++ factFailures, final
             witness <- maybe (Left (MissingLetType name)) Right (Map.lookup name (contextPartialWitnesses context))
             let expectedCore = Map.lookup name (Core.globalTypes env)
             coreWitness <- lowerCheckedTermWith True env ValueMode context [] [] expectedCore witness
-            coreBody <- lowerPartialBody env name
+            (lifted, coreBody) <- lowerPartialBody env name
             pure
-                env
-                    { Core.globalPartialWitnesses = Map.insert name coreWitness (Core.globalPartialWitnesses env)
-                    , Core.globalPartialBodies = Map.insert name coreBody (Core.globalPartialBodies env)
+                lifted
+                    { Core.globalPartialWitnesses = Map.insert name coreWitness (Core.globalPartialWitnesses lifted)
+                    , Core.globalPartialBodies = Map.insert name coreBody (Core.globalPartialBodies lifted)
                     }
         | Map.member name (contextValues context) = do
             val <- maybe (Left (MissingLetType name)) Right (Map.lookup name (contextValues context))
             let expectedCore = Map.lookup name (Core.globalTypes env)
-            coreVal <- lowerCheckedTermWith True env ValueMode context [] [] expectedCore val
-            pure env{Core.globalDefinitions = Map.insert name coreVal (Core.globalDefinitions env)}
+            (lifted, coreVal) <- lowerWithLocalFunctions context name env expectedCore val
+            pure lifted{Core.globalDefinitions = Map.insert name coreVal (Core.globalDefinitions lifted)}
         | otherwise = Right env
 
     -- lower the real body of a partial constant against its declared type so
     -- the core can verify it without ever unfolding it.
     lowerPartialBody env name = do
         body <- maybe (Left (MissingLetType name)) Right (Map.lookup name (contextValues context))
-        lowerCheckedTermWith True env ValueMode context [] [] (Map.lookup name (Core.globalTypes env)) body
+        lowerWithLocalFunctions context name env (Map.lookup name (Core.globalTypes env)) body
 
     sccNames (AcyclicSCC n) = [n]
     sccNames (CyclicSCC ns) = ns
@@ -425,10 +430,43 @@ initialCoreLocalsWith allowAmbiguous env context locals = case locals of
             entry = Map.lookup name (contextTypes context) >>= either (const Nothing) Just . lowerCheckedTermWith allowAmbiguous env TypeMode context rest outer Nothing
          in entry : outer
 
--- | lower an elaborated term in value or type mode, tracking local binders with
--- their core types and the expected type when known. every unsupported form is a
--- lowering error, so nothing is silently dropped.
-lowerCheckedTermWith ::
+{- | lowers the closed value of a definition, and makes its recursive local functions definitions of their own.
+the lowering stops at a group of local functions that has no global name yet. the group gets one, its
+definitions go to the environment, and the value is lowered again, until every group has a name. a name
+contains a space, so no program can write it.
+-}
+lowerWithLocalFunctions :: Context -> Identifier -> GlobalEnv -> Maybe Term -> Expression -> Either LowerError (GlobalEnv, Term)
+lowerWithLocalFunctions context owner environment0 expected value = attempt environment0 []
+  where
+    attempt environment lifted = case lowerCheckedTermLifting (Just lifted) True environment ValueMode context [] [] expected value of
+        Left (UnliftedLocals names group) ->
+            let globals = liftedNames environment names
+             in attempt (foldl define environment (liftedDefinitions globals group)) ((group, globals) : lifted)
+        result -> (,) environment <$> result
+    define environment (name, definitionType, body) =
+        environment
+            { Core.globalTypes = Map.insert name definitionType (Core.globalTypes environment)
+            , Core.globalDefinitions = Map.insert name body (Core.globalDefinitions environment)
+            }
+    liftedNames environment names = foldr (\name others -> firstFree environment others (globalName name) : others) [] names
+    globalName name = unIdentifier name <> " in " <> unIdentifier owner
+    firstFree environment others name = case [candidate | suffix <- "" : [Text.pack (", copy " ++ show copy) | copy <- [2 :: Int ..]], let candidate = Identifier (name <> suffix), Map.notMember candidate (Core.globalTypes environment), candidate `notElem` others] of
+        candidate : _ -> candidate
+        [] -> Identifier name
+
+{- | the lowering for a term that has no definition of its own, such as a type or an expression at the prompt.
+a recursive local function has no place to go there, so it stays unread.
+-}
+lowerCheckedTermWith :: Bool -> GlobalEnv -> NameMode -> Context -> [Identifier] -> [Maybe Term] -> Maybe Term -> Expression -> Either LowerError Term
+lowerCheckedTermWith = lowerCheckedTermLifting Nothing
+
+{- | lower an elaborated term in value or type mode, tracking local binders with
+their core types and the expected type when known. every unsupported form is a
+lowering error, so nothing is silently dropped. a recursive local function that has no global name
+yet is an error too, which tells the caller what to define.
+-}
+lowerCheckedTermLifting ::
+    Maybe Lifted ->
     Bool ->
     GlobalEnv ->
     NameMode ->
@@ -438,7 +476,7 @@ lowerCheckedTermWith ::
     Maybe Term ->
     Expression ->
     Either LowerError Term
-lowerCheckedTermWith allowAmbiguous coreEnv mode0 context0 locals0 coreLocals0 expectedCore0 expression0 = do
+lowerCheckedTermLifting lifting allowAmbiguous coreEnv mode0 context0 locals0 coreLocals0 expectedCore0 expression0 = do
     resolve <- contextResolver context0
     let declared = Map.difference (contextData context0) (contextData emptyContext)
         ownersMap = Map.fromListWith (++) [(constructor, [owner]) | (owner, info) <- Map.toList declared, (constructor, _) <- dataConstructors info]
@@ -781,7 +819,7 @@ lowerCheckedTermWith allowAmbiguous coreEnv mode0 context0 locals0 coreLocals0 e
                                                     | j < length coreLocals
                                                     , Just rawTy <- coreLocals !! j =
                                                         let tyInScope = Core.shift (j + 1) 0 rawTy
-                                                         in if not (Set.disjoint (freeBoundIndices tyInScope) depSet)
+                                                         in if not (Set.disjoint (Core.freeIndices tyInScope) depSet)
                                                                 then ((j, locals !! j, tyInScope) : acc, Set.insert j depSet)
                                                                 else (acc, depSet)
                                                     | otherwise = (acc, depSet)
@@ -868,7 +906,7 @@ lowerCheckedTermWith allowAmbiguous coreEnv mode0 context0 locals0 coreLocals0 e
                                 | j < length coreLocals
                                 , Just rawTy <- coreLocals !! j =
                                     let tyInScope = Core.shift (j + 1) 0 rawTy
-                                     in if not (Set.disjoint (freeBoundIndices tyInScope) depSet)
+                                     in if not (Set.disjoint (Core.freeIndices tyInScope) depSet)
                                             then ((j, locals !! j, tyInScope) : acc, Set.insert j depSet)
                                             else (acc, depSet)
                                 | otherwise = (acc, depSet)
@@ -1092,31 +1130,45 @@ lowerCheckedTermWith allowAmbiguous coreEnv mode0 context0 locals0 coreLocals0 e
             let context' = extendContextType name domain context
             foldM_extendBinders context' (name : locals) (coreDomain : coreLocals) rest
 
-        lowerBranchBodyWithWheres _ [] body context locals coreLocals branchExpected =
+        -- the local definitions of a branch in the order of their use, and then its body.
+        lowerBranchBodyWithWheres branch statements body context locals coreLocals branchExpected =
+            maybe (Left (UnsupportedCaseBranch branch)) (\groups -> lowerLocalGroups branch groups body context locals coreLocals branchExpected) (definitionGroups statements)
+
+        lowerLocalGroups _ [] body context locals coreLocals branchExpected =
             go ValueMode context locals coreLocals branchExpected body
-        lowerBranchBodyWithWheres branch (stmt : rest) body context locals coreLocals branchExpected =
-            case stmt of
-                AST.Definition False name maybeAnn val
-                    | Set.disjoint (Set.fromList (name : definedNames rest)) (Set.union (freeVariables val) (maybe Set.empty freeVariables maybeAnn)) -> do
-                        (coreAnn, coreVal, surfaceAnn) <- case maybeAnn of
-                            Just ann -> do
-                                cAnn <- typeTerm context locals coreLocals ann
-                                cVal <- go ValueMode context locals coreLocals (Just cAnn) val
-                                pure (cAnn, cVal, ann)
-                            Nothing -> do
-                                cVal <- go ValueMode context locals coreLocals Nothing val
-                                case inferCore coreEnv coreLocals cVal of
-                                    Just cAnn ->
-                                        let taken = Set.union (Set.fromList (contextLocals context ++ locals)) (Map.keysSet (contextTypes context))
-                                         in pure (cAnn, cVal, coreToSurface taken locals cAnn)
-                                    Nothing -> Left (MissingLetType name)
-                        let context' = extendContextDefinition name surfaceAnn val context
-                            locals' = name : locals
-                            coreLocals' = Just coreAnn : coreLocals
-                            branchExpected' = fmap (Core.shift 1 0) branchExpected
-                        coreRest <- lowerBranchBodyWithWheres branch rest body context' locals' coreLocals' branchExpected'
-                        pure (Core.Let coreAnn coreVal coreRest)
-                _ -> Left (UnsupportedCaseBranch branch)
+        lowerLocalGroups branch (AcyclicSCC (name, maybeAnn, val) : rest) body context locals coreLocals branchExpected = do
+            (coreAnn, coreVal, surfaceAnn) <- case maybeAnn of
+                Just ann -> do
+                    cAnn <- typeTerm context locals coreLocals ann
+                    cVal <- go ValueMode context locals coreLocals (Just cAnn) val
+                    pure (cAnn, cVal, ann)
+                Nothing -> do
+                    cVal <- go ValueMode context locals coreLocals Nothing val
+                    case inferCore coreEnv coreLocals cVal of
+                        Just cAnn ->
+                            let taken = Set.union (Set.fromList (contextLocals context ++ locals)) (Map.keysSet (contextTypes context))
+                             in pure (cAnn, cVal, coreToSurface taken locals cAnn)
+                        Nothing -> Left (MissingLetType name)
+            let context' = extendContextDefinition name surfaceAnn val context
+                branchExpected' = fmap (Core.shift 1 0) branchExpected
+            Core.Let coreAnn coreVal <$> lowerLocalGroups branch rest body context' (name : locals) (Just coreAnn : coreLocals) branchExpected'
+        lowerLocalGroups branch (CyclicSCC members : rest) body context locals coreLocals branchExpected = do
+            let names = [name | (name, _, _) <- members]
+                count = length names
+                refused = Left (UnsupportedCaseBranch branch)
+            annotations <- traverse (\(_, annotation, _) -> maybe refused Right annotation) members
+            when (any (not . Set.disjoint (Set.fromList names) . freeVariables) annotations) refused
+            types <- traverse (typeTerm context locals coreLocals) annotations
+            let inner = foldl (\scope (name, annotation) -> extendContextType name annotation scope) context (zip names annotations)
+                innerLocals = reverse names ++ locals
+                innerCoreLocals = reverse [Just (Core.shift place 0 memberType) | (place, memberType) <- zip [0 ..] types] ++ coreLocals
+            bodies <- sequence [go ValueMode inner innerLocals innerCoreLocals (Just (Core.shift count 0 memberType)) value | ((_, _, value), memberType) <- zip members types]
+            (captured, group) <- maybe refused Right (localGroup coreLocals (zip types bodies))
+            globals <- case lifting of
+                Nothing -> refused
+                Just lifted -> maybe (Left (UnliftedLocals names group)) Right (lookup group lifted)
+            let defined = extendContextMutualDefinitions [(False, name, annotation, value) | ((name, _, value), annotation) <- zip members annotations] context
+            replaceMembers (groupAt globals captured) <$> lowerLocalGroups branch rest body defined innerLocals innerCoreLocals (fmap (Core.shift count 0) branchExpected)
 
         -- the checker names the hidden fields in the pattern. a pattern without those names was not checked
         -- yet, and its body cannot mention such a field.
@@ -1275,26 +1327,6 @@ coreDefRefs term = case term of
     Core.ByRun body -> coreDefRefs body
     _ -> Set.empty
 
-freeBoundIndices :: Term -> Set Int
-freeBoundIndices = go 0
-  where
-    go d term = case term of
-        Core.Bound i
-            | i >= d -> Set.singleton (i - d)
-            | otherwise -> Set.empty
-        Core.Lambda _ dom body -> Set.union (go d dom) (go (d + 1) body)
-        Core.Application _ fn arg -> Set.union (go d fn) (go d arg)
-        Core.Pi _ dom cod -> Set.union (go d dom) (go (d + 1) cod)
-        Core.Let ann val body -> Set.unions [go d ann, go d val, go (d + 1) body]
-        Core.Case scrut motive alts ->
-            Set.unions
-                ( go d scrut
-                    : go d motive
-                    : [go (d + Core.alternativeBinders alt) (Core.alternativeBody alt) | alt <- alts]
-                )
-        Core.ByRun body -> go d body
-        _ -> Set.empty
-
 remapFreeBounds :: (Int -> Int) -> Term -> Term
 remapFreeBounds f = go 0
   where
@@ -1329,9 +1361,15 @@ needsIndexEquation env maybeLocals built = case sequence maybeLocals of
         Left (PropEliminationForbidden _) -> False
         Left _ -> True
 
--- | the names that a list of local statements defines.
-definedNames :: [Statement] -> [Identifier]
-definedNames statements = [name | AST.Definition _ name _ _ <- statements]
+{- | the total definitions of a local block, those that a definition uses before it, and those that use each other together.
+there are none when the block has another statement, such as a partial definition.
+-}
+definitionGroups :: [Statement] -> Maybe [SCC (Identifier, Maybe Expression, Expression)]
+definitionGroups statements = stronglyConnComp <$> traverse node statements
+  where
+    node statement = case statement of
+        AST.Definition False name annotation value -> Just ((name, annotation, value), name, Set.toList (freeVariables value <> maybe Set.empty freeVariables annotation))
+        _ -> Nothing
 
 inferCore :: GlobalEnv -> [Maybe Term] -> Term -> Maybe Term
 inferCore env maybeLocals term = do

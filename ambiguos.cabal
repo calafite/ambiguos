@@ -80,6 +80,7 @@ library
                     , Core.Dictionary
                     , Core.Error
                     , Core.Term
+                    , Core.Lift
                     , Core.Lower
                     , Core.Syntax
                     , Core.Termination
@@ -237,6 +238,7 @@ test-suite ambiguos-test
                     , CoreTermTests
                     , ClauseMeaningTests
                     , FloatLiteralTests
+                    , CoreLocalRecursionTests
                     , LocalDefinitionTests
                     , MetavariableScopeTests
                     , PreludeTrustTests

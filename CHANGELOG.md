@@ -2,6 +2,7 @@
 
 ## [Unreleased]
 
+- Let the Core read a recursive local function. `f n m = go m where { go Zero = n; go (Succ k) = go k }` was refused since every unread definition is an error. Such a function, also one of several that call each other and one inside another, becomes a definition of its own in the Core, with the variables that it captures as first arguments, so its type and its termination are checked by the rules for all definitions. A `partial` local definition stays unread.
 - Match a known text by its characters in compiled code. The simplifier compared it with literal branches only, so `f x (c : r) = 5; f _ _ = 0` gave `0` for `f 1 "bx"` after `compile` and `5` with `run`.
 - Compile a match below a `where` block whose definition has the number that the compiler gave to a hidden field. The compiler stopped with an internal error on such functions with two blocks.
 - **Breaking:** Give a float literal its own type, whose equality and order are those of its bits (`FloatLiteral`). Patterns, sets, maps and the removal of duplicates used the comparison of numbers, for which `0.0` and `-0.0` are equal, so `f (Just (-0.0)) = False; f (Just 0.0) = True; f _ = False` was compiled without its second clause for both checkers, and `Refl` proved `Id Bool (f (Just 0.0)) False` while a run gave `True`. Now no part of the program can merge the two. All values that are not a number are one literal, which a pattern never selects. Only the primitive operations on floats compare numbers. An equation `Id Float 0.0 (-0.0)` is an impossible match.

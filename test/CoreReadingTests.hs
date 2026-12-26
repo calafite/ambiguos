@@ -119,11 +119,11 @@ identityPrograms =
     , ("a variable on the left of a constructor", "atNext :: (n m :: Nat) -> Id Nat n (Succ m) -> Vec Nat n -> Vec Nat (Succ m)\natNext n m h v = case h of { Refl -> v }\n")
     ]
 
--- | local functions that the lowering has no form for.
+-- | local definitions that the lowering has no form for: a partial one has no value that the core may use.
 localPrograms :: [(String, Text)]
 localPrograms =
-    [ ("a local function that calls itself", "twice :: Nat -> Nat\ntwice n = go n\n  where\n    go Zero = Zero\n    go (Succ k) = Succ (Succ (go k))\n")
-    , ("local functions that call each other", "parity :: Nat -> Bool\nparity n = ev n\n  where\n    ev Zero = True\n    ev (Succ k) = od k\n    od Zero = False\n    od (Succ k) = ev k\n")
+    [ ("a partial constant", "hide :: Nat -> Nat\nhide n = p\n  where\n    partial p :: Nat\n    p = n\n")
+    , ("a partial function", "hide :: Nat -> Nat\nhide n = p n\n  where\n    partial p :: Nat -> Nat\n    p k = n\n")
     ]
 
 -- | such a program lowers to nothing for that definition, and the gate refuses the module for it.

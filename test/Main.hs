@@ -69,6 +69,7 @@ import InjectivityTests (testInjectivity)
 import IrrelevanceTests (testIrrelevance)
 import ClauseMeaningTests (testClauseMeaning)
 import FloatLiteralTests (testFloatLiterals)
+import CoreLocalRecursionTests (testCoreLocalRecursion)
 import LocalDefinitionTests (testLocalDefinitions)
 import MetavariableScopeTests (testMetavariableScope)
 import ModuleMergeTests (testModuleMerge)
@@ -198,6 +199,7 @@ main = do
     testUnsolvedImplicit preludeContext
     testMetavariableScope preludeContext
     testLocalDefinitions preludeContext
+    testCoreLocalRecursion preludeContext
     testFloatLiterals
     testClauseMeaning preludeContext
     testRegressions preludeContext

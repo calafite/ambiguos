@@ -10,10 +10,13 @@ module Core.Term
     , applicationSpine
     , applyMany
     , isClosedCore
+    , freeIndices
     ) where
 
 import AST (Visibility)
 import Core.Syntax (Term (..), alternativeBinders, alternativeBody, withAlternativeBody)
+import Data.Set (Set)
+import qualified Data.Set as Set
 
 -- | shift free de bruijn indices at or above a cutoff. entering a binder raises
 -- the cutoff, while closed constants and sorts remain unchanged.
@@ -93,6 +96,23 @@ applicationSpine = go []
 -- | apply a head term to arguments from left to right, keeping each visibility.
 applyMany :: Term -> [(Visibility, Term)] -> Term
 applyMany = foldl (\function (visibility, argument) -> Application visibility function argument)
+
+-- | the variables that a term mentions and does not bind, by their index outside of the term.
+freeIndices :: Term -> Set Int
+freeIndices = go 0
+  where
+    go depth term = case term of
+        Bound place
+            | place >= depth -> Set.singleton (place - depth)
+            | otherwise -> Set.empty
+        Lambda _ domain body -> go depth domain <> go (depth + 1) body
+        Application _ function argument -> go depth function <> go depth argument
+        Pi _ domain codomain -> go depth domain <> go (depth + 1) codomain
+        Let annotation value body -> go depth annotation <> go depth value <> go (depth + 1) body
+        Case scrutinee motive alternatives ->
+            Set.unions (go depth scrutinee : go depth motive : [go (depth + alternativeBinders alternative) (alternativeBody alternative) | alternative <- alternatives])
+        ByRun body -> go depth body
+        _ -> Set.empty
 
 -- | report whether every bound index resolves inside the current binder depth.
 -- the traversal accounts for each alternative's field binders and never unfolds globals.

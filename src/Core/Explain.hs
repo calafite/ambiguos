@@ -151,6 +151,7 @@ explainLowerError lowerError = case lowerError of
     MissingCaseMotive expression -> "the core needs the result type of the match " <> prettyExpression expression
     UnsupportedCaseTarget expression -> "the core cannot match on " <> prettyExpression expression
     UnsupportedDependentCase expression -> "the core cannot read this match on a family with indices: " <> prettyExpression expression
+    UnliftedLocals names _ -> "the core cannot read the recursive local functions " <> Text.intercalate ", " (map prettyIdentifier names) <> " here"
     UnsupportedCaseBranch branch -> "the core cannot read this branch of a match: " <> branchText branch
     CaseConstructorMismatch owner name -> "the branch for " <> prettyIdentifier name <> " is not a constructor of " <> prettyIdentifier owner
     UnsupportedConstructorBinders name -> "the core cannot read the arguments of the constructor " <> prettyIdentifier name <> " in this match"
