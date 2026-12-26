@@ -2,7 +2,7 @@
 
 -- author: Walter Linhares
 -- created: 2026-12-07
--- modified: 2026-12-25
+-- modified: 2026-12-26
 
 {- | the untrusted adapter from elaborated surface expressions into core terms.
 
@@ -30,6 +30,7 @@ import qualified AST
 import Control.Monad (foldM, unless, when, zipWithM)
 import qualified Core.Check as Core
 import Core.Error (CoreError (PropEliminationForbidden))
+import Core.IndexEquation (ConstructorShape (..), Equation (..), equationType, reflexivityMatch, simplerMatch)
 import Core.Lift (LocalGroup, groupAt, liftedDefinitions, localGroup, replaceMembers)
 import Core.Syntax (DataDecl (..), GlobalEnv (..), Term)
 import qualified Core.Syntax as Core
@@ -44,11 +45,10 @@ import Data.Maybe (fromMaybe, isJust, isNothing, listToMaybe, maybeToList)
 import Data.Set (Set)
 import qualified Data.Set as Set
 import qualified Data.Text as Text
-import Core.IndexEquation (ConstructorShape (..), Equation (..), equationType, reflexivityMatch, simplerMatch)
 import PatternMatch (compileCaseBranchesOr, defaultPatternBinder, throughDefault)
 import Substitution (freeVariables, freshLocalIdentifier, freshLocalIdentifiers, patternBindings, substitute, substituteAll, substituteBranch)
-import TypeChecker.UniformParameters (uniformPrefixCount)
 import TypeChecker.Types (Context (..), DataInfo (..), emptyContext, extendContextDefinition, extendContextMutualDefinitions, extendContextType, resolveAlias, typeConstructorContext, weakHeadNormalType)
+import TypeChecker.UniformParameters (uniformPrefixCount)
 
 data LowerError
     = UnsupportedExpression !Expression
@@ -121,8 +121,9 @@ primitiveTerm context primitiveNames name
         _ -> Nothing
     | otherwise = Nothing
 
--- | lower an expression under the given scope, resolving free names with the
--- supplied resolver. forms the core cannot represent fail with a lowering error.
+{- | lower an expression under the given scope, resolving free names with the
+supplied resolver. forms the core cannot represent fail with a lowering error.
+-}
 lowerWith :: (Identifier -> Either LowerError (Either Core.GlobalRef Term)) -> [Identifier] -> Expression -> Either LowerError Term
 lowerWith resolve = go
   where
@@ -506,7 +507,7 @@ lowerCheckedTermLifting lifting allowAmbiguous coreEnv mode0 context0 locals0 co
                                     | Set.member name dataNames -> Right (Core.Global (Core.DataRef name))
                                     | otherwise -> Right (Core.Global (Core.DefinitionRef name))
 
-        -- | keep proposition and universe terms in type mode while lowering.
+        {- keeps proposition and universe terms in type mode while lowering. -}
         effectiveModeFor mode expectedCore = case mode of
             TypeMode -> TypeMode
             ValueMode -> case expectedCore >>= whnfMaybe coreEnv of
@@ -1390,16 +1391,18 @@ peelCorePis env n term = case fromMaybe term (whnfMaybe env term) of
          in ((vis, dom) : rest, res)
     other -> ([], other)
 
--- | apply a substitution function to the annotation and body of a local definition.
--- other statements are returned unchanged.
+{- | apply a substitution function to the annotation and body of a local definition.
+other statements are returned unchanged.
+-}
 substWhereStmt :: (Expression -> Expression) -> Statement -> Statement
 substWhereStmt f stmt = case stmt of
     AST.Definition isP name mTy val -> AST.Definition isP name (fmap f mTy) (f val)
     _ -> stmt
 
--- | convert checked core back to source-shaped expressions for lowering helpers.
--- prop has no surface form in this slice, so it becomes a named hole and cannot
--- be mistaken for a numeric universe.
+{- | convert checked core back to source-shaped expressions for lowering helpers.
+prop has no surface form in this slice, so it becomes a named hole and cannot
+be mistaken for a numeric universe.
+-}
 coreToSurface :: Set Identifier -> [Identifier] -> Term -> Expression
 coreToSurface taken0 locals0 = go (Set.union taken0 (Set.fromList disambiguated)) disambiguated
   where

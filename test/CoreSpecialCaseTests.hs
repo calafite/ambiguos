@@ -2,7 +2,7 @@
 
 -- author: Walter Linhares
 -- created: 2026-12-08
--- modified: 2026-12-25
+-- modified: 2026-12-26
 module CoreSpecialCaseTests (testCoreSpecialCase) where
 
 import AST (Identifier (..), Literal (..), PrimType (..), Visibility (..))

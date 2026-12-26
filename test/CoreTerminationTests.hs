@@ -2,7 +2,7 @@
 
 -- author: Walter Linhares
 -- created: 2026-12-24
--- modified: 2026-12-25
+-- modified: 2026-12-26
 
 {- | the termination analysis of the core on environments built by hand.
 
@@ -226,11 +226,11 @@ testAcceptedRecursion = do
         nested shallow deep other =
             ( "nested"
             , function nat (function nat nat)
-            , lambda nat . lambda nat $
-                onNumber (Bound 1) zero $
-                    onNumber (Bound 0) zero $
-                        onNumber (Bound 0) (onNumber (Bound 2) (apply (definition "nested") [shallow, Bound 2]) zero) $
-                            onNumber (Bound 3) (apply (definition "nested") [deep, Bound 3]) (apply (definition "nested") [other, Bound 4])
+            , lambda nat . lambda nat
+                $ onNumber (Bound 1) zero
+                $ onNumber (Bound 0) zero
+                $ onNumber (Bound 0) (onNumber (Bound 2) (apply (definition "nested") [shallow, Bound 2]) zero)
+                $ onNumber (Bound 3) (apply (definition "nested") [deep, Bound 3]) (apply (definition "nested") [other, Bound 4])
             )
     accepts "recursion on the predecessor" (environment [] [down])
     accepts "recursion across a mutual group" (environment [] [sizeForest, sizeRose])

@@ -1,30 +1,31 @@
 -- author: Walter Linhares
 -- created: 2026-12-07
--- modified: 2026-12-23
-module Core.Syntax
-    ( Term (..)
-    , CaseAlt (..)
-    , alternativeBinders
-    , alternativeBody
-    , withAlternativeBody
-    , DataDecl (..)
-    , GlobalRef (..)
-    , GlobalEnv (..)
-    , emptyGlobalEnv
-    , defaultReductionBudget
-    , globalTypeOf
-    , typeSort
-    , typeAt
-    ) where
+-- modified: 2026-12-26
+module Core.Syntax (
+    Term (..),
+    CaseAlt (..),
+    alternativeBinders,
+    alternativeBody,
+    withAlternativeBody,
+    DataDecl (..),
+    GlobalRef (..),
+    GlobalEnv (..),
+    emptyGlobalEnv,
+    defaultReductionBudget,
+    globalTypeOf,
+    typeSort,
+    typeAt,
+) where
 
 import AST (AxiomConstant, Identifier, Literal, PrimOp, PrimType, QuotientConstant, Visibility, typeRank)
 import Data.Map.Strict (Map)
 import qualified Data.Map.Strict as Map
 
--- | explicit core terms. locals use de Bruijn indices, and proposition sorts
--- remain distinct from every numeric type universe. a numeric sort carries the
--- rank Lean gives it, so the lowest type universe has rank one and rank zero
--- is never a valid sort term.
+{- | explicit core terms. locals use de Bruijn indices, and proposition sorts
+remain distinct from every numeric type universe. a numeric sort carries the
+rank Lean gives it, so the lowest type universe has rank one and rank zero
+is never a valid sort term.
+-}
 data Term
     = Bound !Int
     | Global !GlobalRef
@@ -48,8 +49,9 @@ data Term
     | Case !Term !Term ![CaseAlt] -- scrutinee, explicit motive, alternatives
     deriving (Eq, Show)
 
--- | a case alternative. only a constructor alternative binds locals: its
--- constructor-field binders scope over the body.
+{- | a case alternative. only a constructor alternative binds locals: its
+constructor-field binders scope over the body.
+-}
 data CaseAlt
     = ConstructorAlt !GlobalRef !Int !Term
     | LiteralAlt !Literal !Term
@@ -78,8 +80,9 @@ withAlternativeBody alternative body = case alternative of
     DefaultAlt _ -> DefaultAlt body
     ReflAlt _ -> ReflAlt body
 
--- | an inductive family: its closed type, how many leading arguments of that
--- type are uniform parameters, and its constructors' closed types.
+{- | an inductive family: its closed type, how many leading arguments of that
+type are uniform parameters, and its constructors' closed types.
+-}
 data DataDecl = DataDecl
     { coreDataType :: !Term
     , coreDataParameterCount :: !Int
@@ -98,9 +101,10 @@ data GlobalEnv = GlobalEnv
     }
     deriving (Eq, Show)
 
--- | the number of steps a top level conversion or reduction run may take.
--- a run started from inside another one gets at most half of what is left,
--- so nested runs cannot add up to more than the budget of the outermost one.
+{- | the number of steps a top level conversion or reduction run may take.
+a run started from inside another one gets at most half of what is left,
+so nested runs cannot add up to more than the budget of the outermost one.
+-}
 defaultReductionBudget :: Int
 defaultReductionBudget = 10000
 
@@ -108,8 +112,9 @@ defaultReductionBudget = 10000
 emptyGlobalEnv :: GlobalEnv
 emptyGlobalEnv = GlobalEnv Map.empty Map.empty Map.empty Map.empty Map.empty Map.empty defaultReductionBudget
 
--- | an unambiguous reference to a global: a definition or constant, a
--- datatype, or a constructor qualified by its owning datatype.
+{- | an unambiguous reference to a global: a definition or constant, a
+datatype, or a constructor qualified by its owning datatype.
+-}
 data GlobalRef
     = DefinitionRef !Identifier
     | DataRef !Identifier
@@ -128,7 +133,8 @@ globalTypeOf env reference = case reference of
 typeSort :: Term
 typeSort = typeAt 0
 
--- | the type universe the user writes with the given numeral, so the numeral
--- zero is the lowest one.
+{- | the type universe the user writes with the given numeral, so the numeral
+zero is the lowest one.
+-}
 typeAt :: Int -> Term
 typeAt numeral = Sort (typeRank + numeral)

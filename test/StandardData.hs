@@ -2,7 +2,7 @@
 
 -- author: Walter Linhares
 -- created: 2026-12-25
--- modified: 2026-12-25
+-- modified: 2026-12-26
 
 -- | the standard datatypes for core environments built by hand, written apart from the ones of the checker.
 module StandardData (

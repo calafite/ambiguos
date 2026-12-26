@@ -2,7 +2,7 @@
 
 -- author: Walter Linhares
 -- created: 2026-12-25
--- modified: 2026-12-25
+-- modified: 2026-12-26
 
 {- | operations on characters, texts, truth values and natural numbers in the core.
 

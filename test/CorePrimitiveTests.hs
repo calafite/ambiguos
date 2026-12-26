@@ -2,17 +2,17 @@
 
 -- author: Walter Linhares
 -- created: 2026-12-23
--- modified: 2026-12-25
+-- modified: 2026-12-26
 module CorePrimitiveTests (testCorePrimitives) where
 
 import AST (Identifier (..), Literal (..), PrimOp (..), PrimType (..), Visibility (..))
 import Core.Check (check, convertibleIn)
 import Core.Error (CoreError (..))
 import Core.Syntax (CaseAlt (..), DataDecl (..), GlobalEnv (..), GlobalRef (..), Term (..), emptyGlobalEnv, typeSort)
-import Evaluation.Primitive (applyPrimOp)
-import Evaluation.Value (Value (..))
 import qualified Data.Map.Strict as Map
 import qualified Data.Text as Text
+import Evaluation.Primitive (applyPrimOp)
+import Evaluation.Value (Value (..))
 import Support (assert)
 
 -- | the core computes the integer operations the elaborator computes, with the same results.

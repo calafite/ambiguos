@@ -2,7 +2,7 @@
 
 -- author: Walter Linhares
 -- created: 2026-12-07
--- modified: 2026-12-25
+-- modified: 2026-12-26
 
 module Core.Check (
     CoreError (..),
@@ -34,14 +34,16 @@ import qualified Data.Text as Text
 
 type Normalize = StateT Int (Either CoreError)
 
--- | run a reduction or conversion with the budget the environment grants.
--- a run that an environment with a smaller budget started has less to spend.
+{- | run a reduction or conversion with the budget the environment grants.
+a run that an environment with a smaller budget started has less to spend.
+-}
 runNormalize :: GlobalEnv -> Normalize a -> Either CoreError a
 runNormalize env action = evalStateT action (globalReductionBudget env)
 
--- | the environment a run nested inside the current one must use: half of what the current run has left.
--- every way back from a reduction into type inference goes through it, so a
--- chain of nested runs shrinks geometrically and ends in the budget error.
+{- | the environment a run nested inside the current one must use: half of what the current run has left.
+every way back from a reduction into type inference goes through it, so a
+chain of nested runs shrinks geometrically and ends in the budget error.
+-}
 nestedEnvironment :: GlobalEnv -> Normalize GlobalEnv
 nestedEnvironment env = do
     fuel <- get
@@ -53,9 +55,10 @@ tick = do
     when (fuel <= 0) (StateT (const (Left ConversionFuelExhausted)))
     put (fuel - 1)
 
--- | weak head normal form with definitions unfolded. the scope gives the types
--- of the free variables, so the extra rules for identity proofs can read the
--- type of a stuck proof; an unknown scope only lets closed proofs be read.
+{- | weak head normal form with definitions unfolded. the scope gives the types
+of the free variables, so the extra rules for identity proofs can read the
+type of a stuck proof; an unknown scope only lets closed proofs be read.
+-}
 whnf :: GlobalEnv -> Scope -> Set Identifier -> Term -> Normalize Term
 whnf env scope unfolding term =
     tick >> case term of
@@ -79,8 +82,9 @@ whnf env scope unfolding term =
                 Nothing -> pure (Case scrutinee' motive alternatives)
         _ -> pure term
 
--- | weak head normal form without unfolding definitions at the head. the flag
--- tells whether a reduction happened, which resets the unfolding history.
+{- | weak head normal form without unfolding definitions at the head. the flag
+tells whether a reduction happened, which resets the unfolding history.
+-}
 whnfNoDelta :: GlobalEnv -> Scope -> Term -> Normalize (Term, Bool)
 whnfNoDelta env scope term =
     tick >> case term of
@@ -215,13 +219,14 @@ booleanConstructor env truth = do
     _ <- Map.lookup name constructors
     pure (Global (ConstructorRef owner name))
 
--- | contract the path eliminator applied to all six arguments, as the reference kernel does for
--- an equality eliminator. it fires on reflexivity, and also on any other proof
--- whose two ends are definitionally equal, because every proof of such an
--- identity is the reflexivity proof. a proof between ends that differ stays
--- stuck, so an assumed identity never moves a value across types. the proof is
--- never reduced to find out: a proof that reduces to reflexivity has equal ends
--- by its type, and one that never stops reducing says nothing more than they do.
+{- | contract the path eliminator applied to all six arguments, as the reference kernel does for
+an equality eliminator. it fires on reflexivity, and also on any other proof
+whose two ends are definitionally equal, because every proof of such an
+identity is the reflexivity proof. a proof between ends that differ stays
+stuck, so an assumed identity never moves a value across types. the proof is
+never reduced to find out: a proof that reduces to reflexivity has equal ends
+by its type, and one that never stops reducing says nothing more than they do.
+-}
 contractPath :: GlobalEnv -> Scope -> Term -> Normalize (Maybe Term)
 contractPath env scope term = case applicationSpine term of
     (J, [(Explicit, _), (Explicit, left), _, (Explicit, base), (Explicit, right), (Explicit, proof)]) -> do
@@ -277,9 +282,10 @@ contractCase env scope unfolding scrutinee alternatives = case alternatives of
         scrutinee' <- whnf env scope unfolding scrutinee
         pure (scrutinee', reduceCase env scrutinee' alternatives)
 
--- | the two ends of the identity that a term is a proof of. the type of the
--- proof is inferred by the core itself in a nested run; a proof whose type
--- cannot be read in the scope has no known ends.
+{- | the two ends of the identity that a term is a proof of. the type of the
+proof is inferred by the core itself in a nested run; a proof whose type
+cannot be read in the scope has no known ends.
+-}
 identityEnds :: GlobalEnv -> Scope -> Term -> Normalize (Maybe (Term, Term))
 identityEnds env scope proof = do
     nested <- nestedEnvironment env
@@ -311,8 +317,9 @@ left &&^ right = do
     ok <- left
     if ok then right else pure False
 
--- | the types of the local binders in scope, innermost first. nothing means
--- the scope is unknown, so no term in it may be shown to be a proof.
+{- | the types of the local binders in scope, innermost first. nothing means
+the scope is unknown, so no term in it may be shown to be a proof.
+-}
 type Scope = Maybe [Term]
 
 -- | enter a binder of the given domain.
@@ -352,11 +359,12 @@ conv env scope unfoldedL unfoldedR left right = do
         NotProofs -> undecided
         NotReadable -> undecided
 
--- | the structural part of conversion on terms already reduced without
--- definitions and already found different: literal text, congruence under one
--- head definition, delta unfolding and a congruence step. it never tries proof
--- irrelevance at its own top, since the caller has just done so; every
--- recursive comparison of a subterm goes back through the full wrapper.
+{- | the structural part of conversion on terms already reduced without
+definitions and already found different: literal text, congruence under one
+head definition, delta unfolding and a congruence step. it never tries proof
+irrelevance at its own top, since the caller has just done so; every
+recursive comparison of a subterm goes back through the full wrapper.
+-}
 convStructure :: GlobalEnv -> Scope -> Set Identifier -> Set Identifier -> Term -> Term -> Normalize Bool
 convStructure env scope unfoldedL unfoldedR l r =
     case (termToStringLiteral env l, termToStringLiteral env r) of
@@ -406,12 +414,12 @@ convStructure env scope unfoldedL unfoldedR l r =
                 &&^ allM (uncurry (sameAlt s1)) (zip alts1 alts2)
         _ -> pure (l == r)
 
-    -- | tells whether a term is built by a constructor of lists.
+    -- \| tells whether a term is built by a constructor of lists.
     isListCell term = case applicationSpine term of
         (Global (ConstructorRef (Identifier "List") _), _) -> True
         _ -> False
 
-    -- | compares a function written as a lambda with any other term by applying the other term to the bound variable, which is the eta rule; the flag says which side the lambda came from.
+    -- \| compares a function written as a lambda with any other term by applying the other term to the bound variable, which is the eta rule; the flag says which side the lambda came from.
     convEta visibility domain body other flipped =
         let applied = Application visibility (shift 1 0 other) (Bound 0)
             inner = enterBinder domain scope
@@ -442,15 +450,16 @@ data ProofComparison
       NotReadable
     deriving (Eq)
 
--- | decide whether two terms are proofs of one proposition, without reducing either.
--- the core derives everything itself: it infers the type of the left term in
--- the given scope, requires that type to live in the proposition sort by
--- inferring that sort, and requires the right term's inferred type to be
--- convertible with it. a type former and a literal are never proofs, so nothing
--- is inferred for them. an unknown scope has no known local, so
--- only terms that mention no local variable can be inferred in it, and any
--- other term has no type there. only an exhausted conversion budget is
--- reported as a failure.
+{- | decide whether two terms are proofs of one proposition, without reducing either.
+the core derives everything itself: it infers the type of the left term in
+the given scope, requires that type to live in the proposition sort by
+inferring that sort, and requires the right term's inferred type to be
+convertible with it. a type former and a literal are never proofs, so nothing
+is inferred for them. an unknown scope has no known local, so
+only terms that mention no local variable can be inferred in it, and any
+other term has no type there. only an exhausted conversion budget is
+reported as a failure.
+-}
 compareAsProofs :: GlobalEnv -> Scope -> Term -> Term -> Normalize ProofComparison
 compareAsProofs env scope left right
     | neverProof left || neverProof right = pure NotProofs
@@ -522,16 +531,18 @@ alternativeScope env scope scrutinee constructor count = case scope of
                 Pi _ domain codomain -> bindFields nested (remaining - 1) (domain : locals) codomain
                 _ -> pure Nothing
 
--- | infer a type, answering nothing when the term has none in this scope.
--- an exhausted budget still fails, because it says nothing about the term.
+{- | infer a type, answering nothing when the term has none in this scope.
+an exhausted budget still fails, because it says nothing about the term.
+-}
 inferOrUnknown :: GlobalEnv -> [Term] -> Term -> Normalize (Maybe Term)
 inferOrUnknown env locals term = case infer env locals term of
     Right inferred -> pure (Just inferred)
     Left ConversionFuelExhausted -> liftCore (Left ConversionFuelExhausted)
     Left _ -> pure Nothing
 
--- | tell whether the inferred sort of a type is the proposition sort.
--- a type without a sort answers no, and an exhausted budget fails.
+{- | tell whether the inferred sort of a type is the proposition sort.
+a type without a sort answers no, and an exhausted budget fails.
+-}
 sortIsProposition :: GlobalEnv -> [Term] -> Term -> Either CoreError Bool
 sortIsProposition env locals ty = case inferSort env locals ty of
     Right sort -> Right (sort == Prop)
@@ -542,13 +553,15 @@ sortIsProposition env locals ty = case inferSort env locals ty of
 liftCore :: Either CoreError a -> Normalize a
 liftCore = either (StateT . const . Left) pure
 
--- | decide conversion of two closed terms. a free variable has no known type
--- here, so proof irrelevance never applies to a term that mentions one.
+{- | decide conversion of two closed terms. a free variable has no known type
+here, so proof irrelevance never applies to a term that mentions one.
+-}
 convertible :: GlobalEnv -> Term -> Term -> Either CoreError Bool
 convertible env = convertibleIn env []
 
--- | decide conversion of two terms whose free variables have the given types,
--- innermost first. proofs of one proposition are interchangeable.
+{- | decide conversion of two terms whose free variables have the given types,
+innermost first. proofs of one proposition are interchangeable.
+-}
 convertibleIn :: GlobalEnv -> [Term] -> Term -> Term -> Either CoreError Bool
 convertibleIn env locals left right = runNormalize env (conv env (Just locals) Set.empty Set.empty left right)
 
@@ -564,8 +577,9 @@ whnfIn env locals term = runNormalize env (whnf env (Just locals) Set.empty term
 weakHeadNormalize :: GlobalEnv -> Term -> Either CoreError Term
 weakHeadNormalize = whnfPure
 
--- | infer a term's type in the local context. binders are checked by sort,
--- products use impredicative proposition formation, and failures remain explicit.
+{- | infer a term's type in the local context. binders are checked by sort,
+products use impredicative proposition formation, and failures remain explicit.
+-}
 infer :: GlobalEnv -> [Term] -> Term -> Either CoreError Term
 infer env locals term = case term of
     Bound i
@@ -647,11 +661,12 @@ infer env locals term = case term of
             motive
             alternatives
 
--- | tell whether a term is one of the constants that take the type they range
--- over first: the identity type, reflexivity, the path eliminator and the
--- empty eliminator. the sort that type lives in decides the sort of their other
--- types, so none of them has one closed signature. an unapplied constant has
--- the signature at the lowest type sort.
+{- | tell whether a term is one of the constants that take the type they range
+over first: the identity type, reflexivity, the path eliminator and the
+empty eliminator. the sort that type lives in decides the sort of their other
+types, so none of them has one closed signature. an unapplied constant has
+the signature at the lowest type sort.
+-}
 isPathConstant :: Term -> Bool
 isPathConstant term = case term of
     Identity -> True
@@ -661,10 +676,11 @@ isPathConstant term = case term of
     Quotient _ -> True
     _ -> False
 
--- | infer the application of one of these constants to its first argument.
--- the argument must be a type; its sort, a type universe or the proposition
--- sort, replaces the lowest type sort in the signature, so the identity type
--- over any type is a proposition, whatever universe the type lives in.
+{- | infer the application of one of these constants to its first argument.
+the argument must be a type; its sort, a type universe or the proposition
+sort, replaces the lowest type sort in the signature, so the identity type
+over any type is a proposition, whatever universe the type lives in.
+-}
 inferPathFamily :: GlobalEnv -> [Term] -> Term -> Visibility -> Term -> Either CoreError Term
 inferPathFamily env locals constant visibility argument = do
     domainSort <- inferSort env locals argument
@@ -692,11 +708,12 @@ own and nothing else. the rest of the signature mentions it by name.
 checkLiftTarget :: GlobalEnv -> [Term] -> Term -> Either CoreError ()
 checkLiftTarget env locals target = () <$ inferSort env locals target
 
--- | check the motive of the path eliminator against its expected type. the
--- expected type ends in the lowest type sort, but the eliminator may return a
--- proof or a value of any universe, so the motive is checked against the
--- expected type with the sort its own type ends in. a motive whose type does
--- not end in a sort is checked against the expected type as written.
+{- | check the motive of the path eliminator against its expected type. the
+expected type ends in the lowest type sort, but the eliminator may return a
+proof or a value of any universe, so the motive is checked against the
+expected type with the sort its own type ends in. a motive whose type does
+not end in a sort is checked against the expected type as written.
+-}
 checkMotive :: GlobalEnv -> [Term] -> Term -> Term -> Either CoreError ()
 checkMotive env locals motive expected = do
     motiveType <- infer env locals motive
@@ -712,8 +729,9 @@ motiveResultSort env locals motiveType = case whnfIn env locals motiveType of
     Right (Pi _ domain codomain) -> motiveResultSort env (domain : locals) codomain
     _ -> Nothing
 
--- | replace the lowest type sort a motive type ends in by the given sort.
--- a type that does not end in the lowest type sort has no such variant.
+{- | replace the lowest type sort a motive type ends in by the given sort.
+a type that does not end in the lowest type sort has no such variant.
+-}
 withResultSort :: Term -> Term -> Maybe Term
 withResultSort resultSort motiveType = case motiveType of
     Pi visibility domain codomain -> Pi visibility domain <$> withResultSort resultSort codomain
@@ -733,8 +751,9 @@ inferOpaqueLet env locals term = case term of
         substituteTop value <$> inferOpaqueLet env (annotation : locals) body
     _ -> infer env locals term
 
--- | infer the sort of a well-typed expression without identifying proposition
--- and type universes. non-sort types fail with an expected-sort error.
+{- | infer the sort of a well-typed expression without identifying proposition
+and type universes. non-sort types fail with an expected-sort error.
+-}
 inferSort :: GlobalEnv -> [Term] -> Term -> Either CoreError Term
 inferSort env locals term = do
     ty <- infer env locals term >>= whnfIn env locals
@@ -743,8 +762,9 @@ inferSort env locals term = do
         Sort level | level >= typeRank -> Right (Sort level)
         _ -> Left (ExpectedSort ty)
 
--- | form a product sort, using proposition as the lowest domain level.
--- malformed sort terms return the original expected-sort failure.
+{- | form a product sort, using proposition as the lowest domain level.
+malformed sort terms return the original expected-sort failure.
+-}
 productSort :: Term -> Term -> Either CoreError Term
 productSort _ Prop = Right Prop
 productSort domainSort codomainSort = do
@@ -807,8 +827,9 @@ reflexivityTypeOver domainSort =
         $ Pi Explicit (Bound 0)
         $ identityApplied (Bound 1) (Bound 0) (Bound 0)
 
--- | the path eliminator over a type of the given sort. the motive ends in the
--- lowest type sort here, and the application rule widens it to the sort of the motive it is given.
+{- | the path eliminator over a type of the given sort. the motive ends in the
+lowest type sort here, and the application rule widens it to the sort of the motive it is given.
+-}
 jTypeOver :: Term -> Term
 jTypeOver domainSort =
     Pi Explicit domainSort

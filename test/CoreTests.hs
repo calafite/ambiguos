@@ -2,7 +2,7 @@
 
 -- author: Walter Linhares
 -- created: 2026-12-07
--- modified: 2026-12-25
+-- modified: 2026-12-26
 module CoreTests (testCore) where
 
 import AST (Identifier (..), Literal (..), PrimOp (..), PrimType (..), Visibility (..))
@@ -31,18 +31,64 @@ reflexivityProof = Application Explicit (Application Explicit Reflexivity int) (
 
 allPrimOps :: [PrimOp]
 allPrimOps =
-    [ IntAdd, IntSub, IntMul, IntDiv, IntMod, IntPow, IntNeg
-    , IntEq, IntNeq, IntLt, IntLe, IntGt, IntGe, BoolEq
+    [ IntAdd
+    , IntSub
+    , IntMul
+    , IntDiv
+    , IntMod
+    , IntPow
+    , IntNeg
+    , IntEq
+    , IntNeq
+    , IntLt
+    , IntLe
+    , IntGt
+    , IntGe
+    , BoolEq
     , IntFold
-    , FloatAdd, FloatSub, FloatMul, FloatDiv, FloatNeg
-    , FloatEq, FloatLt, FloatLe, FloatGt, FloatGe, FloatSqrt, FloatSin, FloatCos, FloatExp, FloatLog
-    , NatToInt, IntToFloat, FloatToInt, FloatTruncate
-    , CharEq, CharToInt, IntToChar
-    , StringAppend, StringLength, StringEq, StringIndex, StringSlice
-    , StringToList, ListToString
-    , ArrayNew, ArrayLength, ArrayGet, ArraySet
-    , IntToString, FloatToString, CharToString
-    , IOPure, IOBind, IOPutStr, IOPutStrLn, IOGetLine, IOReadFile, IOWriteFile
+    , FloatAdd
+    , FloatSub
+    , FloatMul
+    , FloatDiv
+    , FloatNeg
+    , FloatEq
+    , FloatLt
+    , FloatLe
+    , FloatGt
+    , FloatGe
+    , FloatSqrt
+    , FloatSin
+    , FloatCos
+    , FloatExp
+    , FloatLog
+    , NatToInt
+    , IntToFloat
+    , FloatToInt
+    , FloatTruncate
+    , CharEq
+    , CharToInt
+    , IntToChar
+    , StringAppend
+    , StringLength
+    , StringEq
+    , StringIndex
+    , StringSlice
+    , StringToList
+    , ListToString
+    , ArrayNew
+    , ArrayLength
+    , ArrayGet
+    , ArraySet
+    , IntToString
+    , FloatToString
+    , CharToString
+    , IOPure
+    , IOBind
+    , IOPutStr
+    , IOPutStrLn
+    , IOGetLine
+    , IOReadFile
+    , IOWriteFile
     ]
 
 signatureEnv :: GlobalEnv
@@ -72,24 +118,31 @@ testCore = do
     assert (infers identityLambda == Right identityPi) "identity lambda infers its dependent Pi"
     assert (check env [] identityLambda identityPi == Right ()) "identity lambda checks against its type"
 
-    assert (infers (Application Explicit identityLambda int) == Right (Pi Explicit int int))
+    assert
+        (infers (Application Explicit identityLambda int) == Right (Pi Explicit int int))
         "identity applied to Int has type Int -> Int"
-    assert (infers (Application Explicit (Application Explicit identityLambda int) (Literal (LitInt 3))) == Right int)
+    assert
+        (infers (Application Explicit (Application Explicit identityLambda int) (Literal (LitInt 3))) == Right int)
         "fully applied identity returns Int"
-    assert (infers (Application Explicit (Lambda Explicit typeSort (Bound 0)) int) == Right typeSort)
+    assert
+        (infers (Application Explicit (Lambda Explicit typeSort (Bound 0)) int) == Right typeSort)
         "type-level identity applied to Int has sort Type"
 
-    assert (infers (Application Implicit identityLambda int) == Left (VisibilityMismatch Explicit Implicit))
+    assert
+        (infers (Application Implicit identityLambda int) == Left (VisibilityMismatch Explicit Implicit))
         "visibility mismatch is rejected"
 
     assert (infers (Let typeSort int (Bound 0)) == Right typeSort) "let infers through substitution"
 
     assert (convertible withId (Global (DefinitionRef idName)) identityLambda == Right True) "delta unfolds a global definition"
-    assert (convertible withId (Application Explicit (Application Explicit (Global (DefinitionRef idName)) int) (Literal (LitInt 1))) (Literal (LitInt 1)) == Right True)
+    assert
+        (convertible withId (Application Explicit (Application Explicit (Global (DefinitionRef idName)) int) (Literal (LitInt 1))) (Literal (LitInt 1)) == Right True)
         "delta and beta reduce a global application"
-    assert (convertible withId (Application Explicit (Application Explicit (Global (DefinitionRef idName)) int) (Application Explicit (Application Explicit (Global (DefinitionRef idName)) int) (Literal (LitInt 1)))) (Literal (LitInt 1)) == Right True)
+    assert
+        (convertible withId (Application Explicit (Application Explicit (Global (DefinitionRef idName)) int) (Application Explicit (Application Explicit (Global (DefinitionRef idName)) int) (Literal (LitInt 1)))) (Literal (LitInt 1)) == Right True)
         "nested delta-beta reduction unfolds all occurrences"
-    assert (convertible env (Literal (floatLiteral (0 / 0))) (Literal (floatLiteral (0 / 0))) == Right True)
+    assert
+        (convertible env (Literal (floatLiteral (0 / 0))) (Literal (floatLiteral (0 / 0))) == Right True)
         "NaN is convertible with NaN"
     assert (convertible withId int (PrimitiveType PTFloat) == Right False) "distinct primitive types differ"
 
