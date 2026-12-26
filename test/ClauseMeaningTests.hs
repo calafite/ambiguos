@@ -20,7 +20,7 @@ import Data.Either (isLeft)
 import qualified Data.Map.Strict as Map
 import Data.Text (Text)
 import qualified Data.Text as Text
-import ProbeSupport (assertProbes, checkText)
+import ProbeSupport (assertAccepted, assertProbes, assertRejected, checkText)
 import Support (assert, orFail)
 import TypeChecker (Context, emptyContext)
 
@@ -30,7 +30,63 @@ testClauseMeaning preludeContext = do
     assertProbes preludeContext truePrograms falsePrograms
     assertProbes emptyContext ownTruePrograms ownFalsePrograms
     _ <- checkText "an equation between the zeros is impossible" preludeContext "apart :: Id Float 0.0 (-0.0) -> Void\napart p = case p of {}\n"
+    assertRejected preludeContext ("an integer pattern cannot hide a later float clause", mixedLiteralFalse, "Type mismatch")
+    assertRejected preludeContext ("a float literal stays invalid in an integer column", invalidIntLiteral, "Type mismatch")
+    assertAccepted preludeContext ("integer and float patterns agree in clauses and a case", mixedLiteralTrue)
     testComputedFact preludeContext
+
+-- | the integer and float literals cannot share an integer pattern column.
+invalidIntLiteral :: Text
+invalidIntLiteral =
+    Text.unlines
+        [ "integerOnly :: Int -> Bool"
+        , "integerOnly 0 = True"
+        , "integerOnly 0.0 = False"
+        , "integerOnly _ = True"
+        ]
+
+-- | the clauses and case retain the first matching float result.
+mixedLiteralTrue :: Text
+mixedLiteralTrue =
+    Text.unlines
+        [ "mixed :: Float -> Bool"
+        , "mixed 0 | False = False"
+        , "mixed 0.0 = True"
+        , "mixed _ = False"
+        , ""
+        , "byCase :: Float -> Bool"
+        , "byCase value = case value of { 0 | False -> False; 0.0 -> True; _ -> False }"
+        , ""
+        , "clauseProof :: Id Bool (mixed 0.0) True"
+        , "clauseProof = Refl Bool True"
+        , "caseProof :: Id Bool (byCase 0.0) True"
+        , "caseProof = Refl Bool True"
+        , ""
+        , "nested :: Bool"
+        , "nested = case Just 0.0 of { Just 0 -> True; _ -> False }"
+        , "nestedProof :: Id Bool nested True"
+        , "nestedProof = Refl Bool True"
+        , ""
+        , "guarded :: Bool -> Bool"
+        , "guarded _ | 0 <- 0.0 = True"
+        , "guarded _ = False"
+        , "guardProof :: Id Bool (guarded False) True"
+        , "guardProof = Refl Bool True"
+        ]
+
+-- | the clauses compile the integer pattern before the matching float clause.
+mixedLiteralFalse :: Text
+mixedLiteralFalse =
+    Text.unlines
+        [ "mixed :: Float -> Bool"
+        , "mixed 0 | False = False"
+        , "mixed 0.0 = True"
+        , "mixed _ = False"
+        , ""
+        , "bad :: Id Bool (mixed 0.0) False"
+        , "bad = Refl Bool False"
+        ]
+
 
 -- | a function by clauses and the same function by a case, on two zeros that a comparison of numbers calls equal.
 zeros :: Text

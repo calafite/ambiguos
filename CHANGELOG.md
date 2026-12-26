@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+- Normalize integer patterns as float patterns when a match column admits the same float literal. Clause matrices no longer send `f 0.0` to a wildcard because an earlier `0` pattern was compiled separately; nested patterns and pattern guards retain the float literal after checking as well.
+
 - Let the Core read a recursive local function. `f n m = go m where { go Zero = n; go (Succ k) = go k }` was refused since every unread definition is an error. Such a function, also one of several that call each other and one inside another, becomes a definition of its own in the Core, with the variables that it captures as first arguments, so its type and its termination are checked by the rules for all definitions. A `partial` local definition stays unread.
 - Match a known text by its characters in compiled code. The simplifier compared it with literal branches only, so `f x (c : r) = 5; f _ _ = 0` gave `0` for `f 1 "bx"` after `compile` and `5` with `run`.
 - Compile a match below a `where` block whose definition has the number that the compiler gave to a hidden field. The compiler stopped with an internal error on such functions with two blocks.

@@ -14,6 +14,7 @@ import qualified Data.Map.Strict as Map
 import Data.Maybe (isJust)
 import qualified Data.Set as Set
 import qualified Data.Text as Text
+import FloatLiteral (floatFromNumber)
 import SourceResolution (resolveExpression)
 import Substitution (freeVariables, freeVariablesRhs, freeVariablesStmt, freshIdentifier, freshLocalIdentifier, patternBindings, statementBindings, substitute, substituteClause)
 
@@ -513,5 +514,7 @@ isFallback _ = False
 -- | compares constructor shape while ignoring binder names.
 sameShape :: Pattern -> Pattern -> Bool
 sameShape (PatCon a _) (PatCon b _) = a == b
-sameShape (PatLit a) (PatLit b) = a == b
+sameShape (PatLit (LitInt integer)) (PatLit (LitFloat floating)) = floatFromNumber (fromIntegral integer) == floating
+sameShape (PatLit (LitFloat floating)) (PatLit (LitInt integer)) = floating == floatFromNumber (fromIntegral integer)
+sameShape (PatLit left) (PatLit right) = left == right
 sameShape _ _ = False

@@ -1147,7 +1147,10 @@ bindNestedPattern context pattern ty = case normalizePattern pattern of
         pure (innerContext, refinements, PatAs name checked)
     PatLit literal -> do
         checkLiteralPattern context literal ty
-        pure (context, [], PatLit literal)
+        let effectiveLiteral = case (weakHeadNormalType context ty, literal) of
+                (PrimType PTFloat, LitInt number) -> LitFloat (floatFromNumber (fromIntegral number))
+                _ -> literal
+        pure (context, [], PatLit effectiveLiteral)
     PatCon (Identifier "Refl") children -> do
         let wTy = weakHeadNormalType context ty
         case unfoldApp wTy of
