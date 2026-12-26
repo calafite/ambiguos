@@ -23,6 +23,7 @@ import qualified Data.Text as Text
 import qualified Data.Text.IO as TextIO
 import Evaluation (evaluate, executeIO, quote)
 import Evaluation.Strict (StrictCost (..), StrictErasure (..), StrictEvalError (..), StrictValue (..), evalStrictClosedCounted, evalStrictClosedErased)
+import Evaluation.Value (skippedFieldMessage, skippedFieldName)
 import qualified Module
 import Parser (parseExpression, parseProgram)
 import Pretty (defaultPrettyConfig, prettyExpression)
@@ -61,6 +62,7 @@ testAccessFix preludeContext = do
     testLinearAccessFixSearch replBase
     testInconsistentContextAndCycle replBase
     testByRunErasedTypeAndSingleProofMatch replBase
+    testReplProofFieldsAndSkippedError replBase
 
 -- | extra declarations shared by accepted and refused surface probes.
 accessFixPreamble :: Text
@@ -1123,6 +1125,91 @@ testByRunErasedTypeAndSingleProofMatch replBase = do
             ]
         , "is a data field of a proof, fixed by an index and not kept at run time"
         )
+
+{- | interactive display reports skipped proof fields instead of printing the
+name as a value, terminates on looping partial proofs inside data constructors,
+and never shows an ill-typed runtime-reduced proof inside data.
+-}
+testReplProofFieldsAndSkippedError :: Context -> IO ()
+testReplProofFieldsAndSkippedError replBase = do
+    edgeCtx <-
+        checkText "repl edge cases" replBase $
+            Text.unlines
+                [ "accIndex :: (x :: Nat) -> Acc Nat NatLt x -> Nat"
+                , "accIndex x (AccIntro y _) = y"
+                , ""
+                , "badStep :: (x :: Nat) -> ((y :: Nat) -> NatLt y x -> Nat) -> Nat"
+                , "badStep x _ = accIndex x (natAcc x)"
+                , ""
+                , "badRead :: Bool"
+                , "badRead = natEq (Acc.fix Nat NatLt (\\_ -> Nat) badStep four (natAcc four)) four"
+                , ""
+                , "partial loopAcc :: {x :: Nat} -> Acc Nat NatLt x -> Acc Nat NatLt x"
+                , "loopAcc p = loopAcc p"
+                , ""
+                , "data AccBox :: Type where"
+                , "    MkAccBox :: Acc Nat NatLt Zero -> AccBox"
+                , ""
+                , "boxedLoop :: AccBox"
+                , "boxedLoop = MkAccBox (loopAcc (natAcc Zero))"
+                , ""
+                , "constFix :: Nat -> Nat"
+                , "constFix x = Acc.fix Nat NatLt (\\_ -> Nat) (\\_ _ -> Zero) x (natAcc x)"
+                , ""
+                , "data IdBox :: Type where"
+                , "    MkIdBox :: Id Nat (constFix Zero) (constFix Zero) -> IdBox"
+                , ""
+                , "idBoxVal :: IdBox"
+                , "idBoxVal = MkIdBox (Refl Nat (constFix Zero))"
+                , ""
+                , "data Cert :: Type where"
+                , "    MkCert :: (n :: Nat) -> Acc Nat NatLt n -> Cert"
+                , ""
+                , "certVal :: Cert"
+                , "certVal = MkCert (halfFix four) (loopAcc (natAcc (halfFix four)))"
+                ]
+    badReadExpr <- evalDisplay "badRead" edgeCtx "badRead"
+    assert (Set.member skippedFieldName (freeVariables badReadExpr)) ("badRead must report skipped field, got: " ++ Text.unpack (prettyExpression badReadExpr))
+    badReadIO <- evalIO "primIOPure badRead" edgeCtx "primIOPure badRead"
+    assert (badReadIO == Left (Text.pack skippedFieldMessage)) ("primIOPure badRead must report skipped field, got: " ++ show badReadIO)
+    boxedText <- prettyExpression <$> evalDisplay "boxedLoop" edgeCtx "boxedLoop"
+    assert (boxedText == "MkAccBox <proof>") ("boxedLoop printing gave: " ++ Text.unpack boxedText)
+    boxedFnText <- prettyExpression <$> evalDisplay "boxedLoop under lambda" edgeCtx "\\(n :: Nat) -> boxedLoop"
+    assert (boxedFnText == "\\(n :: Nat) -> MkAccBox <proof>") ("boxedLoop under lambda gave: " ++ Text.unpack boxedFnText)
+    boxedIO <- evalIO "primIOPure boxedLoop" edgeCtx "primIOPure boxedLoop"
+    assert (either (const False) (Text.isInfixOf "MkAccBox <proof>") boxedIO) ("primIOPure boxedLoop gave: " ++ show boxedIO)
+    accRecExpr <- evalDisplay "accRec partial" edgeCtx "accRec {Nat} {NatLt} {\\_ -> Nat} halfStep"
+    assert (Text.isInfixOf "Acc.fix" (prettyExpression accRecExpr)) ("accRec printing gave: " ++ Text.unpack (prettyExpression accRecExpr))
+    accRecIO <- evalIO "primIOPure accRec" edgeCtx "primIOPure {((x :: Nat) -> Acc Nat NatLt x -> Nat)} (accRec {Nat} {NatLt} {\\_ -> Nat} halfStep)"
+    assert (either (const False) (Text.isInfixOf functionResultNotice) accRecIO) ("primIOPure accRec gave: " ++ show accRecIO)
+    idBoxText <- prettyExpression <$> evalDisplay "idBoxVal" edgeCtx "idBoxVal"
+    assert (idBoxText == "MkIdBox <proof>") ("idBoxVal printing gave: " ++ Text.unpack idBoxText)
+    idBoxIO <- evalIO "primIOPure idBoxVal" edgeCtx "primIOPure idBoxVal"
+    assert (either (const False) (Text.isInfixOf "MkIdBox <proof>") idBoxIO) ("primIOPure idBoxVal gave: " ++ show idBoxIO)
+    certText <- prettyExpression <$> evalDisplay "certVal" edgeCtx "certVal"
+    assert (certText == "MkCert (Succ (Succ Zero)) <proof>") ("certVal printing gave: " ++ Text.unpack certText)
+    topProofText <- prettyExpression <$> evalDisplay "top-level proof" edgeCtx "Refl Nat (constFix Zero)"
+    assert (topProofText == "Refl Nat (constFix Zero)") ("top-level proof printing gave: " ++ Text.unpack topProofText)
+  where
+    evalDisplay label context source = do
+        expression <- orFail (label ++ " parse") (parseExpression source)
+        (elaborated, resultType, _) <- orFail (label ++ " elaboration") (synthesize context expression)
+        let shown = normalizeResult context resultType elaborated
+            text = prettyExpression shown
+        outcome <- timeout 5000000 (Exception.evaluate (Text.length text `seq` shown))
+        case outcome of
+            Just expr -> pure expr
+            Nothing -> assert False (label ++ " display timed out") >> pure shown
+    evalIO label context source = do
+        expression <- orFail (label ++ " parse") (parseExpression source)
+        (elaborated, _, _) <- orFail (label ++ " elaboration") (synthesize context expression)
+        outcome <- timeout 5000000 $ do
+            resultVal <- executeIO (evaluate (runtimeEnvironment context) elaborated)
+            let rendered = displayIOResult context defaultPrettyConfig elaborated resultVal
+            Exception.evaluate (either Text.length Text.length rendered `seq` rendered)
+        case outcome of
+            Just res -> pure res
+            Nothing -> assert False (label ++ " IO display timed out") >> pure (Left "timeout")
 
 -- | run an action inside a clean temporary directory under the system temp directory.
 withScratchDir :: String -> (FilePath -> IO a) -> IO a

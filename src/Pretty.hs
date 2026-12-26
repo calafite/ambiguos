@@ -493,6 +493,7 @@ parenthesizeIf False x = x
 
 prettyIdentifier :: Identifier -> Text
 prettyIdentifier i@(Identifier n)
+    | n == "<proof>" = n
     | isSymbolic i = "(" <> n <> ")"
     | otherwise = n
 

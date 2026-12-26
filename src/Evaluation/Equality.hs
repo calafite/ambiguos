@@ -347,15 +347,19 @@ rhsHasUnsolvedMeta (GuardedRhs guards body) = any guardHasUnsolvedMeta guards ||
     guardHasUnsolvedMeta (BoolGuard cond) = exprHasUnsolvedMeta cond
     guardHasUnsolvedMeta (PatGuard _ scrut) = exprHasUnsolvedMeta scrut
 
+{- | tells whether guarded results and local definitions mention an unsolved
+hole or metavariable.
+-}
+guardedResultHasUnsolvedMeta :: [GuardedRhs] -> [Statement] -> Bool
+guardedResultHasUnsolvedMeta rhss wheres = any rhsHasUnsolvedMeta rhss || any statementHasUnsolvedMeta wheres
+
 -- | tells whether a function clause mentions an unsolved hole or metavariable.
 clauseHasUnsolvedMeta :: Clause -> Bool
-clauseHasUnsolvedMeta (Clause _ _ rhss wheres) =
-    any rhsHasUnsolvedMeta rhss || any statementHasUnsolvedMeta wheres
+clauseHasUnsolvedMeta (Clause _ _ rhss wheres) = guardedResultHasUnsolvedMeta rhss wheres
 
 -- | tells whether a case branch mentions an unsolved hole or metavariable.
 branchHasUnsolvedMeta :: CaseBranch -> Bool
-branchHasUnsolvedMeta (CaseBranch _ rhss wheres) =
-    any rhsHasUnsolvedMeta rhss || any statementHasUnsolvedMeta wheres
+branchHasUnsolvedMeta (CaseBranch _ rhss wheres) = guardedResultHasUnsolvedMeta rhss wheres
 
 -- | tells whether a local statement mentions an unsolved hole or metavariable.
 statementHasUnsolvedMeta :: Statement -> Bool

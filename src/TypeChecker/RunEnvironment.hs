@@ -19,18 +19,35 @@ module TypeChecker.RunEnvironment (
     reachesAccessFix,
     valueHoldsFunction,
     proofConstructorTable,
+    maskProofFields,
+    proofPlaceholderName,
 ) where
 
-import AST (AccessConstant (..), BindingKey, CaseBranch (..), Clause (..), Expression (..), Guard (..), GuardedRhs (..), Identifier, Statement (..), bindingKey, quotientArity)
+import AST
+    ( AccessConstant (..)
+    , BindingKey
+    , CaseBranch (..)
+    , Clause (..)
+    , Expression (..)
+    , Guard (..)
+    , GuardedRhs (..)
+    , Identifier (..)
+    , Statement (..)
+    , Visibility (..)
+    , bindingKey
+    , quotientArity
+    )
 import qualified Data.Map.Lazy as Map
 import Data.Set (Set)
 import qualified Data.Set as Set
+import qualified Data.Text as Text
 import Evaluation (evaluate, normalize, quote)
-import Evaluation.Value (Environment, Neutral (..), Value (..), erasingCasts, insertVar, withProofConstructors)
+import Evaluation.Value (Environment, Neutral (..), Value (..), blockedOnSkippedField, emptyEnvironment, erasingCasts, insertVar, skippedFieldName, withProofConstructors)
 import Substitution (freeVariables)
-import TypeChecker.Irrelevance (isProposition)
+import TypeChecker.Irrelevance (declaresProposition, isProposition)
+import TypeChecker.Meta (stripLocated)
 import TypeChecker.ProofErasure (soleProofConstructors)
-import TypeChecker.Types (Context (..), resolveAlias)
+import TypeChecker.Types (Context (..), DataInfo (..), extendContextType, resolveAlias, weakHeadNormalType)
 
 {- | the environment in which an expression of the given type is brought to the form that is shown.
 
@@ -44,21 +61,113 @@ resultEnvironment context resultType
 
 {- | brings an expression of the given type to the form shown in an interactive session.
 
-a proof is normalized in the checker environment. an expression that cannot reach
-accessibility recursion through its names is normalized in the runtime environment
-as before. an expression that can reach it is run; if the value holds no function,
-that value is shown, and otherwise the expression is normalized in the checker
-environment where accessibility recursion never unfolds.
+a proof is normalized in the checker environment. a data expression is evaluated
+in the display environment where proof fields of data constructors become the
+proof placeholder without being forced. a value waiting on a skipped proof field
+is returned as the skipped-field variable so the session reports the error. an
+expression that can reach accessibility recursion falls back to the checker
+environment when its value holds a function.
 -}
 normalizeResult :: Context -> Expression -> Expression -> Expression
 normalizeResult context resultType expression
     | isProposition context resultType = normalize (contextEnv context) expression
-    | not (reachesAccessFix context expression) = normalize (runtimeEnvironment context) expression
-    | otherwise =
-        let value = evaluate (runtimeEnvironment context) expression
-         in if valueHoldsFunction context value
-                then normalize (contextEnv context) expression
-                else quote Set.empty value
+    | blockedOnSkippedField value = Variable skippedFieldName
+    | reachesAccessFix context expression && valueHoldsFunction context value =
+        normalize (contextEnv context) expression
+    | otherwise = quote Set.empty value
+  where
+    value = evaluate (displayEnvironment context) expression
+
+{- | the environment used for interactive display of data values.
+behaves like the runtime environment, except every data constructor that stores
+at least one proposition-typed field replaces those fields with the proof
+placeholder without forcing them.
+-}
+displayEnvironment :: Context -> Environment
+displayEnvironment context = environment
+  where
+    proofCtors = proofFieldConstructors context
+    base0 = withProofConstructors (proofConstructorTable context) (erasingCasts (contextRuntimeEnv context))
+    base1 = Map.foldrWithKey (\name specs env -> insertVar name (wrappedDataConstructor name specs) env) base0 proofCtors
+    base =
+        Map.foldrWithKey
+            ( \alias target env -> case Map.lookup target proofCtors of
+                Just specs -> insertVar alias (wrappedDataConstructor target specs) env
+                Nothing -> env
+            )
+            base1
+            (contextAliases context)
+    environment = foldr bind base (Map.toList (contextValues context))
+    -- evaluates one definition in the finished display environment, tying the knot for recursion.
+    bind (name, body)
+        | isSelfReference name body = id
+        | otherwise = insertVar name (evaluate environment body)
+
+-- | placeholder name shown for erased proof fields inside displayed data constructors.
+proofPlaceholderName :: Identifier
+proofPlaceholderName = Identifier "<proof>"
+
+-- | placeholder semantic value for erased proof fields inside displayed data constructors.
+proofPlaceholderValue :: Value
+proofPlaceholderValue = VNeutral (NVar proofPlaceholderName)
+
+{- | replaces proposition-typed fields of data constructors in a runtime value
+with the proof placeholder without forcing those fields.
+-}
+maskProofFields :: Context -> Value -> Value
+maskProofFields context = go
+  where
+    proofCtors = proofFieldConstructors context
+    go value = case value of
+        VCon constructor args ->
+            case Map.lookup (resolveAlias context constructor) proofCtors of
+                Just specs -> VCon constructor (maskArgs specs args)
+                Nothing -> VCon constructor [(vis, go arg) | (vis, arg) <- args]
+        VGlued neutral unfolded -> VGlued neutral (go unfolded)
+        other -> other
+    maskArgs _ [] = []
+    maskArgs [] ((vis, arg) : rest) = (vis, go arg) : maskArgs [] rest
+    maskArgs ((_, isProof) : moreSpecs) ((vis, arg) : rest) =
+        let masked = if isProof then proofPlaceholderValue else go arg
+         in (vis, masked) : maskArgs moreSpecs rest
+
+-- | data constructors that hold at least one proposition-typed parameter, with visibility and proof flag per parameter.
+proofFieldConstructors :: Context -> Map.Map Identifier [(Visibility, Bool)]
+proofFieldConstructors context =
+    Map.fromList
+        [ (constructor, specs)
+        | info <- Map.elems (contextData context)
+        , not (declaresProposition context info)
+        , (constructor, _) <- dataConstructors info
+        , Just constructorType <- [Map.lookup constructor (contextTypes context)]
+        , let specs = parameterProofFlags context constructorType
+        , any snd specs
+        ]
+
+{- | one visibility and proof flag per parameter of a constructor type in
+application order, true when that parameter lives in the proposition sort.
+-}
+parameterProofFlags :: Context -> Expression -> [(Visibility, Bool)]
+parameterProofFlags context declared = case stripLocated (weakHeadNormalType context declared) of
+    Pi visibility binder domain codomain ->
+        (visibility, isProposition context domain)
+            : parameterProofFlags (extendContextType binder domain context) codomain
+    _ -> []
+
+{- | builds a semantic constructor function that skips every proposition-typed
+argument and stores the proof placeholder in its slot.
+-}
+wrappedDataConstructor :: Identifier -> [(Visibility, Bool)] -> Value
+wrappedDataConstructor constructor specs =
+    evaluate baseEnv (foldr wrap body indexed)
+  where
+    indexed = zip [0 :: Int ..] specs
+    paramName idx = Identifier ("proofField#" <> Text.pack (show idx))
+    wrap (idx, (vis, _)) inner = Lambda vis (paramName idx) Nothing inner
+    argExpr (idx, (vis, isProof)) =
+        (vis, if isProof then Variable proofPlaceholderName else Variable (paramName idx))
+    body = foldl (\acc (vis, arg) -> Application vis acc arg) (Variable constructor) (map argExpr indexed)
+    baseEnv = insertVar constructor (VCon constructor []) emptyEnvironment
 
 {- | the environment that programs are run in.
 
@@ -71,7 +180,7 @@ runtimeEnvironment context = environment
   where
     base = withProofConstructors (proofConstructorTable context) (erasingCasts (contextRuntimeEnv context))
     environment = foldr bind base (Map.toList (contextValues context))
-    -- | evaluates one definition in the finished environment, which ties the knot for recursive definitions.
+    -- evaluates one definition in the finished environment, which ties the knot for recursive definitions.
     bind (name, body)
         | isSelfReference name body = id
         | otherwise = insertVar name (evaluate environment body)
@@ -122,6 +231,7 @@ valueHoldsFunction context value = case value of
     VId typeA left right -> any (valueHoldsFunction context) [typeA, left, right]
     VRefl typeA point -> any (valueHoldsFunction context) [typeA, point]
     VPrimQuotient constant args -> length args < quotientArity constant || any (valueHoldsFunction context) args
+    VNeutral (NVar name) | name == proofPlaceholderName -> False
     VNeutral neutral -> not (neutralIsDatatype context neutral)
     VGlued NLocal{} _ -> True
     VGlued _ unfolded -> valueHoldsFunction context unfolded
