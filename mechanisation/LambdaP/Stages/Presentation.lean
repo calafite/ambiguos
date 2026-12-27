@@ -928,10 +928,11 @@ theorem sourceCode_dagger {T : Signature} (fam : T.families = (load B r).sig.fam
 depth. -/
 theorem sourceCode_step {T : Signature} (fam : T.families = (load B r).sig.families)
     {p : Nat} {d : Partial} (here : member M p = some d)
-    (_bounded : ∀ q, blockOf r q ≤ r.length) (j : Nat) (t : Tm) :
+    (bounded : ∀ q, blockOf r q ≤ r.length) (j : Nat) (t : Tm) :
     erase T (t.close (step aux k r M j)) =
       (sourceCode B (.partials M :: r) t).map
         (Expr.mapNames (placeName aux (stepDepth k (.partials M :: r) p j))) := by
+  have _ : blockOf r p ≤ r.length := bounded p
   exact Vector.sourceCode_step (aux := aux) (k := fun _ => k)
     (β := blockOf (.partials M :: r)) fam (fun _ _ => rfl) here j t
 
