@@ -688,9 +688,9 @@ theorem simulation {program : Program} (formed : program.WellFormed) {k env e s 
   exact ⟨v', evaluation, weaker.changeBlock⟩
 
 /-- removing the depth-zero globals only removes runs. -/
-theorem Eval.restore {program : Program} {k env e s u v}
-    (run : Eval (program.target k true) env e s u v) :
-    Eval (program.target k false) env e s u v := by
+theorem Eval.vectorRestore {program : Program} {k env e s u v}
+    (run : Eval (program.vectorTarget k true) env e s u v) :
+    Eval (program.vectorTarget k false) env e s u v := by
   induction run with
   | var found => exact .var found
   | lam => exact .lam
@@ -715,6 +715,12 @@ theorem Eval.restore {program : Program} {k env e s u v}
   | jay _ ih => exact .jay ih
   | prim _ ground table ih => exact .prim ih ground table
   | hprim _ _ a b => exact .hprim a b
+
+/-- removing scalar depth-zero globals only removes runs. -/
+theorem Eval.restore {program : Program} {k env e s u v}
+    (run : Eval (program.target k true) env e s u v) :
+    Eval (program.target k false) env e s u v := by
+  exact Eval.vectorRestore (k := fun _ => k) run
 
 /-- the paper's statement: a closed run with a ground result is reproduced,
 result and cost, by every unrolling at least as deep as its unfolding count. -/
