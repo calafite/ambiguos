@@ -263,6 +263,16 @@ testRegressions prelude = do
                 ]
             , runGroup
                 prelude
+                "class parameters in defaults of instances"
+                ""
+                [ Accepts "class Wrap a where\n    point :: a\n    wrap :: a -> Maybe a = \\(x :: a) -> Just x\ninstance Wrap Bool where\n    point = True\nuse :: Id (Maybe Bool) (wrap True) (Just True)\nuse = Refl (Maybe Bool) (Just True)"
+                , Accepts "class Wrap a where\n    point :: a\n    wrap :: a -> Maybe a = \\x -> Just {a} x\ninstance Wrap Bool where\n    point = True\nuse :: Id (Maybe Bool) (wrap True) (Just True)\nuse = Refl (Maybe Bool) (Just True)"
+                , Accepts "class Wrap a where\n    point :: a\n    wrap :: a -> Maybe a = \\(x :: a) -> Just x\ninstance Wrap (List a) where\n    point = []\nuse :: Id (Maybe (List Bool)) (wrap [True]) (Just [True])\nuse = Refl (Maybe (List Bool)) (Just [True])"
+                , Accepts "class Wrap b where\n    point :: b\n    wrap :: b -> Maybe b = \\(x :: b) -> Just x\ninstance Wrap (List a) where\n    point = []\nuse :: Id (Maybe (List Bool)) (wrap [True]) (Just [True])\nuse = Refl (Maybe (List Bool)) (Just [True])"
+                , Rejects "class Wrap a where\n    point :: a\n    wrap :: a -> Maybe a = \\(x :: a) -> Just x\ninstance Wrap Bool where\n    point = True\nuse :: Id (Maybe Bool) (wrap True) (Just False)\nuse = Refl (Maybe Bool) (Just False)"
+                ]
+            , runGroup
+                prelude
                 "aliases and records"
                 recordSetup
                 [ Evaluates "fst same" "1"

@@ -431,6 +431,20 @@ checkClassDeclarationResolved context name superclasses rawParams rawFields = do
                 _ -> "super"
          in Identifier ("_super_" <> unIdentifier name <> "_" <> Text.pack (show idx) <> "_" <> supHead)
 
+-- | where the body of a method of an instance comes from.
+data MethodSource
+    = WrittenMethod Expression
+    | InheritedDefault Expression
+
+{- | gives the body of a method the names of the instance that it belongs to.
+a written body knows the type variables of the instance by their spelling. a default was written in the
+class, so it mentions the parameters of the class, and the arguments of the instance take their place.
+-}
+methodInScope :: Context -> Expression -> (Expression -> Expression) -> MethodSource -> Expression
+methodInScope context signature substituteParameters source = case source of
+    WrittenMethod body -> nameSignatureParameters context signature body
+    InheritedDefault body -> substituteParameters body
+
 {- | checks an instance with its own binding available during field resolution.
 recursive method references remain valid only when termination checks succeed.
 -}
@@ -451,8 +465,8 @@ checkInstanceDeclaration context className headType methods = do
     orderedMethods <-
         traverse
             ( \f -> case Map.lookup (recordFieldName f) supplied of
-                Just value -> Right (recordFieldName f, value)
-                Nothing -> maybe (Left (plainDiagnostic (UnknownField (recordFieldName f) className))) (Right . (,) (recordFieldName f)) (Map.lookup (recordFieldName f) defaults)
+                Just value -> Right (recordFieldName f, WrittenMethod value)
+                Nothing -> maybe (Left (plainDiagnostic (UnknownField (recordFieldName f) className))) (Right . (,) (recordFieldName f) . InheritedDefault) (Map.lookup (recordFieldName f) defaults)
             )
             methodFields
     let instanceName = Identifier ("instance_" <> unIdentifier className <> "_" <> prettyExpression headType)
@@ -472,8 +486,8 @@ checkInstanceDeclaration context className headType methods = do
         (binders, targetApp, instCtx) <- peelInstanceBinders selfContext elabInstanceType
         let (_, classArgs) = unfoldApp (weakHeadNormalType instCtx targetApp)
             substParams = substituteAll (Map.fromList (zip [p | (_, p, _) <- recordParams info] [arg | (_, arg) <- classArgs]))
-            methodMap = Map.fromList orderedMethods
-        resolvedFields <- traverse (resolveOrCheckField instCtx elabInstanceType substParams methodMap superNames) (recordFields info)
+            methodMap = Map.fromList [(name, methodInScope instCtx elabInstanceType substParams source) | (name, source) <- orderedMethods]
+        resolvedFields <- traverse (resolveOrCheckField instCtx substParams methodMap superNames) (recordFields info)
         let conApplied = foldl (Application Implicit) (Variable (recordConName info)) [arg | (_, arg) <- classArgs]
             dictBody = foldl (Application Explicit) conApplied resolvedFields
             fullDict = foldr (\(vis, p, ty) acc -> Lambda vis p (Just ty) acc) dictBody binders
@@ -508,12 +522,12 @@ checkInstanceDeclaration context className headType methods = do
                 { contextInstances = Map.insertWith (\new old -> old ++ new) className [instanceName] (contextInstances updated)
                 }
   where
-    resolveOrCheckField instCtx signature substParams methodMap superNames (RecordField fName fType) = do
+    resolveOrCheckField instCtx substParams methodMap superNames (RecordField fName fType) = do
         expectedFieldType <- zonk (substParams fType)
         if Set.member fName superNames
             then resolveInstance instCtx expectedFieldType
             else case Map.lookup fName methodMap of
-                Just rawBody -> checkElab instCtx (nameSignatureParameters instCtx signature rawBody) expectedFieldType
+                Just body -> checkElab instCtx body expectedFieldType
                 Nothing -> throwError (UnknownField fName className)
 
     peelInstanceBinders ctx ty = do
