@@ -2,7 +2,7 @@
 
 -- author: Walter Linhares
 -- created: 2026-11-16
--- modified: 2026-12-26
+-- modified: 2026-12-27
 
 module TypeChecker.Types (
     Goal (..),
@@ -164,6 +164,8 @@ data TypeError
     | CannotMatchOnNonDataType Expression
     | ExpectedDataType Expression
     | UnknownField Identifier Identifier
+    | -- | a method reference before its declaration, with the containing class.
+      MethodDeclaredLater Identifier Identifier
     | MissingField Identifier Identifier
     | DuplicateField Identifier Identifier
     | NestedFieldInLiteral Identifier Identifier

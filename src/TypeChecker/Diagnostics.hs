@@ -2,7 +2,7 @@
 
 -- author: Walter Linhares
 -- created: 2026-11-16
--- modified: 2026-12-26
+-- modified: 2026-12-27
 
 module TypeChecker.Diagnostics (
     renderGoals,
@@ -271,6 +271,8 @@ renderTypeError rawMetaNames typeError =
                 "Expected a record/data value, but encountered: " <> exprText term
             UnknownField (Identifier field) (Identifier recName) ->
                 "Unknown field '" <> field <> "' on record '" <> recName <> "'"
+            MethodDeclaredLater (Identifier methodName) (Identifier className) ->
+                "Method '" <> methodName <> "' is declared later in class '" <> className <> "'"
             MissingField (Identifier field) (Identifier recName) ->
                 "Missing field '" <> field <> "' in a literal of record '" <> recName <> "'"
             DuplicateField (Identifier field) (Identifier recName) ->

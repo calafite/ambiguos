@@ -2,7 +2,7 @@
 
 -- author: Walter Linhares
 -- created: 2026-11-29
--- modified: 2026-12-26
+-- modified: 2026-12-27
 
 module Regressions (
     testRegressions,
@@ -26,11 +26,13 @@ import qualified Data.Text.IO as TextIO
 import Evaluation (Value (..), evaluate, quote)
 import qualified Module
 import Parser (parseExpressionWith, parseProgramWith)
+import Pretty (prettyExpression)
 import Repl.Load (renderModuleErrorWithSource)
 import System.Directory (createDirectoryIfMissing, createFileLink, getTemporaryDirectory, removePathForcibly)
 import System.Exit (exitFailure)
 import TypeChecker (Context (..), TypeDiagnostic (..), checkStatements, emptyContext, synthesize)
 import TypeChecker.Declarations.Data (checkDataDeclaration)
+import TypeChecker.Diagnostics (renderTypeDiagnostic)
 import TypeChecker.Meta (orderedMetaIds)
 import TypeChecker.RunEnvironment (runtimeEnvironment)
 import TypeChecker.Types (TypeError (..), UnivConstraint (..))
@@ -41,6 +43,7 @@ data Probe
     | Total Text
     | Accepts Text
     | Rejects Text
+    | HasStoredType Identifier Text
     | RejectsExpression Text
     | RejectsWith Text Text
     | Stuck Text
@@ -50,7 +53,7 @@ tryDefine :: Context -> Text -> Either String Context
 tryDefine context source = case parseProgramWith (contextFixities context) source of
     Left err -> Left ("parse error: " ++ show err)
     Right statements -> case checkStatements context statements of
-        Left err -> Left ("type error: " ++ show err)
+        Left err -> Left ("type error: " ++ show err ++ "\n" ++ Text.unpack (renderTypeDiagnostic Nothing Nothing err))
         Right (updated, _, _) -> Right updated
 
 -- | parses, elaborates, and evaluates an expression as a run in the given context does.
@@ -77,6 +80,11 @@ runProbe context probe = case probe of
             pure [Text.unpack source ++ " threw " ++ show err | Left err <- [outcome]]
     Accepts source -> pure [Text.unpack source ++ " should be accepted: " ++ err | Left err <- [tryDefine context source]]
     Rejects source -> pure [Text.unpack source ++ " should be rejected" | Right _ <- [tryDefine context source]]
+    HasStoredType name expected -> case Map.lookup name (contextTypes context) of
+        Nothing -> pure [Text.unpack (unIdentifier name) ++ " has no stored type"]
+        Just actual
+            | prettyExpression actual == expected -> pure []
+            | otherwise -> pure [Text.unpack (unIdentifier name) ++ " has stored type " ++ Text.unpack (prettyExpression actual) ++ ", expected " ++ Text.unpack expected]
     Stuck source -> case tryEval context source of
         Right (VPrimOp _ _) -> pure []
         Right other -> pure [Text.unpack source ++ " should stay stuck, got " ++ renderValue other]
@@ -239,6 +247,48 @@ testRegressions prelude = do
                 , Accepts "symUse :: Id Nat Zero Zero\nsymUse = symmetry (Refl Nat Zero)"
                 , Accepts "transUse :: Id Nat Zero Zero\ntransUse = transitivity (Refl Nat Zero) (Refl Nat Zero)"
                 , Accepts "congUse :: Id Nat (Succ Zero) (Succ Zero)\ncongUse = congruence Succ (Refl Nat Zero)"
+                ]
+            , runGroup
+                prelude
+                "dependent class law type"
+                "class Law a where\n    op :: a -> a\n    law :: (x :: a) -> Id a (op x) x"
+                [ HasStoredType (Identifier "law") "{a :: Type} -> {{record :: Law a}} -> (x :: a) -> Id a (record.op x) x"
+                , Accepts "instance Law Bool where\n    op x = x\n    law x = Refl Bool x\nproof :: Id Bool (op True) True\nproof = law True"
+                ]
+            , runGroup
+                prelude
+                "later class method references"
+                ""
+                [ RejectsWith "class Early a where\n    law :: (x :: a) -> Id a (op x) x\n    op :: a -> a" "'op' is declared later"
+                , Accepts "class UnknownNameLaw a where\n    law :: (x :: a) -> Id a (opp x) x\n    op :: a -> a"
+                , Accepts "class ShadowedLater a where\n    law :: (op :: a -> a) -> (x :: a) -> Id a (op x) x\n    op :: a -> a"
+                ]
+            , runGroup
+                prelude
+                "dependent class law instances"
+                ""
+                [ Rejects "class Law a where\n    op :: a -> a\n    law :: (x :: a) -> Id a (op x) x\ninstance Law Bool where\n    op x = not x\n    law x = Refl Bool x"
+                , Accepts "class PairLaw a where\n    firstOp :: a -> a\n    secondOp :: a -> a\n    law :: (x :: a) -> Id a (firstOp (secondOp x)) x\ninstance PairLaw Bool where\n    firstOp x = x\n    secondOp x = x\n    law x = Refl Bool x"
+                , Accepts "class ChainLaw a where\n    chainOp :: a -> a\n    firstLaw :: (x :: a) -> Id a (chainOp x) x\n    secondLaw :: (x :: a) -> Id (Id a (chainOp x) x) (firstLaw x) (firstLaw x)\ninstance ChainLaw Bool where\n    chainOp x = x\n    firstLaw x = Refl Bool x\n    secondLaw x = Refl (Id Bool x x) (Refl Bool x)"
+                , Accepts "class BaseLaw a where\n    baseOp :: a -> a\ninstance BaseLaw Bool where\n    baseOp x = x\nclass BaseLaw a => DerivedLaw a where\n    derivedLaw :: (x :: a) -> Id a (baseOp x) x\ninstance DerivedLaw Bool where\n    derivedLaw x = Refl Bool x"
+                , Rejects "class FalseBaseLaw a where\n    falseBaseOp :: a -> a\ninstance FalseBaseLaw Bool where\n    falseBaseOp x = not x\nclass FalseBaseLaw a => FalseDerivedLaw a where\n    falseDerivedLaw :: (x :: a) -> Id a (falseBaseOp x) x\ninstance FalseDerivedLaw Bool where\n    falseDerivedLaw x = Refl Bool x"
+                , Accepts "class ParamLaw a where\n    paramOp :: a -> a\n    paramLaw :: (x :: a) -> Id a (paramOp x) x\ninstance ParamLaw Bool where\n    paramOp x = x\n    paramLaw x = Refl Bool x\ninstance ParamLaw a => ParamLaw (List a) where\n    paramOp values = values\n    paramLaw values = Refl _ values"
+                , Rejects "class FalseParamLaw a where\n    falseParamOp :: a -> a\n    falseParamLaw :: (x :: a) -> Id a (falseParamOp x) x\ninstance FalseParamLaw a => FalseParamLaw (List a) where\n    falseParamOp values = []\n    falseParamLaw values = Refl _ values"
+                , Accepts "class HigherLaw (f :: Type -> Type) where\n    higherOp :: f Nat -> f Nat\n    higherLaw :: (x :: f Nat) -> Id (f Nat) (higherOp x) x\ninstance HigherLaw List where\n    higherOp values = values\n    higherLaw values = Refl (List Nat) values"
+                , Accepts "class ShadowLaw a where\n    shadowOp :: a -> a\n    shadowLaw :: (x :: a) -> Id a (shadowOp x) x\ninstance ShadowLaw Bool where\n    shadowOp x = x\n    shadowLaw shadowOp = Refl Bool shadowOp"
+                , Rejects "class ShadowFalse a where\n    falseOp :: a -> a\n    falseLaw :: (x :: a) -> Id a (falseOp x) x\ninstance ShadowFalse Bool where\n    falseOp x = not x\n    falseLaw falseOp = Refl Bool falseOp"
+                , Rejects "class RecursiveLaw a where\n    recursiveOp :: a -> a\n    recursiveLaw :: (x :: a) -> Id a (recursiveOp x) x\ninstance RecursiveLaw Bool where\n    recursiveOp x = not x\n    recursiveLaw x = recursiveLaw x"
+                , Rejects "class MutualLaw a where\n    mutualOp :: a -> a\n    firstLaw :: (x :: a) -> Id a (mutualOp x) x\n    secondLaw :: (x :: a) -> Id a (mutualOp x) x\ninstance MutualLaw Bool where\n    mutualOp x = not x\n    firstLaw x = secondLaw x\n    secondLaw x = firstLaw x"
+                , Rejects "class HelperLaw a where\n    helperOp :: a -> a\n    helperLaw :: (x :: a) -> Id a (helperOp x) x\nhelper :: {{d :: HelperLaw Bool}} -> (x :: Bool) -> Id Bool (d.helperOp x) x\nhelper d x = d.helperLaw x\ninstance HelperLaw Bool where\n    helperOp x = not x\n    helperLaw x = helper x"
+                , Rejects "class MethodName (op :: Type) where\n    op :: op -> op\n    law :: (x :: op) -> Id op (op x) x\ninstance MethodName Bool where\n    op x = not x\n    law x = Refl Bool x"
+                ]
+            , runGroup
+                prelude
+                "dependent class law defaults"
+                ""
+                [ Accepts "class DefaultGiven a where\n    op :: a -> a\n    law :: (x :: a) -> Id a (op x) x\n    twice :: a -> a = \\x -> op (op x)\ninstance DefaultGiven Bool where\n    op x = x\n    law x = Refl Bool x\nproof :: Id Bool (twice True) True\nproof = law True"
+                , Rejects "class DefaultLawOk a where\n    op :: a -> a\n    law :: (x :: a) -> Id a (op x) x = \\x -> Refl _ x\ninstance DefaultLawOk Bool where\n    op x = x\nproof :: Id Bool True True\nproof = law True"
+                , Rejects "class FalseDefaultOp a where\n    op :: Bool -> Bool = \\x -> not x\n    law :: (x :: Bool) -> Id Bool (op x) x\ninstance FalseDefaultOp Nat where\n    law x = Refl Bool x"
                 ]
             , runGroup
                 prelude

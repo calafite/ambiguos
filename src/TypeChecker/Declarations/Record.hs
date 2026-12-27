@@ -2,7 +2,7 @@
 
 -- author: Walter Linhares
 -- created: 2026-11-29
--- modified: 2026-12-26
+-- modified: 2026-12-27
 
 module TypeChecker.Declarations.Record (
     checkRecordDeclaration,
@@ -381,7 +381,12 @@ checkClassDeclarationResolved context name superclasses rawParams rawFields = do
                 let placeholderType = foldr (\(vis, p, ty) codom -> Pi vis p ty codom) (Universe TypeLevel) paramBinders
                     ctxWithClass = extendContextType name placeholderType paramCtx
                 elabSups <- traverse (fmap fst . checkIsType ctxWithClass) superclasses
-                elabFlds <- traverse (\(RecordField mName mType) -> RecordField mName <$> elaborateDeclaredType paramCtx mType) rawFields
+                let scopedSuperFields =
+                        [ RecordField (superFieldName idx supType) supType
+                        | (idx, supType) <- zip [0 :: Int ..] elabSups
+                        ]
+                    methodContext = foldl extendClassField paramCtx scopedSuperFields
+                elabFlds <- elaborateClassFields methodContext rawFields
                 rawParamsFinal <- traverse (defaultParamKind paramCtx) paramBinders
                 solveUnivConstraints
                 finalParams <- traverse (\(vis, p, k) -> (,,) vis p <$> zonk k) rawParamsFinal
@@ -398,6 +403,7 @@ checkClassDeclarationResolved context name superclasses rawParams rawFields = do
             { contextClassSuperclasses = Map.insert name (map recordFieldName superFields) (contextClassSuperclasses updated)
             }
   where
+    -- | elaborates class parameters in order and extends the context for later kinds.
     elaborateClassParams ctx [] = pure ([], ctx)
     elaborateClassParams ctx ((vis, p, mKind) : rest) = do
         kindExpr <- case mKind of
@@ -406,10 +412,31 @@ checkClassDeclarationResolved context name superclasses rawParams rawFields = do
         (restBinders, finalCtx) <- elaborateClassParams (extendContextType p kindExpr ctx) rest
         pure ((vis, p, kindExpr) : restBinders, finalCtx)
 
+    -- | defaults an unresolved parameter kind to the type universe.
     defaultParamKind ctx (vis, p, kindExpr) = do
         fixedKind <- defaultKindMetas ctx kindExpr
         pure (vis, p, fixedKind)
 
+    -- | elaborates method types under earlier methods and superclass fields.
+    elaborateClassFields _ [] = pure []
+    elaborateClassFields ctx (RecordField fieldName fieldType : rest) = do
+        let referencedNames = freeVariables fieldType
+            laterMethods =
+                [ recordFieldName laterField
+                | laterField <- rest
+                , Set.member (recordFieldName laterField) referencedNames
+                ]
+        case laterMethods of
+            laterMethod : _ -> throwError (MethodDeclaredLater laterMethod name)
+            [] -> do
+                elaboratedType <- elaborateDeclaredType ctx fieldType
+                elaboratedRest <- elaborateClassFields (extendClassField ctx (RecordField fieldName elaboratedType)) rest
+                pure (RecordField fieldName elaboratedType : elaboratedRest)
+
+    -- | adds one class field type to the context without a value.
+    extendClassField ctx (RecordField fieldName fieldType) = extendContextType fieldName fieldType ctx
+
+    -- | replaces unresolved universe metavariables with the type universe.
     defaultKindMetas ctx expr = do
         z <- zonk expr
         case z of
@@ -425,6 +452,7 @@ checkClassDeclarationResolved context name superclasses rawParams rawFields = do
                 Application vis <$> defaultKindMetas ctx f <*> defaultKindMetas ctx a
             other -> pure other
 
+    -- | creates the hidden field name for a superclass dictionary.
     superFieldName idx supType =
         let supHead = case fst (unfoldApp supType) of
                 Variable n -> unIdentifier n
@@ -487,7 +515,8 @@ checkInstanceDeclaration context className headType methods = do
         let (_, classArgs) = unfoldApp (weakHeadNormalType instCtx targetApp)
             substParams = substituteAll (Map.fromList (zip [p | (_, p, _) <- recordParams info] [arg | (_, arg) <- classArgs]))
             methodMap = Map.fromList [(name, methodInScope instCtx elabInstanceType substParams source) | (name, source) <- orderedMethods]
-        resolvedFields <- traverse (resolveOrCheckField instCtx substParams methodMap superNames) (recordFields info)
+        resolvedFieldEntries <- resolveFields instCtx substParams methodMap superNames Map.empty (recordFields info)
+        let resolvedFields = map snd resolvedFieldEntries
         let conApplied = foldl (Application Implicit) (Variable (recordConName info)) [arg | (_, arg) <- classArgs]
             dictBody = foldl (Application Explicit) conApplied resolvedFields
             fullDict = foldr (\(vis, p, ty) acc -> Lambda vis p (Just ty) acc) dictBody binders
@@ -496,6 +525,7 @@ checkInstanceDeclaration context className headType methods = do
         zonkedDict <- zonk fullDict
         zonkedType <- zonk elabInstanceType
         zonkedFields <- traverse zonk resolvedFields
+        zonkedFieldTypes <- traverse (zonk . fst) resolvedFieldEntries
         rawFacts <- gets elabRunFacts
         zonkedFacts <- traverse (\(factName, factExpr, steps) -> (,,) factName <$> zonk factExpr <*> pure steps) rawFacts
         case classArgs of
@@ -510,7 +540,7 @@ checkInstanceDeclaration context className headType methods = do
                         ]
                     )
         if selfReferential
-            then checkInstanceTerminationElab instCtx instanceName projections zonkedType (zip3 (map recordFieldName (recordFields info)) (map (substParams . recordFieldType) (recordFields info)) zonkedFields)
+            then checkInstanceTerminationElab instCtx instanceName projections zonkedType (zip3 (map recordFieldName (recordFields info)) zonkedFieldTypes zonkedFields)
             else checkTerminationElab context instanceName zonkedType zonkedDict
         let baseUpdated =
                 if selfReferential
@@ -522,13 +552,20 @@ checkInstanceDeclaration context className headType methods = do
                 { contextInstances = Map.insertWith (\new old -> old ++ new) className [instanceName] (contextInstances updated)
                 }
   where
-    resolveOrCheckField instCtx substParams methodMap superNames (RecordField fName fType) = do
-        expectedFieldType <- zonk (substParams fType)
-        if Set.member fName superNames
-            then resolveInstance instCtx expectedFieldType
-            else case Map.lookup fName methodMap of
-                Just body -> checkElab instCtx body expectedFieldType
-                Nothing -> throwError (UnknownField fName className)
+    -- | checks each field before substituting its value into later field types.
+    resolveFields instCtx substParams methodMap superNames substitutions fields = case fields of
+        [] -> pure []
+        RecordField fieldName fieldType : rest -> do
+            let replaceEarlierFields = substituteAll substitutions
+            expectedFieldType <- zonk (substParams (replaceEarlierFields fieldType))
+            fieldValue <-
+                if Set.member fieldName superNames
+                    then resolveInstance instCtx expectedFieldType
+                    else case Map.lookup fieldName methodMap of
+                        Just body -> checkElab instCtx body expectedFieldType
+                        Nothing -> throwError (UnknownField fieldName className)
+            resolvedRest <- resolveFields instCtx substParams methodMap superNames (Map.insert fieldName fieldValue substitutions) rest
+            pure ((expectedFieldType, fieldValue) : resolvedRest)
 
     peelInstanceBinders ctx ty = do
         z <- zonk ty
