@@ -2,7 +2,7 @@
 
 -- author: Walter Linhares
 -- created: 2026-12-24
--- modified: 2026-12-24
+-- modified: 2026-12-26
 
 {- | comparisons that meet a proof whose reduction never ends.
 with an impredicative proposition sort, two propositions known to be equal give the term of Abel and
@@ -13,6 +13,9 @@ module ProofConversionTests (testProofConversion) where
 
 import AST (AxiomConstant (..), CaseBranch (..), Expression (..), GuardedRhs (..), Identifier (..), Pattern (..), UniverseLevel (..), Visibility (..))
 import qualified Control.Exception as Exception
+import Core.Check (convertibleIn)
+import qualified Core.Syntax as Core
+import qualified Data.Map.Strict as Map
 import Data.Text (Text)
 import qualified Data.Text as Text
 import Evaluation (areConvertible, emptyEnvironment, normalize)
@@ -28,8 +31,10 @@ import TypeChecker.RunEnvironment (resultEnvironment)
 testProofConversion :: Context -> IO ()
 testProofConversion preludeContext = do
     base <- checkText "proof conversion preamble" preludeContext preamble
-    assertProbesWithin 10000000 base (loopingProbes ++ hiddenProbes ++ computingProbes) rejectedProbes
+    assertProbesWithin 10000000 base (loopingProbes ++ hiddenProbes ++ computingProbes ++ unfoldedCaseAcceptedProbes) (rejectedProbes ++ unfoldedCaseRefusedProbes)
     testJudgedSorts
+    testDirectProofIrrelevance
+    testCoreUnfoldedCaseConversion
     testShownResults base
 
 -- | the form the interactive session shows: a proof that would run for ever is shown as it stands, and data is still computed.
@@ -211,4 +216,233 @@ rejectedProbes =
     , ("data next to a looping proof stays apart", "bad :: Id (Nat -> Pair Boxed Nat) (\\(n :: Nat) -> Pair (Box (looping Truth TruthIntro)) Zero) (\\(n :: Nat) -> Pair (Box TruthIntro) (Succ Zero))\nbad = Refl (Nat -> Pair Boxed Nat) (\\(n :: Nat) -> Pair (Box TruthIntro) (Succ Zero))\n", "Type mismatch")
     , ("the ends of the eliminator differ and its proof loops", "bad :: (n :: Nat) -> (h :: Id Nat Zero n) -> Id Nat (J Nat Zero (\\y _ -> Nat) (Succ Zero) n (looping (Id Nat Zero n) h)) (Succ Zero)\nbad n h = Refl Nat (Succ Zero)\n", "Type mismatch")
     , ("a match on reflexivity between a looping proof and data does not remove the case", "bad :: Id Nat (Succ Zero) Zero -> Id Every looping ident -> Void\nbad p h = case h of {}\n", "Non-exhaustive")
+    ]
+
+-- | direct conversion checks for proof irrelevance across same and different propositions.
+testDirectProofIrrelevance :: IO ()
+testDirectProofIrrelevance = do
+    assert (same (Variable (name "h")) (Variable (name "k"))) "two variables of one proposition are equal"
+    assert (not (same (Variable (name "h")) (Variable (name "other")))) "variables of two different propositions stay distinct"
+  where
+    same = areConvertible declared emptyEnvironment
+    name = Identifier
+    declared identifier =
+        lookup
+            identifier
+            [ (name "Truth", Universe PropLevel)
+            , (name "OtherTruth", Universe PropLevel)
+            , (name "h", Variable (name "Truth"))
+            , (name "k", Variable (name "Truth"))
+            , (name "other", Variable (name "OtherTruth"))
+            ]
+
+-- | hand-built core checks comparing unfolded case expressions whose scrutinees apply a function to proofs.
+testCoreUnfoldedCaseConversion :: IO ()
+testCoreUnfoldedCaseConversion = do
+    assert (convertibleIn coreEnv [truthT, truthT, truthFunT] (app2 (defRef "neg") (Core.Bound 2) (Core.Bound 1)) (app1 (defRef "not") (app1 (Core.Bound 2) (Core.Bound 0))) == Right True) "core accepts neg g h == not (g k)"
+    assert (convertibleIn coreEnv [truthT, truthFunT, truthFunT] (app2 (defRef "neg") (Core.Bound 2) (Core.Bound 0)) (app1 (defRef "not") (app1 (Core.Bound 1) (Core.Bound 0))) == Right False) "core refuses neg g h == not (g' h)"
+    assert (convertibleIn coreEnv [otherTruthT, truthT] (Core.Bound 1) (Core.Bound 0) == Right False) "core refuses proofs of two different propositions"
+    assert (convertibleIn coreEnv [otherTruthT, truthT, polyFunT] (app1 (defRef "not") (app2 (Core.Bound 2) truthT (Core.Bound 1))) (app1 (defRef "not") (app2 (Core.Bound 2) otherTruthT (Core.Bound 0))) == Right False) "core refuses not (f Truth h) == not (f OtherTruth k)"
+    assert (convertibleIn coreEnv [natT, natT, natFunT] (app2 (defRef "negNat") (Core.Bound 2) (Core.Bound 1)) (app1 (defRef "not") (app1 (Core.Bound 2) (Core.Bound 0))) == Right False) "core refuses data arguments in place of proofs"
+    assert (convertibleIn coreEnv [truthT, truthT, truthFunT] (app2 (defRef "neg") (Core.Bound 2) (Core.Bound 1)) (app1 (defRef "otherBool") (app1 (Core.Bound 2) (Core.Bound 0))) == Right False) "core refuses branches in another order with other results"
+  where
+    app1 = Core.Application Explicit
+    app2 f x y = Core.Application Explicit (Core.Application Explicit f x) y
+    defRef = Core.Global . Core.DefinitionRef . Identifier
+    boolT = Core.Global (Core.DataRef (Identifier "Bool"))
+    truthT = Core.Global (Core.DataRef (Identifier "Truth"))
+    otherTruthT = Core.Global (Core.DataRef (Identifier "OtherTruth"))
+    natT = Core.Global (Core.DataRef (Identifier "Nat"))
+    truthFunT = Core.Pi Explicit truthT boolT
+    natFunT = Core.Pi Explicit natT boolT
+    polyFunT = Core.Pi Explicit Core.Prop (Core.Pi Explicit (Core.Bound 0) boolT)
+    falseC = Core.Global (Core.ConstructorRef (Identifier "Bool") (Identifier "False"))
+    trueC = Core.Global (Core.ConstructorRef (Identifier "Bool") (Identifier "True"))
+    boolDecl =
+        Core.DataDecl
+            Core.typeSort
+            0
+            ( Map.fromList
+                [ (Identifier "False", boolT)
+                , (Identifier "True", boolT)
+                ]
+            )
+    truthDecl =
+        Core.DataDecl
+            Core.Prop
+            0
+            (Map.singleton (Identifier "TruthIntro") truthT)
+    otherTruthDecl =
+        Core.DataDecl
+            Core.Prop
+            0
+            (Map.singleton (Identifier "OtherIntro") otherTruthT)
+    natDecl =
+        Core.DataDecl
+            Core.typeSort
+            0
+            ( Map.fromList
+                [ (Identifier "Zero", natT)
+                , (Identifier "Succ", Core.Pi Explicit natT natT)
+                ]
+            )
+    notType = Core.Pi Explicit boolT boolT
+    notBody =
+        Core.Lambda Explicit boolT
+            $ Core.Case
+                (Core.Bound 0)
+                (Core.Lambda Explicit boolT boolT)
+                [ Core.ConstructorAlt (Core.ConstructorRef (Identifier "Bool") (Identifier "False")) 0 trueC
+                , Core.ConstructorAlt (Core.ConstructorRef (Identifier "Bool") (Identifier "True")) 0 falseC
+                ]
+    negType = Core.Pi Explicit truthFunT (Core.Pi Explicit truthT boolT)
+    negBody =
+        Core.Lambda Explicit truthFunT
+            $ Core.Lambda Explicit truthT
+            $ app1 (defRef "not") (app1 (Core.Bound 1) (Core.Bound 0))
+    negNatType = Core.Pi Explicit natFunT (Core.Pi Explicit natT boolT)
+    negNatBody =
+        Core.Lambda Explicit natFunT
+            $ Core.Lambda Explicit natT
+            $ app1 (defRef "not") (app1 (Core.Bound 1) (Core.Bound 0))
+    otherBoolType = Core.Pi Explicit boolT boolT
+    otherBoolBody =
+        Core.Lambda Explicit boolT
+            $ Core.Case
+                (Core.Bound 0)
+                (Core.Lambda Explicit boolT boolT)
+                [ Core.ConstructorAlt (Core.ConstructorRef (Identifier "Bool") (Identifier "False")) 0 falseC
+                , Core.ConstructorAlt (Core.ConstructorRef (Identifier "Bool") (Identifier "True")) 0 trueC
+                ]
+    coreEnv =
+        Core.emptyGlobalEnv
+            { Core.globalDataDeclarations =
+                Map.fromList
+                    [ (Identifier "Bool", boolDecl)
+                    , (Identifier "Truth", truthDecl)
+                    , (Identifier "OtherTruth", otherTruthDecl)
+                    , (Identifier "Nat", natDecl)
+                    ]
+            , Core.globalDataConstructorOrder =
+                Map.fromList
+                    [ (Identifier "Bool", [Identifier "False", Identifier "True"])
+                    , (Identifier "Truth", [Identifier "TruthIntro"])
+                    , (Identifier "OtherTruth", [Identifier "OtherIntro"])
+                    , (Identifier "Nat", [Identifier "Zero", Identifier "Succ"])
+                    ]
+            , Core.globalTypes =
+                Map.fromList
+                    [ (Identifier "not", notType)
+                    , (Identifier "neg", negType)
+                    , (Identifier "negNat", negNatType)
+                    , (Identifier "otherBool", otherBoolType)
+                    ]
+            , Core.globalDefinitions =
+                Map.fromList
+                    [ (Identifier "not", notBody)
+                    , (Identifier "neg", negBody)
+                    , (Identifier "negNat", negNatBody)
+                    , (Identifier "otherBool", otherBoolBody)
+                    ]
+            }
+
+-- | surface accepted probes for unfolded case expressions matching on functions applied to proofs.
+unfoldedCaseAcceptedProbes :: [(String, Text)]
+unfoldedCaseAcceptedProbes =
+    [ ( "unfolded neg g h equals not (g k)"
+      , Text.unlines
+            [ "neg :: (Truth -> Bool) -> Truth -> Bool"
+            , "neg g t = not (g t)"
+            , ""
+            , "q :: (g :: Truth -> Bool) -> (h k :: Truth) -> Id Bool (neg g h) (not (g k))"
+            , "q g h k = Refl Bool (neg g h)"
+            ]
+      )
+    , ( "control: not (g h) equals not (g k)"
+      , "q :: (g :: Truth -> Bool) -> (h k :: Truth) -> Id Bool (not (g h)) (not (g k))\nq g h k = Refl Bool (not (g h))\n"
+      )
+    , ( "unfolded neg g h equals not (g TruthIntro)"
+      , Text.unlines
+            [ "neg :: (Truth -> Bool) -> Truth -> Bool"
+            , "neg g t = not (g t)"
+            , ""
+            , "q :: (g :: Truth -> Bool) -> (h :: Truth) -> Id Bool (neg g h) (not (g TruthIntro))"
+            , "q g h = Refl Bool (neg g h)"
+            ]
+      )
+    , ( "unfolded neg under lambda binder equals not (g k)"
+      , Text.unlines
+            [ "neg :: (Truth -> Bool) -> Truth -> Bool"
+            , "neg g t = not (g t)"
+            , ""
+            , "q :: Id ((g :: Truth -> Bool) -> Truth -> Truth -> Bool) (\\g h k -> neg g h) (\\g h k -> not (g k))"
+            , "q = Refl ((g :: Truth -> Bool) -> Truth -> Truth -> Bool) (\\g h k -> neg g h)"
+            ]
+      )
+    ]
+
+-- | surface refused controls that must fail conversion with Type mismatch.
+unfoldedCaseRefusedProbes :: [(String, Text, Text)]
+unfoldedCaseRefusedProbes =
+    [ ( "different functions g and g' stay refused"
+      , Text.unlines
+            [ "neg :: (Truth -> Bool) -> Truth -> Bool"
+            , "neg g t = not (g t)"
+            , ""
+            , "bad :: (g g2 :: Truth -> Bool) -> (h :: Truth) -> Id Bool (neg g h) (not (g2 h))"
+            , "bad g g2 h = Refl Bool (neg g h)"
+            ]
+      , "Type mismatch"
+      )
+    , ( "proofs of two different propositions stay refused"
+      , Text.unlines
+            [ "data OtherTruth :: Prop where"
+            , "    OtherIntro :: OtherTruth"
+            , ""
+            , "negPoly :: (f :: (p :: Prop) -> p -> Bool) -> (p :: Prop) -> p -> Bool"
+            , "negPoly f p t = not (f p t)"
+            , ""
+            , "bad :: (f :: (p :: Prop) -> p -> Bool) -> (h :: Truth) -> (k :: OtherTruth) -> Id Bool (negPoly f Truth h) (not (f OtherTruth k))"
+            , "bad f h k = Refl Bool (negPoly f Truth h)"
+            ]
+      , "Type mismatch"
+      )
+    , ( "data arguments in place of proofs stay refused"
+      , Text.unlines
+            [ "negNat :: (Nat -> Bool) -> Nat -> Bool"
+            , "negNat g x = not (g x)"
+            , ""
+            , "bad :: (g :: Nat -> Bool) -> (x y :: Nat) -> Id Bool (negNat g x) (not (g y))"
+            , "bad g x y = Refl Bool (negNat g x)"
+            ]
+      , "Type mismatch"
+      )
+    , ( "branches in another order with other results stay refused"
+      , Text.unlines
+            [ "neg :: (Truth -> Bool) -> Truth -> Bool"
+            , "neg g t = not (g t)"
+            , ""
+            , "otherBool :: Bool -> Bool"
+            , "otherBool False = False"
+            , "otherBool True = True"
+            , ""
+            , "bad :: (g :: Truth -> Bool) -> (h k :: Truth) -> Id Bool (neg g h) (otherBool (g k))"
+            , "bad g h k = Refl Bool (neg g h)"
+            ]
+      , "Type mismatch"
+      )
+    , ( "branches in another order with swapped clauses stay refused"
+      , Text.unlines
+            [ "neg :: (Truth -> Bool) -> Truth -> Bool"
+            , "neg g t = not (g t)"
+            , ""
+            , "swapNot :: Bool -> Bool"
+            , "swapNot False = True"
+            , "swapNot True = False"
+            , ""
+            , "bad :: (g :: Truth -> Bool) -> (h k :: Truth) -> Id Bool (neg g h) (swapNot (g k))"
+            , "bad g h k = Refl Bool (neg g h)"
+            ]
+      , "Type mismatch"
+      )
     ]

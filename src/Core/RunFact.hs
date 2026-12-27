@@ -2,7 +2,7 @@
 
 -- author: Walter Linhares
 -- created: 2026-12-25
--- modified: 2026-12-25
+-- modified: 2026-12-26
 
 {- | the check of a recorded run.
 
@@ -40,6 +40,27 @@ factFailure context statement
         Left failure -> Just (subject <> " has no value in the finished module: " <> renderStrictError failure)
   where
     subject = "the recorded run of " <> prettyExpression statement
-    open = [name | name <- Set.toList (freeVariables statement), not (isGlobal name)]
-    isGlobal name = Map.member (resolveAlias context name) (contextTypes context) && name `notElem` contextLocals context && Set.notMember name (contextActiveDefinitions context)
+    open = [name | name <- Set.toList (reachableNames (freeVariables statement)), not (isGlobal name)]
+    reachableNames pending = go Set.empty (Set.toList pending)
+      where
+        go visited [] = visited
+        go visited (name : rest)
+            | Set.member name visited = go visited rest
+            | otherwise =
+                let canonical = resolveAlias context name
+                    extra = case Map.lookup canonical (contextValues context) of
+                        Just body | isGlobal name -> Set.toList (freeVariables body)
+                        _ -> []
+                 in go (Set.insert name visited) (extra ++ rest)
+    isGlobal name =
+        let canonical = resolveAlias context name
+         in Map.member canonical (contextTypes context)
+                && hasJustification canonical
+                && name `notElem` contextLocals context
+                && Set.notMember name (contextActiveDefinitions context)
+    hasJustification canonical =
+        Map.member canonical (contextValues context)
+            || Map.member canonical (contextPartialWitnesses context)
+            || Map.member canonical (contextData context)
+            || Map.member canonical (contextRecords context)
     constructors = Set.fromList [constructor | info <- Map.elems (contextData context), (constructor, _) <- dataConstructors info]

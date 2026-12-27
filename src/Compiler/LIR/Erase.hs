@@ -2,7 +2,7 @@
 
 -- author: Walter Linhares
 -- created: 2026-12-07
--- modified: 2026-12-25
+-- modified: 2026-12-26
 
 {- | erasure from checked expressions into the low-level intermediate form.
 this module decides runtime relevance and lowers supported terms; unsupported
@@ -23,7 +23,7 @@ module Compiler.LIR.Erase (
     reachableDefinitions,
 ) where
 
-import AST (CaseBranch (..), Expression (..), GuardedRhs (..), Identifier (..), Literal (..), Pattern (..), PrimOp (..), PrimType (..), QuotientConstant (..), Statement (..), UniverseLevel (..), Visibility (..), explicitPatterns, hiddenPatternNames)
+import AST (AccessConstant (..), CaseBranch (..), Expression (..), GuardedRhs (..), Identifier (..), Literal (..), Pattern (..), PrimOp (..), PrimType (..), QuotientConstant (..), Statement (..), UniverseLevel (..), Visibility (..), explicitPatterns, hiddenPatternNames)
 import Compiler.LIR (LAlt (..), LConTag (..), LDecl (..), LExpr (..), LModule (..), LPrimOp (..), LVar (..))
 import Compiler.LIR.DesugarCase (caseNeedsDesugaring, desugarCaseBranches)
 import Compiler.LIR.Lint (primRuntimeArity)
@@ -739,6 +739,8 @@ eraseAgainst context locals expression expected
                     LLet v erasedValue <$> eraseAgainst context' (Map.insert name (RuntimeLocal v) locals) body expected
         Case target motive branches -> eraseCase context locals expression expected target motive branches
         Quotient constant -> eraseQuotientConstant constant
+        Access AccessFix -> eraseAccessFix
+        Access AccessFixEq -> pure LUnitErased
         ByRun _ -> pure LUnitErased
         MetaVar metaId -> failWith (UnavailableRuntimeMeta (Identifier "<value>") metaId)
         application@(Application{}) ->
@@ -789,6 +791,28 @@ eraseQuotientConstant constant = case constant of
         quotient <- fresh
         pure (LLam function (LLam respect (LLam quotient (LApp (LVarRef function) (LVarRef quotient)))))
     _ -> failWith (UnsupportedErasureExpression (Quotient constant))
+
+{- | the runtime function for accessibility recursion.
+
+the type carrier, relation and motive are erased before application, so the
+compiled recursor takes the functional, starting point and erased accessibility
+proof, and invokes the functional with a recursive callback that ignores its
+relation proof.
+-}
+eraseAccessFix :: EraseM LExpr
+eraseAccessFix = do
+    loop <- fresh
+    functional <- fresh
+    point <- fresh
+    proof <- fresh
+    smaller <- fresh
+    relationProof <- fresh
+    let recurse =
+            LLam smaller
+                $ LLam relationProof
+                $ LApp (LApp (LApp (LVarRef loop) (LVarRef functional)) (LVarRef smaller)) LUnitErased
+        body = LApp (LApp (LVarRef functional) (LVarRef point)) recurse
+    pure (LLetRec [(loop, LLam functional (LLam point (LLam proof body)))] (LVarRef loop))
 
 {- | a first-class primitive becomes a runtime lambda over its computational
 operands; the body is built from those operands per operation.

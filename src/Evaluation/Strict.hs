@@ -36,6 +36,8 @@ import AST (
     QuotientConstant (..),
     Statement (..),
     Visibility (..),
+    accessArity,
+    accessName,
     bindingKey,
     explicitPatterns,
     hiddenPatternNames,
@@ -67,6 +69,8 @@ data StrictValue
     | SValRefl !StrictValue !StrictValue
     | SValJ ![StrictValue]
     | SValQuotient !QuotientConstant ![StrictValue]
+    | SValAccessFix ![StrictValue]
+    | SValAccessRec !StrictValue ![StrictValue]
     | SValArray ![StrictValue]
     | SValErased
     | SValProof
@@ -272,7 +276,7 @@ evalStrict env expression = case unfoldStrictApp expression of
         J -> pure (SValJ [])
         Quotient constant -> pure (strictQuotientHead constant)
         Axiom _ -> pure SValProof
-        Access AccessFix -> throwStrict (StrictRuntimeError "Acc.fix cannot be evaluated at run time yet")
+        Access AccessFix -> pure (SValAccessFix [])
         Access AccessFixEq -> pure SValProof
         Hole _ -> throwStrict (StrictRuntimeError "encountered unsolved hole during strict evaluation")
         MetaVar _ -> throwStrict (StrictRuntimeError "encountered unsolved metavariable during strict evaluation")
@@ -433,6 +437,8 @@ argumentIsSkipped erasure vis fnVal = case fnVal of
         | vis /= Explicit -> True
         | otherwise -> proofFieldAt (erasureConstructorFields erasure con) (length args)
     SValQuotient constant args -> quotientArgumentErased constant (length args)
+    SValAccessFix args -> length args < 3 || length args == 5
+    SValAccessRec _ args -> length args == 1
     _ -> False
 
 -- | reads the flag at a field position, treating a position past the end as a value.
@@ -478,6 +484,12 @@ applyStrictWithVisibility vis fnVal argVal = case fnVal of
     SValQuotient constant args
         | vis == Explicit -> applyStrictQuotient constant (args ++ [argVal])
         | otherwise -> throwStrict (StrictRuntimeError "a quotient constant takes only explicit arguments")
+    SValAccessFix args
+        | vis == Explicit -> applyStrictAccessFix (args ++ [argVal])
+        | otherwise -> throwStrict (StrictRuntimeError "Acc.fix takes only explicit arguments")
+    SValAccessRec functional args
+        | vis == Explicit -> applyStrictAccessRec functional (args ++ [argVal])
+        | otherwise -> throwStrict (StrictRuntimeError "the recursive callback of Acc.fix takes only explicit arguments")
     SValErased -> pure SValErased
     SValProof -> pure SValProof
     _ -> throwStrict (StrictRuntimeError ("cannot apply non-function value: " <> renderStrictValue fnVal))
@@ -522,6 +534,30 @@ applyStrictQuotient constant args
             (QuotientMake, [_, _, element]) -> pure element
             (QuotientLift, [_, _, _, function, _, quotient]) -> applyStrictValue function quotient
             _ -> throwStrict (StrictRuntimeError "a quotient constant was applied to too many arguments")
+
+{- | adds an argument to a partly applied accessibility recursor and steps it
+by its functional once all six arguments are present.
+-}
+applyStrictAccessFix :: [StrictValue] -> StrictM StrictValue
+applyStrictAccessFix args
+    | length args < accessArity AccessFix = pure (SValAccessFix args)
+    | [_, _, _, functional, point, _] <- args = do
+        tickStep
+        stepped <- applyStrictValue functional point
+        applyStrictValue stepped (SValAccessRec functional [])
+    | otherwise = throwStrict (StrictRuntimeError "Acc.fix was applied to too many arguments")
+
+{- | adds an argument to the recursive callback of accessibility recursion and
+steps the functional on the smaller point without inspecting the relation proof.
+-}
+applyStrictAccessRec :: StrictValue -> [StrictValue] -> StrictM StrictValue
+applyStrictAccessRec functional args = case args of
+    [_] -> pure (SValAccessRec functional args)
+    [point, _] -> do
+        tickStep
+        stepped <- applyStrictValue functional point
+        applyStrictValue stepped (SValAccessRec functional [])
+    _ -> throwStrict (StrictRuntimeError "the recursive callback of Acc.fix was applied to too many arguments")
 
 -- | separates a left-associated application into its head and ordered spine.
 unfoldStrictApp :: Expression -> (Expression, [(Visibility, Expression)])
@@ -924,6 +960,8 @@ renderStrictValue val = case val of
     SValRefl a x -> "Refl " <> renderAtom a <> " " <> renderAtom x
     SValJ _ -> "J"
     SValQuotient constant _ -> quotientName constant
+    SValAccessFix _ -> accessName AccessFix
+    SValAccessRec _ _ -> "<Acc.fix callback>"
     SValArray elems -> "[" <> Text.intercalate ", " (map renderStrictValue elems) <> "]"
     SValErased -> "<erased>"
     SValProof -> "<proof>"

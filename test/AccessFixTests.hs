@@ -5,29 +5,43 @@
 -- modified: 2026-12-26
 module AccessFixTests (testAccessFix) where
 
-import AST (AccessConstant (..), Expression (..), Identifier (..), PrimType (..))
-import Compiler.LIR.Erase (eraseExpression)
+import AST (AccessConstant (..), Expression (..), Identifier (..), PrimType (..), Visibility (..), isSourceIdentifier)
+import Compiler.Driver (CompileOptions (..), CompileSummary (..), EmitTarget (..), compileFile)
+import Compiler.LIR (LExpr (..), LModule (..))
+import Compiler.LIR.Erase (eraseExpression, eraseSelectedDefinitions, reachableDefinitions)
+import Compiler.LIR.Eval (LValue (..), evalExpression, evalModule)
+import Compiler.LIR.Lint (lintModule)
 import qualified Control.Exception as Exception
 import Core.Gate (axiomUses)
-import Data.Either (isLeft, isRight)
+import Core.RunFact (factFailure)
+import Data.Either (isRight)
+import qualified Data.Map.Strict as Map
+import Data.Maybe (isJust)
 import qualified Data.Set as Set
 import Data.Text (Text)
 import qualified Data.Text as Text
 import qualified Data.Text.IO as TextIO
-import Evaluation.Strict (evalStrictClosedErased)
+import Evaluation (evaluate, normalize, quote)
+import Evaluation.Strict (StrictCost (..), StrictErasure (..), StrictEvalError (..), StrictValue (..), evalStrictClosedCounted, evalStrictClosedErased)
 import qualified Module
 import Parser (parseExpression, parseProgram)
 import Pretty (prettyExpression)
-import ProbeSupport (assertAccepted, assertProbes, assertRejected, checkText, constructorNames)
+import ProbeSupport (assertAccepted, assertProbes, assertRejected, checkText, constructorNames, strictNat)
+import Substitution (freeVariables)
 import Support (assert, orFail, unwrap)
-import System.Directory (createDirectoryIfMissing, getTemporaryDirectory, removePathForcibly)
-import TypeChecker (Context (..), emptyContext, lookupContext)
+import System.Directory (createDirectoryIfMissing, findExecutable, getTemporaryDirectory, removePathForcibly)
+import System.Exit (ExitCode (..))
+import System.Process (proc, readCreateProcessWithExitCode)
+import System.Timeout (timeout)
+import TypeChecker (Context (..), emptyContext, lookupContext, synthesize)
 import TypeChecker.ProofErasure (strictErasure)
+import TypeChecker.RunEnvironment (resultEnvironment, runtimeEnvironment)
 import WellFoundedTests (wellFoundedPreamble)
 
 {- | accessibility recursion and its unfolding equation in the surface
 language: spelling, module name shadowing, accepted and refused probes,
-standard Acc validation, trust footprint, and Stage 1 runtime rejection.
+standard Acc validation, trust footprint, runtime evaluation, strict
+stepping, interactive printing, and inconsistent context safety.
 -}
 testAccessFix :: Context -> IO ()
 testAccessFix preludeContext = do
@@ -39,7 +53,12 @@ testAccessFix preludeContext = do
     mapM_ (assertRejected base) refusedProbes
     testNonstandardAcc
     testTrustFootprint base
-    testStage1NoRun base
+    testRuntimeAgreement base
+    testStrictTicks base
+    replBase <- checkText "access fix repl preamble" base replPreamble
+    testReplPrintingEnds replBase
+    testLinearAccessFixSearch replBase
+    testInconsistentContextAndCycle replBase
 
 -- | extra declarations shared by accepted and refused surface probes.
 accessFixPreamble :: Text
@@ -50,6 +69,10 @@ accessFixPreamble =
         , ""
         , "two :: Nat"
         , "two = Succ (Succ Zero)"
+        , ""
+        , "isFive :: Nat -> Bool"
+        , "isFive (Succ (Succ (Succ (Succ (Succ Zero))))) = True"
+        , "isFive _ = False"
         , ""
         , "halfFix :: Nat -> Nat"
         , "halfFix x = Acc.fix Nat NatLt (\\_ -> Nat) halfStep x (natAcc x)"
@@ -193,6 +216,20 @@ acceptedProbes =
             , "halfFourProof = transitivity stepFour (cong Succ (transitivity stepTwo (cong Succ stepZero)))"
             ]
       )
+    , ( "Acc.fix functional matching on recursive result"
+      , Text.unlines
+            [ "notHalfStep :: (x :: Nat) -> ((y :: Nat) -> NatLt y x -> Bool) -> Bool"
+            , "notHalfStep Zero _ = True"
+            , "notHalfStep (Succ Zero) _ = False"
+            , "notHalfStep (Succ (Succ k)) rec = not (rec k (twoAbove k))"
+            , ""
+            , "notHalfFix :: Nat -> Bool"
+            , "notHalfFix x = Acc.fix Nat NatLt (\\_ -> Bool) notHalfStep x (natAcc x)"
+            , ""
+            , "notHalfStepTwo :: Id Bool (notHalfFix two) (not (notHalfFix Zero))"
+            , "notHalfStepTwo = Acc.fixEq Nat NatLt (\\_ -> Bool) notHalfStep two (natAcc two) (ltStep (Succ Zero) (natAcc (Succ Zero)))"
+            ]
+      )
     ]
 
 -- | probes that must be refused: stuckness controls, sort violations, and wrong Acc.fixEq argument orders.
@@ -314,13 +351,643 @@ testTrustFootprint base = do
             , "unrelated = Zero"
             ]
 
--- | in Stage 1, neither strict evaluation nor LIR erasure handles Acc.fix.
-testStage1NoRun :: Context -> IO ()
-testStage1NoRun base = do
-    let strictResult = evalStrictClosedErased (strictErasure base) 5000 (contextValues base) (constructorNames base) (Access AccessFix)
-        eraseResult = eraseExpression base (Access AccessFix)
-    assert (isLeft strictResult) "Stage 1 strict evaluator refuses Acc.fix"
-    assert (isLeft eraseResult) "Stage 1 LIR erasure refuses Acc.fix"
+-- | shared proposition, cycling accessibility helper, and printing probes.
+replPreamble :: Text
+replPreamble =
+    Text.unlines
+        [ "data Truth :: Prop where"
+        , "    MkTruth :: Truth"
+        , ""
+        , "All :: Unit -> Unit -> Prop"
+        , "All _ _ = Truth"
+        , ""
+        , "cycleFix :: Acc Unit All Unit -> Nat"
+        , "cycleFix h = Acc.fix Unit All (\\_ -> Nat) (\\u rec -> Succ (rec u MkTruth)) Unit h"
+        , ""
+        , "wrap :: (Nat -> Nat) -> Nat -> Nat"
+        , "wrap = \\g -> \\y -> g (Succ y)"
+        , ""
+        , "wrapBool :: (Nat -> Bool) -> Nat -> Bool"
+        , "wrapBool = \\g -> \\y -> g (Succ y)"
+        , ""
+        , "tagFix :: Nat -> (Acc Unit All Unit -> Nat) -> Acc Unit All Unit -> Nat"
+        , "tagFix k f = \\h -> addition k (f h)"
+        , ""
+        , "mkFix :: Nat -> Acc Unit All Unit -> Nat"
+        , "mkFix k = \\h -> Acc.fix Unit All (\\_ -> Nat) (\\_ _ -> k) Unit h"
+        , ""
+        , "pairFix :: (Acc Unit All Unit -> Nat) -> (Acc Unit All Unit -> Nat) -> Acc Unit All Unit -> Pair Nat Nat"
+        , "pairFix f g = \\h -> Pair (f h) (g h)"
+        , ""
+        , "mutFixA :: Nat -> Nat"
+        , "mutFixB :: Nat -> Nat"
+        , ""
+        , "mutFixA Zero = Zero"
+        , "mutFixA (Succ k) = mutFixB k"
+        , ""
+        , "mutFixB Zero = Zero"
+        , "mutFixB (Succ k) = Acc.fix Nat NatLt (\\_ -> Nat) (\\_ _ -> Succ (mutFixA k)) k (natAcc k)"
+        , ""
+        , "evenFix :: Nat -> Bool"
+        , "oddFix :: Nat -> Bool"
+        , ""
+        , "evenFix Zero = True"
+        , "evenFix (Succ k) = Acc.fix Nat NatLt (\\_ -> Bool) (\\_ _ -> oddFix k) k (natAcc k)"
+        , ""
+        , "oddFix Zero = False"
+        , "oddFix (Succ k) = Acc.fix Nat NatLt (\\_ -> Bool) (\\_ _ -> evenFix k) k (natAcc k)"
+        , ""
+        , "plainEven :: Nat -> Bool"
+        , "plainOdd :: Nat -> Bool"
+        , ""
+        , "plainEven Zero = True"
+        , "plainEven (Succ k) = plainOdd k"
+        , ""
+        , "plainOdd Zero = False"
+        , "plainOdd (Succ k) = plainEven k"
+        , ""
+        , "localMutFix :: Nat -> Nat -> Acc Unit All Unit -> Nat"
+        , "localMutFix a = goA"
+        , "  where"
+        , "    goA :: Nat -> Acc Unit All Unit -> Nat"
+        , "    goA Zero _ = a"
+        , "    goA (Succ k) acc = goB k acc"
+        , "    goB :: Nat -> Acc Unit All Unit -> Nat"
+        , "    goB Zero _ = Zero"
+        , "    goB (Succ k) acc = Acc.fix Unit All (\\_ -> Nat) (\\_ _ -> goA k acc) Unit acc"
+        , ""
+        , "cbStep :: (x :: Nat) -> ((y :: Nat) -> NatLt y x -> Nat -> Nat) -> Nat -> Nat"
+        , "cbStep Zero _ = \\z -> z"
+        , "cbStep (Succ Zero) _ = \\z -> z"
+        , "cbStep (Succ (Succ k)) rec = \\z -> rec k (twoAbove k) (Succ z)"
+        ]
+
+-- | extra runtime definitions exercising accessibility recursion across all evaluators.
+runtimePreamble :: Text
+runtimePreamble =
+    Text.unlines
+        [ "halfFixLoop :: Nat -> Nat"
+        , "halfFixLoop n = Acc.fix Nat NatLt (\\_ -> Nat) halfStep n (looping (natAcc n))"
+        , ""
+        , "halfFixLoopData :: Nat"
+        , "halfFixLoopData = halfFix (loopNat Zero)"
+        , ""
+        , "partialHalf :: (x :: Nat) -> Acc Nat NatLt x -> Nat"
+        , "partialHalf = Acc.fix Nat NatLt (\\_ -> Nat) halfStep"
+        , ""
+        , "partialHalfFour :: Nat"
+        , "partialHalfFour = partialHalf four (looping (natAcc four))"
+        , ""
+        , "addHalfStep :: (x :: Nat) -> ((y :: Nat) -> NatLt y x -> Nat -> Nat) -> Nat -> Nat"
+        , "addHalfStep Zero _ acc = acc"
+        , "addHalfStep (Succ Zero) _ acc = acc"
+        , "addHalfStep (Succ (Succ k)) rec acc = rec k (twoAbove k) (Succ acc)"
+        , ""
+        , "addHalfFix :: Nat -> Nat -> Nat"
+        , "addHalfFix n acc = Acc.fix Nat NatLt (\\_ -> Nat -> Nat) addHalfStep n (looping (natAcc n)) acc"
+        , ""
+        , "depFixZero :: Decode Zero"
+        , "depFixZero = Acc.fix Nat NatLt Decode decodeStep Zero (looping (natAcc Zero))"
+        , ""
+        , "depFixOne :: Decode (Succ Zero)"
+        , "depFixOne = Acc.fix Nat NatLt Decode decodeStep (Succ Zero) (looping (natAcc (Succ Zero)))"
+        , ""
+        , "halfFixFour :: Nat"
+        , "halfFixFour = halfFix four"
+        , ""
+        , "halfFixSix :: Nat"
+        , "halfFixSix = halfFix six"
+        , ""
+        , "halfFixLoopSix :: Nat"
+        , "halfFixLoopSix = halfFixLoop six"
+        , ""
+        , "addHalfFixSixTwo :: Nat"
+        , "addHalfFixSixTwo = addHalfFix six two"
+        ]
+
+-- | all four evaluators and compile-time proof checks agree on accessibility recursion.
+testRuntimeAgreement :: Context -> IO ()
+testRuntimeAgreement base = do
+    rtBase <- checkText "access fix runtime preamble" base runtimePreamble
+    mapM_ (assertAccepted rtBase) byRunProbes
+    checkRuntimeEval rtBase
+    checkStrictEval rtBase
+    checkLirEval rtBase
+    checkNativeExe
+  where
+    byRunProbes =
+        [ ("byRun half", "byRunHalf :: Id Bool (isTwo (halfFix four)) True\nbyRunHalf = byRun (isTwo (halfFix four))\n")
+        , ("byRun looping proof", "byRunLoopProof :: Id Bool (isTwo (halfFixLoop four)) True\nbyRunLoopProof = byRun (isTwo (halfFixLoop four))\n")
+        , ("byRun partial", "byRunPartial :: Id Bool (isTwo partialHalfFour) True\nbyRunPartial = byRun (isTwo partialHalfFour)\n")
+        , ("byRun higher order", "byRunHigherOrder :: Id Bool (isFive (addHalfFix six two)) True\nbyRunHigherOrder = byRun (isFive (addHalfFix six two))\n")
+        , ("byRun dependent family", "byRunDep :: Id Bool depFixOne True\nbyRunDep = byRun depFixOne\n")
+        ]
+    checkRuntimeEval rtBase = do
+        let env = runtimeEnvironment rtBase
+            runQuoted label source expected = do
+                parsed <- orFail (label ++ " parse") (parseExpression source)
+                (elaborated, _, _) <- orFail (label ++ " elab") (synthesize rtBase parsed)
+                let rendered = prettyExpression (quote Set.empty (evaluate env elaborated))
+                outcome <- timeout 5000000 (Exception.evaluate (Text.length rendered `seq` rendered))
+                assert (outcome == Just expected) (label ++ " runtime eval gave " ++ show outcome ++ ", expected " ++ show expected)
+        runQuoted "halfFix four" "halfFix four" "Succ (Succ Zero)"
+        runQuoted "halfFix six" "halfFix six" "Succ (Succ (Succ Zero))"
+        runQuoted "halfFixLoop six" "halfFixLoop six" "Succ (Succ (Succ Zero))"
+        runQuoted "partialHalfFour" "partialHalfFour" "Succ (Succ Zero)"
+        runQuoted "addHalfFix six two" "addHalfFix six two" "Succ (Succ (Succ (Succ (Succ Zero))))"
+        runQuoted "depFixZero" "depFixZero" "Zero"
+        runQuoted "depFixOne" "depFixOne" "True"
+    checkStrictEval rtBase = do
+        let runStrict limit expr = evalStrictClosedErased (strictErasure rtBase) limit (contextValues rtBase) (constructorNames rtBase) expr
+            evalNamed label name expected = do
+                let outcome = fmap fst (runStrict 50000 (Variable (Identifier name)))
+                assert (outcome == Right expected) (label ++ " strict eval gave " ++ show outcome)
+        evalNamed "halfFix four" "halfFixFour" (strictNat 2)
+        evalNamed "halfFix six" "halfFixSix" (strictNat 3)
+        evalNamed "halfFixLoop six" "halfFixLoopSix" (strictNat 3)
+        evalNamed "partialHalfFour" "partialHalfFour" (strictNat 2)
+        evalNamed "addHalfFix six two" "addHalfFixSixTwo" (strictNat 5)
+        evalNamed "depFixZero" "depFixZero" (strictNat 0)
+        evalNamed "depFixOne" "depFixOne" (SValCon (Identifier "True") [])
+        assert (runStrict 5000 (Variable (Identifier "halfFixLoopData")) == Left (StrictStepLimitExceeded 5000)) "looping data argument hits strict step limit"
+        assert (fmap fst (runStrict 50000 (Access AccessFixEq)) == Right SValProof) "Acc.fixEq evaluates to SValProof"
+    checkLirEval rtBase = do
+        let selected = reachableDefinitions rtBase (map Identifier ["halfFixFour", "halfFixSix", "halfFixLoopSix", "partialHalfFour", "addHalfFixSixTwo", "depFixZero", "depFixOne"])
+        lmodule <- orFail "LIR module erasure" (eraseSelectedDefinitions rtBase selected)
+        assert (lintModule lmodule == Right ()) ("LIR module failed lint: " ++ show (lintModule lmodule))
+        let conVal name args = case Map.lookup (Identifier name) (lmoduleConstructors lmodule) of
+                Just tag -> LValCon tag args
+                Nothing -> LValErased
+            lirNat :: Int -> LValue
+            lirNat count
+                | count <= 0 = conVal "Zero" []
+                | otherwise = conVal "Succ" [lirNat (count - 1)]
+            checkModule name expected =
+                assert (evalModule lmodule (Identifier name) == Right expected) ("LIR evalModule " ++ Text.unpack name ++ " gave " ++ show (evalModule lmodule (Identifier name)))
+        checkModule "halfFixFour" (lirNat 2)
+        checkModule "halfFixSix" (lirNat 3)
+        checkModule "halfFixLoopSix" (lirNat 3)
+        checkModule "partialHalfFour" (lirNat 2)
+        checkModule "addHalfFixSixTwo" (lirNat 5)
+        checkModule "depFixZero" (lirNat 0)
+        checkModule "depFixOne" (conVal "True" [])
+        fullExpr <- orFail "full expr parse" (parseExpression "Acc.fix Nat NatLt (\\_ -> Nat) halfStep four (looping (natAcc four))")
+        partialExpr <- orFail "partial expr parse" (parseExpression "Acc.fix Nat NatLt (\\_ -> Nat) halfStep")
+        let erasedFull = eraseExpression rtBase fullExpr
+            erasedPartial = eraseExpression rtBase partialExpr
+        assert (isRight erasedFull) ("single full expression erasure failed: " ++ show erasedFull)
+        assert (isRight erasedPartial) ("single partial expression erasure failed: " ++ show erasedPartial)
+        case (erasedFull, erasedPartial) of
+            (Right lexprFull, Right lexprPartial) -> do
+                assert (evalExpression lmodule lexprFull == Right (lirNat 2)) ("LIR evalExpression full gave " ++ show (evalExpression lmodule lexprFull))
+                let appliedPartial = LApp (LApp lexprPartial (LGlobal (Identifier "four"))) LUnitErased
+                assert (evalExpression lmodule appliedPartial == Right (lirNat 2)) ("LIR evalExpression partial gave " ++ show (evalExpression lmodule appliedPartial))
+            _ -> pure ()
+    checkNativeExe = do
+        clang <- findExecutable "clang"
+        opt <- findExecutable "opt"
+        assert (clang /= Nothing && opt /= Nothing) "clang and opt are required for the native Acc.fix test"
+        withScratchDir "native" $ \directory -> do
+            let sourcePath = directory ++ "/Main.amb"
+                binaryPath = directory ++ "/Main"
+                nativeSource =
+                    Text.unlines ["import prelude", ""]
+                        <> wellFoundedPreamble
+                        <> accessFixPreamble
+                        <> runtimePreamble
+                        <> Text.unlines
+                            [ ""
+                            , "sayNat :: Nat -> IO Unit"
+                            , "sayNat n = primIOPutStrLn (primIntToString (primNatToInt n))"
+                            , ""
+                            , "main :: IO Unit"
+                            , "main = do"
+                            , "    sayNat (halfFix six)"
+                            , "    sayNat partialHalfFour"
+                            , "    sayNat (addHalfFix six two)"
+                            , "    sayNat (halfFixLoop six)"
+                            ]
+            TextIO.writeFile sourcePath nativeSource
+            compiled <- compileFile (CompileOptions sourcePath (Just binaryPath) EmitNative)
+            assert (isRight compiled && fmap summaryTarget compiled == Right EmitNative) ("native compilation failed: " ++ show compiled)
+            (exitCode, stdoutText, stderrText) <- readCreateProcessWithExitCode (proc binaryPath []) ""
+            assert (exitCode == ExitSuccess) ("native executable failed: " ++ stderrText)
+            assert (stdoutText == "3\n2\n5\n3\n") ("native executable output mismatch: " ++ show stdoutText)
+
+-- | strict evaluation ticks on every Acc.fix entry and recursive call.
+testStrictTicks :: Context -> IO ()
+testStrictTicks base = do
+    parsedFix <- orFail "const fix parse" (parseExpression "Acc.fix Nat NatLt (\\_ -> Nat) (\\(x :: Nat) (rec :: (y :: Nat) -> NatLt y x -> Nat) -> Zero) Zero (natAcc Zero)")
+    (elabFix, _, _) <- orFail "const fix elab" (synthesize base parsedFix)
+    parsedCtrl <- orFail "const ctrl parse" (parseExpression "(\\(x :: Nat) (rec :: Nat) -> Zero) Zero Zero")
+    (elabCtrl, _, _) <- orFail "const ctrl elab" (synthesize base parsedCtrl)
+    let runCounted limit expr = evalStrictClosedCounted (strictErasure base) limit (contextValues base) (constructorNames base) expr
+    case runCounted 5000 elabFix of
+        Right (val, cost) -> do
+            assert (val == SValCon (Identifier "Zero") []) ("const fix returned " ++ show val)
+            assert (strictWork cost >= 3) ("const fix cost too small: " ++ show cost)
+        Left err -> assert False ("const fix failed: " ++ show err)
+    assert (runCounted 2 elabFix == Left (StrictStepLimitExceeded 2)) "const fix must exceed step limit 2"
+    assert (fmap fst (runCounted 3 elabFix) == Right (SValCon (Identifier "Zero") [])) "const fix must succeed at step limit 3"
+    assert (fmap fst (runCounted 2 elabCtrl) == Right (SValCon (Identifier "Zero") [])) "ordinary 2-arg lambda succeeds at step limit 2"
+    parsedHalfTwo <- orFail "halfFix two parse" (parseExpression "halfFix two")
+    (elabHalfTwo, _, _) <- orFail "halfFix two elab" (synthesize base parsedHalfTwo)
+    assert (runCounted 5 elabHalfTwo == Left (StrictStepLimitExceeded 5)) "halfFix two exceeds tight step limit 5"
+    assert (fmap fst (runCounted 5000 elabHalfTwo) == Right (strictNat 1)) "halfFix two returns 1 within step limit 5000"
+    replBase <- checkText "strict ticks repl preamble" base replPreamble
+    let fakeAccType = foldl (Application Explicit) (Variable (Identifier "Acc")) [Variable (Identifier "Unit"), Variable (Identifier "All"), Variable (Identifier "Unit")]
+        cyclicCtx =
+            replBase
+                { contextTypes = Map.insert (Identifier "fakeAcc") fakeAccType (contextTypes replBase)
+                , contextValues = Map.insert (Identifier "fakeAcc") (Variable (Identifier "fakeAcc")) (contextValues replBase)
+                }
+    parsedCycle <- orFail "cycle expr parse" (parseExpression "Acc.fix Unit All (\\_ -> Nat) (\\u rec -> Succ (rec u MkTruth)) Unit fakeAcc")
+    (elabCycle, _, _) <- orFail "cycle expr elab" (synthesize cyclicCtx parsedCycle)
+    let cycleOutcome = evalStrictClosedErased (strictErasure cyclicCtx) 100 (contextValues cyclicCtx) (constructorNames cyclicCtx) elabCycle
+    assert (cycleOutcome == Left (StrictStepLimitExceeded 100)) ("cyclic Acc.fix must fail at step limit 100: " ++ show cycleOutcome)
+
+-- | interactive normalization terminates under open accessibility binders while evaluating closed data and preserving ordinary functions.
+testReplPrintingEnds :: Context -> IO ()
+testReplPrintingEnds replBase = do
+    checkQuoted "open direct Acc.fix" replBase "(\\(h :: Acc Unit All Unit) -> Acc.fix Unit All (\\_ -> Nat) (\\u rec -> Succ (rec u MkTruth)) Unit h)" >>= \_ -> pure ()
+    checkQuoted "open global cycleFix" replBase "cycleFix" >>= \_ -> pure ()
+    checkQuoted "open applied cycleFix" replBase "(\\(h :: Acc Unit All Unit) -> cycleFix h)" >>= \_ -> pure ()
+    checkQuoted "open AccIntro Acc.fix" replBase "(\\(h :: Acc Unit All Unit) -> Acc.fix Unit All (\\_ -> Nat) (\\u rec -> Succ (rec u MkTruth)) Unit (AccIntro {Unit} {All} Unit (\\y _ -> case y as z return Acc Unit All z of { Unit -> h })))" >>= \_ -> pure ()
+    (_, closedHalf) <- checkQuoted "halfFix four" replBase "halfFix four"
+    assert (closedHalf == "Succ (Succ Zero)") ("halfFix four printing gave " ++ Text.unpack closedHalf)
+    rtBase <- checkText "repl loop control preamble" replBase runtimePreamble
+    (_, closedLoop) <- checkQuoted "halfFixLoop four" rtBase "halfFixLoop four"
+    assert (closedLoop == "Succ (Succ Zero)") ("halfFixLoop four printing gave " ++ Text.unpack closedLoop)
+
+    (_, wrap3Text) <- checkQuoted "wrap 3 id" replBase "wrap (wrap (wrap (\\(n :: Nat) -> n)))"
+    assert (wrap3Text == "\\(y :: Nat) -> Succ (Succ (Succ y))") ("wrap 3 id printing gave " ++ Text.unpack wrap3Text)
+    (_, wrap2Text) <- checkQuoted "wrap 2 id" replBase "wrap (wrap (\\(n :: Nat) -> n))"
+    assert (wrap2Text == "\\(y :: Nat) -> Succ (Succ y)") ("wrap 2 id printing gave " ++ Text.unpack wrap2Text)
+    (_, intAddText) <- checkQuoted "int add under binder" replBase "\\(n :: Int) -> 1 + 2"
+    assert (intAddText == "\\(n :: Int) -> 3") ("int add under binder printing gave " ++ Text.unpack intAddText)
+    (_, betaText) <- checkQuoted "beta under binder" replBase "\\(n :: Nat) -> (\\(m :: Nat) -> Succ m) n"
+    assert (betaText == "\\(n :: Nat) -> Succ n") ("beta under binder printing gave " ++ Text.unpack betaText)
+
+    (wrap2FixExpr, _) <- checkQuoted "wrap 2 halfFix" replBase "wrap (wrap halfFix)"
+    assert (evalApplied replBase wrap2FixExpr (Variable (Identifier "Zero")) == "Succ Zero") "wrap (wrap halfFix) Zero must evaluate to Succ Zero"
+    assert (evalApplied replBase wrap2FixExpr (Application Explicit (Variable (Identifier "Succ")) (Variable (Identifier "Zero"))) == "Succ Zero") "wrap (wrap halfFix) (Succ Zero) must evaluate to Succ Zero"
+    (wrap3FixExpr, _) <- checkQuoted "wrap 3 halfFix" replBase "wrap (wrap (wrap halfFix))"
+    assert (evalApplied replBase wrap3FixExpr (Variable (Identifier "Zero")) == "Succ Zero") "wrap (wrap (wrap halfFix)) Zero must evaluate to Succ Zero"
+    assert (evalApplied replBase wrap3FixExpr (Application Explicit (Variable (Identifier "Succ")) (Variable (Identifier "Zero"))) == "Succ (Succ Zero)") "wrap (wrap (wrap halfFix)) (Succ Zero) must evaluate to Succ (Succ Zero)"
+
+    (_, tagNestedText) <- checkQuoted "nested same-name captures" replBase "tagFix (Succ Zero) (tagFix (Succ (Succ Zero)) cycleFix)"
+    let (tagBefore, tagAfter) = Text.breakOn "Succ (Succ Zero)" tagNestedText
+    assert (not (Text.null tagAfter) && Text.isInfixOf "Succ Zero" tagBefore) ("nested same-name captures lost distinct values: " ++ Text.unpack tagNestedText)
+
+    (pairFixExpr, pairFixText) <- checkQuoted "sibling same-name captures" replBase "pairFix (mkFix (Succ Zero)) (mkFix (Succ (Succ Zero)))"
+    let (pairBefore, pairAfter) = Text.breakOn "Succ (Succ Zero)" pairFixText
+    assert (not (Text.null pairAfter) && Text.isInfixOf "Succ Zero" pairBefore) ("sibling same-name captures lost distinct values: " ++ Text.unpack pairFixText)
+    assert (evalApplied replBase pairFixExpr (Hole Nothing) == "(Succ Zero, Succ (Succ Zero))") ("pairFix applied gave " ++ Text.unpack (evalApplied replBase pairFixExpr (Hole Nothing)))
+
+    checkQuoted "mutFixA" replBase "mutFixA" >>= \_ -> pure ()
+    checkQuoted "mutFixB" replBase "mutFixB" >>= \_ -> pure ()
+    (wrapMutExpr, _) <- checkQuoted "wrap mutFixA" replBase "wrap mutFixA"
+    assert (evalApplied replBase wrapMutExpr (Application Explicit (Variable (Identifier "Succ")) (Variable (Identifier "Zero"))) == "Succ Zero") "wrap mutFixA (Succ Zero) must evaluate to Succ Zero"
+    (wrapEvenExpr, _) <- checkQuoted "wrapBool evenFix" replBase "wrapBool evenFix"
+    assert (evalApplied replBase wrapEvenExpr (Variable (Identifier "Zero")) == "False") "wrapBool evenFix Zero must evaluate to False"
+    assert (evalApplied replBase wrapEvenExpr (Application Explicit (Variable (Identifier "Succ")) (Variable (Identifier "Zero"))) == "True") "wrapBool evenFix (Succ Zero) must evaluate to True"
+
+    (_, plainEvenText) <- checkQuoted "plainEven" replBase "plainEven"
+    assert (plainEvenText == "\\(_arg0 :: Nat) -> case _arg0 of { Zero -> True; Succ _pat0 -> plainOdd _pat0 }") ("plainEven printing gave " ++ Text.unpack plainEvenText)
+    (_, plainOddText) <- checkQuoted "plainOdd" replBase "plainOdd"
+    assert (plainOddText == "\\(_arg0 :: Nat) -> case _arg0 of { Zero -> False; Succ _pat0 -> plainEven _pat0 }") ("plainOdd printing gave " ++ Text.unpack plainOddText)
+
+    checkQuoted "localMutFix applied" replBase "localMutFix (Succ Zero)" >>= \_ -> pure ()
+    checkQuoted "localMutFix under binder" replBase "\\(a :: Nat) -> localMutFix a" >>= \_ -> pure ()
+
+    (cbExpr, cbText) <- checkQuoted "callback VPrimAccessRec" replBase "Acc.fix Nat NatLt (\\_ -> Nat -> Nat) cbStep (Succ (Succ Zero)) (natAcc (Succ (Succ Zero)))"
+    assert (not (Text.isInfixOf "run#skipped-field" cbText)) ("callback printing leaked internal name: " ++ Text.unpack cbText)
+    assert (evalApplied replBase cbExpr (Variable (Identifier "Zero")) == "Succ Zero") ("callback applied to Zero gave " ++ Text.unpack (evalApplied replBase cbExpr (Variable (Identifier "Zero"))))
+    checkQuoted "open callback VPrimAccessRec" replBase "\\(n :: Nat) -> Acc.fix Nat NatLt (\\_ -> Nat -> Nat) cbStep (Succ (Succ n)) (natAcc (Succ (Succ n)))" >>= \_ -> pure ()
+  where
+    isDeclaredGlobal context name =
+        isSourceIdentifier name
+            && (Map.member name (contextTypes context) || Map.member name (contextData context) || Map.member name (contextRecords context))
+    checkQuoted label context source = do
+        expression <- orFail (label ++ " parse") (parseExpression source)
+        (elaborated, resultType, _) <- orFail (label ++ " elaboration") (synthesize context expression)
+        let quoted = normalize (resultEnvironment context resultType) elaborated
+            text = prettyExpression quoted
+        outcome <- timeout 5000000 (Exception.evaluate (Text.length text `seq` quoted))
+        quotedExpr <- case outcome of
+            Just q -> pure q
+            Nothing -> assert False (label ++ " printing timed out") >> pure quoted
+        let unbound = filter (not . isDeclaredGlobal context) (Set.toList (freeVariables quotedExpr))
+        assert (null unbound) (label ++ " left unbound variables: " ++ show unbound ++ " in " ++ Text.unpack (prettyExpression quotedExpr))
+        pure (quotedExpr, prettyExpression quotedExpr)
+    evalApplied context fnExpr argExpr =
+        prettyExpression (quote Set.empty (evaluate (runtimeEnvironment context) (Application Explicit fnExpr argExpr)))
+
+{- | linear-time reachability and quoting checks on depth-24 global ladders,
+depth-24 shared local function chains, aliases, class instances and defaults,
+and later definitions.
+-}
+testLinearAccessFixSearch :: Context -> IO ()
+testLinearAccessFixSearch replBase = do
+    plainLadderCtx <- checkText "plain ladder 24" replBase (plainLadderSource 24)
+    (_, plainLadderText) <- checkQuoted "plain ladder 24" plainLadderCtx "\\(n :: Nat) -> lf24 n"
+    assert
+        (plainLadderText == "\\(n :: Nat) -> case n of { Zero -> Zero; Succ _pat0 -> lf23 (lg23 _pat0) }")
+        ("plain ladder 24 printing gave " ++ Text.unpack plainLadderText)
+
+    fixLadderCtx <- checkText "fix ladder 24" replBase (fixLadderSource 24)
+    (fixLadderExpr, _) <- checkQuoted "fix ladder 24 halfFix" fixLadderCtx "\\(n :: Nat) -> af24 n"
+    assert (evalApplied fixLadderCtx fixLadderExpr (Variable (Identifier "Zero")) == "Zero") "fix ladder 24 at Zero must evaluate to Zero"
+
+    cycleLadderCtx <- checkText "cycle ladder 24" replBase (cycleLadderSource 24)
+    checkQuoted "cycle ladder 24" cycleLadderCtx "\\(h :: Acc Unit All Unit) -> cf24 h" >>= \_ -> pure ()
+
+    localCtx <- checkText "local chain helpers" replBase localChainHelpers
+    (_, twicePlainText) <- checkQuoted "twice 24 without Acc.fix" localCtx (nestedTwice 24 "\\(n :: Nat) -> Zero")
+    assert (twicePlainText == "\\(x :: Nat) -> Zero") ("twice 24 without Acc.fix gave " ++ Text.unpack twicePlainText)
+
+    checkQuoted "twice 24 with halfFix" localCtx (nestedTwice 24 "halfFix") >>= \_ -> pure ()
+    (twiceConstExpr, _) <- checkQuoted "twice 24 with constHalfFix" localCtx (nestedTwice 24 "constHalfFix")
+    assert (evalApplied localCtx twiceConstExpr (Variable (Identifier "Zero")) == "Zero") "twice 24 constHalfFix at Zero must evaluate to Zero"
+    (twiceSmallExpr, _) <- checkQuoted "twice 3 with halfFix" localCtx (nestedTwice 3 "halfFix")
+    assert (evalApplied localCtx twiceSmallExpr (Variable (Identifier "Zero")) == "Zero") "twice 3 halfFix at Zero must evaluate to Zero"
+
+    checkQuoted "twice 24 with cycleFix" localCtx (nestedTwiceAcc 24 "cycleFix") >>= \_ -> pure ()
+
+    (_, pairPlainText) <- checkQuoted "shared pair chain 24 without Acc.fix" localCtx (sharedPairChain 24 "\\(n :: Nat) -> Zero")
+    assert (pairPlainText == "\\(x :: Nat) -> Zero") ("shared pair chain 24 without Acc.fix gave " ++ Text.unpack pairPlainText)
+
+    checkQuoted "shared pair chain 24 with halfFix" localCtx (sharedPairChain 24 "halfFix") >>= \_ -> pure ()
+    (pairConstExpr, _) <- checkQuoted "shared pair chain 24 with constHalfFix" localCtx (sharedPairChain 24 "constHalfFix")
+    assert (evalApplied localCtx pairConstExpr (Variable (Identifier "Zero")) == "Zero") "shared pair chain 24 constHalfFix at Zero must evaluate to Zero"
+    (pairSmallExpr, _) <- checkQuoted "shared pair chain 3 with halfFix" localCtx (sharedPairChain 3 "halfFix")
+    assert (evalApplied localCtx pairSmallExpr (Variable (Identifier "Zero")) == "Zero") "shared pair chain 3 halfFix at Zero must evaluate to Zero"
+
+    checkQuoted "shared pair chain 24 with cycleFix" localCtx (sharedPairChainAcc 24 "cycleFix") >>= \_ -> pure ()
+
+    (_, localDiamondPlainText) <- checkQuoted "local diamond 24 without Acc.fix" localCtx (localDiamondChain 24 "\\(n :: Nat) -> Zero")
+    assert (localDiamondPlainText == "\\(x :: Nat) -> Zero") ("local diamond 24 without Acc.fix gave " ++ Text.unpack localDiamondPlainText)
+
+    checkQuoted "local diamond 24 with halfFix" localCtx (localDiamondChain 24 "halfFix") >>= \_ -> pure ()
+    (localDiamondConstExpr, _) <- checkQuoted "local diamond 24 with constHalfFix" localCtx (localDiamondChain 24 "constHalfFix")
+    assert (evalApplied localCtx localDiamondConstExpr (Variable (Identifier "Zero")) == "Zero") "local diamond 24 constHalfFix at Zero must evaluate to Zero"
+
+    extraCtx <- checkText "aliases instances defaults" localCtx extraReachabilitySource
+    checkQuoted "global alias to cycleFix" extraCtx "\\(h :: Acc Unit All Unit) -> aliasCycle h" >>= \_ -> pure ()
+    checkQuoted "class default method reaching Acc.fix" extraCtx "useDefaultFix" >>= \_ -> pure ()
+    checkQuoted "class default method applied" extraCtx "\\(h :: Acc Unit All Unit) -> runDefaultFix Unit h" >>= \_ -> pure ()
+    checkQuoted "instance method reaching Acc.fix" extraCtx "useInstFix" >>= \_ -> pure ()
+    checkQuoted "polymorphic caller capturing instance dictionary" extraCtx "polyInstFix Unit" >>= \_ -> pure ()
+    checkQuoted "let binding reaching Acc.fix" extraCtx "let f = cycleFix in \\(h :: Acc Unit All Unit) -> f h" >>= \_ -> pure ()
+    (_, shadowText) <- checkQuoted "let shadowing Acc.fix global" extraCtx "let cycleFix = \\(n :: Nat) -> Succ n in \\(x :: Nat) -> cycleFix x"
+    assert (shadowText == "\\(x :: Nat) -> Succ x") ("let shadowing Acc.fix global gave " ++ Text.unpack shadowText)
+
+    laterCtx <- checkText "later repl definition" plainLadderCtx "lateCycle :: Acc Unit All Unit -> Nat\nlateCycle h = cycleFix h\n\nlateWrap :: Acc Unit All Unit -> Nat\nlateWrap h = lateCycle h\n"
+    checkQuoted "later repl definition reaching Acc.fix" laterCtx "\\(h :: Acc Unit All Unit) -> lateWrap h" >>= \_ -> pure ()
+
+    testQualifiedAliasReachability
+  where
+    isDeclaredGlobal context name =
+        isSourceIdentifier name
+            && (Map.member name (contextTypes context) || Map.member name (contextData context) || Map.member name (contextRecords context))
+    checkQuoted label context source = do
+        expression <- orFail (label ++ " parse") (parseExpression source)
+        (elaborated, resultType, _) <- orFail (label ++ " elaboration") (synthesize context expression)
+        let quoted = normalize (resultEnvironment context resultType) elaborated
+            text = prettyExpression quoted
+        outcome <- timeout 5000000 (Exception.evaluate (Text.length text `seq` quoted))
+        quotedExpr <- case outcome of
+            Just q -> pure q
+            Nothing -> assert False (label ++ " printing timed out") >> pure quoted
+        let unbound = filter (not . isDeclaredGlobal context) (Set.toList (freeVariables quotedExpr))
+        assert (null unbound) (label ++ " left unbound variables: " ++ show unbound ++ " in " ++ Text.unpack (prettyExpression quotedExpr))
+        pure (quotedExpr, prettyExpression quotedExpr)
+    evalApplied context fnExpr argExpr =
+        prettyExpression (quote Set.empty (evaluate (runtimeEnvironment context) (Application Explicit fnExpr argExpr)))
+    plainLadderSource :: Int -> Text
+    plainLadderSource depth =
+        Text.unlines
+            ( [ "lf0 :: Nat -> Nat"
+              , "lf0 x = Succ x"
+              , ""
+              , "lg0 :: Nat -> Nat"
+              , "lg0 x = x"
+              ]
+                ++ concatMap plainStep [1 .. depth]
+            )
+      where
+        plainStep i =
+            let prev = Text.pack (show (i - 1))
+                cur = Text.pack (show i)
+             in [ ""
+                , "lf" <> cur <> " :: Nat -> Nat"
+                , "lf" <> cur <> " Zero = Zero"
+                , "lf" <> cur <> " (Succ x) = lf" <> prev <> " (lg" <> prev <> " x)"
+                , ""
+                , "lg" <> cur <> " :: Nat -> Nat"
+                , "lg" <> cur <> " Zero = Zero"
+                , "lg" <> cur <> " (Succ x) = lg" <> prev <> " (lf" <> prev <> " x)"
+                ]
+    fixLadderSource :: Int -> Text
+    fixLadderSource depth =
+        Text.unlines
+            ( [ "af0 :: Nat -> Nat"
+              , "af0 x = halfFix x"
+              , ""
+              , "ag0 :: Nat -> Nat"
+              , "ag0 x = x"
+              ]
+                ++ concatMap fixStep [1 .. depth]
+            )
+      where
+        fixStep i =
+            let prev = Text.pack (show (i - 1))
+                cur = Text.pack (show i)
+             in [ ""
+                , "af" <> cur <> " :: Nat -> Nat"
+                , "af" <> cur <> " Zero = Zero"
+                , "af" <> cur <> " (Succ x) = af" <> prev <> " (ag" <> prev <> " x)"
+                , ""
+                , "ag" <> cur <> " :: Nat -> Nat"
+                , "ag" <> cur <> " Zero = Zero"
+                , "ag" <> cur <> " (Succ x) = ag" <> prev <> " (af" <> prev <> " x)"
+                ]
+    cycleLadderSource :: Int -> Text
+    cycleLadderSource depth =
+        Text.unlines
+            ( [ "cf0 :: Acc Unit All Unit -> Nat"
+              , "cf0 h = cycleFix h"
+              , ""
+              , "cg0 :: Acc Unit All Unit -> Nat"
+              , "cg0 _ = Zero"
+              ]
+                ++ concatMap cycleStep [1 .. depth]
+            )
+      where
+        cycleStep i =
+            let prev = Text.pack (show (i - 1))
+                cur = Text.pack (show i)
+             in [ ""
+                , "cf" <> cur <> " :: Acc Unit All Unit -> Nat"
+                , "cf" <> cur <> " h = addition (cf" <> prev <> " h) (cg" <> prev <> " h)"
+                , ""
+                , "cg" <> cur <> " :: Acc Unit All Unit -> Nat"
+                , "cg" <> cur <> " h = addition (cg" <> prev <> " h) (cf" <> prev <> " h)"
+                ]
+    localChainHelpers =
+        Text.unlines
+            [ "constHalfFix :: Nat -> Nat"
+            , "constHalfFix _ = halfFix Zero"
+            , ""
+            , "twice :: (Nat -> Nat) -> Nat -> Nat"
+            , "twice f = \\x -> f (f x)"
+            , ""
+            , "twiceAcc :: (Acc Unit All Unit -> Nat) -> Acc Unit All Unit -> Nat"
+            , "twiceAcc f = \\h -> addition (f h) (f h)"
+            ]
+    nestedTwice :: Int -> Text -> Text
+    nestedTwice depth baseExpr =
+        foldr (\_ acc -> "twice (" <> acc <> ")") baseExpr [1 .. depth]
+    nestedTwiceAcc :: Int -> Text -> Text
+    nestedTwiceAcc depth baseExpr =
+        foldr (\_ acc -> "twiceAcc (" <> acc <> ")") baseExpr [1 .. depth]
+    sharedPairChain :: Int -> Text -> Text
+    sharedPairChain depth baseExpr =
+        Text.unlines
+            ( ["let f0 = " <> baseExpr <> " in"]
+                ++ concatMap step [1 .. depth]
+                ++ ["f" <> Text.pack (show depth)]
+            )
+      where
+        step i =
+            let prev = Text.pack (show (i - 1))
+                cur = Text.pack (show i)
+             in [ "let p" <> cur <> " = Pair f" <> prev <> " f" <> prev <> " in"
+                , "let f" <> cur <> " = \\(x :: Nat) -> fst p" <> cur <> " (snd p" <> cur <> " x) in"
+                ]
+    sharedPairChainAcc :: Int -> Text -> Text
+    sharedPairChainAcc depth baseExpr =
+        Text.unlines
+            ( ["let f0 = " <> baseExpr <> " in"]
+                ++ concatMap step [1 .. depth]
+                ++ ["f" <> Text.pack (show depth)]
+            )
+      where
+        step i =
+            let prev = Text.pack (show (i - 1))
+                cur = Text.pack (show i)
+             in [ "let p" <> cur <> " = Pair f" <> prev <> " f" <> prev <> " in"
+                , "let f" <> cur <> " = \\(h :: Acc Unit All Unit) -> addition (fst p" <> cur <> " h) (snd p" <> cur <> " h) in"
+                ]
+    localDiamondChain :: Int -> Text -> Text
+    localDiamondChain depth baseExpr =
+        Text.unlines
+            ( [ "let f0 = " <> baseExpr <> " in"
+              , "let g0 = " <> baseExpr <> " in"
+              ]
+                ++ concatMap step [1 .. depth]
+                ++ ["f" <> Text.pack (show depth)]
+            )
+      where
+        step i =
+            let prev = Text.pack (show (i - 1))
+                cur = Text.pack (show i)
+             in [ "let f" <> cur <> " = \\(x :: Nat) -> f" <> prev <> " (g" <> prev <> " x) in"
+                , "let g" <> cur <> " = \\(x :: Nat) -> g" <> prev <> " (f" <> prev <> " x) in"
+                ]
+    extraReachabilitySource =
+        Text.unlines
+            [ "aliasCycle :: Acc Unit All Unit -> Nat"
+            , "aliasCycle = cycleFix"
+            , ""
+            , "class DefaultFix a where"
+            , "    tagDefaultFix :: a -> Nat"
+            , "    runDefaultFix :: a -> Acc Unit All Unit -> Nat = \\_ h -> cycleFix h"
+            , ""
+            , "instance DefaultFix Unit where"
+            , "    tagDefaultFix _ = Zero"
+            , ""
+            , "useDefaultFix :: Acc Unit All Unit -> Nat"
+            , "useDefaultFix h = runDefaultFix Unit h"
+            , ""
+            , "class InstFix a where"
+            , "    runInstFix :: a -> Acc Unit All Unit -> Nat"
+            , ""
+            , "instance InstFix Unit where"
+            , "    runInstFix _ h = cycleFix h"
+            , ""
+            , "useInstFix :: Acc Unit All Unit -> Nat"
+            , "useInstFix h = runInstFix Unit h"
+            , ""
+            , "polyInstFix :: {a :: Type} -> {{InstFix a}} -> a -> Acc Unit All Unit -> Nat"
+            , "polyInstFix x h = runInstFix x h"
+            ]
+    testQualifiedAliasReachability = do
+        result <- withScratchDir "acc-qualified-alias" $ \directory -> do
+            TextIO.writeFile (directory ++ "/FixMod.amb") fixModSource
+            TextIO.writeFile (directory ++ "/Main.amb") mainModSource
+            Module.loadModule (directory ++ "/Main.amb")
+        loaded <- orFail "qualified alias reachability module load" result
+        checkQuoted "qualified alias to Acc.fix" loaded "\\(h :: Acc Unit Q.All Unit) -> Q.cycleExport h" >>= \_ -> pure ()
+        checkQuoted "wrapper over qualified alias" loaded "useQualifiedCycle" >>= \_ -> pure ()
+      where
+        fixModSource =
+            Text.unlines
+                [ "import prelude"
+                , ""
+                , "data TruthM :: Prop where"
+                , "    MkTruthM :: TruthM"
+                , ""
+                , "All :: Unit -> Unit -> Prop"
+                , "All _ _ = TruthM"
+                , ""
+                , "cycleExport :: Acc Unit All Unit -> Nat"
+                , "cycleExport h = Acc.fix Unit All (\\_ -> Nat) (\\u rec -> Succ (rec u MkTruthM)) Unit h"
+                ]
+        mainModSource =
+            Text.unlines
+                [ "import prelude"
+                , "import qualified FixMod as Q"
+                , ""
+                , "useQualifiedCycle :: Acc Unit Q.All Unit -> Nat"
+                , "useQualifiedCycle h = Q.cycleExport h"
+                ]
+
+-- | inconsistent assumptions and cyclic proofs do not erase as proofs or pass Core.RunFact.
+testInconsistentContextAndCycle :: Context -> IO ()
+testInconsistentContextAndCycle replBase = do
+    let fakeAccType = foldl (Application Explicit) (Variable (Identifier "Acc")) [Variable (Identifier "Unit"), Variable (Identifier "All"), Variable (Identifier "Unit")]
+        badCtx =
+            replBase
+                { contextTypes =
+                    Map.insert
+                        (Identifier "fakeAcc")
+                        fakeAccType
+                        (Map.insert (Identifier "fakeProof") (Variable (Identifier "Truth")) (contextTypes replBase))
+                }
+        badErasure = strictErasure badCtx
+    assert (not (erasureNameIsProof badErasure (Identifier "fakeAcc"))) "unjustified Acc assumption must not erase as proof"
+    assert (not (erasureNameIsProof badErasure (Identifier "fakeProof"))) "unjustified Truth assumption must not erase as proof"
+    assert (erasureNameIsProof badErasure (Identifier "natAcc")) "defined natAcc must erase as proof"
+    assert (erasureNameIsProof badErasure (Identifier "looping")) "witnessed looping must erase as proof"
+    parsedDirect <- orFail "stmtDirect parse" (parseExpression "Acc.fix Unit All (\\_ -> Bool) (\\_ _ -> True) Unit fakeAcc")
+    (stmtDirect, _, _) <- orFail "stmtDirect elab" (synthesize badCtx parsedDirect)
+    assert (isJust (factFailure badCtx stmtDirect)) ("factFailure must refuse direct unjustified Acc.fix: " ++ show (factFailure badCtx stmtDirect))
+    sneakyCtx <- checkText "sneaky true" badCtx "sneakyTrue :: Bool\nsneakyTrue = Acc.fix Unit All (\\_ -> Bool) (\\_ _ -> True) Unit fakeAcc\n"
+    assert (isJust (factFailure sneakyCtx (Variable (Identifier "sneakyTrue")))) ("factFailure must refuse sneakyTrue using unjustified Acc: " ++ show (factFailure sneakyCtx (Variable (Identifier "sneakyTrue"))))
+    parsedCtrl <- orFail "ctrl fact parse" (parseExpression "isTwo (halfFix four)")
+    (stmtCtrl, _, _) <- orFail "ctrl fact elab" (synthesize replBase parsedCtrl)
+    assert (factFailure replBase stmtCtrl == Nothing) ("factFailure refused valid control: " ++ show (factFailure replBase stmtCtrl))
+    let cyclicCtx =
+            replBase
+                { contextTypes = Map.insert (Identifier "cyclicAcc") fakeAccType (contextTypes replBase)
+                , contextValues = Map.insert (Identifier "cyclicAcc") (Variable (Identifier "cyclicAcc")) (contextValues replBase)
+                }
+    parsedCycleBool <- orFail "cycleBool parse" (parseExpression "Acc.fix Unit All (\\_ -> Bool) (\\u rec -> not (rec u MkTruth)) Unit cyclicAcc")
+    (cycleBool, _, _) <- orFail "cycleBool elab" (synthesize cyclicCtx parsedCycleBool)
+    assert (isJust (factFailure cyclicCtx cycleBool)) ("factFailure must refuse cyclic Acc.fix: " ++ show (factFailure cyclicCtx cycleBool))
+    let strictCycle = evalStrictClosedErased (strictErasure cyclicCtx) 200 (contextValues cyclicCtx) (constructorNames cyclicCtx) cycleBool
+    assert (strictCycle == Left (StrictStepLimitExceeded 200)) ("cyclic Acc.fix strict evaluation must hit step limit 200: " ++ show strictCycle)
 
 -- | run an action inside a clean temporary directory under the system temp directory.
 withScratchDir :: String -> (FilePath -> IO a) -> IO a

@@ -2,7 +2,7 @@
 
 -- author: Walter Linhares
 -- created: 2026-11-16
--- modified: 2026-12-25
+-- modified: 2026-12-26
 
 module TypeChecker.Types (
     Goal (..),
@@ -372,9 +372,8 @@ weakHeadNormalType context =
 {- | tell whether two terms have one value under the definitions of a context.
 
 names of datatypes stand for their types. the declared types of the context let
-the comparison see which stuck eliminators return a proof, and those it never
-contracts. two different proofs of one proposition compare as different here, so
-a caller that may meet proofs asks about irrelevance first.
+the comparison identify proofs of one proposition, which compare equal, and see
+which stuck eliminators return a proof, so those never contract.
 -}
 definitionallyEqual :: Context -> Expression -> Expression -> Bool
 definitionallyEqual context =

@@ -2,7 +2,7 @@
 
 -- author: Walter Linhares
 -- created: 2026-12-23
--- modified: 2026-12-24
+-- modified: 2026-12-26
 
 {- | the environment that programs are run in.
 
@@ -18,13 +18,15 @@ module TypeChecker.RunEnvironment (
     proofConstructorTable,
 ) where
 
-import AST (Expression (..), Identifier)
+import AST (BindingKey, Expression (..), Identifier, bindingKey)
 import qualified Data.Map.Lazy as Map
+import Data.Set (Set)
+import qualified Data.Set as Set
 import Evaluation (evaluate)
-import Evaluation.Value (Environment, erasingCasts, insertVar, withProofConstructors)
+import Evaluation.Value (Environment, erasingCasts, exprContainsAccessFix, expressionMentions, insertGlobal, withAccessFixGlobals, withProofConstructors)
 import TypeChecker.Irrelevance (isProposition)
 import TypeChecker.ProofErasure (soleProofConstructors)
-import TypeChecker.Types (Context (..))
+import TypeChecker.Types (Context (..), resolveAlias)
 
 {- | the environment in which an expression of the given type is brought to the form that is shown.
 
@@ -45,12 +47,49 @@ program computes it. constructors and primitives come from the existing runtime 
 runtimeEnvironment :: Context -> Environment
 runtimeEnvironment context = environment
   where
-    base = withProofConstructors (proofConstructorTable context) (erasingCasts (contextRuntimeEnv context))
+    base =
+        withAccessFixGlobals
+            (accessFixGlobals context)
+            (withProofConstructors (proofConstructorTable context) (erasingCasts (contextRuntimeEnv context)))
     environment = foldr bind base (Map.toList (contextValues context))
     -- | evaluates one definition in the finished environment, which ties the knot for recursive definitions.
     bind (name, body)
         | isSelfReference name body = id
-        | otherwise = insertVar name (evaluate environment body)
+        | otherwise = insertGlobal name (evaluate environment body)
+
+{- | computes the set of global binding keys that can reach accessibility
+recursion through direct mentions, global dependencies, or aliases.
+the search visits each global at most once so its cost is linear in the size
+of the context definitions, and laziness avoids running it unless a function
+is printed.
+-}
+accessFixGlobals :: Context -> Set BindingKey
+accessFixGlobals context = Set.map bindingKey reachable
+  where
+    values = Map.toList (contextValues context)
+    direct = [name | (name, body) <- values, exprContainsAccessFix body]
+    reverseEdges =
+        Map.fromListWith
+            (++)
+            ( [ (dep, [name])
+              | (name, body) <- values
+              , rawDep <- Set.toList (expressionMentions body)
+              , dep <- aliasTargets rawDep
+              ]
+                ++ [ (target, [alias])
+                   | (alias, target) <- Map.toList (contextAliases context)
+                   ]
+            )
+    aliasTargets name =
+        let canonical = resolveAlias context name
+         in if canonical == name then [name] else [name, canonical]
+    reachable = walk Set.empty direct
+    walk visited [] = visited
+    walk visited (name : rest)
+        | Set.member name visited = walk visited rest
+        | otherwise =
+            let dependents = Map.findWithDefault [] name reverseEdges
+             in walk (Set.insert name visited) (dependents ++ rest)
 
 {- | the proof constructors a run reads from their declaration, with their number of fields.
 a qualified alias of a constructor is resolved to the constructor itself before a program is run, so

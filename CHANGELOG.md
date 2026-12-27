@@ -2,7 +2,7 @@
 
 ## [Unreleased]
 
-- Add recursion on an accessibility proof as a constant, `Acc.fix`, with its unfolding equation `Acc.fixEq` as an axiom. Both checkers state the two types on their own, require the standard `Acc`, keep `Acc.fix` stuck in conversion, and list both names in `check --trust`. A program that runs `Acc.fix` is refused with an error for now.
+- Add kernel accessibility recursion `Acc.fix` and its propositional unfolding equation `Acc.fixEq`, checked against the standard `Acc` datatype in both the elaborator and the independent Core and reported in `check --trust`. Conversion keeps `Acc.fix` stuck; `run`, `byRun`, and compiled native code erase the proof and step `Acc.fix` by its functional (`prelude.amb` still defines `accRec` as before).
 - **Breaking:** Treat constructor order as part of the declaration of built-in `Bool`, `Nat`, `Maybe` and `List`. Their constructor tags are used by the native runtime, and the order is checked in the elaborator and carried into the Core as an independent check. A standalone file that declares any of these types in another order is rejected instead of giving a literal or primitive the wrong runtime meaning.
 - Normalize integer patterns as float patterns when a match column admits the same float literal. Clause matrices no longer send `f 0.0` to a wildcard because an earlier `0` pattern was compiled separately; nested patterns and pattern guards retain the float literal after checking as well.
 
