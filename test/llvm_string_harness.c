@@ -1,3 +1,8 @@
+/*
+ * author: Walter Linhares
+ * created: 2026-12-08
+ * modified: 2026-12-27
+ */
 #include "amb_rts.h"
 
 #include <assert.h>
@@ -19,12 +24,14 @@ extern uintptr_t amb_sFloat(uintptr_t);
 extern uintptr_t amb_sChar(uintptr_t);
 extern uintptr_t amb_sTail(uintptr_t);
 
+/* checks the bytes of an owned string and then releases it. */
 static void expect_text(AmbVal value, const char *expected) {
     assert(amb_string_byte_len(value) == strlen(expected));
     assert(memcmp(amb_string_data(value), expected, strlen(expected)) == 0);
     amb_dec(value);
 }
 
+/* exercises generated string operations and checks runtime ownership. */
 int main(void) {
     const char *unicode = "h\xc3\xa9llo\xf0\x9f\x98\x80";
     uint64_t before_literals = amb_total_allocs();
