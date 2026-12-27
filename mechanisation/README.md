@@ -116,8 +116,8 @@ rule and side condition of the paper to its Lean clause. No rule of `Full/` is c
 | lem:simulation | `simulation_erased`, `Presented.simulation` | `Simulate.lean` |
 | thm:adequacy | `adequacy_without_facts`, `adequacy_refutes`, `adequacy` (with run facts) | `Adequacy.lean` |
 | thm:conservativity | `conservativity`, `conservative`, `consistent` | `Conservativity.lean` |
-| Conservativity at independent block depths | `conservativity_of_block_depths` | `Conservativity.lean` |
-| Two independent depths are individually tight | `TwoBlocks.interpretation`, `TwoBlocks.first_sharp`, `TwoBlocks.second_sharp` | `BlockDepthExample.lean` |
+| cor:depths | `conservativity_of_block_depths` | `Conservativity.lean` |
+| The example after cor:depths | `TwoBlocks.interpretation`, `TwoBlocks.first_sharp`, `TwoBlocks.second_sharp` | `BlockDepthExample.lean` |
 | cor:iff | `conservativity_iff` | `Equivalence.lean` |
 | prop:tight | `depth_is_tight` | `Tight.lean` |
 | A source case has no recursive result (lines 600 to 602) | `case_accepted`, `rec_refused` | `SourceCase.lean` |
