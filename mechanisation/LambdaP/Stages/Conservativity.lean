@@ -195,6 +195,105 @@ theorem WellFormed.deep_of_bound (wf : WellFormed strict B r)
   obtain ⟨s, u, ok⟩ := recorded wf f
   exact ⟨s, u, ok, bound f ok⟩
 
+/-- every recorded fact has a run within the per-block depth bounds. -/
+def DeepBlocks (B : Base) (β level : Nat → Nat) (r : Stages) : Prop :=
+  ∀ {i earlier b budget}, HasFact r i earlier b budget →
+    ∃ steps counts e, sourceCode B earlier b = some e ∧
+      BlockCounted (machine B earlier) β .nil e steps counts trueValue ∧
+      steps ≤ budget ∧ ∀ block, counts block ≤ level block
+
+/-- a uniform bound on total unfoldings bounds every block. -/
+theorem Deep.blockDepths {B : Base} {r : Stages} {k : Nat} (deep : Deep strictRun B k r)
+    (β : Nat → Nat) : DeepBlocks B β (fun _ => k) r := by
+  intro i earlier b budget fact
+  obtain ⟨steps, unfoldings, ⟨e, code, run, within⟩, small⟩ := deep fact
+  obtain ⟨counts, counted, bounded⟩ := run.blockCounted β
+  exact ⟨steps, counts, e, code, counted, within, fun block => Nat.le_trans (bounded block) small⟩
+
+/-- a sufficiently deep run settles its boolean in a fixed-numbering presentation. -/
+theorem Vector.Presented.settleBlocks {B : Base} {r : Stages} {β level : Nat → Nat}
+    {aux : Nat → Nat → Nat} (h : Vector.Presented strictRun B aux level β r)
+    (wf : WellFormed strict B r) {b : Tm} {e : Expr} {steps : Nat} {counts : Nat → Nat}
+    (typed : Judge strict B r [] (.typed b boolType)) (ok : Erasable (load B r).sig b)
+    (code : sourceCode B r b = some e)
+    (run : BlockCounted (machine B r) β .nil e steps counts trueValue)
+    (deep : ∀ block, counts block ≤ level block) :
+    Judg (Vector.present B aux level β r).sig []
+      (.equal (b.close (Vector.dagger aux level β r)) truth boolType) := by
+  have fam : (Vector.present B aux level β r).sig.families = (load B r).sig.families :=
+    h.defines.tables.1.trans (load_tables B r).1.symm
+  apply wf.formed.boolAdequate h.extension (h.translates.judg typed)
+    (ok.close (Vector.dagger_renames aux level β r) (fun _ => by simp [Vector.dagger, Erasable]) fam)
+  · rw [Vector.sourceCode_dagger fam, code]
+    rfl
+  · exact h.simulation_ground wf run deep (.con .nil)
+
+/-- all recorded facts settle in the presentation of their own prefixes. -/
+theorem Vector.WellFormed.settledBlocks {B : Base} {r : Stages} {β level : Nat → Nat}
+    {aux : Nat → Nat → Nat} (wf : WellFormed strict B r) (names : Auxiliary B r aux)
+    (numbered : Vector.Numbered β r) (deep : DeepBlocks B β level r) :
+    Vector.Settled B aux level β r := by
+  induction wf with
+  | base => intro _ _ _ _ no; cases no
+  | total wf fresh check ok ih =>
+    intro _ _ _ _ f
+    cases f with
+    | there f =>
+      exact ih (names.tail (.total wf fresh check ok))
+        (numbered.tail (.total wf fresh check ok)) (fun f => deep (.there f)) f
+  | block wf here check ih =>
+    intro _ _ _ _ f
+    cases f with
+    | there f =>
+      exact ih (names.tail (.block wf here check))
+        (numbered.tail (.block wf here check)) (fun f => deep (.there f)) f
+  | partials wf nodup fresh check bodies ok ih =>
+    intro _ _ _ _ f
+    cases f with
+    | there f =>
+      exact ih (names.tail (.partials wf nodup fresh check bodies ok))
+        (numbered.tail (.partials wf nodup fresh check bodies ok)) (fun f => deep (.there f)) f
+  | @fact r b budget steps unfoldings wf typed cb ok success ih =>
+    have names' := names.tail (.fact wf typed cb ok success)
+    have numbers := numbered.tail (.fact wf typed cb ok success)
+    have earlier : Vector.Settled B aux level β r := ih names' numbers fun f => deep (.there f)
+    intro _ _ _ _ f
+    cases f with
+    | there f => exact earlier f
+    | here =>
+      obtain ⟨s, counts, e, code, run, _, bound⟩ := deep .here
+      exact (Vector.WellFormed.presented wf names' numbers earlier).settleBlocks wf typed ok code run bound
+
+/-- every bounded assignment gives a typing-preserving unrolling. -/
+theorem WellFormed.interpretationBlocks {B : Base} {r : Stages} {β level : Nat → Nat}
+    (wf : WellFormed strict B r) (numbered : Vector.Numbered β r) (deep : DeepBlocks B β level r) :
+    Unrolled strictRun B (fun n => level (n + 1)) r := by
+  obtain ⟨aux, names⟩ := wf.auxiliary
+  have settled : Vector.Settled B aux level β r :=
+    Vector.WellFormed.settledBlocks wf names numbered deep
+  exact wf.unrolled (Vector.WellFormed.justified wf names numbered settled)
+
+/-- block-specific unfolding bounds suffice for conservativity and consistency. -/
+theorem conservativity_of_block_depths {B : Base} {r : Stages} {level : Nat → Nat}
+    (wf : WellFormed strict B r) (deep : DeepBlocks B (blockOf r) level r) :
+    DefinesOver B.program.sig (target B (fun n => level (n + 1)) r).sig ∧
+      (∀ {Γ J}, Judge strict B r Γ J →
+        Judg (target B (fun n => level (n + 1)) r).sig
+          (closeCtx (unrolling (fun n => level (n + 1)) r) Γ)
+          (J.close (unrolling (fun n => level (n + 1)) r))) ∧
+      (∀ {p d}, opaques r p = some d →
+        (unrolling (fun n => level (n + 1)) r).name p =
+          Vector.unrollAt level r p (level (blockOf r p))) ∧
+      (∀ i, (unrolling (fun n => level (n + 1)) r).fact i = reflTrue) ∧
+      Conservative strict B r ∧ ∀ t, ¬ Judge strict B r [] (.typed t .void) := by
+  have un := wf.interpretationBlocks (β := blockOf r) (fun _ _ => rfl) deep
+  have cons : Conservative strict B r := un.conservative wf
+  have kernel := (wf.formed.pureTheorem B.program .base).kernel
+  exact ⟨un.defines, fun d => un.translates.judg d,
+    fun found => Vector.uniform_name wf (fun _ _ => rfl) (by rw [found]; rfl),
+    fun i => unrolling_fact _ _ i, cons, cons.consistent fun _ d => kernel.consistent d⟩
+
+
 /-- **conservativity and consistency.** let `k` be at least the number of partial unfoldings of
 the recorded run of every run fact of a finite well-formed signature. then the interpretation which
 uses depth `k` in every partial block and sends every run fact to reflexivity at `True` preserves
@@ -209,14 +308,8 @@ theorem conservativity (wf : WellFormed strict B r)
       (∀ {p d}, opaques r p = some d → (uniform k r).name p = unrollAt k r p k) ∧
       (∀ i, (uniform k r).fact i = reflTrue) ∧
       Conservative strict B r ∧ ∀ t, ¬ Judge strict B r [] (.typed t .void) := by
-  have adequate : BoolAdequate strictRun B := wf.formed.boolAdequate
-  have u : Unrolled strictRun B (fun _ => k) r :=
-    WellFormed.interpretation wf (strict_simulates B) adequate (wf.deep_of_bound bound)
-  have cons : Conservative strict B r := u.conservative wf
-  have kernel := (wf.formed.pureTheorem B.program .base).kernel
-  exact ⟨u.defines, fun d => u.translates.judg d,
-    fun found => uniform_name (by rw [found]; rfl), fun i => unrolling_fact _ _ i, cons,
-    cons.consistent fun _ d => kernel.consistent d⟩
+  have deep : Deep strictRun B k r := wf.deep_of_bound bound
+  exact conservativity_of_block_depths wf (deep.blockDepths (blockOf r))
 
 /-- **conservativity**: every finite well-formed signature is conservative over its base. -/
 theorem conservative (wf : WellFormed strict B r) : Conservative strict B r :=
