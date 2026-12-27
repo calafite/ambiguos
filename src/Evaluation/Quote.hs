@@ -177,7 +177,7 @@ quoteNeutralRes depth neutralTerm = case neutralTerm of
     NHole _ -> pureQR (Hole Nothing)
     NApp neu vis arg ->
         combineQR (Application vis) (quoteNeutralRes depth neu) (quoteAt depth arg)
-    NCase target branches env ->
+    NCase target _ branches env ->
         let printedTarget = case target of
                 NStuck (VGlued neu _) -> neu
                 _ -> target
@@ -543,7 +543,7 @@ quoteWeakHeadNeutral outerEnv neutralTerm = case neutralTerm of
     NHole _ -> Hole Nothing
     NApp neu vis arg ->
         Application vis (quoteWeakHeadNeutral outerEnv neu) (quoteWeakHeadSub outerEnv arg)
-    NCase target branches env ->
+    NCase target _ branches env ->
         let shell = Case (Hole Nothing) Nothing branches
             branchVars = freeVariables shell
             needed =
@@ -588,7 +588,7 @@ quoteWeakHeadNeutral outerEnv neutralTerm = case neutralTerm of
     NByRun inner ->
         ByRun (quoteWeakHeadSub outerEnv inner)
     NLocal name statements env ->
-        quoteWeakHeadNeutral outerEnv (NCase blockTarget (blockBranches name statements) env)
+        quoteWeakHeadNeutral outerEnv (NCase blockTarget Nothing (blockBranches name statements) env)
 
 -- | fully normalizes an expression by evaluating under binders.
 normalize :: Environment -> Expression -> Expression

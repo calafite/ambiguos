@@ -23,13 +23,13 @@ module TypeChecker.ProofErasure (
     markProofBinders,
 ) where
 
-import AST (CaseBranch (..), Clause (..), Expression (..), Guard (..), GuardedRhs (..), Identifier (..), QuotientConstant (..), Statement (..), Visibility (..))
+import AST (CaseBranch (..), Clause (..), Expression (..), Guard (..), GuardedRhs (..), Identifier (..), Pattern (..), QuotientConstant (..), Statement (..), Visibility (..))
 import qualified Data.Map.Lazy as Map
 import qualified Data.Set as Set
 import Evaluation.Strict (StrictErasure (..), proofBinderMarker)
 import PatternMatch (compileClauses, noKnownGuard)
 import Substitution (patternBindings)
-import TypeChecker.Irrelevance (declaresProposition, isProposition, withUnknownBinders)
+import TypeChecker.Irrelevance (declaresProposition, isProposition, knownType, withUnknownBinders)
 import TypeChecker.Meta (stripLocated)
 import TypeChecker.Types (Context (..), DataInfo (..), extendContextType, resolveAlias, weakHeadNormalType)
 
@@ -42,15 +42,20 @@ strictErasure :: Context -> StrictErasure
 strictErasure context =
     StrictErasure
         { erasureNameIsProof = \name -> lookupFlag proofNames name
+        , erasureNameIsType = \name -> Set.notMember name localNames && isDeclaredType name
         , erasureMarkProofs = markProofBinders context
         , erasureConstructorFields = \name -> Map.findWithDefault [] (resolveAlias context name) fieldFlags
         , erasureSoleConstructor = \name -> Set.member (resolveAlias context name) soleConstructors
+        , erasureSkipReflexivity = True
         }
   where
     localNames = Set.fromList (contextLocals context)
     globalNames = Set.filter (`Set.notMember` localNames) (Map.keysSet (contextTypes context))
     proofNames = Map.fromSet (nameIsProof context) globalNames
     lookupFlag table name = Map.findWithDefault False name table || Map.findWithDefault False (resolveAlias context name) table
+    isDeclaredType name =
+        let canonical = resolveAlias context name
+         in Map.member canonical (contextData context) || Map.member canonical (contextRecords context)
     fieldFlags =
         Map.fromList
             [ (constructor, explicitFieldFlags context constructorType)
@@ -143,12 +148,46 @@ markProofBinders context expression = case expression of
         | isPropositionClassMaker context expression -> proofClassMaker
         | otherwise -> Application visibility (markProofBinders context function) (markProofBinders context argument)
     Case target motive branches ->
-        Case (markProofBinders context target) motive (map (markBranch context) branches)
+        let markedTarget
+                | isSingleNonInspectingBranch branches && isKnownProof context target = proofBinderMarker
+                | otherwise = markProofBinders context target
+         in Case markedTarget motive (map (markBranch context) branches)
     Projection target field -> Projection (markProofBinders context target) field
     RecordLiteral name fields -> RecordLiteral name [(field, markProofBinders context value) | (field, value) <- fields]
     Tuple elements -> Tuple (map (markProofBinders context) elements)
     ByRun inner -> ByRun (markProofBinders context inner)
     other -> other
+
+{- | tells whether a case has one branch whose pattern ignores or only binds
+the scrutinee without inspecting any constructor or literal.
+-}
+isSingleNonInspectingBranch :: [CaseBranch] -> Bool
+isSingleNonInspectingBranch [CaseBranch pattern _ _] = case pattern of
+    PatWild -> True
+    PatVar _ -> True
+    _ -> False
+isSingleNonInspectingBranch _ = False
+
+{- | tells whether an expression is known to produce a proof, using only declared
+types and branch bodies without guessing. an empty case without a proposition
+motive answers false because it can have any type.
+-}
+isKnownProof :: Context -> Expression -> Bool
+isKnownProof context expression = case stripLocated expression of
+    Variable name -> nameIsProof context name
+    Annotation inner _ -> isKnownProof context inner
+    Case _ (Just (_, motiveType)) _ -> isProposition context motiveType
+    Case _ Nothing branches ->
+        not (null branches) && all branchIsProof branches
+    other -> maybe False (isProposition context) (knownType context other)
+  where
+    branchIsProof (CaseBranch pattern alternatives wheres) =
+        let patternScope = withUnknownBinders (patternBindings pattern) context
+            (whereScope, _) = markStatements patternScope wheres
+         in not (null alternatives) && all (alternativeIsProof whereScope) alternatives
+    alternativeIsProof scope (GuardedRhs guards body) =
+        let (guardScope, _) = markGuards scope guards
+         in isKnownProof guardScope body
 
 {- | tells whether an expression is the constructor of classes applied to a carrier that is a proposition and to a relation.
 the element of such a class is a proof, so it must never be evaluated.

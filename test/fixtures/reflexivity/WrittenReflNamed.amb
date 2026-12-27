@@ -1,0 +1,13 @@
+-- author: Walter Linhares
+-- created: 2026-12-26
+-- modified: 2026-12-26
+import prelude
+
+castNamed :: (a b :: Type) -> Id Type a b -> a -> b
+castNamed a b (Refl s t) x = case Refl s t of { Refl -> x }
+
+sym :: (a b :: Type) -> Id Type a b -> Id Type b a
+sym a b Refl = Refl Type a
+
+roundtripNamed :: (a b :: Type) -> (e :: Id Type a b) -> (x :: a) -> Id a (castNamed b a (sym a b e) (castNamed a b e x)) x
+roundtripNamed a b e x = Refl a x

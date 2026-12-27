@@ -58,8 +58,8 @@ evaluate env expression = case expression of
     Tuple [e] -> evaluate env e
     Tuple (e : es) ->
         VCon (Identifier "Pair") [(Explicit, evaluate env e), (Explicit, evaluate env (Tuple es))]
-    Case target _ branches ->
-        evalCase env (evaluate env target) branches
+    Case target motive branches ->
+        evalCase env (evaluate env target) motive branches
     Identity ->
         VPrimIdentity []
     Reflexivity ->
@@ -104,11 +104,13 @@ erasedCast = foldr (\name body -> Lambda Explicit name Nothing body) (Variable b
     parameters = map (Identifier . ("cast#" <>)) ["type", "left", "motive", "base", "right", "proof"]
     baseCase = Identifier "cast#base"
 
-evalCase :: Environment -> Value -> [CaseBranch] -> Value
-evalCase env targetVal branches =
+evalCase :: Environment -> Value -> Maybe (Identifier, Expression) -> [CaseBranch] -> Value
+evalCase env targetVal motive branches =
     case matchBranches env targetVal branches of
         Matched res -> res
-        _ -> VNeutral (NCase (caseScrutinee targetVal) branches env)
+        _ ->
+            let resultType = fmap (\(binder, motiveType) -> evaluate (insertVar binder targetVal env) motiveType) motive
+             in VNeutral (NCase (caseScrutinee targetVal) resultType branches env)
 
 -- | preserves glued unfoldings on stuck case scrutinees so conversion can inspect them.
 caseScrutinee :: Value -> Neutral

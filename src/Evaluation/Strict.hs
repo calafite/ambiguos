@@ -93,9 +93,11 @@ answer is always no.
 -}
 data StrictErasure = StrictErasure
     { erasureNameIsProof :: Identifier -> Bool
+    , erasureNameIsType :: Identifier -> Bool
     , erasureMarkProofs :: Expression -> Expression
     , erasureConstructorFields :: Identifier -> [Bool]
     , erasureSoleConstructor :: Identifier -> Bool
+    , erasureSkipReflexivity :: Bool
     }
 
 {- | the written type of a binder that holds a proof.
@@ -182,9 +184,11 @@ noStrictErasure :: StrictErasure
 noStrictErasure =
     StrictErasure
         { erasureNameIsProof = const False
+        , erasureNameIsType = const False
         , erasureMarkProofs = id
         , erasureConstructorFields = const []
         , erasureSoleConstructor = const False
+        , erasureSkipReflexivity = False
         }
 
 {- | evaluates a closed expression and never evaluates what the erasure calls a proof.
@@ -305,9 +309,33 @@ evalStrict env expression = case unfoldStrictApp expression of
             restVal <- evalStrict env (Tuple restExprs)
             pure (SValCon (Identifier "Pair") [firstVal, restVal])
         Case target _ branches -> do
-            targetVal <- evalStrict env target
+            erasure <- asks strictErasure
+            targetVal <-
+                if skipsProofTarget erasure branches
+                    then pure SValProof
+                    else evalStrict env target
             tickStep
             evalStrictCase env targetVal branches
+
+{- | tells whether a case expression has one branch that matches reflexivity or
+the sole constructor of a proposition, so the scrutinee is a proof that the run
+never inspects.
+-}
+skipsProofTarget :: StrictErasure -> [CaseBranch] -> Bool
+skipsProofTarget erasure [CaseBranch pat _ _] = isSoleProofPattern erasure pat
+skipsProofTarget _ _ = False
+
+{- | tells whether a pattern matches reflexivity or a sole proof constructor.
+an as-pattern unwraps to its inner pattern because it binds the proof itself.
+-}
+isSoleProofPattern :: StrictErasure -> Pattern -> Bool
+isSoleProofPattern erasure pat = case pat of
+    PatAs _ inner -> isSoleProofPattern erasure inner
+    PatCon con arguments ->
+        let pats = explicitPatterns arguments
+         in (con == Identifier "Refl" && erasureSkipReflexivity erasure && length pats `elem` [0, 2])
+                || (erasureSoleConstructor erasure con && length pats == length (erasureConstructorFields erasure con))
+    _ -> False
 
 {- | reads whether a written parameter type is the proof marker.
 a missing type, or one the checker did not show to be a proposition, keeps its
@@ -381,7 +409,9 @@ evalBoundVariable env ident = case Map.lookup (bindingKey ident) env of
                     then pure (SValCon ident [])
                     else case Map.lookup ident (strictGlobals cfg) of
                         Just defExpr -> evalSharedGlobal ident defExpr
-                        Nothing -> throwStrict (StrictUnboundVariable ident)
+                        Nothing
+                            | erasureNameIsType (strictErasure cfg) ident -> pure SValErased
+                            | otherwise -> throwStrict (StrictUnboundVariable ident)
 
 {- | reads a global definition, evaluating its body at most once per run.
 every read takes one step, so a recursion through globals still ends at the budget.

@@ -34,7 +34,7 @@ import LiteralSemantics (literalPatternMatches, literalPatternsOverlap)
 data CaseOps = CaseOps
     { caseInfer :: [Term] -> Term -> Either CoreError Term
     , caseCheck :: [Term] -> Term -> Term -> Either CoreError ()
-    , caseWhnf :: Term -> Either CoreError Term
+    , caseWhnf :: [Term] -> Term -> Either CoreError Term
     , caseConvertible :: [Term] -> Term -> Term -> Either CoreError Bool
     }
 
@@ -154,12 +154,12 @@ earlierPairs :: [a] -> [(a, a)]
 earlierPairs items = [(earlier, later) | (position, later) <- zip [0 :: Int ..] items, earlier <- take position items]
 
 -- | the pi binders of a type after normalizing at every step.
-peelTelescope :: CaseOps -> Term -> Either CoreError ([(Visibility, Term)], Term)
-peelTelescope ops term = do
-    normalized <- caseWhnf ops term
+peelTelescope :: CaseOps -> [Term] -> Term -> Either CoreError ([(Visibility, Term)], Term)
+peelTelescope ops locals term = do
+    normalized <- caseWhnf ops locals term
     case normalized of
         Pi visibility domain codomain -> do
-            (rest, result) <- peelTelescope ops codomain
+            (rest, result) <- peelTelescope ops (domain : locals) codomain
             pure ((visibility, domain) : rest, result)
         _ -> Right ([], normalized)
 
@@ -171,7 +171,7 @@ instantiateLeading ops locals arguments ty = go arguments ty []
   where
     go [] remaining visibilities = Right (reverse visibilities, remaining)
     go (argument : rest) current visibilities = do
-        normalized <- caseWhnf ops current
+        normalized <- caseWhnf ops locals current
         case normalized of
             Pi visibility domain codomain -> do
                 caseCheck ops locals argument domain
@@ -198,13 +198,13 @@ isPropSort term = case term of
 -- | infer constructor cases and enforce prop elimination before checking branches.
 inferConstructorCase :: CaseOps -> GlobalEnv -> [Term] -> Term -> Term -> [CaseAlt] -> Either CoreError Term
 inferConstructorCase ops env locals scrutinee motive alternatives = do
-    scrutineeType <- caseInfer ops locals scrutinee >>= caseWhnf ops
+    scrutineeType <- caseInfer ops locals scrutinee >>= caseWhnf ops locals
     let (headTerm, arguments) = applicationSpine scrutineeType
     (dataName, declaration) <- case headTerm of
         Identity -> Left MissingReflAlternative
         Global (DataRef name) | Just found <- Map.lookup name (globalDataDeclarations env) -> Right (name, found)
         _ -> Left (ExpectedDataType scrutineeType)
-    (dataBinders, _) <- peelTelescope ops (coreDataType declaration)
+    (dataBinders, _) <- peelTelescope ops locals (coreDataType declaration)
     let parameterCount = coreDataParameterCount declaration
         (parameterVisibilities, indexVisibilities) = splitAt parameterCount (map fst dataBinders)
         (parameters, indices) = splitAt parameterCount (map snd arguments)
@@ -215,7 +215,7 @@ inferConstructorCase ops env locals scrutinee motive alternatives = do
     motiveType <- caseInfer ops locals motive
     checkMotive ops locals dataName parameterVisibilities indexVisibilities parameters indexTelescope motiveType
     let motiveResult = applyMany motive (indexApplication indices ++ [(Explicit, scrutinee)])
-    resultSort <- caseInfer ops locals motiveResult >>= caseWhnf ops
+    resultSort <- caseInfer ops locals motiveResult >>= caseWhnf ops locals
     when (not (isPropSort resultSort)) (checkPropElimination ops env locals dataName declaration)
     checkAlternatives ops env locals dataName declaration parameters motive alternatives
     pure motiveResult
@@ -226,8 +226,8 @@ checkMotive ops locals dataName parameterVisibilities indexVisibilities paramete
   where
     indexCount = length indexVisibilities
     go position context expectedType actualType = do
-        expected <- caseWhnf ops expectedType
-        actual <- caseWhnf ops actualType
+        expected <- caseWhnf ops context expectedType
+        actual <- caseWhnf ops context actualType
         if position < indexCount
             then case (expected, actual) of
                 (Pi expectedVisibility expectedDomain expectedCodomain, Pi actualVisibility actualDomain actualCodomain) -> do
@@ -249,11 +249,11 @@ checkMotive ops locals dataName parameterVisibilities indexVisibilities paramete
 -- | accept sort-valued or product-valued motives after normalizing their codomain.
 checkMotiveResult :: CaseOps -> [Term] -> Term -> Either CoreError ()
 checkMotiveResult ops locals result = do
-    normalized <- caseWhnf ops result
+    normalized <- caseWhnf ops locals result
     case normalized of
         Sort _ -> Right ()
         Pi _ _ _ -> do
-            resultSort <- caseInfer ops locals normalized >>= caseWhnf ops
+            resultSort <- caseInfer ops locals normalized >>= caseWhnf ops locals
             case resultSort of
                 Sort _ -> Right ()
                 _ -> Left (CaseMotiveResultNotType (ExpectedSort normalized))
@@ -262,8 +262,7 @@ checkMotiveResult ops locals result = do
 -- | reject large elimination unless the proposition family is an allowed singleton.
 checkPropElimination :: CaseOps -> GlobalEnv -> [Term] -> Identifier -> DataDecl -> Either CoreError ()
 checkPropElimination ops env locals dataName declaration = do
-    (_, resultSort) <- peelTelescope ops (coreDataType declaration)
-    normalizedSort <- caseWhnf ops resultSort
+    (_, normalizedSort) <- peelTelescope ops locals (coreDataType declaration)
     case normalizedSort of
         Sort level | levelNeverZero level -> Right ()
         Sort _ -> do
@@ -290,7 +289,7 @@ propSubsingleton ops env locals dataName declaration
 -- | check that every non-parameter constructor field is a proof or a direct result index.
 constructorSubsingleton :: CaseOps -> [Term] -> DataDecl -> Term -> Either CoreError Bool
 constructorSubsingleton ops locals declaration constructorType = do
-    (binders, result) <- peelTelescope ops constructorType
+    (binders, result) <- peelTelescope ops locals constructorType
     let parameterCount = coreDataParameterCount declaration
         binderCount = length binders
         (_, resultArguments) = applicationSpine result
@@ -306,7 +305,7 @@ constructorSubsingleton ops locals declaration constructorType = do
             if position < coreDataParameterCount declaration
                 then Right True
                 else do
-                    fieldSort <- caseInfer ops context fieldDomain >>= caseWhnf ops
+                    fieldSort <- caseInfer ops context fieldDomain >>= caseWhnf ops context
                     pure (isPropSort fieldSort)
         let fieldIndex = Bound (binderCount - position - 1)
             fieldIsIndex = position < coreDataParameterCount declaration || fieldIndex `elem` indexArguments
@@ -376,7 +375,7 @@ checkAlternatives ops env locals dataName declaration parameters motive alternat
     checkBranch (reference, count, body) = do
         constructorType <- maybe (Left (UnboundGlobal reference)) Right (globalTypeOf env reference)
         (parameterVisibilities, remaining) <- instantiateLeading ops locals parameters constructorType
-        (fields, result) <- peelTelescope ops remaining
+        (fields, result) <- peelTelescope ops locals remaining
         let fieldCount = length fields
         when (fieldCount /= count) (Left (CaseBinderCount reference fieldCount count))
         let branchLocals = foldl (flip (:)) locals (map snd fields)
@@ -397,7 +396,7 @@ checkSimpleMotive :: CaseOps -> [Term] -> [Term] -> Term -> Either CoreError ()
 checkSimpleMotive ops locals = go 0 locals
   where
     go position context expectedDomains actualType = do
-        actual <- caseWhnf ops actualType
+        actual <- caseWhnf ops context actualType
         case (expectedDomains, actual) of
             (expected : rest, Pi visibility domain codomain) -> do
                 when (visibility /= Explicit) (Left (CaseMotiveVisibility position Explicit visibility))
@@ -410,7 +409,7 @@ checkSimpleMotive ops locals = go 0 locals
 -- | enforce the prop guard using the normalized result of a literal-form case.
 checkLiteralPropElimination :: CaseOps -> GlobalEnv -> [Term] -> Term -> Term -> Either CoreError ()
 checkLiteralPropElimination ops env locals scrutineeType motiveResult = do
-    resultSort <- caseInfer ops locals motiveResult >>= caseWhnf ops
+    resultSort <- caseInfer ops locals motiveResult >>= caseWhnf ops locals
     when (not (isPropSort resultSort)) $
         case fst (applicationSpine scrutineeType) of
             Global (DataRef dataName) -> case Map.lookup dataName (globalDataDeclarations env) of
@@ -425,7 +424,7 @@ checkLiteralPropElimination ops env locals scrutineeType motiveResult = do
 inferLiteralCase :: CaseOps -> GlobalEnv -> [Term] -> Term -> Term -> [CaseAlt] -> Either CoreError Term
 inferLiteralCase ops env locals scrutinee motive alternatives = do
     mapM_ (\alternative -> case alternative of LiteralAlt _ _ -> Right (); DefaultAlt _ -> Right (); other -> Left (CaseAlternativeForm other)) alternatives
-    scrutineeType <- caseInfer ops locals scrutinee >>= caseWhnf ops
+    scrutineeType <- caseInfer ops locals scrutinee >>= caseWhnf ops locals
     case length [() | DefaultAlt _ <- alternatives] of
         0 -> Left (MissingDefaultAlternative scrutineeType)
         1 -> Right ()
@@ -466,7 +465,7 @@ inferReflCase ops locals scrutinee motive alternatives = do
     case length alternatives of
         1 -> Right ()
         _ -> Left DuplicateReflAlternative
-    scrutineeType <- caseInfer ops locals scrutinee >>= caseWhnf ops
+    scrutineeType <- caseInfer ops locals scrutinee >>= caseWhnf ops locals
     (domain, left, right) <- case applicationSpine scrutineeType of
         (Identity, [(Explicit, domain), (Explicit, left), (Explicit, right)]) -> Right (domain, left, right)
         _ -> Left (ExpectedDataType scrutineeType)

@@ -11,29 +11,38 @@ before it reduces a proof decides every comparison here at once, and one that do
 -}
 module ProofConversionTests (testProofConversion) where
 
-import AST (AxiomConstant (..), CaseBranch (..), Expression (..), GuardedRhs (..), Identifier (..), Pattern (..), UniverseLevel (..), Visibility (..))
+import AST (AccessConstant (..), AxiomConstant (..), CaseBranch (..), Expression (..), GuardedRhs (..), Identifier (..), Pattern (..), QuotientConstant (..), UniverseLevel (..), Visibility (..))
 import qualified Control.Exception as Exception
 import Core.Check (convertibleIn)
+import Core.Gate (verifyCoreContext)
 import qualified Core.Syntax as Core
 import qualified Data.Map.Strict as Map
 import Data.Text (Text)
 import qualified Data.Text as Text
-import Evaluation (areConvertible, emptyEnvironment, normalize)
+import qualified Data.Text.IO as TextIO
+import Evaluation (areConvertible, areConvertibleWith, emptyEnvironment, normalize)
+import Evaluation.TypeSort (neutralType, outerScopeWith, valueType)
+import Evaluation.Value (Neutral (..), Value (..))
+import qualified Module
 import Parser (parseExpression)
 import Pretty (prettyExpression)
 import ProbeSupport (assertProbesWithin, checkText)
 import Support (assert, orFail)
+import System.Directory (createDirectoryIfMissing, getTemporaryDirectory, removeDirectoryRecursive)
 import System.Timeout (timeout)
-import TypeChecker (Context, synthesize)
+import TypeChecker (Context (..), synthesize)
+import TypeChecker.Irrelevance (knownType)
+import TypeChecker.Types (definitionallyEqual)
 import TypeChecker.RunEnvironment (resultEnvironment)
 
 -- | run every probe under a time limit, against a context that has the prelude and the looping proof.
 testProofConversion :: Context -> IO ()
 testProofConversion preludeContext = do
     base <- checkText "proof conversion preamble" preludeContext preamble
-    assertProbesWithin 10000000 base (loopingProbes ++ hiddenProbes ++ computingProbes ++ unfoldedCaseAcceptedProbes) (rejectedProbes ++ unfoldedCaseRefusedProbes)
+    assertProbesWithin 10000000 base (loopingProbes ++ hiddenProbes ++ computingProbes ++ unfoldedCaseAcceptedProbes ++ proofFormAcceptedProbes) (rejectedProbes ++ unfoldedCaseRefusedProbes ++ proofFormRefusedProbes)
     testJudgedSorts
     testDirectProofIrrelevance
+    testSameNameAliasIrrelevance base
     testCoreUnfoldedCaseConversion
     testShownResults base
 
@@ -218,23 +227,202 @@ rejectedProbes =
     , ("a match on reflexivity between a looping proof and data does not remove the case", "bad :: Id Nat (Succ Zero) Zero -> Id Every looping ident -> Void\nbad p h = case h of {}\n", "Non-exhaustive")
     ]
 
--- | direct conversion checks for proof irrelevance across same and different propositions.
+{- | direct conversion checks for proof irrelevance across same and different
+propositions, same-name constructors, axioms, quotient proofs, accessibility
+equations, byRun, and stuck cases.
+-}
 testDirectProofIrrelevance :: IO ()
 testDirectProofIrrelevance = do
     assert (same (Variable (name "h")) (Variable (name "k"))) "two variables of one proposition are equal"
     assert (not (same (Variable (name "h")) (Variable (name "other")))) "variables of two different propositions stay distinct"
+    assert (not (sameWith (Variable (name "xP")) (Variable (name "SameP")))) "ambiguous same-name proposition/constructor has no untyped proof reading"
+    assert (sameWith (idOf (Variable (name "SameP")) (Variable (name "xP")) (Variable (name "SameP"))) (idOf (Variable (name "SameP")) (Variable (name "xP")) (Variable (name "xP")))) "same-name proposition constructor equals a proof variable at expected type SameP"
+    assert (not (sameWith (apply (Variable (name "T")) (Variable (name "Zero"))) (apply (Variable (name "T")) (apply (Variable (name "Succ")) (Variable (name "Zero")))))) "same-name indexed proposition types T Zero and T (Succ Zero) stay distinct"
+    assert (not (sameWith (idOf (Universe PropLevel) (apply (Variable (name "T")) (Variable (name "Zero"))) (apply (Variable (name "T")) (apply (Variable (name "Succ")) (Variable (name "Zero"))))) (idOf (Universe PropLevel) (apply (Variable (name "T")) (Variable (name "Zero"))) (apply (Variable (name "T")) (Variable (name "Zero")))))) "Id Prop distinguishes T Zero and T (Succ Zero)"
+    assert (sameWith (idOf (apply (Variable (name "T")) (Variable (name "Zero"))) (apply (Variable (name "T")) (Variable (name "Zero"))) (apply (Variable (name "T")) (apply (Variable (name "Succ")) (Variable (name "Zero"))))) (idOf (apply (Variable (name "T")) (Variable (name "Zero"))) (apply (Variable (name "T")) (Variable (name "Zero"))) (apply (Variable (name "T")) (Variable (name "Zero"))))) "Id (T Zero) equates proofs T Zero and T (Succ Zero) via equalAtType"
+    assert (not (sameWith (Variable (name "SameP")) (Variable (name "SameQ")))) "two different same-name propositions stay distinct"
+    assert (not (sameWith (Variable (name "xBox")) (Variable (name "SameBox")))) "same-name data constructor stays distinct from a data variable"
+    let propextPP = foldl apply (Application Implicit (Application Implicit (Axiom AxiomPropext) (Variable (name "Truth"))) (Variable (name "Truth"))) [Variable (name "idT"), Variable (name "idT")]
+    assert (same propextPP (Variable (name "eqTT"))) "propext equals a proof of the same proposition equality"
+    assert (not (same propextPP (Variable (name "eqTO")))) "propext stays distinct from a proof of a different proposition equality"
+    let quotSoundDD = foldl apply (Quotient QuotientSound) [Variable (name "D"), Variable (name "Rel"), Variable (name "d"), Variable (name "d"), Variable (name "relDD")]
+    assert (same quotSoundDD (Variable (name "eqQuotDD"))) "Quot.sound equals a proof of the same quotient equality"
+    assert (not (same quotSoundDD (Variable (name "eqQuotDO")))) "Quot.sound stays distinct from a proof of a different quotient equality"
+    let quotIndQ = foldl apply (Quotient QuotientInduction) [Variable (name "D"), Variable (name "Rel"), Variable (name "QMot"), Variable (name "qStep"), Variable (name "qVal")]
+    assert (same quotIndQ (Variable (name "qProof"))) "Quot.ind equals a proof of the same motive application"
+    assert (not (same quotIndQ (Variable (name "other")))) "Quot.ind stays distinct from a proof of another proposition"
+    let fixEqTerm = foldl apply (Access AccessFixEq) [Variable (name "D"), Variable (name "Rel"), Variable (name "DMot"), Variable (name "fStep"), Variable (name "d"), Variable (name "accD"), Variable (name "kStep")]
+    assert (same fixEqTerm (Variable (name "eqFixD"))) "Acc.fixEq equals a proof of the same unfolding identity"
+    assert (not (same fixEqTerm (Variable (name "eqFixWrong")))) "Acc.fixEq stays distinct from a proof of a different identity"
+    assert (same (ByRun (Variable (name "b"))) (Variable (name "eqBoolTrue"))) "byRun equals a proof of Id Bool b True"
+    assert (not (same (ByRun (Variable (name "b"))) (Variable (name "eqBoolOther")))) "byRun stays distinct from a proof of a different boolean equality"
+    let branch ctor body = CaseBranch (PatCon (name ctor) []) [GuardedRhs [] body] []
+        caseWithMotive = Case (Variable (name "b")) (Just (name "_", Variable (name "Truth"))) [branch "True" (Variable (name "h")), branch "False" (Variable (name "k"))]
+        caseNoMotive = Case (Variable (name "b")) Nothing [branch "True" (Variable (name "h")), branch "False" (Variable (name "k"))]
+        caseDepMotive = Case (Variable (name "b")) (Just (name "v", apply (Variable (name "Fam")) (Variable (name "v")))) [branch "True" (Variable (name "famTrue")), branch "False" (Variable (name "famFalse"))]
+        caseWithMeta = Case (Variable (name "b")) (Just (name "_", Variable (name "Truth"))) [branch "True" (MetaVar 0), branch "False" (Variable (name "k"))]
+    assert (same caseWithMotive (Variable (name "h"))) "a stuck match with a written proposition motive equals a proof of that proposition"
+    assert (not (same caseNoMotive (Variable (name "h")))) "a stuck match without a written motive does not guess its type from a branch"
+    assert (not (same caseDepMotive (Variable (name "famTrue")))) "a stuck match with a dependent motive stays distinct from branch one's type"
+    assert (not (same caseWithMeta (Variable (name "h")))) "a stuck match holding an unsolved metavariable is not equated by proof irrelevance"
   where
     same = areConvertible declared emptyEnvironment
+    sameWith = areConvertibleWith declaredTerm declaredKind emptyEnvironment
     name = Identifier
+    apply = Application Explicit
+    idOf ty x y = foldl apply Identity [ty, x, y]
+    quotOf = foldl apply (Quotient QuotientType) [Variable (name "D"), Variable (name "Rel")]
+    mkOf x = foldl apply (Quotient QuotientMake) [Variable (name "D"), Variable (name "Rel"), x]
+    fixOf x h = foldl apply (Access AccessFix) [Variable (name "D"), Variable (name "Rel"), Variable (name "DMot"), Variable (name "fStep"), x, h]
+    recLam =
+        Lambda Explicit (name "y") (Just (Variable (name "D")))
+            $ Lambda Explicit (name "ry") (Just (foldl apply (Variable (name "Rel")) [Variable (name "y"), Variable (name "d")]))
+            $ fixOf (Variable (name "y")) (foldl apply (Variable (name "kStep")) [Variable (name "y"), Variable (name "ry")])
     declared identifier =
         lookup
             identifier
-            [ (name "Truth", Universe PropLevel)
+            [ (name "Bool", Universe TypeLevel)
+            , (name "D", Universe TypeLevel)
+            , (name "Truth", Universe PropLevel)
             , (name "OtherTruth", Universe PropLevel)
+            , (name "Fam", Pi Explicit (name "_") (Variable (name "Bool")) (Universe PropLevel))
+            , (name "Rel", Pi Explicit (name "_") (Variable (name "D")) (Pi Explicit (name "_") (Variable (name "D")) (Universe PropLevel)))
+            , (name "QMot", Pi Explicit (name "_") quotOf (Universe PropLevel))
+            , (name "DMot", Pi Explicit (name "_") (Variable (name "D")) (Universe TypeLevel))
             , (name "h", Variable (name "Truth"))
             , (name "k", Variable (name "Truth"))
             , (name "other", Variable (name "OtherTruth"))
+            , (name "b", Variable (name "Bool"))
+            , (name "b2", Variable (name "Bool"))
+            , (name "d", Variable (name "D"))
+            , (name "d2", Variable (name "D"))
+            , (name "famTrue", apply (Variable (name "Fam")) (Variable (name "True")))
+            , (name "famFalse", apply (Variable (name "Fam")) (Variable (name "False")))
+            , (name "eqTT", idOf (Universe PropLevel) (Variable (name "Truth")) (Variable (name "Truth")))
+            , (name "eqTO", idOf (Universe PropLevel) (Variable (name "Truth")) (Variable (name "OtherTruth")))
+            , (name "eqQuotDD", idOf quotOf (mkOf (Variable (name "d"))) (mkOf (Variable (name "d"))))
+            , (name "eqQuotDO", idOf quotOf (mkOf (Variable (name "d"))) (mkOf (Variable (name "d2"))))
+            , (name "qVal", quotOf)
+            , (name "qProof", apply (Variable (name "QMot")) (Variable (name "qVal")))
+            , (name "eqFixD", idOf (apply (Variable (name "DMot")) (Variable (name "d"))) (fixOf (Variable (name "d")) (Variable (name "accD"))) (foldl apply (Variable (name "fStep")) [Variable (name "d"), recLam]))
+            , (name "eqFixWrong", idOf (apply (Variable (name "DMot")) (Variable (name "d"))) (fixOf (Variable (name "d")) (Variable (name "accD"))) (Variable (name "d2")))
+            , (name "eqBoolTrue", idOf (Variable (name "Bool")) (Variable (name "b")) (Variable (name "True")))
+            , (name "eqBoolOther", idOf (Variable (name "Bool")) (Variable (name "b2")) (Variable (name "True")))
             ]
+    declaredTerm identifier =
+        lookup
+            identifier
+            [ (name "Nat", Universe TypeLevel)
+            , (name "Zero", Variable (name "Nat"))
+            , (name "Succ", Pi Explicit (name "_") (Variable (name "Nat")) (Variable (name "Nat")))
+            , (name "xP", Variable (name "SameP"))
+            , (name "xBox", Variable (name "SameBox"))
+            ]
+    declaredKind identifier =
+        lookup
+            identifier
+            [ (name "Nat", Universe TypeLevel)
+            , (name "Zero", Variable (name "Nat"))
+            , (name "Succ", Pi Explicit (name "_") (Variable (name "Nat")) (Variable (name "Nat")))
+            , (name "SameP", Universe PropLevel)
+            , (name "SameQ", Universe PropLevel)
+            , (name "SameBox", Universe TypeLevel)
+            , (name "T", Pi Explicit (name "_") (Variable (name "Nat")) (Universe PropLevel))
+            , (name "xP", Variable (name "SameP"))
+            , (name "xBox", Variable (name "SameBox"))
+            ]
+
+{- | a name that is both a datatype and a constructor has no known type directly
+or through an alias, while a constructor with another name keeps its type.
+-}
+testSameNameAliasIrrelevance :: Context -> IO ()
+testSameNameAliasIrrelevance base = do
+    ctx0 <-
+        checkText
+            "same-name alias setup"
+            base
+            ( Text.unlines
+                [ "data SameT :: Nat -> Prop where"
+                , "    SameT :: (n :: Nat) -> SameT Zero"
+                , ""
+                , "data OtherT :: Nat -> Prop where"
+                , "    MkOtherT :: (n :: Nat) -> OtherT Zero"
+                , ""
+                , "proofSameT :: SameT Zero"
+                , "proofSameT = SameT Zero"
+                ]
+            )
+    let aliasT = Identifier "Q.SameT"
+        ctx =
+            ctx0
+                { contextAliases = Map.insert aliasT (Identifier "SameT") (contextAliases ctx0)
+                , contextTypes = maybe (contextTypes ctx0) (\ty -> Map.insert aliasT ty (contextTypes ctx0)) (Map.lookup (Identifier "SameT") (contextTypes ctx0))
+                }
+        appZero ident = Application Explicit (Variable ident) (Variable (Identifier "Zero"))
+    let scope =
+            outerScopeWith
+                (\ident -> if ident == Identifier "SameT" then Just (VNeutral (NVar (Identifier "SameT"))) else Nothing)
+                (\ident -> if ident == Identifier "SameT" then Just (VUniverse PropLevel) else Nothing)
+                emptyEnvironment
+    assert (knownType ctx (Variable (Identifier "SameT")) == Nothing) "knownType answers nothing for a same-name datatype/constructor"
+    assert (knownType ctx (appZero (Identifier "SameT")) == Nothing) "knownType answers nothing for an application headed by a same-name datatype/constructor"
+    assert (knownType ctx (Variable aliasT) == Nothing) "knownType answers nothing for an alias of a same-name datatype/constructor"
+    assert (knownType ctx (appZero aliasT) == Nothing) "knownType answers nothing for an application headed by an alias of a same-name datatype/constructor"
+    assert (knownType ctx (appZero (Identifier "MkOtherT")) /= Nothing) "knownType still reads a distinct-name constructor"
+    assert
+        ( not
+            ( definitionallyEqual
+                ctx
+                (appZero (Identifier "SameT"))
+                (Application Explicit (Variable (Identifier "SameT")) (Application Explicit (Variable (Identifier "Succ")) (Variable (Identifier "Zero"))))
+            )
+        )
+        "definitionallyEqual keeps distinct same-name indexed types apart"
+    assert (knownType ctx (Variable (Identifier "proofSameT")) /= Nothing) "knownType still reads a proof definition of SameT Zero"
+    assert (neutralType scope (NVar (Identifier "SameT")) == Nothing) "neutralType answers nothing for a name that is both a datatype and a constructor"
+    assert (valueType scope (VCon (Identifier "SameT") [(Explicit, VCon (Identifier "Zero") [])]) == Nothing) "valueType answers nothing for a constructor that is also a datatype"
+    preludeSource <- TextIO.readFile "prelude.amb"
+    tmpBase <- getTemporaryDirectory
+    let dir = tmpBase ++ "/ambiguos-same-name-alias-test"
+    Exception.bracket_
+        (createDirectoryIfMissing True dir)
+        (removeDirectoryRecursive dir)
+        ( do
+            TextIO.writeFile (dir ++ "/prelude.amb") preludeSource
+            TextIO.writeFile (dir ++ "/SameMod.amb") $
+                Text.unlines
+                    [ "import prelude"
+                    , ""
+                    , "data SameT :: Nat -> Prop where"
+                    , "    SameT :: (n :: Nat) -> SameT Zero"
+                    ]
+            TextIO.writeFile (dir ++ "/QualOk.amb") $
+                Text.unlines
+                    [ "import prelude"
+                    , "import qualified SameMod as Q"
+                    , ""
+                    , "ok :: Id (Q.SameT Zero) (Q.SameT Zero) (Q.SameT (Succ Zero))"
+                    , "ok = Refl (Q.SameT Zero) (Q.SameT Zero)"
+                    ]
+            TextIO.writeFile (dir ++ "/QualBad.amb") $
+                Text.unlines
+                    [ "import prelude"
+                    , "import qualified SameMod as Q"
+                    , ""
+                    , "bad :: Q.SameT Zero -> Q.SameT (Succ Zero)"
+                    , "bad x = x"
+                    ]
+            okLoaded <- Module.loadModule (dir ++ "/QualOk.amb")
+            okCtx <- orFail "qualified same-name proof equality load" okLoaded
+            assert (verifyCoreContext okCtx == Right ()) "core accepts qualified same-name proof equality"
+            badLoaded <- Module.loadModule (dir ++ "/QualBad.amb")
+            case badLoaded of
+                Left err ->
+                    assert
+                        ("TypeMismatch" `Text.isInfixOf` Text.pack (show err))
+                        ("qualified same-name type mismatch gave unexpected error: " ++ show err)
+                Right _ -> assert False "elaborator accepted distinct aliased same-name types Q.SameT Zero and Q.SameT (Succ Zero)"
+        )
 
 -- | hand-built core checks comparing unfolded case expressions whose scrutinees apply a function to proofs.
 testCoreUnfoldedCaseConversion :: IO ()
@@ -442,6 +630,291 @@ unfoldedCaseRefusedProbes =
             , ""
             , "bad :: (g :: Truth -> Bool) -> (h k :: Truth) -> Id Bool (neg g h) (swapNot (g k))"
             , "bad g h k = Refl Bool (neg g h)"
+            ]
+      , "Type mismatch"
+      )
+    ]
+
+{- | surface probes for proof equalities accepted by the core: same-name
+constructors, accessibility equations, propositional extensionality, quotient
+soundness and induction, byRun, and stuck matches.
+-}
+proofFormAcceptedProbes :: [(String, Text)]
+proofFormAcceptedProbes =
+    [ ( "same-name proposition constructor in J contraction"
+      , Text.unlines
+            [ "data SameP :: Prop where"
+            , "    SameP :: SameP"
+            , ""
+            , "sameNameJ :: (x :: SameP) -> (eq :: Id SameP x SameP) -> Id Nat (J SameP x (\\_ _ -> Nat) Zero SameP eq) Zero"
+            , "sameNameJ x eq = Refl Nat Zero"
+            ]
+      )
+    , ( "Acc.fixEq in J contraction"
+      , Text.unlines
+            [ "data EmptyRel (x :: Nat) (y :: Nat) :: Prop where {}"
+            , ""
+            , "noRel :: (y :: Nat) -> EmptyRel y Zero -> Acc Nat EmptyRel y"
+            , "noRel y h = case h of {}"
+            , ""
+            , "zeroAcc :: Acc Nat EmptyRel Zero"
+            , "zeroAcc = AccIntro {Nat} {EmptyRel} Zero noRel"
+            , ""
+            , "stepFn :: (x :: Nat) -> ((y :: Nat) -> EmptyRel y x -> Nat) -> Nat"
+            , "stepFn _ _ = Zero"
+            , ""
+            , "fixEqJ :: (p :: Id Nat (Acc.fix Nat EmptyRel (\\_ -> Nat) stepFn Zero zeroAcc) (stepFn Zero (\\y ry -> Acc.fix Nat EmptyRel (\\_ -> Nat) stepFn y (noRel y ry)))) -> (eq :: Id (Id Nat (Acc.fix Nat EmptyRel (\\_ -> Nat) stepFn Zero zeroAcc) (stepFn Zero (\\y ry -> Acc.fix Nat EmptyRel (\\_ -> Nat) stepFn y (noRel y ry)))) (Acc.fixEq Nat EmptyRel (\\_ -> Nat) stepFn Zero zeroAcc noRel) p) -> Id Nat (J (Id Nat (Acc.fix Nat EmptyRel (\\_ -> Nat) stepFn Zero zeroAcc) (stepFn Zero (\\y ry -> Acc.fix Nat EmptyRel (\\_ -> Nat) stepFn y (noRel y ry)))) (Acc.fixEq Nat EmptyRel (\\_ -> Nat) stepFn Zero zeroAcc noRel) (\\_ _ -> Nat) Zero p eq) Zero"
+            , "fixEqJ p eq = Refl Nat Zero"
+            ]
+      )
+    , ( "propext in J contraction"
+      , Text.unlines
+            [ "propextJ :: (p :: Id Prop Truth Truth) -> (eq :: Id (Id Prop Truth Truth) (propext (\\x -> x) (\\x -> x)) p) -> Id Nat (J (Id Prop Truth Truth) (propext (\\x -> x) (\\x -> x)) (\\_ _ -> Nat) Zero p eq) Zero"
+            , "propextJ p eq = Refl Nat Zero"
+            ]
+      )
+    , ( "Quot.sound in J contraction"
+      , Text.unlines
+            [ "quotSoundJ :: (p :: Id (Quot Nat (\\x y -> Id Nat x y)) (Quot.mk Nat (\\x y -> Id Nat x y) Zero) (Quot.mk Nat (\\x y -> Id Nat x y) Zero)) -> (eq :: Id (Id (Quot Nat (\\x y -> Id Nat x y)) (Quot.mk Nat (\\x y -> Id Nat x y) Zero) (Quot.mk Nat (\\x y -> Id Nat x y) Zero)) (Quot.sound Nat (\\x y -> Id Nat x y) Zero Zero (Refl Nat Zero)) p) -> Id Nat (J (Id (Quot Nat (\\x y -> Id Nat x y)) (Quot.mk Nat (\\x y -> Id Nat x y) Zero) (Quot.mk Nat (\\x y -> Id Nat x y) Zero)) (Quot.sound Nat (\\x y -> Id Nat x y) Zero Zero (Refl Nat Zero)) (\\_ _ -> Nat) Zero p eq) Zero"
+            , "quotSoundJ p eq = Refl Nat Zero"
+            ]
+      )
+    , ( "Quot.ind in J contraction"
+      , Text.unlines
+            [ "data EqRel (x :: Nat) (y :: Nat) :: Prop where"
+            , "    MkEqRel :: Id Nat x y -> EqRel x y"
+            , ""
+            , "quotIndJ :: (q :: Quot Nat EqRel) -> (p :: Truth) -> (eq :: Id Truth (Quot.ind Nat EqRel (\\_ -> Truth) (\\_ -> TruthIntro) q) p) -> Id Nat (J Truth (Quot.ind Nat EqRel (\\_ -> Truth) (\\_ -> TruthIntro) q) (\\_ _ -> Nat) Zero p eq) Zero"
+            , "quotIndJ q p eq = Refl Nat Zero"
+            ]
+      )
+    , ( "byRun equals Refl at Id Bool True True"
+      , Text.unlines
+            [ "byRunVsRefl :: Id (Id Bool True True) (byRun True) (Refl Bool True)"
+            , "byRunVsRefl = Refl (Id Bool True True) (Refl Bool True)"
+            ]
+      )
+    , ( "stuck case returning a proposition equals another proof of it"
+      , Text.unlines
+            [ "casePropEq :: (b :: Bool) -> (p q :: Truth) -> Id Truth (case b of { True -> p; False -> q }) p"
+            , "casePropEq b p q = Refl Truth p"
+            ]
+      )
+    , ( "stuck case with written proposition motive inside function argument"
+      , Text.unlines
+            [ "caseMotiveArg :: (f :: Truth -> Nat) -> (b :: Bool) -> (p q :: Truth) -> Id Nat (f (case b as _ return Truth of { True -> p; False -> q })) (f p)"
+            , "caseMotiveArg f b p q = Refl Nat (f p)"
+            ]
+      )
+    , ( "stuck case without motive inside function argument taking a proposition"
+      , Text.unlines
+            [ "casePlainArg :: (f :: Truth -> Nat) -> (b :: Bool) -> (p q :: Truth) -> Id Nat (f (case b of { True -> p; False -> q })) (f p)"
+            , "casePlainArg f b p q = Refl Nat (f p)"
+            ]
+      )
+    , ( "same-name indexed family true control (m6_family_true)"
+      , Text.unlines
+            [ "data T :: Nat -> Prop where"
+            , "    T :: (n :: Nat) -> T Zero"
+            , ""
+            , "f :: (t :: Prop -> Type) -> t (T Zero) -> t (T Zero)"
+            , "f t x = x"
+            , ""
+            , "g :: (t :: T Zero -> Type) -> (x y :: T Zero) -> t x -> t y"
+            , "g t x y z = z"
+            ]
+      )
+    , ( "same-name indexed proofs equal at known type T Zero"
+      , Text.unlines
+            [ "data T :: Nat -> Prop where"
+            , "    T :: (n :: Nat) -> T Zero"
+            , ""
+            , "sameProof :: Id (T Zero) (T Zero) (T (Succ Zero))"
+            , "sameProof = Refl (T Zero) (T Zero)"
+            , ""
+            , "sameProofBare :: Id (T Zero) (T Zero) (T (Succ Zero))"
+            , "sameProofBare = Refl"
+            , ""
+            , "sameProofVar :: (x :: T Zero) -> Id (T Zero) x (T Zero)"
+            , "sameProofVar x = Refl (T Zero) x"
+            , ""
+            , "sameProofApp :: (t :: T Zero -> Type) -> t (T Zero) -> t (T (Succ Zero))"
+            , "sameProofApp t z = z"
+            ]
+      )
+    ]
+
+{- | controls that must stay refused: different propositions, same-name data,
+dependent match mismatch, polymorphic data, and unsolved metavariables.
+-}
+proofFormRefusedProbes :: [(String, Text, Text)]
+proofFormRefusedProbes =
+    [ ( "two different same-name propositions stay distinct"
+      , Text.unlines
+            [ "data SameP :: Prop where"
+            , "    SameP :: SameP"
+            , ""
+            , "data SameQ :: Prop where"
+            , "    SameQ :: SameQ"
+            , ""
+            , "bad :: Id Prop SameP SameQ"
+            , "bad = Refl Prop SameP"
+            ]
+      , "Type mismatch"
+      )
+    , ( "same-name data constructor does not become proof-irrelevant"
+      , Text.unlines
+            [ "data SameBox :: Type where"
+            , "    SameBox :: SameBox"
+            , ""
+            , "bad :: (x :: SameBox) -> Id SameBox x SameBox"
+            , "bad x = Refl SameBox x"
+            ]
+      , "Type mismatch"
+      )
+    , ( "bare Refl refuses distinct values of a same-name data type"
+      , Text.unlines
+            [ "data SameBox :: Type where"
+            , "    SameBox :: SameBox"
+            , ""
+            , "bad :: (x :: SameBox) -> Id SameBox x SameBox"
+            , "bad x = Refl"
+            ]
+      , "Type mismatch"
+      )
+    , ( "bare Refl refuses distinct values of a type variable"
+      , Text.unlines
+            [ "bad :: (a :: Type) -> (x y :: a) -> Id a x y"
+            , "bad a x y = Refl"
+            ]
+      , "Type mismatch"
+      )
+    , ( "bare Refl refuses distinct types in domain Type"
+      , Text.unlines
+            [ "bad :: Id Type Nat Bool"
+            , "bad = Refl"
+            ]
+      , "Type mismatch"
+      )
+    , ( "bare Refl refuses distinct same-name types in domain Prop"
+      , Text.unlines
+            [ "data T :: Nat -> Prop where"
+            , "    T :: (n :: Nat) -> T Zero"
+            , ""
+            , "bad :: Id Prop (T Zero) (T (Succ Zero))"
+            , "bad = Refl"
+            ]
+      , "Type mismatch"
+      )
+    , ( "stuck case returning data stays distinct"
+      , Text.unlines
+            [ "bad :: (b :: Bool) -> Id Bool (case b of { True -> True; False -> False }) True"
+            , "bad b = Refl Bool True"
+            ]
+      , "Type mismatch"
+      )
+    , ( "polymorphic type variable does not equate elements"
+      , Text.unlines
+            [ "bad :: (a :: Type) -> (x y :: a) -> Id a x y"
+            , "bad a x y = Refl a x"
+            ]
+      , "Type mismatch"
+      )
+    , ( "unsolved metavariables in J do not equate False and True"
+      , Text.unlines
+            [ "bad :: Id Bool False True"
+            , "bad = J _ False (\\_ _ -> Id Bool False _) (Refl Bool False) True _"
+            ]
+      , "Type mismatch"
+      )
+    , ( "dependent match over a proposition family does not match one branch's type"
+      , Text.unlines
+            [ "data DepP :: Bool -> Prop where"
+            , "    DepT :: DepP True"
+            , "    DepF :: DepP False"
+            , ""
+            , "bad :: (b :: Bool) -> Id (DepP True) (case b as x return DepP x of { True -> DepT; False -> DepF }) DepT"
+            , "bad b = Refl (DepP True) DepT"
+            ]
+      , "Type mismatch"
+      )
+    , ( "same-name indexed proposition types stay distinct directly (m2_direct)"
+      , Text.unlines
+            [ "data T :: Nat -> Prop where"
+            , "    T :: (n :: Nat) -> T Zero"
+            , ""
+            , "castT :: T Zero -> T (Succ Zero)"
+            , "castT x = x"
+            ]
+      , "Type mismatch"
+      )
+    , ( "same-name indexed proposition types stay distinct as family arguments (m3_family)"
+      , Text.unlines
+            [ "data T :: Nat -> Prop where"
+            , "    T :: (n :: Nat) -> T Zero"
+            , ""
+            , "f :: (t :: Prop -> Type) -> t (T Zero) -> t (T (Succ Zero))"
+            , "f t x = x"
+            ]
+      , "Type mismatch"
+      )
+    , ( "same-name indexed proposition types stay distinct in Id Prop (m4_id)"
+      , Text.unlines
+            [ "data T :: Nat -> Prop where"
+            , "    T :: (n :: Nat) -> T Zero"
+            , ""
+            , "same :: Id Prop (T Zero) (T (Succ Zero))"
+            , "same = Refl Prop (T Zero)"
+            ]
+      , "Type mismatch"
+      )
+    , ( "same-name indexed proposition types stay distinct in arrow under Id Prop (m5_id_arrow)"
+      , Text.unlines
+            [ "data T :: Nat -> Prop where"
+            , "    T :: (n :: Nat) -> T Zero"
+            , ""
+            , "same :: Id Prop (T Zero -> T Zero) (T Zero -> T (Succ Zero))"
+            , "same = Refl Prop (T Zero -> T Zero)"
+            ]
+      , "Type mismatch"
+      )
+    , ( "distinct-name indexed proposition types stay distinct directly (control)"
+      , Text.unlines
+            [ "data T :: Nat -> Prop where"
+            , "    MkT :: (n :: Nat) -> T Zero"
+            , ""
+            , "castT :: T Zero -> T (Succ Zero)"
+            , "castT x = x"
+            ]
+      , "Type mismatch"
+      )
+    , ( "distinct-name indexed proposition types stay distinct as family arguments (control)"
+      , Text.unlines
+            [ "data T :: Nat -> Prop where"
+            , "    MkT :: (n :: Nat) -> T Zero"
+            , ""
+            , "f :: (t :: Prop -> Type) -> t (T Zero) -> t (T (Succ Zero))"
+            , "f t x = x"
+            ]
+      , "Type mismatch"
+      )
+    , ( "distinct-name indexed proposition types stay distinct in Id Prop (control)"
+      , Text.unlines
+            [ "data T :: Nat -> Prop where"
+            , "    MkT :: (n :: Nat) -> T Zero"
+            , ""
+            , "same :: Id Prop (T Zero) (T (Succ Zero))"
+            , "same = Refl Prop (T Zero)"
+            ]
+      , "Type mismatch"
+      )
+    , ( "distinct-name indexed proposition types stay distinct in arrow under Id Prop (control)"
+      , Text.unlines
+            [ "data T :: Nat -> Prop where"
+            , "    MkT :: (n :: Nat) -> T Zero"
+            , ""
+            , "same :: Id Prop (T Zero -> T Zero) (T Zero -> T (Succ Zero))"
+            , "same = Refl Prop (T Zero -> T Zero)"
             ]
       , "Type mismatch"
       )

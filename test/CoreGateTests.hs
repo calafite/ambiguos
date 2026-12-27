@@ -45,6 +45,134 @@ limitSource =
         , "kept = Succ Zero"
         ]
 
+-- | a valid program whose proof-irrelevant path comparisons previously exhausted conversion.
+jLoopSource :: Text
+jLoopSource =
+    Text.unlines
+        [ "data Truth :: Prop where"
+        , "    TruthIntro :: Truth"
+        , ""
+        , "Every :: Prop"
+        , "Every = (a :: Prop) -> a -> a"
+        , ""
+        , "delta :: Every -> Every"
+        , "delta z = z (Every -> Every) (\\x -> x) z"
+        , ""
+        , "omega :: Every"
+        , "omega = \\a x -> J Prop (Every -> Every) (\\p _ -> p) delta a (propext (\\_ -> x) (\\_ -> delta))"
+        , ""
+        , "Omega :: Every"
+        , "Omega = delta omega"
+        , ""
+        , "ident :: Every"
+        , "ident = \\a x -> x"
+        , ""
+        , "Rel :: Every -> Every -> Prop"
+        , "Rel _ _ = Truth"
+        , ""
+        , "liftA :: Quot Every Rel -> Nat"
+        , "liftA q = Quot.lift Every Rel Nat (\\_ -> Zero) (\\_ _ _ -> Refl Nat Zero) q"
+        , ""
+        , "liftB :: Quot Every Rel -> Nat"
+        , "liftB q = Quot.lift Every Rel Nat (\\_ -> Zero) (\\_ _ _ -> Refl Nat Zero) q"
+        , ""
+        , "claim :: Id Nat (liftA (Omega (Quot Every Rel) (Quot.mk Every Rel ident))) (liftB (Omega (Quot Every Rel) (Quot.mk Every Rel ident)))"
+        , "claim = Refl Nat (liftA (Omega (Quot Every Rel) (Quot.mk Every Rel ident)))"
+        ]
+
+-- | a constructor field whose identity motive mentions an open binder.
+openFieldSource :: Text
+openFieldSource =
+    Text.unlines
+        [ "data Hold :: Type 1 where"
+        , "    MkHold :: (a :: Type) -> (x :: a) -> (p :: Id a x x) -> J a x (\\_ _ -> Type) Nat x p -> Hold"
+        ]
+
+-- | a recursive definition whose constructor field uses an open identity motive.
+openRecursiveSource :: Text
+openRecursiveSource =
+    Text.unlines
+        [ "data Hold :: Type 1 where"
+        , "    Stop :: Hold"
+        , "    MkHold :: (a :: Type) -> (x :: a) -> (p :: Id a x x) -> J a x (\\_ _ -> Type) Nat x p -> Hold -> Hold"
+        , ""
+        , "size :: Hold -> Nat"
+        , "size Stop = Zero"
+        , "size (MkHold _ _ _ _ rest) = Succ (size rest)"
+        ]
+
+-- | build a proof case whose proposition depends on the matched index.
+indexedMatchSource :: Text -> Text -> Text
+indexedMatchSource constructorName familyDefinition =
+    Text.unlines
+        [ "data Falsum :: Prop where {}"
+        , ""
+        , "data T :: Nat -> Prop where"
+        , "    " <> constructorName <> " :: (n :: Nat) -> T Zero"
+        , ""
+        , "onlyAtZero :: Nat -> Prop"
+        , familyDefinition
+        , ""
+        , "indexIsZero :: (n :: Nat) -> T n -> onlyAtZero n"
+        , "indexIsZero n h = case h of"
+        , "    " <> constructorName <> " _ -> Refl Nat Zero"
+        ]
+
+-- | a partial decision is used inside a computed proposition family.
+partialMatchSource :: Text
+partialMatchSource =
+    Text.unlines
+        [ "data Falsum :: Prop where {}"
+        , ""
+        , "data T :: Nat -> Prop where"
+        , "    T :: (n :: Nat) -> T Zero"
+        , ""
+        , "partial choose :: Nat -> Bool"
+        , "choose n = True"
+        , ""
+        , "onlyAtZero :: Nat -> Prop"
+        , "onlyAtZero n = if choose n then Id Nat Zero Zero else Falsum"
+        , ""
+        , "indexIsZero :: (n :: Nat) -> T n -> onlyAtZero n"
+        , "indexIsZero n h = case h of"
+        , "    T _ -> Refl Nat Zero"
+        ]
+
+-- | the result family is defined by separate clauses.
+clauseFamily :: Text
+clauseFamily = Text.unlines ["onlyAtZero Zero = Id Nat Zero Zero", "onlyAtZero (Succ _) = Falsum"]
+
+-- | the result family is defined by a case expression.
+caseFamily :: Text
+caseFamily = Text.unlines ["onlyAtZero n = case n of", "    Zero -> Id Nat Zero Zero", "    Succ _ -> Falsum"]
+
+-- | a false indexed proposition derived from the valid match control.
+v1VoidSource :: Text
+v1VoidSource =
+    Text.unlines
+        [ "data Falsum :: Prop where {}"
+        , ""
+        , "data T :: Nat -> Prop where"
+        , "    T :: (n :: Nat) -> T Zero"
+        , ""
+        , "onlyAtZero :: Nat -> Prop"
+        , "onlyAtZero Zero = Id Nat Zero Zero"
+        , "onlyAtZero (Succ _) = Falsum"
+        , ""
+        , "indexIsZero :: (n :: Nat) -> T n -> onlyAtZero n"
+        , "indexIsZero n h = case h of"
+        , "    T _ -> Refl Nat Zero"
+        , ""
+        , "castT :: T Zero -> T (Succ Zero)"
+        , "castT x = x"
+        , ""
+        , "falsum :: Falsum"
+        , "falsum = indexIsZero (Succ Zero) (castT (T Zero))"
+        , ""
+        , "bad :: Void"
+        , "bad = case falsum of {}"
+        ]
+
 -- | a definition whose stored value is replaced by an ill typed one below.
 tamperSource :: Text
 tamperSource = "universeHolder :: Type 1\nuniverseHolder = Type\n"
@@ -54,6 +182,22 @@ testCoreGate :: Context -> IO ()
 testCoreGate preludeContext = do
     limitContext <- checkSource "limit" preludeContext limitSource
     tamperContext <- checkSource "tamper" preludeContext tamperSource
+    jLoopContext <- checkSource "J proof loop" preludeContext jLoopSource
+    fieldContext <- checkSource "open J motive field" preludeContext openFieldSource
+    recursiveContext <- checkSource "open J motive recursive field" preludeContext openRecursiveSource
+    resultMatchContext <- checkSource "computed proposition case" preludeContext (indexedMatchSource "T" clauseFamily)
+    renamedMatchContext <- checkSource "renamed constructor computed proposition case" preludeContext (indexedMatchSource "MkT" clauseFamily)
+    caseMatchContext <- checkSource "case-defined proposition case" preludeContext (indexedMatchSource "T" caseFamily)
+    v1Statements <- orFail "v1 void parse" (parseProgram v1VoidSource)
+    partialStatements <- orFail "partial result parse" (parseProgram partialMatchSource)
+    assert (verifyModuleContext [] jLoopContext == Right ()) "a J proof comparison into Prop does not unfold its non-reflexive proof"
+    assert (verifyModuleContext [] fieldContext == Right ()) "a constructor field with an open J motive passes the Core"
+    assert (verifyModuleContext [] recursiveContext == Right ()) "a recursive constructor field with an open J motive passes the Core"
+    assert (verifyModuleContext [] resultMatchContext == Right ()) "a computed proposition result accepts the valid T match"
+    assert (verifyModuleContext [] renamedMatchContext == Right ()) "a computed proposition result accepts a renamed constructor"
+    assert (verifyModuleContext [] caseMatchContext == Right ()) "a case-defined proposition result accepts the valid match"
+    assert (isLeft (checkStatements preludeContext v1Statements)) "the wrong branch type for a computed index stays refused"
+    assert (isLeft (checkStatements preludeContext partialStatements)) "a result proposition that uses a partial function stays refused"
     testModuleGate preludeContext limitContext tamperContext
     testExpressionGate preludeContext
     testCollection limitContext

@@ -93,7 +93,7 @@ import Evaluation (
     Environment,
     Neutral (..),
     Value (..),
-    areConvertible,
+    areConvertibleWith,
     deleteVar,
     emptyEnvironment,
     environmentFromList,
@@ -381,9 +381,23 @@ which stuck eliminators return a proof, so those never contract.
 -}
 definitionallyEqual :: Context -> Expression -> Expression -> Bool
 definitionallyEqual context =
-    areConvertible (\name -> Map.lookup name (contextTypes typesInScope)) (contextEnv typesInScope)
+    areConvertibleWith
+        termType
+        typeKind
+        (contextEnv typesInScope)
   where
     typesInScope = typeConstructorContext context
+    locals = contextLocals context
+    isDatatype name =
+        name `notElem` locals
+            && let canonical = resolveAlias context name
+                in Map.member canonical (contextData context) || Map.member canonical (contextRecords context)
+    termType name
+        | isDatatype name = Nothing
+        | otherwise = Map.lookup name (contextTypes context)
+    typeKind name
+        | name `elem` locals = Map.lookup name (contextTypes context)
+        | otherwise = Map.lookup name (contextTypes typesInScope)
 
 {- | the form in which a context keeps an expression of a global name.
 

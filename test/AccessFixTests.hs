@@ -23,6 +23,7 @@ import qualified Data.Text as Text
 import qualified Data.Text.IO as TextIO
 import Evaluation (evaluate, executeIO, quote)
 import Evaluation.Strict (StrictCost (..), StrictErasure (..), StrictEvalError (..), StrictValue (..), evalStrictClosedCounted, evalStrictClosedErased)
+import Evaluation.Value (skippedFieldMessage, skippedFieldName)
 import qualified Module
 import Parser (parseExpression, parseProgram)
 import Pretty (defaultPrettyConfig, prettyExpression)
@@ -60,6 +61,9 @@ testAccessFix preludeContext = do
     testReplPrintingEnds replBase
     testLinearAccessFixSearch replBase
     testInconsistentContextAndCycle replBase
+    testByRunErasedTypeAndSingleProofMatch replBase
+    testReplProofFieldsAndSkippedError replBase
+    testQualifiedPreludeAccessFix
 
 -- | extra declarations shared by accepted and refused surface probes.
 accessFixPreamble :: Text
@@ -1052,6 +1056,210 @@ testInconsistentContextAndCycle replBase = do
     assert (isJust (factFailure cyclicCtx cycleBool)) ("factFailure must refuse cyclic Acc.fix: " ++ show (factFailure cyclicCtx cycleBool))
     let strictCycle = evalStrictClosedErased (strictErasure cyclicCtx) 200 (contextValues cyclicCtx) (constructorNames cyclicCtx) cycleBool
     assert (strictCycle == Left (StrictStepLimitExceeded 200)) ("cyclic Acc.fix strict evaluation must hit step limit 200: " ++ show strictCycle)
+
+{- | byRun accepts a datatype name as an erased argument and skips evaluating the
+scrutinee of a single-branch proof match, while still refusing reads of data
+fields hidden in a proof.
+-}
+testByRunErasedTypeAndSingleProofMatch :: Context -> IO ()
+testByRunErasedTypeAndSingleProofMatch replBase = do
+    assertAccepted
+        replBase
+        ( "byRun with Acc.fix on a named proposition datatype"
+        , Text.unlines
+            [ "data TrueP :: Prop where"
+            , "    MkTrueP :: TrueP"
+            , ""
+            , "data EmptyPropRel (x :: Prop) (y :: Prop) :: Prop where {}"
+            , ""
+            , "propAcc :: (p :: Prop) -> Acc Prop EmptyPropRel p"
+            , "propAcc p = AccIntro {Prop} {EmptyPropRel} p (\\y h -> case h of {})"
+            , ""
+            , "propFixBool :: Bool"
+            , "propFixBool = Acc.fix Prop EmptyPropRel (\\_ -> Bool) (\\x rec -> True) TrueP (propAcc TrueP)"
+            , ""
+            , "pPropFix :: Id Bool propFixBool True"
+            , "pPropFix = byRun propFixBool"
+            ]
+        )
+    assertAccepted
+        replBase
+        ( "byRun with inline two-constructor proposition match inside single-branch proof match"
+        , Text.unlines
+            [ "data TrueProp :: Prop where"
+            , "    MkTrue :: TrueProp"
+            , ""
+            , "data Two :: Prop where"
+            , "    LeftTwo :: Two"
+            , "    RightTwo :: Two"
+            , ""
+            , "useTwo :: Bool"
+            , "useTwo = case (case LeftTwo of { LeftTwo -> MkTrue; RightTwo -> MkTrue }) of"
+            , "    MkTrue -> True"
+            , ""
+            , "pUseTwo :: Id Bool useTwo True"
+            , "pUseTwo = byRun useTwo"
+            , ""
+            , "useTwoRefl :: Bool"
+            , "useTwoRefl = case (case LeftTwo as _ return Id Bool True True of { LeftTwo -> Refl Bool True; RightTwo -> Refl Bool True }) of"
+            , "    Refl -> True"
+            , ""
+            , "pUseTwoRefl :: Id Bool useTwoRefl True"
+            , "pUseTwoRefl = byRun useTwoRefl"
+            ]
+        )
+    assertRejected
+        replBase
+        ( "byRun still refuses reading a data field hidden in an AccIntro proof"
+        , Text.unlines
+            [ "accIndex :: (x :: Nat) -> Acc Nat NatLt x -> Nat"
+            , "accIndex x (AccIntro y _) = y"
+            , ""
+            , "badStep :: (x :: Nat) -> ((y :: Nat) -> NatLt y x -> Nat) -> Nat"
+            , "badStep x _ = accIndex x (natAcc x)"
+            , ""
+            , "badRead :: Bool"
+            , "badRead = natEq (Acc.fix Nat NatLt (\\_ -> Nat) badStep four (natAcc four)) four"
+            , ""
+            , "badReadByRun :: Id Bool badRead True"
+            , "badReadByRun = byRun badRead"
+            ]
+        , "is a data field of a proof, fixed by an index and not kept at run time"
+        )
+
+{- | interactive display reports skipped proof fields instead of printing the
+name as a value, terminates on looping partial proofs inside data constructors,
+and never shows an ill-typed runtime-reduced proof inside data.
+-}
+testReplProofFieldsAndSkippedError :: Context -> IO ()
+testReplProofFieldsAndSkippedError replBase = do
+    edgeCtx <-
+        checkText "repl edge cases" replBase $
+            Text.unlines
+                [ "accIndex :: (x :: Nat) -> Acc Nat NatLt x -> Nat"
+                , "accIndex x (AccIntro y _) = y"
+                , ""
+                , "badStep :: (x :: Nat) -> ((y :: Nat) -> NatLt y x -> Nat) -> Nat"
+                , "badStep x _ = accIndex x (natAcc x)"
+                , ""
+                , "badRead :: Bool"
+                , "badRead = natEq (Acc.fix Nat NatLt (\\_ -> Nat) badStep four (natAcc four)) four"
+                , ""
+                , "partial loopAcc :: {x :: Nat} -> Acc Nat NatLt x -> Acc Nat NatLt x"
+                , "loopAcc p = loopAcc p"
+                , ""
+                , "data AccBox :: Type where"
+                , "    MkAccBox :: Acc Nat NatLt Zero -> AccBox"
+                , ""
+                , "boxedLoop :: AccBox"
+                , "boxedLoop = MkAccBox (loopAcc (natAcc Zero))"
+                , ""
+                , "constFix :: Nat -> Nat"
+                , "constFix x = Acc.fix Nat NatLt (\\_ -> Nat) (\\_ _ -> Zero) x (natAcc x)"
+                , ""
+                , "data IdBox :: Type where"
+                , "    MkIdBox :: Id Nat (constFix Zero) (constFix Zero) -> IdBox"
+                , ""
+                , "idBoxVal :: IdBox"
+                , "idBoxVal = MkIdBox (Refl Nat (constFix Zero))"
+                , ""
+                , "data Cert :: Type where"
+                , "    MkCert :: (n :: Nat) -> Acc Nat NatLt n -> Cert"
+                , ""
+                , "certVal :: Cert"
+                , "certVal = MkCert (halfFix four) (loopAcc (natAcc (halfFix four)))"
+                ]
+    badReadExpr <- evalDisplay "badRead" edgeCtx "badRead"
+    assert (Set.member skippedFieldName (freeVariables badReadExpr)) ("badRead must report skipped field, got: " ++ Text.unpack (prettyExpression badReadExpr))
+    badReadIO <- evalIO "primIOPure badRead" edgeCtx "primIOPure badRead"
+    assert (badReadIO == Left (Text.pack skippedFieldMessage)) ("primIOPure badRead must report skipped field, got: " ++ show badReadIO)
+    boxedText <- prettyExpression <$> evalDisplay "boxedLoop" edgeCtx "boxedLoop"
+    assert (boxedText == "MkAccBox <proof>") ("boxedLoop printing gave: " ++ Text.unpack boxedText)
+    boxedFnText <- prettyExpression <$> evalDisplay "boxedLoop under lambda" edgeCtx "\\(n :: Nat) -> boxedLoop"
+    assert (boxedFnText == "\\(n :: Nat) -> MkAccBox <proof>") ("boxedLoop under lambda gave: " ++ Text.unpack boxedFnText)
+    boxedIO <- evalIO "primIOPure boxedLoop" edgeCtx "primIOPure boxedLoop"
+    assert (either (const False) (Text.isInfixOf "MkAccBox <proof>") boxedIO) ("primIOPure boxedLoop gave: " ++ show boxedIO)
+    accRecExpr <- evalDisplay "accRec partial" edgeCtx "accRec {Nat} {NatLt} {\\_ -> Nat} halfStep"
+    assert (Text.isInfixOf "Acc.fix" (prettyExpression accRecExpr)) ("accRec printing gave: " ++ Text.unpack (prettyExpression accRecExpr))
+    accRecIO <- evalIO "primIOPure accRec" edgeCtx "primIOPure {((x :: Nat) -> Acc Nat NatLt x -> Nat)} (accRec {Nat} {NatLt} {\\_ -> Nat} halfStep)"
+    assert (either (const False) (Text.isInfixOf functionResultNotice) accRecIO) ("primIOPure accRec gave: " ++ show accRecIO)
+    idBoxText <- prettyExpression <$> evalDisplay "idBoxVal" edgeCtx "idBoxVal"
+    assert (idBoxText == "MkIdBox <proof>") ("idBoxVal printing gave: " ++ Text.unpack idBoxText)
+    idBoxIO <- evalIO "primIOPure idBoxVal" edgeCtx "primIOPure idBoxVal"
+    assert (either (const False) (Text.isInfixOf "MkIdBox <proof>") idBoxIO) ("primIOPure idBoxVal gave: " ++ show idBoxIO)
+    certText <- prettyExpression <$> evalDisplay "certVal" edgeCtx "certVal"
+    assert (certText == "MkCert (Succ (Succ Zero)) <proof>") ("certVal printing gave: " ++ Text.unpack certText)
+    topProofText <- prettyExpression <$> evalDisplay "top-level proof" edgeCtx "Refl Nat (constFix Zero)"
+    assert (topProofText == "Refl Nat (constFix Zero)") ("top-level proof printing gave: " ++ Text.unpack topProofText)
+  where
+    evalDisplay label context source = do
+        expression <- orFail (label ++ " parse") (parseExpression source)
+        (elaborated, resultType, _) <- orFail (label ++ " elaboration") (synthesize context expression)
+        let shown = normalizeResult context resultType elaborated
+            text = prettyExpression shown
+        outcome <- timeout 5000000 (Exception.evaluate (Text.length text `seq` shown))
+        case outcome of
+            Just expr -> pure expr
+            Nothing -> assert False (label ++ " display timed out") >> pure shown
+    evalIO label context source = do
+        expression <- orFail (label ++ " parse") (parseExpression source)
+        (elaborated, _, _) <- orFail (label ++ " elaboration") (synthesize context expression)
+        outcome <- timeout 5000000 $ do
+            resultVal <- executeIO (evaluate (runtimeEnvironment context) elaborated)
+            let rendered = displayIOResult context defaultPrettyConfig elaborated resultVal
+            Exception.evaluate (either Text.length Text.length rendered `seq` rendered)
+        case outcome of
+            Just res -> pure res
+            Nothing -> assert False (label ++ " IO display timed out") >> pure (Left "timeout")
+
+{- | importing the prelude qualified allows Acc.fix, P.AccIntro, byRun, and
+imported signatures whose canonical types name hidden prelude types, while
+keeping unqualified source uses of Acc refused.
+-}
+testQualifiedPreludeAccessFix :: IO ()
+testQualifiedPreludeAccessFix = do
+    preludeSource <- TextIO.readFile "prelude.amb"
+    withScratchDir "qualified-prelude-accfix" $ \directory -> do
+        TextIO.writeFile (directory ++ "/prelude.amb") preludeSource
+        let okPath = directory ++ "/UseQual.amb"
+            badPath = directory ++ "/BadUnqual.amb"
+        TextIO.writeFile okPath $
+            Text.unlines
+                [ "import qualified prelude as P"
+                , ""
+                , "data Rel (x :: P.Bool) (y :: P.Bool) :: Prop where {}"
+                , ""
+                , "useIt :: P.Bool"
+                , "useIt = Acc.fix P.Bool Rel (\\_ -> P.Bool) (\\x rec -> P.True) P.False (P.AccIntro {P.Bool} {Rel} P.False (\\y h -> case h of {}))"
+                , ""
+                , "useItByRun :: Id P.Bool useIt P.True"
+                , "useItByRun = byRun useIt"
+                , ""
+                , "emptyToNot :: Rel P.False P.False -> P.Bool"
+                , "emptyToNot h = P.not (case h of {})"
+                , ""
+                , "lamBuiltin :: P.Bool"
+                , "lamBuiltin = (\\(x :: P.Bool) -> primIntEq 1 1) P.True"
+                ]
+        loaded <- Module.loadModule okPath
+        ctx <- orFail "qualified prelude Acc.fix load" loaded
+        assert (factFailure ctx (Variable (Identifier "useIt")) == Nothing) "qualified prelude Acc.fix byRun fact must pass Core.RunFact"
+        TextIO.writeFile badPath $
+            Text.unlines
+                [ "import qualified prelude as P"
+                , ""
+                , "data Rel (x :: P.Bool) (y :: P.Bool) :: Prop where {}"
+                , ""
+                , "badUnqual :: Acc P.Bool Rel P.False"
+                , "badUnqual = P.AccIntro {P.Bool} {Rel} P.False (\\y h -> case h of {})"
+                ]
+        badLoaded <- Module.loadModule badPath
+        case badLoaded of
+            Left err ->
+                assert
+                    ("UnboundVariable (Identifier \"Acc\")" `Text.isInfixOf` Text.pack (show err))
+                    ("unqualified Acc under qualified prelude gave unexpected error: " ++ show err)
+            Right _ -> assert False "unqualified Acc under qualified prelude must remain refused"
 
 -- | run an action inside a clean temporary directory under the system temp directory.
 withScratchDir :: String -> (FilePath -> IO a) -> IO a

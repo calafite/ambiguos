@@ -5,17 +5,18 @@
 -- modified: 2026-12-26
 module Evaluation.Equality
     ( areConvertible
+    , areConvertibleWith
     , areDefinitionallyEqual
     ) where
 
-import AST (AccessConstant (..), Expression, Identifier (..), Literal (..), Visibility (..))
+import AST (AccessConstant (..), CaseBranch (..), Clause (..), Expression (..), Guard (..), GuardedRhs (..), Identifier (..), Literal (..), Statement (..), Visibility (..))
 import Control.Applicative ((<|>))
 import Data.Text (Text)
 import qualified Data.Text as Text
 import Evaluation.Eval (evaluate, instantiateClosure, vApp)
 import Evaluation.Quote (quoteNeutralPair)
-import Evaluation.TypeSort (TypeScope, TypeSort (..), enterBinder, nextVariable, outerScope, scopeDepth, typeSort, valueType)
-import Evaluation.Value (Closure, Environment, Neutral (..), Value (..))
+import Evaluation.TypeSort (TypeScope, TypeSort (..), declaredTermType, enterBinder, neutralType, nextVariable, outerScopeWith, scopeDepth, typeSort, valueType)
+import Evaluation.Value (Closure, Environment, Neutral (..), Value (..), unwrapGlued)
 import Substitution (alphaEquivalent)
 
 {- | tell whether two expressions have one value, given the declared types of the names in scope.
@@ -25,8 +26,23 @@ values have a known type in the proposition sort that agrees. it never contracts
 that returns a proof, because such a contraction may never end.
 -}
 areConvertible :: (Identifier -> Maybe Expression) -> Environment -> Expression -> Expression -> Bool
-areConvertible declaredType env e1 e2 =
-    equalVal (outerScope (fmap (evaluate env) . declaredType)) (evaluate env e1) (evaluate env e2)
+areConvertible declaredType = areConvertibleWith declaredType declaredType
+
+{- | tell whether two expressions have one value, given separate lookups for
+term or constructor types and datatype kinds.
+-}
+areConvertibleWith ::
+    (Identifier -> Maybe Expression) ->
+    (Identifier -> Maybe Expression) ->
+    Environment ->
+    Expression ->
+    Expression ->
+    Bool
+areConvertibleWith termType typeKind env e1 e2 =
+    equalVal
+        (outerScopeWith (fmap (evaluate env) . termType) (fmap (evaluate env) . typeKind) env)
+        (evaluate env e1)
+        (evaluate env e2)
 
 -- | the same comparison when no declared type is known, so an eliminator whose result type is a name stays stuck.
 areDefinitionallyEqual :: Environment -> Expression -> Expression -> Bool
@@ -40,13 +56,42 @@ equalVal scope v1 v2
     | Just reduced <- contractPath scope v2 = equalVal scope v1 reduced
     | otherwise = equalStructure scope v1 v2
 
--- | tells whether two values are proofs of the same proposition.
+{- | compare two types without trying proof irrelevance at the top level, because
+a proposition is a type and never a proof of itself even when its constructor
+shares its name.
+-}
+equalTypeVal :: TypeScope -> Value -> Value -> Bool
+equalTypeVal scope v1 v2
+    | Just reduced <- contractPath scope v1 = equalTypeVal scope reduced v2
+    | Just reduced <- contractPath scope v2 = equalTypeVal scope v1 reduced
+    | otherwise = case (v1, v2) of
+        (VGlued n1 u1, VGlued n2 u2) -> equalNeutral scope n1 n2 || equalTypeVal scope u1 u2
+        (VGlued n1 u1, VNeutral n2) -> equalNeutral scope n1 n2 || equalTypeVal scope u1 v2
+        (VNeutral n1, VGlued n2 u2) -> equalNeutral scope n1 n2 || equalTypeVal scope v1 u2
+        (VGlued _ u1, _) -> equalTypeVal scope u1 v2
+        (_, VGlued _ u2) -> equalTypeVal scope v1 u2
+        _ -> equalStructure scope v1 v2
+
+{- | compare two values known to inhabit a common type.
+when that type is known to be a proposition and neither value contains an
+unsolved hole or metavariable, proof irrelevance equates them directly.
+-}
+equalAtType :: TypeScope -> Value -> Value -> Value -> Bool
+equalAtType scope expectedType left right
+    | typeSort scope expectedType == Proposition
+    , not (valueHasUnsolvedMeta left)
+    , not (valueHasUnsolvedMeta right) = True
+    | otherwise = equalVal scope left right
+
+-- | tells whether two values are proofs of the same proposition without unsolved holes or metavariables.
 equalProofs :: TypeScope -> Value -> Value -> Bool
 equalProofs scope v1 v2 = case (valueType scope v1, valueType scope v2) of
     (Just ty1, Just ty2) ->
         typeSort scope ty1 == Proposition
             && typeSort scope ty2 == Proposition
-            && equalVal scope ty1 ty2
+            && equalTypeVal scope ty1 ty2
+            && not (valueHasUnsolvedMeta v1)
+            && not (valueHasUnsolvedMeta v2)
     _ -> False
 
 {- | contract a path eliminator whose proof is stuck, when its two ends are equal and its result is not a proof.
@@ -68,9 +113,9 @@ contractPath scope value = case value of
     _ -> Nothing
   where
     contractNeutral neutral = case neutral of
-        NJ _ left motive baseCase right proof
+        NJ typeA left motive baseCase right proof
             | typeSort scope (vApp Explicit (vApp Explicit motive right) (VNeutral proof)) == DataType
-            , equalVal scope left right -> Just baseCase
+            , equalAtType scope typeA left right -> Just baseCase
         NApp function visibility argument -> do
             contracted <- contractNeutral function
             Just (vApp visibility contracted argument)
@@ -100,10 +145,10 @@ equalStructure scope v1 v2 = case (v1, v2) of
     (VCon c1 args1, VCon c2 args2) ->
         c1 == c2
             && length args1 == length args2
-            && and [vis1 == vis2 && equalVal scope a1 a2 | ((vis1, a1), (vis2, a2)) <- zip args1 args2]
+            && equalConArgs scope (declaredTermType scope c1) args1 args2
     (VPrimOp o1 a1, VPrimOp o2 a2) -> o1 == o2 && equalValList scope a1 a2
     (VId a1 x1 y1, VId a2 x2 y2) ->
-        equalVal scope a1 a2 && equalVal scope x1 x2 && equalVal scope y1 y2
+        equalTypeVal scope a1 a2 && equalAtType scope a1 x1 x2 && equalAtType scope a1 y1 y2
     (VRefl a1 x1, VRefl a2 x2) ->
         equalVal scope a1 a2 && equalVal scope x1 x2
     (VLambda vis1 _ ty1 clos1, VLambda vis2 _ ty2 clos2) ->
@@ -177,7 +222,13 @@ equalNeutral _ (NLevel l1) (NLevel l2) = l1 == l2
 equalNeutral _ (NMetaVar i) (NMetaVar j) = i == j
 equalNeutral _ (NHole x) (NHole y) = x == y
 equalNeutral scope (NApp f1 vis1 a1) (NApp f2 vis2 a2) =
-    vis1 == vis2 && equalNeutral scope f1 f2 && equalVal scope a1 a2
+    vis1 == vis2
+        && equalNeutral scope f1 f2
+        && case neutralType scope f1 of
+            Just fnType -> case unwrapGlued fnType of
+                VPi expectedVis _ domain _ | expectedVis == vis1 -> equalAtType scope domain a1 a2
+                _ -> equalVal scope a1 a2
+            Nothing -> equalVal scope a1 a2
 equalNeutral scope (NJ a1 x1 p1 d1 y1 _) (NJ a2 x2 p2 d2 y2 _) =
     and [ equalVal scope a1 a2
         , equalVal scope x1 x2
@@ -203,9 +254,9 @@ equalNeutral scope (NPrimOp o1 as1) (NPrimOp o2 as2) =
     o1 == o2 && equalValList scope as1 as2
 equalNeutral scope (NByRun v1) (NByRun v2) =
     equalVal scope v1 v2
-equalNeutral scope (NCase t1 branches1 env1) (NCase t2 branches2 env2) =
+equalNeutral scope (NCase t1 _ branches1 env1) (NCase t2 _ branches2 env2) =
     equalVal scope (VNeutral t1) (VNeutral t2)
-        && equalWritten scope (NCase (NHole Nothing) branches1 env1) (NCase (NHole Nothing) branches2 env2)
+        && equalWritten scope (NCase (NHole Nothing) Nothing branches1 env1) (NCase (NHole Nothing) Nothing branches2 env2)
 equalNeutral scope local1@NLocal{} local2@NLocal{} = equalWritten scope local1 local2
 equalNeutral _ _ _ = False
 
@@ -228,3 +279,116 @@ equalValList _ [] [] = True
 equalValList scope (a : as) (b : bs) =
     equalVal scope a b && equalValList scope as bs
 equalValList _ _ _ = False
+
+{- | compare constructor arguments left to right, using the constructor's declared
+parameter types so proof fields are equated by proof irrelevance.
+-}
+equalConArgs :: TypeScope -> Maybe Value -> [(Visibility, Value)] -> [(Visibility, Value)] -> Bool
+equalConArgs _ _ [] [] = True
+equalConArgs scope mType ((vis1, a1) : rest1) ((vis2, a2) : rest2)
+    | vis1 /= vis2 = False
+    | otherwise = case mType of
+        Just fnType -> case unwrapGlued fnType of
+            VPi expectedVis _ domain codomain
+                | expectedVis == vis1 ->
+                    equalAtType scope domain a1 a2
+                        && equalConArgs scope (Just (instantiateClosure codomain a1)) rest1 rest2
+            _ -> equalVal scope a1 a2 && equalConArgs scope Nothing rest1 rest2
+        Nothing -> equalVal scope a1 a2 && equalConArgs scope Nothing rest1 rest2
+equalConArgs _ _ _ _ = False
+
+{- | tells whether a semantic value contains an unsolved hole or metavariable
+without unfolding glued definitions or entering closures.
+-}
+valueHasUnsolvedMeta :: Value -> Bool
+valueHasUnsolvedMeta value = case value of
+    VHole _ -> True
+    VMetaVar _ -> True
+    VNeutral neutral -> neutralHasUnsolvedMeta neutral
+    VGlued neutral _ -> neutralHasUnsolvedMeta neutral
+    VCon _ args -> any (valueHasUnsolvedMeta . snd) args
+    VId a x y -> any valueHasUnsolvedMeta [a, x, y]
+    VRefl a x -> valueHasUnsolvedMeta a || valueHasUnsolvedMeta x
+    VPrimOp _ args -> any valueHasUnsolvedMeta args
+    VPrimIdentity args -> any valueHasUnsolvedMeta args
+    VPrimReflexivity args -> any valueHasUnsolvedMeta args
+    VPrimJ args -> any valueHasUnsolvedMeta args
+    VPrimAbort args -> any valueHasUnsolvedMeta args
+    VPrimQuotient _ args -> any valueHasUnsolvedMeta args
+    VPrimAccess _ args -> any valueHasUnsolvedMeta args
+    VPrimAccessRun args -> any valueHasUnsolvedMeta args
+    VPrimAccessRec a r c f args -> any valueHasUnsolvedMeta (a : r : c : f : args)
+    _ -> False
+
+-- | tells whether a neutral term contains an unsolved hole or metavariable.
+neutralHasUnsolvedMeta :: Neutral -> Bool
+neutralHasUnsolvedMeta neutral = case neutral of
+    NMetaVar _ -> True
+    NHole _ -> True
+    NApp fn _ arg -> neutralHasUnsolvedMeta fn || valueHasUnsolvedMeta arg
+    NCase scrutinee mResult branches _ ->
+        neutralHasUnsolvedMeta scrutinee
+            || maybe False valueHasUnsolvedMeta mResult
+            || any branchHasUnsolvedMeta branches
+    NJ a x p d y prf -> any valueHasUnsolvedMeta [a, x, p, d, y] || neutralHasUnsolvedMeta prf
+    NQuotLift a r b f h q -> any valueHasUnsolvedMeta [a, r, b, f, h] || neutralHasUnsolvedMeta q
+    NAccessFix a r c f x h -> any valueHasUnsolvedMeta [a, r, c, f, x, h]
+    NAbort ty prf -> valueHasUnsolvedMeta ty || neutralHasUnsolvedMeta prf
+    NStuck inner -> valueHasUnsolvedMeta inner
+    NPrimOp _ args -> any valueHasUnsolvedMeta args
+    NByRun inner -> valueHasUnsolvedMeta inner
+    NLocal _ statements _ -> any statementHasUnsolvedMeta statements
+    _ -> False
+
+-- | tells whether a guarded right-hand side mentions an unsolved hole or metavariable.
+rhsHasUnsolvedMeta :: GuardedRhs -> Bool
+rhsHasUnsolvedMeta (GuardedRhs guards body) = any guardHasUnsolvedMeta guards || exprHasUnsolvedMeta body
+  where
+    guardHasUnsolvedMeta (BoolGuard cond) = exprHasUnsolvedMeta cond
+    guardHasUnsolvedMeta (PatGuard _ scrut) = exprHasUnsolvedMeta scrut
+
+{- | tells whether guarded results and local definitions mention an unsolved
+hole or metavariable.
+-}
+guardedResultHasUnsolvedMeta :: [GuardedRhs] -> [Statement] -> Bool
+guardedResultHasUnsolvedMeta rhss wheres = any rhsHasUnsolvedMeta rhss || any statementHasUnsolvedMeta wheres
+
+-- | tells whether a function clause mentions an unsolved hole or metavariable.
+clauseHasUnsolvedMeta :: Clause -> Bool
+clauseHasUnsolvedMeta (Clause _ _ rhss wheres) = guardedResultHasUnsolvedMeta rhss wheres
+
+-- | tells whether a case branch mentions an unsolved hole or metavariable.
+branchHasUnsolvedMeta :: CaseBranch -> Bool
+branchHasUnsolvedMeta (CaseBranch _ rhss wheres) = guardedResultHasUnsolvedMeta rhss wheres
+
+-- | tells whether a local statement mentions an unsolved hole or metavariable.
+statementHasUnsolvedMeta :: Statement -> Bool
+statementHasUnsolvedMeta stmt = case stmt of
+    TypeSignature _ ty -> exprHasUnsolvedMeta ty
+    Definition _ _ mTy body -> maybe False exprHasUnsolvedMeta mTy || exprHasUnsolvedMeta body
+    FunctionClause clause -> clauseHasUnsolvedMeta clause
+    FunctionDefinition _ _ mTy clauses ->
+        maybe False exprHasUnsolvedMeta mTy || any clauseHasUnsolvedMeta clauses
+    Evaluation expr -> exprHasUnsolvedMeta expr
+    _ -> False
+
+-- | tells whether a surface expression mentions an unsolved hole or metavariable.
+exprHasUnsolvedMeta :: Expression -> Bool
+exprHasUnsolvedMeta expr = case expr of
+    Hole _ -> True
+    MetaVar _ -> True
+    Located _ inner -> exprHasUnsolvedMeta inner
+    Annotation term ty -> exprHasUnsolvedMeta term || exprHasUnsolvedMeta ty
+    Application _ fn arg -> exprHasUnsolvedMeta fn || exprHasUnsolvedMeta arg
+    Lambda _ _ mTy body -> maybe False exprHasUnsolvedMeta mTy || exprHasUnsolvedMeta body
+    Pi _ _ dom cod -> exprHasUnsolvedMeta dom || exprHasUnsolvedMeta cod
+    Let _ mTy defExpr body -> maybe False exprHasUnsolvedMeta mTy || exprHasUnsolvedMeta defExpr || exprHasUnsolvedMeta body
+    Case scrutinee mMotive branches ->
+        exprHasUnsolvedMeta scrutinee
+            || maybe False (exprHasUnsolvedMeta . snd) mMotive
+            || any branchHasUnsolvedMeta branches
+    Projection target _ -> exprHasUnsolvedMeta target
+    RecordLiteral _ fields -> any (exprHasUnsolvedMeta . snd) fields
+    Tuple elems -> any exprHasUnsolvedMeta elems
+    ByRun inner -> exprHasUnsolvedMeta inner
+    _ -> False

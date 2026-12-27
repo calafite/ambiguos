@@ -2,7 +2,7 @@
 
 -- author: Walter Linhares
 -- created: 2026-12-23
--- modified: 2026-12-23
+-- modified: 2026-12-26
 
 {- | elaborator side of the proposition elimination rule.
 
@@ -41,7 +41,7 @@ proposition, or with a core failure when the declarations cannot be lowered.
 -}
 guardPropElimination :: Context -> Identifier -> Elab ()
 guardPropElimination context dataName = do
-    coreEnvironment <- caseEnvironment context
+    coreEnvironment <- caseEnvironment context [] []
     case validatePropElimination (caseOperations coreEnvironment) coreEnvironment [] dataName of
         Left coreError -> reportCoreError coreError
         Right () -> pure ()
@@ -107,7 +107,14 @@ withLocalTypes solvedLocals context = context{contextTypes = Map.union (Map.from
 -- | lower and infer a case that contains no unsolved metavariables.
 verifySolved :: Context -> Expression -> Expression -> Elab ()
 verifySolved context expected caseExpression = do
-    coreEnvironment <- caseEnvironment context
+    let (motiveTypes, scrutineeTerms) = case caseExpression of
+            Case scrutinee motive _ ->
+                let typeRoots = case motive of
+                        Nothing -> []
+                        Just (_, motiveType) -> [motiveType]
+                 in (typeRoots, [scrutinee])
+            _ -> ([], [caseExpression])
+    coreEnvironment <- caseEnvironment context (expected : motiveTypes) scrutineeTerms
     coreLocals <- either coreFailure pure (traverse lowerLocal (zip [0 :: Int ..] locals))
     coreTerm <- either (coreFailure . explainLowerError) pure (lowerCheckedTermWithType context locals (Just expected) caseExpression)
     case Core.infer coreEnvironment coreLocals coreTerm of
@@ -120,8 +127,9 @@ verifySolved context expected caseExpression = do
         Just localType -> either (Left . explainLowerError) Right (lowerContextTerm context (drop (position + 1) locals) localType)
 
 -- | build the lenient core environment for a case, failing closed on adapter errors.
-caseEnvironment :: Context -> Elab GlobalEnv
-caseEnvironment context = either (coreFailure . explainLowerError) pure (lowerCaseEnvironment context (contextLocals context))
+caseEnvironment :: Context -> [Expression] -> [Expression] -> Elab GlobalEnv
+caseEnvironment context typeTerms scrutineeTerms =
+    either (coreFailure . explainLowerError) pure (lowerCaseEnvironment context (contextLocals context) typeTerms scrutineeTerms)
 
 -- | the core operations the case rules need, over one environment.
 caseOperations :: GlobalEnv -> CaseOps
@@ -129,7 +137,7 @@ caseOperations coreEnvironment =
     CaseOps
         { caseInfer = Core.infer coreEnvironment
         , caseCheck = Core.check coreEnvironment
-        , caseWhnf = Core.weakHeadNormalize coreEnvironment
+        , caseWhnf = Core.whnfIn coreEnvironment
         , caseConvertible = Core.convertibleIn coreEnvironment
         }
 

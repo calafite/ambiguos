@@ -2,7 +2,7 @@
 
 -- author: Walter Linhares
 -- created: 2026-11-29
--- modified: 2026-12-25
+-- modified: 2026-12-26
 
 module Regressions (
     testRegressions,
@@ -239,6 +239,37 @@ testRegressions prelude = do
                 , Accepts "symUse :: Id Nat Zero Zero\nsymUse = symmetry (Refl Nat Zero)"
                 , Accepts "transUse :: Id Nat Zero Zero\ntransUse = transitivity (Refl Nat Zero) (Refl Nat Zero)"
                 , Accepts "congUse :: Id Nat (Succ Zero) (Succ Zero)\ncongUse = congruence Succ (Refl Nat Zero)"
+                ]
+            , runGroup
+                prelude
+                "class defaults"
+                ""
+                [ Rejects "import prelude\n\nclass Law a where\n    op :: a -> Nat\n    law :: a -> Void = \\x -> x"
+                , Rejects "class Any a where\n    field :: a -> a = ?"
+                , Rejects "class NestedHole a where\n    method :: a -> a = \\x -> ?"
+                , Accepts "class UnusedDefault a where\n    method :: a -> Nat = \\x -> Zero"
+                , Accepts "class IdentityDefault a where\n    method :: a -> a = \\x -> x"
+                , Rejects "class LawDefault a where\n    op :: a -> a\n    law :: (x :: a) -> Id a (op x) x = \\x -> Refl _ x"
+                , Rejects "class MissingDefault a where\n    method x = x"
+                , Accepts "class DefaultUse a where\n    same :: a -> Bool\n    other :: a -> Bool = \\x -> same x"
+                , Accepts "class DefaultPair a where\n    first :: a -> a = \\x -> second x\n    second :: a -> a = \\x -> first x"
+                , Accepts "class Eq a => DefaultEq a where\n    different :: a -> a -> Bool = \\x y -> not (x == y)"
+                , Accepts "class Two a b where\n    keep :: a -> b -> a = \\x y -> x"
+                , Accepts "class ImplicitMethod a where\n    keep :: {b :: Type} -> a -> b -> a = \\x y -> x"
+                , Accepts "class ConstantDefault a where\n    wrap :: Maybe a = Nothing"
+                , Accepts "class WrapDefault a where\n    wrap :: a -> Maybe a = \\(x :: a) -> Just x"
+                , Accepts "class ListDefault a where\n    wrap :: a -> List a = \\x -> x : []"
+                , RejectsWith "class WrongDefault a where\n    wrap :: a -> Maybe a = \\x -> Just True" "TypeMismatch"
+                ]
+            , runGroup
+                prelude
+                "class parameters in defaults of instances"
+                ""
+                [ Accepts "class Wrap a where\n    point :: a\n    wrap :: a -> Maybe a = \\(x :: a) -> Just x\ninstance Wrap Bool where\n    point = True\nuse :: Id (Maybe Bool) (wrap True) (Just True)\nuse = Refl (Maybe Bool) (Just True)"
+                , Accepts "class Wrap a where\n    point :: a\n    wrap :: a -> Maybe a = \\x -> Just {a} x\ninstance Wrap Bool where\n    point = True\nuse :: Id (Maybe Bool) (wrap True) (Just True)\nuse = Refl (Maybe Bool) (Just True)"
+                , Accepts "class Wrap a where\n    point :: a\n    wrap :: a -> Maybe a = \\(x :: a) -> Just x\ninstance Wrap (List a) where\n    point = []\nuse :: Id (Maybe (List Bool)) (wrap [True]) (Just [True])\nuse = Refl (Maybe (List Bool)) (Just [True])"
+                , Accepts "class Wrap b where\n    point :: b\n    wrap :: b -> Maybe b = \\(x :: b) -> Just x\ninstance Wrap (List a) where\n    point = []\nuse :: Id (Maybe (List Bool)) (wrap [True]) (Just [True])\nuse = Refl (Maybe (List Bool)) (Just [True])"
+                , Rejects "class Wrap a where\n    point :: a\n    wrap :: a -> Maybe a = \\(x :: a) -> Just x\ninstance Wrap Bool where\n    point = True\nuse :: Id (Maybe Bool) (wrap True) (Just False)\nuse = Refl (Maybe Bool) (Just False)"
                 ]
             , runGroup
                 prelude
@@ -1053,7 +1084,8 @@ testRegressions prelude = do
                 , RejectsWith "badLoop :: Id Bool (loopBool unit) True\nbadLoop = byRun (loopBool unit)" "ByRunStepLimitExceeded"
                 , RejectsWith "badIO :: Id Bool (let act = primIOPutStrLn \"hi\" in True) True\nbadIO = byRun (let act = primIOPutStrLn \"hi\" in True)" "ByRunImpure"
                 , RejectsWith "badIOHelper :: Id Bool (ioHelper unit) True\nbadIOHelper = byRun (ioHelper unit)" "ByRunImpure"
-                , RejectsWith "badReflByRun :: Id (Id Bool True True) (byRun True) (Refl Bool True)\nbadReflByRun = Refl" "TypeMismatch"
+                , Accepts "reflByRun :: Id (Id Bool True True) (byRun True) (Refl Bool True)\nreflByRun = Refl"
+                , RejectsWith "badReflByRunNonDefEq :: Id Bool (hasAtLeast (Succ (Succ (Succ Zero))) (nonstandard unit)) True\nbadReflByRunNonDefEq = Refl" "TypeMismatch"
                 , Evaluates "case ([] :: String) of { \"\" -> 1; _ -> 0 }" "1"
                 , Evaluates "case ('a' : []) of { \"a\" -> 1; _ -> 0 }" "1"
                 , Evaluates "primStringSlice \"abc\" 100000000000000000000" "\"\""

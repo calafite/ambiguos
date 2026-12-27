@@ -2,10 +2,10 @@
 
 -- author: Walter Linhares
 -- created: 2026-12-23
--- modified: 2026-12-23
+-- modified: 2026-12-26
 module ProofErasureTests (testProofErasure) where
 
-import AST (CaseBranch (..), Clause (..), Expression (..), GuardedRhs (..), Identifier (..), Literal (..), Pattern (..), Statement (..), UniverseLevel (..), Visibility (..), typeLevelAt, unIdentifier)
+import AST (CaseBranch (..), Clause (..), Expression (..), GuardedRhs (..), Identifier (..), Literal (..), Pattern (..), PrimOp (..), Statement (..), UniverseLevel (..), Visibility (..), typeLevelAt, unIdentifier)
 import Compiler.Driver (CompileError (..), CompileOptions (..), EmitTarget (..), compileFile)
 import Compiler.LIR (LConTag (..), LModule (..))
 import Compiler.LIR.Erase (EraseError (..), ErasureClass (..), GhostOrigin (..), buildConstructorTable, classifyType, describeProgramLimit, eraseSelectedDefinitions, reachableDefinitions)
@@ -369,14 +369,25 @@ testEvaluatorSkips base = do
     assert (evaluates (caseOn holdsOfZero [holdsBranch (PatVar (name "k")) ignoresImplicit]) == Right trueValue) "a data field of a proof given as an implicit argument is not read"
     assert (isFailure (evaluates (caseOn (variable "MkOnly") [branch (PatLit (LitInt 0)) (variable "True")]))) "a literal never matches a proof"
     assert (isFailure (evaluates (caseOn (Universe (typeLevelAt 1)) [branch PatWild (variable "True")]))) "a type is not matched even by a wildcard"
+    let inlineTwo = caseOn (variable "LeftChoice") [branch (PatCon (name "LeftChoice") []) (variable "MkOnly"), branch (PatCon (name "RightChoice") []) (variable "MkOnly")]
+        inlineTwoRefl = caseOn (variable "LeftChoice") [branch (PatCon (name "LeftChoice") []) (variable "True"), branch (PatCon (name "RightChoice") []) (variable "True")]
+    assert (evaluates (caseOn inlineTwo [branch (PatCon (name "MkOnly") []) (variable "True")]) == Right trueValue) "a single-branch sole proof match does not evaluate its scrutinee"
+    assert (evaluates (caseOn inlineTwoRefl [branch (PatCon (name "Refl") []) (variable "True")]) == Right trueValue) "a single-branch reflexivity match does not evaluate its scrutinee"
+    assert (evaluates (caseOn inlineTwo [branch PatWild (variable "True")]) == Right trueValue) "a single-branch wildcard match on a known proof does not evaluate its scrutinee"
+    assert (isFailure (evaluates (caseOn (apply (apply (PrimOp IntDiv) (Literal (LitInt 1))) (Literal (LitInt 0))) [branch PatWild (variable "True")]))) "a single-branch wildcard match on data still evaluates its scrutinee"
+    assert (evaluates (variable "Choice") == Right SValErased) "a declared proposition datatype name evaluates to erased"
+    assert (evaluates (variable "Nat") == Right SValErased) "a declared data type name evaluates to erased"
+    assert (isFailure (evaluates (variable "UnknownType"))) "an unknown name stays unbound"
   where
     isFailure outcome = either (const True) (const False) outcome
     noErasure =
         StrictErasure
             { erasureNameIsProof = const False
+            , erasureNameIsType = const False
             , erasureMarkProofs = id
             , erasureConstructorFields = const []
             , erasureSoleConstructor = const False
+            , erasureSkipReflexivity = False
             }
 
 {- | the rewrite reads each written type in the scope around it.

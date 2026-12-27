@@ -1,0 +1,35 @@
+-- author: Walter Linhares
+-- created: 2026-12-26
+-- modified: 2026-12-26
+import prelude
+
+data ProofPair :: Prop where
+    ProofLeft :: ProofPair
+    ProofRight :: ProofPair
+
+identityAt :: (a :: Type) -> a -> a
+identityAt a x = x
+
+bareField :: Id Int 7 7 -> Int
+bareField p = case p of { Refl -> 7 }
+
+wildFields :: Id Int 7 7 -> Int
+wildFields p = case p of { Refl _ _ -> 7 }
+
+namedFields :: Id Int 7 7 -> Int
+namedFields p = case p of { Refl a x -> identityAt a x }
+
+proofFields :: (p q :: ProofPair) -> Id ProofPair p q -> Id Nat Zero Zero
+proofFields p q proof = case proof of { Refl _ _ -> Refl Nat Zero }
+
+bareRun :: Id Bool (bareField (Refl Int 7) == 7) True
+bareRun = byRun (bareField (Refl Int 7) == 7)
+
+wildRun :: Id Bool (wildFields (Refl Int 7) == 7) True
+wildRun = byRun (wildFields (Refl Int 7) == 7)
+
+namedRun :: Id Bool (namedFields (Refl Int 7) == 7) True
+namedRun = byRun (namedFields (Refl Int 7) == 7)
+
+main :: IO Unit
+main = primIOPutStrLn (showInt (namedFields (Refl Int 7)))

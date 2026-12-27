@@ -28,7 +28,7 @@ module CoreSortLevelTests
 import AST (Identifier (..), Literal (..), PrimType (..), UniverseLevel (..), Visibility (..))
 import qualified AST
 import Core.BuiltinData (builtinDeclaration)
-import Core.Check (check, convertible, convertibleIn, infer, weakHeadNormalize)
+import Core.Check (check, convertible, convertibleIn, infer, weakHeadNormalize, whnfIn)
 import Core.Check.Case (CaseOps (..), validatePropElimination)
 import Core.DatatypeGroup (GroupFault (..), groupFaults)
 import Core.Dictionary (analysedDefinitions)
@@ -116,7 +116,7 @@ caseOps env =
     CaseOps
         { caseInfer = infer env
         , caseCheck = check env
-        , caseWhnf = weakHeadNormalize env
+        , caseWhnf = whnfIn env
         , caseConvertible = convertibleIn env
         }
 
@@ -957,6 +957,28 @@ testGateLevels = do
     let wrongCtx = ctx{contextTypes = Map.insert (Identifier "uHold") (AST.Universe TypeLevel) (contextTypes ctx)}
     assert (isLeft (verifyModuleContext [] wrongCtx)) "wrong sort in contextTypes fails gate"
     assert (isLeft (verifyExpression [] ctx (AST.Universe TypeLevel) (AST.Universe TypeLevel))) "wrong sort in verifyExpression fails gate"
+    let natName = Identifier "Nat"
+        zero = Global (ConstructorRef natName (Identifier "Zero"))
+        successor = Global (ConstructorRef natName (Identifier "Succ"))
+        rightEndpoint = Application Explicit successor zero
+        natType = Global (DataRef natName)
+        equalProofType = applied Identity [natType, zero, zero]
+        openProofType = applied Identity [natType, zero, rightEndpoint]
+        openName = Identifier "OpenSort"
+        openResult =
+            Case
+                (Bound 0)
+                (Lambda Explicit natType (Lambda Explicit (applied Identity [natType, zero, Bound 0]) (Sort LevelZero)))
+                [ReflAlt (Sort LevelZero)]
+        openDeclaration = DataDecl (Pi Explicit openProofType openResult) 1 Map.empty
+        natDeclaration = maybe (DataDecl typeSort 0 Map.empty) snd (builtinDeclaration natName)
+        openEnvironment =
+            emptyGlobalEnv
+                { globalDataDeclarations = Map.fromList [(natName, natDeclaration), (openName, openDeclaration)]
+                }
+    assert
+        (validatePropElimination (caseOps openEnvironment) openEnvironment [equalProofType] openName == Left (ExpectedSort openResult))
+        "the prop guard does not renormalize an opened result sort in the outer scope"
     let fName = Identifier "f"
         lowerLimitFinding = lowerFinding (Set.fromList [0 .. 10]) (Just fName) CoreLevelComparisonExhausted
         renderedLimit = renderFinding lowerLimitFinding

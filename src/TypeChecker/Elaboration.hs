@@ -34,7 +34,7 @@ import AST (
     recordUpdateBinder,
  )
 import Control.Applicative ((<|>))
-import Control.Monad (when)
+import Control.Monad (unless, when)
 import Control.Monad.State.Strict (gets, modify)
 import Data.Char (isAlpha)
 import Data.List (nub)
@@ -67,6 +67,7 @@ import TypeChecker.Meta (
     unfoldApp,
     zonk,
  )
+import TypeChecker.Irrelevance (isProposition)
 import TypeChecker.Mutual (ElabOps (..), checkWhereBlockElab)
 import TypeChecker.Operators (asPrimitiveOperator, declaredOperator, numericBinary, numericNegation)
 import TypeChecker.PatternCheck (checkCaseBranches)
@@ -783,7 +784,7 @@ synthesizeLambda context vis parameter (Just parameterType) body = do
     let body' = renameVariable parameter targetParameter body
         extendedContext = extendContextType targetParameter elabParamType context
     (bodyExpr, bodyType) <- synthesizeElab extendedContext body'
-    (bodyTypeExpr, _) <- checkIsType extendedContext bodyType
+    (bodyTypeExpr, _) <- checkIsType (withInternalVisibility extendedContext) bodyType
     pure (Lambda vis targetParameter (Just elabParamType) bodyExpr, Pi vis targetParameter elabParamType bodyTypeExpr)
 synthesizeLambda context vis parameter Nothing body = do
     -- the binder type may itself be a universe, as with polymorphic type input.
@@ -847,10 +848,15 @@ checkExpression context expression zonkedExpected whnfExpected = case (expressio
     (Lambda _ _ _ _, notPiType) -> throwError (ExpectedFunctionType notPiType)
     (Reflexivity, _)
         | (Identity, [(_, typeA), (_, lhs), (_, rhs)]) <- unfoldApp whnfExpected -> do
-            unifyReflexivity context lhs rhs (unify context lhs rhs)
             zonkedA <- zonk typeA
             zonkedLhs <- zonk lhs
-            pure (Application Explicit (Application Explicit Reflexivity zonkedA) zonkedLhs)
+            zonkedRhs <- zonk rhs
+            let settled expr = null (orderedMetaIds expr) && not (containsHole expr)
+            unless (isProposition context zonkedA && settled zonkedA && settled zonkedLhs && settled zonkedRhs) $
+                unifyReflexivity context zonkedLhs zonkedRhs (unify context zonkedLhs zonkedRhs)
+            finalA <- zonk zonkedA
+            finalLhs <- zonk zonkedLhs
+            pure (Application Explicit (Application Explicit Reflexivity finalA) finalLhs)
     -- in a type position, a name shared by a data type and constructor denotes
     -- the data type, matching signature interpretation.
     (otherExpression, Universe _)
@@ -982,10 +988,16 @@ checkPropCase context targetType expected caseExpression = do
     case proposition of
         Nothing -> pure ()
         Just dataName -> do
-            (_, resultSort) <- checkIsType context expected
+            (_, resultSort) <- checkIsType (withInternalVisibility context) expected
             resultUniverse <- extractUniverse context resultSort
             when (resultUniverse /= PropLevel && inspectsConstructors context caseExpression) (guardPropElimination context dataName)
             verifyPropCase context expected caseExpression
+
+{- | exposes hidden canonical names when re-checking an already-elaborated type
+that came from an imported or built-in signature.
+-}
+withInternalVisibility :: Context -> Context
+withInternalVisibility context = context{contextHidden = Set.empty}
 
 -- | check a local definition against an expected type, which cannot mention its variable.
 checkLet :: Context -> Identifier -> Maybe Expression -> Expression -> Expression -> Expression -> Elab Expression
@@ -1130,7 +1142,7 @@ neutralBlockedOnAccessFix :: Neutral -> Bool
 neutralBlockedOnAccessFix neutral = case neutral of
     NAccessFix{} -> True
     NApp function _ _ -> neutralBlockedOnAccessFix function
-    NCase scrutinee _ _ -> neutralBlockedOnAccessFix scrutinee
+    NCase scrutinee _ _ _ -> neutralBlockedOnAccessFix scrutinee
     NQuotLift _ _ _ _ _ target -> neutralBlockedOnAccessFix target
     NPrimOp _ arguments -> any valueBlockedOnAccessFix arguments
     NStuck inner -> valueBlockedOnAccessFix inner

@@ -2,7 +2,7 @@
 
 -- author: Walter Linhares
 -- created: 2026-12-24
--- modified: 2026-12-25
+-- modified: 2026-12-26
 
 {- | valid programs that the core once misread, and the near misses that it must still refuse.
 
@@ -80,7 +80,7 @@ the lowering must hand it to the core, whose rule refuses it, and must not call 
 testEliminatedIndex :: Context -> IO ()
 testEliminatedIndex base = do
     context <- extendContextType proof evenTwo <$> checkText "a proposition over numbers" base evenDeclaration
-    environment <- orFail "the environment of a match lowers" (lowerCaseEnvironment context [proof])
+    environment <- orFail "the environment of a match lowers" (lowerCaseEnvironment context [proof] [] [])
     evenCore <- orFail "the type of the proof lowers" (lowerContextTerm context [] evenTwo)
     let lowered = lowerCheckedTermWithType context [proof] (Just (named "Nat")) eliminated
     assert (fmap (infer environment [evenCore]) lowered == Right (Left (PropEliminationForbidden (Identifier "Even")))) ("a forbidden elimination at a built index is left to the core: " ++ show lowered)

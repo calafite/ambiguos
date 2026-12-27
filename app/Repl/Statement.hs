@@ -48,7 +48,7 @@ import TypeChecker (
     renderTypeDiagnostic,
     synthesize
   )
-import TypeChecker.RunEnvironment (normalizeResult, reachesAccessFix, runtimeEnvironment, valueHoldsFunction)
+import TypeChecker.RunEnvironment (maskProofFields, normalizeResult, reachesAccessFix, runtimeEnvironment, valueHoldsFunction)
 
 processStatement :: IORef ReplState -> Text -> InputT IO ()
 processStatement contextRef input
@@ -164,15 +164,15 @@ replaced by a plain notice instead of being quoted; every other value is quoted
 and formatted.
 -}
 displayIOResult :: Context -> PrettyConfig -> Expression -> Value -> Either Text Text
-displayIOResult ctx cfg elaboratedExpr resultVal
+displayIOResult ctx cfg elaboratedExpr rawResultVal
     | blockedOnSkippedField resultVal = Left (Text.pack skippedFieldMessage)
     | reachesAccessFix ctx elaboratedExpr && valueHoldsFunction ctx resultVal =
         Right ("  " <> dim "=" <> " " <> dim functionResultNotice)
-    | otherwise =
-        let quotedVal = quote Set.empty resultVal
-         in if Set.member skippedFieldName (freeVariables quotedVal)
-                then Left (Text.pack skippedFieldMessage)
-                else Right ("  " <> dim "=" <> " " <> bold (green (prettyExpressionWith cfg quotedVal)))
+    | Set.member skippedFieldName (freeVariables quotedVal) = Left (Text.pack skippedFieldMessage)
+    | otherwise = Right ("  " <> dim "=" <> " " <> bold (green (prettyExpressionWith cfg quotedVal)))
+  where
+    resultVal = maskProofFields ctx rawResultVal
+    quotedVal = quote Set.empty resultVal
 
 -- | plain notice printed when an io action reaching accessibility recursion returns a function.
 functionResultNotice :: Text
