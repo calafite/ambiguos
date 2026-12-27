@@ -1,7 +1,7 @@
 /-
 author: Walter Linhares
 created: 2026-12-23
-modified: 2026-12-24
+modified: 2026-12-27
 -/
 
 import LambdaP.Raw.Conversion
@@ -366,8 +366,8 @@ theorem Conv.restrict {t u : Tm} (named : U.Named) (ext : Extends U S) (h : Conv
   exact ⟨v, (a.restrict named ext ht).1, (b.restrict named ext hu).1⟩
 
 /-- **later declarations prove no new raw conversion** between typed terms of a prefix. -/
-theorem Judg.reflectRaw {Γ Δ : Ctx} {t u A B C : Tm} (sig : Ordered U) (ext : Extends U S)
-    (eq : Judg S Δ (.equal t u C)) (dt : Judg U Γ (.typed t A)) (du : Judg U Γ (.typed u B)) :
+theorem Judg.reflectRaw {Γ Γ' Δ : Ctx} {t u A B C : Tm} (sig : Ordered U) (ext : Extends U S)
+    (eq : Judg S Δ (.equal t u C)) (dt : Judg U Γ (.typed t A)) (du : Judg U Γ' (.typed u B)) :
     Conv U t u :=
   eq.conv_raw.restrict sig.named ext dt.declared du.declared
 
