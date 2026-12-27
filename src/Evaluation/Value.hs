@@ -2,7 +2,7 @@
 
 -- author: Walter Linhares
 -- created: 2026-11-29
--- modified: 2026-12-26
+-- modified: 2026-12-27
 
 module Evaluation.Value (
     Environment,
@@ -26,6 +26,9 @@ module Evaluation.Value (
     skippedFieldValue,
     skippedFieldName,
     blockedOnSkippedField,
+    RunBlocker (..),
+    RunBlockerSearch (..),
+    searchRunBlockers,
     skippedFieldMessage,
     unwrapGlued,
 ) where
@@ -184,33 +187,116 @@ skippedFieldValue = VNeutral (NVar skippedFieldName)
 skippedFieldName :: Identifier
 skippedFieldName = Identifier "run#skipped-field"
 
-{- | tells whether a stuck value waits on a field of a skipped proof.
-the search follows the head of a stuck term, the scrutinee of a stuck match, and the arguments of
-constructors and primitives. a closure is not entered, because a closure that is never applied
-cannot have been read.
+-- | a safe cause found while inspecting a stuck run value.
+data RunBlocker
+    = SkippedProofField
+    | StuckPrimitive PrimOp
+    | StuckVariable Identifier
+    | UnknownStuck
+    deriving (Eq, Show)
+
+-- | the result of a bounded search through values that can block a run.
+data RunBlockerSearch
+    = RunBlockerFound RunBlocker
+    | RunBlockerAbsent
+    | RunBlockerExhausted (Maybe RunBlocker)
+    deriving (Eq, Show)
+
+-- | nodes visited by the blocker search; closures and environments are never included.
+data RunBlockerNode
+    = RunValue Value
+    | RunNeutral Neutral
+    | RunOperation PrimOp
+
+-- | selects whether to find a run cause or only a skipped proof field.
+data RunBlockerMode
+    = RunCause
+    | RunSkippedField
+
+-- | the maximum number of semantic nodes inspected for one run error.
+runBlockerSearchLimit :: Int
+runBlockerSearchLimit = 65536
+
+{- | tells whether a value waits on a field of a skipped proof.
+this safety check follows both sides of a glued value because a hidden field can
+occur in its unfolded value. exhausted searches are treated as blocked.
 -}
 blockedOnSkippedField :: Value -> Bool
-blockedOnSkippedField value = case value of
-    VNeutral neutral -> neutralBlocked neutral
-    VGlued neutral inner -> neutralBlocked neutral || blockedOnSkippedField inner
-    VCon _ arguments -> any (blockedOnSkippedField . snd) arguments
-    VPrimOp _ arguments -> any blockedOnSkippedField arguments
-    VPrimAccessRun arguments -> any blockedOnSkippedField arguments
-    VPrimAccessRec _ _ _ _ arguments -> any blockedOnSkippedField arguments
+blockedOnSkippedField value = case scanRunBlockers RunSkippedField runBlockerSearchLimit [RunValue value] Nothing of
+    RunBlockerFound SkippedProofField -> True
+    RunBlockerExhausted _ -> True
     _ -> False
 
--- | tells whether a stuck term waits on a field of a skipped proof, as described for values.
-neutralBlocked :: Neutral -> Bool
-neutralBlocked neutral = case neutral of
-    NVar name -> name == skippedFieldName
-    NApp function _ argument -> neutralBlocked function || blockedOnSkippedField argument
-    NCase scrutinee _ _ _ -> neutralBlocked scrutinee
-    NJ _ _ _ _ _ proof -> neutralBlocked proof
-    NAccessFix a r c f x _ -> any blockedOnSkippedField [a, r, c, f, x]
-    NAbort _ proof -> neutralBlocked proof
-    NStuck inner -> blockedOnSkippedField inner
-    NPrimOp _ arguments -> any blockedOnSkippedField arguments
-    _ -> False
+-- | searches values for a safe cause without forcing glued unfoldings.
+searchRunBlockers :: [Value] -> RunBlockerSearch
+searchRunBlockers values = scanRunBlockers RunCause runBlockerSearchLimit (map RunValue values) Nothing
+
+-- | walks bounded semantic children without entering closures or environments.
+scanRunBlockers :: RunBlockerMode -> Int -> [RunBlockerNode] -> Maybe RunBlocker -> RunBlockerSearch
+scanRunBlockers _ _ [] Nothing = RunBlockerAbsent
+scanRunBlockers _ _ [] (Just blocker) = RunBlockerFound blocker
+scanRunBlockers _ fuel _ blocker
+    | fuel <= 0 = RunBlockerExhausted blocker
+scanRunBlockers mode fuel (node : nodes) blocker = case node of
+    RunValue (VNeutral neutral) ->
+        scanRunBlockers mode (fuel - 1) (RunNeutral neutral : nodes) blocker
+    RunValue (VGlued neutral inner) ->
+        let children = case mode of
+                RunCause -> [RunNeutral neutral]
+                RunSkippedField -> [RunNeutral neutral, RunValue inner]
+         in scanRunBlockers mode (fuel - 1) (children ++ nodes) blocker
+    RunValue (VCon _ arguments) ->
+        scanRunBlockers mode (fuel - 1) (map (RunValue . snd) arguments ++ nodes) blocker
+    RunValue (VPrimOp operation arguments) ->
+        scanRunBlockers mode (fuel - 1) (map RunValue arguments ++ operationNode mode operation ++ nodes) blocker
+    RunValue (VPrimAccessRun arguments) ->
+        scanRunBlockers mode (fuel - 1) (map RunValue arguments ++ nodes) blocker
+    RunValue (VPrimAccessRec _ _ _ _ arguments) ->
+        scanRunBlockers mode (fuel - 1) (map RunValue arguments ++ nodes) blocker
+    RunValue _ -> scanRunBlockers mode (fuel - 1) nodes blocker
+    RunNeutral (NVar name)
+        | name == skippedFieldName -> RunBlockerFound SkippedProofField
+        | otherwise -> scanRunBlockers mode (fuel - 1) nodes (preferRunBlocker blocker (StuckVariable name))
+    RunNeutral (NApp function _ argument) ->
+        scanRunBlockers
+            mode
+            (fuel - 1)
+            (RunNeutral function : RunValue argument : nodes)
+            (preferRunBlocker blocker UnknownStuck)
+    RunNeutral (NCase scrutinee _ _ _) ->
+        scanRunBlockers mode (fuel - 1) (RunNeutral scrutinee : nodes) (preferRunBlocker blocker UnknownStuck)
+    RunNeutral (NJ _ _ _ _ _ proof) ->
+        scanRunBlockers mode (fuel - 1) (RunNeutral proof : nodes) (preferRunBlocker blocker UnknownStuck)
+    RunNeutral (NAccessFix a r c f x _) ->
+        scanRunBlockers
+            mode
+            (fuel - 1)
+            (map RunValue [a, r, c, f, x] ++ nodes)
+            (preferRunBlocker blocker UnknownStuck)
+    RunNeutral (NAbort _ proof) ->
+        scanRunBlockers mode (fuel - 1) (RunNeutral proof : nodes) (preferRunBlocker blocker UnknownStuck)
+    RunNeutral (NStuck inner) ->
+        scanRunBlockers mode (fuel - 1) (RunValue inner : nodes) (preferRunBlocker blocker UnknownStuck)
+    RunNeutral (NPrimOp operation arguments) ->
+        scanRunBlockers mode (fuel - 1) (map RunValue arguments ++ operationNode mode operation ++ nodes) blocker
+    RunNeutral (NLocal name _ _) ->
+        scanRunBlockers mode (fuel - 1) nodes (preferRunBlocker blocker (StuckVariable name))
+    RunNeutral _ -> scanRunBlockers mode (fuel - 1) nodes (preferRunBlocker blocker UnknownStuck)
+    RunOperation operation -> case mode of
+        RunCause -> RunBlockerFound (StuckPrimitive operation)
+        RunSkippedField -> scanRunBlockers mode (fuel - 1) nodes blocker
+
+-- | includes primitive heads only when a run error needs a cause.
+operationNode :: RunBlockerMode -> PrimOp -> [RunBlockerNode]
+operationNode RunCause operation = [RunOperation operation]
+operationNode RunSkippedField _ = []
+
+-- | keeps a source head ahead of a generic stuck value.
+preferRunBlocker :: Maybe RunBlocker -> RunBlocker -> Maybe RunBlocker
+preferRunBlocker (Just current@(StuckVariable _)) _ = Just current
+preferRunBlocker _ variable@(StuckVariable _) = Just variable
+preferRunBlocker (Just current) _ = Just current
+preferRunBlocker Nothing blocker = Just blocker
 
 -- | the error of a run that has to read a field of a proof that it skipped.
 skippedFieldMessage :: String

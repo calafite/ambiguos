@@ -20,7 +20,22 @@ import qualified Data.Text as Text
 import qualified Data.Text.IO as TextIO
 import Evaluation.LocalBlock (LocalDefinition (..), localDefinition, recursiveNames, statementsBehind)
 import Evaluation.Primitive (applyPrimOp, primitiveArity, valueToText)
-import Evaluation.Value (Closure (..), Environment, Neutral (..), Value (..), castsAreErased, insertVar, lookupVar, blockedOnSkippedField, proofConstructorArity, skippedFieldMessage, skippedFieldValue, unwrapGlued)
+import Evaluation.Value (
+    Closure (..),
+    Environment,
+    Neutral (..),
+    RunBlocker (..),
+    RunBlockerSearch (..),
+    Value (..),
+    castsAreErased,
+    insertVar,
+    lookupVar,
+    proofConstructorArity,
+    searchRunBlockers,
+    skippedFieldMessage,
+    skippedFieldValue,
+    unwrapGlued,
+ )
 import LiteralSemantics (literalPatternMatches)
 import System.IO (hFlush, stdout)
 
@@ -465,18 +480,42 @@ executeIO val = case unwrapGlued val of
                 TextIO.writeFile (Text.unpack path) contents
                 pure (VCon (Identifier "Unit") [])
             _ -> fail (primitiveFailure "primIOWriteFile: expected String path and contents" [pathVal, contentsVal])
-    other
-        | blockedOnSkippedField other -> fail skippedFieldMessage
-        | otherwise -> fail ("Expected an IO action, but encountered: " <> show other)
+    other -> fail (ioActionFailure other)
 
 {- | words the failure of an io primitive whose argument is not the text it needs.
-an argument that waits on a field of a skipped proof gets the error for that field, so a run never
-reports data it did not read as a mere type mismatch.
+a skipped proof field keeps its dedicated error, while a stuck operation or variable head is named.
+the bounded search never enters a closure or an environment.
 -}
 primitiveFailure :: String -> [Value] -> String
-primitiveFailure message arguments
-    | any blockedOnSkippedField arguments = skippedFieldMessage
-    | otherwise = message
+primitiveFailure message arguments = case searchRunBlockers arguments of
+    RunBlockerFound blocker -> primitiveBlockerFailure message blocker
+    RunBlockerAbsent -> message
+    RunBlockerExhausted (Just blocker) -> primitiveBlockerFailure message blocker
+    RunBlockerExhausted Nothing -> message ++ " (stuck value could not be inspected)"
+
+-- | describes an unexpected action without showing its captured values or environment.
+ioActionFailure :: Value -> String
+ioActionFailure value = case searchRunBlockers [value] of
+    RunBlockerFound blocker -> stuckActionFailure blocker
+    RunBlockerAbsent -> "Expected an IO action, but encountered a non-action value"
+    RunBlockerExhausted (Just blocker) -> stuckActionFailure blocker
+    RunBlockerExhausted Nothing -> "a run cannot execute a stuck IO action"
+
+-- | formats the cause of a stuck action using only a primitive or source head name.
+stuckActionFailure :: RunBlocker -> String
+stuckActionFailure blocker = case blocker of
+    SkippedProofField -> skippedFieldMessage
+    StuckPrimitive operation -> "a run cannot execute a stuck IO action (stuck operation: prim" ++ show operation ++ ")"
+    StuckVariable name -> "a run cannot execute a stuck IO action (stuck head: " ++ Text.unpack (unIdentifier name) ++ ")"
+    UnknownStuck -> "a run cannot execute a stuck IO action"
+
+-- | appends a safe blocker description to an io primitive failure.
+primitiveBlockerFailure :: String -> RunBlocker -> String
+primitiveBlockerFailure message blocker = case blocker of
+    SkippedProofField -> skippedFieldMessage
+    StuckPrimitive operation -> message ++ " (stuck operation: prim" ++ show operation ++ ")"
+    StuckVariable name -> message ++ " (stuck head: " ++ Text.unpack (unIdentifier name) ++ ")"
+    UnknownStuck -> message ++ " (stuck value)"
 
 evalAbort :: Value -> Value -> Value
 evalAbort ty v = VNeutral (NAbort ty (stuckNeutral v))
