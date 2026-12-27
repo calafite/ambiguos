@@ -98,6 +98,35 @@ signatures and `Full/BoolAdequacy.lean` instantiates it at the booleans.
 `Full/Examples.lean` types the thunked natural numbers and
 `Full/PlainExamples.lean` checks a table over the booleans. See `PLAN.md`.
 
+### The lemmas of the appendix
+
+The appendix proves thm:pure through these lemmas. All of them hold here for every ordered signature.
+
+| Paper | Part | Theorem | File in `LambdaP/` |
+| :--- | :--- | :--- | :--- |
+| lem:substitution | weakening, substitution, functionality | `Judg.rename`, `Judg.subst`, `Judg.functional` | `Full/Substitution.lean` |
+| lem:substitution | elimination of definitions | `DefinesOver.eliminate` | `Stages/Definitions.lean` |
+| lem:substitution | the erasure equation, for renamings of constants only | `eraseWith_close` | `Stages/ErasureMap.lean` |
+| lem:presupposition |  | `Judg.presupposition`, `Judg.functional`, `Judg.extend` | `Full/Presupposition.lean`, `Full/Substitution.lean`, `Full/Prefixes.lean` |
+| lem:confluence |  | `Pars.confluent`, `Conv.symm`, `Conv.trans`, `Conv.subst` | `Raw/Confluence.lean` |
+| lem:rawconversion |  | `Judg.conv_raw`, `Judg.conv_fields`, `Judg.reflectRaw` | `Raw/Conversion.lean`, `Raw/Prefix.lean` |
+| lem:determinism |  | `Red.deterministic`, `Red.value`, `Steps.unique`, `Blocked.no_value`, `Blocked.app` and the lemmas after it | `Full/Reduction.lean`, `Open/Neutral.lean` |
+| lem:unique | for each interpretation | `Interp.unique`, `Interp.expand` | `Full/Laws.lean`, `Open/Laws.lean` |
+| lem:per | (1) and (2) | `Per.flip`, `Per.chain`, `Per.head`, `Per.realisers` | `Full/Per.lean`, `Open/Per.lean` |
+| lem:per | (3) and (4) | `Real.cast`, `Interp.reflect` | `Full/RealLayout.lean`, `Open/Related.lean` |
+| lem:validity | for each interpretation | `Operations.interprets`, `Ordered.operations`, `Ordered.openOperations` | `Full/Fundamental.lean`, `Open/Fundamental.lean` |
+| lem:opentables |  | `Judg.reading`, `TypedTable.model` | `Open/Tables.lean` |
+| lem:open |  | `Ordered.openInterprets`, `Judg.openEqual`, `TypePath.same` | `Open/Fundamental.lean`, `Open/Heads.lean` |
+| lem:contraction | one theorem for each rule | `Judg.betaStep`, `Judg.zetaStep`, `Judg.jStep`, `Judg.branchStep`, `Judg.defaultStep`, `Judg.tableStep`, `Judg.unfoldStep`, `Judg.iotaStep` | `Open/Heads.lean` |
+| lem:subject |  | `Judg.subject`, `Conv.typed` | `Open/SubjectReduction.lean` |
+| lem:reflection |  | `Judg.reflectTerms`, `Judg.reflectFields`, `Ordered.reflects` | `Open/SubjectReduction.lean` |
+| lem:reading |  | `TreeWorld.read` | `Full/TreeRead.lean` |
+| lem:closed |  | `Ordered.model`, `Interprets.equality` | `Open/PureTheorem.lean`, `Full/Fundamental.lean` |
+| lem:kernel |  | `Ordered.kernel` | `Open/PureTheorem.lean` |
+| lem:trees |  | `Judg.realTree`, `Real.unique` | `Full/RealLiteral.lean`, `Full/RealUnique.lean` |
+| lem:realisation |  | `Judg.erased`, `Pure.realised` | `Full/RealInduction.lean`, `Open/PureTheorem.lean` |
+| lem:readback |  | `Interprets.readback` | `Full/Readback.lean` |
+
 ## The source calculus with stages and run facts
 
 `Stages/` states the paper's source calculus on the terms and tables of `Full/`: stratified
