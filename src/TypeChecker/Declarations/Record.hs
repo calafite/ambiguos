@@ -276,7 +276,7 @@ checkClassDefaults context className defaults = do
                         methodExpected <- maybe (throwError (UnknownField method className)) pure (Map.lookup method (contextTypes defaultContext))
                         checkElab defaultContext body methodExpected
                 finishElaborationStrict
-                pure checkedBodies
+                traverse zonk checkedBodies
     pure ()
   where
     {- \| adds a class parameter as an unknown local value.

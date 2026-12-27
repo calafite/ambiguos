@@ -256,6 +256,10 @@ testRegressions prelude = do
                 , Accepts "class Eq a => DefaultEq a where\n    different :: a -> a -> Bool = \\x y -> not (x == y)"
                 , Accepts "class Two a b where\n    keep :: a -> b -> a = \\x y -> x"
                 , Accepts "class ImplicitMethod a where\n    keep :: {b :: Type} -> a -> b -> a = \\x y -> x"
+                , Accepts "class ConstantDefault a where\n    wrap :: Maybe a = Nothing"
+                , Accepts "class WrapDefault a where\n    wrap :: a -> Maybe a = \\(x :: a) -> Just x"
+                , Accepts "class ListDefault a where\n    wrap :: a -> List a = \\x -> x : []"
+                , RejectsWith "class WrongDefault a where\n    wrap :: a -> Maybe a = \\x -> Just True" "TypeMismatch"
                 ]
             , runGroup
                 prelude
