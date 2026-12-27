@@ -1,7 +1,7 @@
 /-
 author: Walter Linhares
 created: 2026-12-23
-modified: 2026-12-24
+modified: 2026-12-27
 -/
 
 import LambdaP.Simulation
@@ -255,24 +255,34 @@ theorem bodies_known {K : Calculus} (wf : WellFormed K B r) {g : Nat}
       exact ih h
   | partials _ _ _ _ _ _ ih | fact _ _ _ _ _ ih => exact ih h
 
+namespace Vector
+
+variable {k β : Nat → Nat}
+
+/-- the erased program with a fixed numbering of partial blocks. -/
+def erasedTable (B : Base) (r : Stages) (β : Nat → Nat) : LambdaP.Program :=
+  { Stages.erasedTable B r with block := β }
+/-- the runtime of the block-dependent presentation. -/
+def presentedMachine (B : Base) (aux : Nat → Nat → Nat) (k β : Nat → Nat) (r : Stages) : Runtime :=
+  (present B aux k β r).machine B.tables
 /-- the recursors of the presentation are those of the signature. -/
-theorem recursor_presented (h : Presented run B aux k r) (n : Nat) :
-    (present B aux k r).recursor n = (load B r).recursor n := by
+theorem recursor_presented (h : Presented run B aux k β r) (n : Nat) :
+    (present B aux k β r).recursor n = (load B r).recursor n := by
   unfold Program.recursor
   rw [h.defines.tables.1, (load_tables B r).1]
 
 /-- **the runtime environment of the presentation** has the bodies given by the equations of the
 paper: the auxiliary target of the simulation, with the auxiliary names of the presentation. -/
-theorem Presented.square (h : Presented run B aux k r) (wf : WellFormed (stratified run) B r) :
-    Carries (auxiliaryName aux) ((erasedTable B r).target k false)
-      (presentedMachine B aux k r) where
+theorem Presented.square (h : Presented run B aux k β r) (wf : WellFormed (stratified run) B r) :
+    Carries (auxiliaryName aux) ((erasedTable B r β).vectorTarget k false)
+      (presentedMachine B aux k β r) where
   globals {n b} found := by
-    have even : ∀ g, (presentedMachine B aux k r).globals (totalName g) =
-        (present B aux k r).bodies g := fun g => by
+    have even : ∀ g, (presentedMachine B aux k β r).globals (totalName g) =
+        (present B aux k β r).bodies g := fun g => by
       simp [presentedMachine, Program.machine, totalName]
     cases n with
     | total n =>
-      simp only [LambdaP.Program.target, erasedTable, machine, Option.map_eq_some_iff] at found
+      simp only [LambdaP.Program.vectorTarget, erasedTable, Stages.erasedTable, machine, Option.map_eq_some_iff] at found
       obtain ⟨c, hc, rfl⟩ := found
       rw [unroll_mapNames]
       by_cases e : n % 2 = 0
@@ -292,24 +302,25 @@ theorem Presented.square (h : Presented run B aux k r) (wf : WellFormed (stratif
         exact (recBody_mapNames (fun _ _ => rfl) _ _ _ _).symm
     | part p => cases found
     | aux p j =>
-      show (presentedMachine B aux k r).globals (totalName (aux p j)) = _
+      show (presentedMachine B aux k β r).globals (totalName (aux p j)) = _
       rw [even]
       cases j with
       | zero =>
-        simp only [LambdaP.Program.target, erasedTable, Bool.false_eq_true, ite_false,
+        simp only [LambdaP.Program.vectorTarget, erasedTable, Stages.erasedTable, Bool.false_eq_true, ite_false,
           Option.map_eq_some_iff] at found
         obtain ⟨c, hc, rfl⟩ := found
         rw [h.witness p (witnessCode_known hc), hc, unroll_mapNames]
         rfl
       | succ j =>
-        simp only [LambdaP.Program.target, erasedTable] at found
-        split at found
-        · rename_i le
-          simp only [Option.map_eq_some_iff] at found
+        simp only [LambdaP.Program.vectorTarget, erasedTable, Stages.erasedTable] at found
+        change (if j + 1 ≤ k (β p) then
+          (partialCode B r p).map (Expr.unroll (stepDepth k β p j)) else none) = some b at found
+        by_cases le : j + 1 ≤ k (β p)
+        · simp only [ite_eq_left le, Option.map_eq_some_iff] at found
           obtain ⟨c, hc, rfl⟩ := found
           rw [h.body p j (partialCode_known hc) le, hc, unroll_mapNames]
           rfl
-        · cases found
+        · simp [le] at found
   weight {n b} found := by
     cases n with
     | part p => cases found
@@ -320,6 +331,62 @@ theorem Presented.square (h : Presented run B aux k r) (wf : WellFormed (stratif
   higher g :=
     (h.extension.entry wf.formed.pure g).trans
       (wf.formed.pure.entry_mapNames (fun _ _ => rfl) (fun _ => rfl) g).symm
+
+
+/-- the source runtime does not depend on the block numbering. -/
+theorem erasedTable_source (B : Base) (r : Stages) (β : Nat → Nat) :
+    (erasedTable B r β).source = machine B r := Stages.erasedTable_source B r
+
+/-- a counted source run is simulated at each block's chosen depth. -/
+theorem simulation_erased (formed : B.Formed) {e : Expr} {s : Nat} {counts : Nat → Nat} {v : Val}
+    (d : BlockCounted (machine B r) β .nil e s counts v) (deep : ∀ i, counts i ≤ k i) :
+    ∃ w, DepthValRel β k (fun i => k i - counts i) v w ∧
+      Eval ((erasedTable B r β).vectorTarget k true) .nil
+        (e.unroll fun p => k (β p)) s 0 w ∧ (Ground v → w = v) := by
+  rw [← erasedTable_source B r β] at d
+  have valid : (erasedTable B r β).WellFormed :=
+    ⟨(formed.grounded r).grounded, (formed.grounded r).clean⟩
+  obtain ⟨w, run, related⟩ := LambdaP.simulation_blocks valid d deep (fun _ => Nat.le_refl _)
+    (DepthRel.unroll (fun _ => ⟨Nat.le_refl _, Nat.le_refl _⟩) e) .nil
+  exact ⟨w, related, run, related.ground⟩
+
+/-- the source run is reproduced in the typed presentation at the same cost. -/
+theorem Presented.simulation (h : Presented run B aux k β r) (wf : WellFormed (stratified run) B r)
+    {e : Expr} {s : Nat} {counts : Nat → Nat} {v : Val}
+    (d : BlockCounted (machine B r) β .nil e s counts v) (deep : ∀ i, counts i ≤ k i) :
+    ∃ w, DepthValRel β k (fun i => k i - counts i) v w ∧
+      Eval ((erasedTable B r β).vectorTarget k true) .nil (e.unroll fun p => k (β p)) s 0 w ∧
+      Eval (presentedMachine B aux k β r) .nil (e.mapNames (placeName aux fun p => k (β p))) s 0
+        (w.mapNames (auxiliaryName aux)) := by
+  obtain ⟨w, related, translated, _⟩ := simulation_erased wf.formed d deep
+  refine ⟨w, related, translated, ?_⟩
+  have out := translated.vectorRestore.mapNames (h.square wf)
+  rwa [unroll_mapNames] at out
+
+/-- a ground source result is reproduced in the presentation. -/
+theorem Presented.simulation_ground (h : Presented run B aux k β r)
+    (wf : WellFormed (stratified run) B r) {e : Expr} {s : Nat} {counts : Nat → Nat} {v : Val}
+    (d : BlockCounted (machine B r) β .nil e s counts v) (deep : ∀ i, counts i ≤ k i)
+    (ground : Ground v) :
+    Eval (presentedMachine B aux k β r) .nil (e.mapNames (placeName aux fun p => k (β p))) s 0 v := by
+  obtain ⟨w, related, _, out⟩ := h.simulation wf d deep
+  rw [related.ground ground, ground.mapNames] at out
+  exact out
+
+
+end Vector
+
+/-- the recursors of the presentation are those of the signature. -/
+theorem recursor_presented (h : Presented run B aux k r) (n : Nat) :
+    (present B aux k r).recursor n = (load B r).recursor n := Vector.recursor_presented h n
+
+
+/-- **the runtime environment of the presentation** has the bodies given by the equations of the
+paper: the auxiliary target of the simulation, with the auxiliary names of the presentation. -/
+theorem Presented.square (h : Presented run B aux k r) (wf : WellFormed (stratified run) B r) :
+    Carries (auxiliaryName aux) ((erasedTable B r).target k false)
+      (presentedMachine B aux k r) := Vector.Presented.square h wf
+
 
 /-- **the simulation before any run fact is interpreted.** the translated environment is given by
 the equations of the paper alone. it needs the ground tables of the base and no typing of the

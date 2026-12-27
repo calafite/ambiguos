@@ -1,7 +1,7 @@
 /-
 author: Walter Linhares
 created: 2026-12-23
-modified: 2026-12-25
+modified: 2026-12-27
 -/
 
 import LambdaP.Simulation
@@ -213,6 +213,7 @@ import LambdaP.Stages.Discriminate
 import LambdaP.Stages.Conservativity
 import LambdaP.Stages.Adequacy
 import LambdaP.Stages.ExampleSound
+import LambdaP.Stages.BlockDepthExample
 import LambdaP.Stages.Equivalence
 import LambdaP.Stages.Tight
 import LambdaP.Stages.SourceCase

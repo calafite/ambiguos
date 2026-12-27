@@ -145,6 +145,8 @@ rule and side condition of the paper to its Lean clause. No rule of `Full/` is c
 | lem:simulation | `simulation_erased`, `Presented.simulation` | `Simulate.lean` |
 | thm:adequacy | `adequacy_without_facts`, `adequacy_refutes`, `adequacy` (with run facts) | `Adequacy.lean` |
 | thm:conservativity | `conservativity`, `conservative`, `consistent` | `Conservativity.lean` |
+| cor:depths | `conservativity_of_block_depths` | `Conservativity.lean` |
+| The example after cor:depths | `TwoBlocks.interpretation`, `TwoBlocks.first_sharp`, `TwoBlocks.second_sharp` | `BlockDepthExample.lean` |
 | cor:iff | `conservativity_iff` | `Equivalence.lean` |
 | prop:tight | `depth_is_tight` | `Tight.lean` |
 | A source case has no recursive result (lines 600 to 602) | `case_accepted`, `rec_refused` | `SourceCase.lean` |
@@ -173,6 +175,14 @@ No theorem of the table has a hypothesis on the base besides that it is formed (
 any order of families, tables and definitions. `ExampleSound.lean` applies them to a signature with
 nested run facts, and `ExampleTable.lean` to one whose base has a table which reads an indexed family,
 with mutual partial constants which loop and disagree with their witnesses.
+
+`conservativity_of_block_depths` allows a separate depth for each partial block. For every recorded
+run fact, `DeepBlocks` asks for a successful unshared run within its budget whose unfolding count in
+each block is no greater than that block's chosen depth. The numbering of blocks is fixed for the
+whole signature, including its prefixes. The original uniform-depth `conservativity` is derived as
+the constant-depth case. `BlockDepthExample.lean` checks two blocks requiring one and two unfoldings
+respectively: depths one and two suffice, but reducing either depth makes a recorded fact false,
+whatever depth is chosen for the other block.
 
 Differences from the paper's text. A run proof is named by the number of its stage. A stage records
 that the erased code of its terms exists. A higher-order primitive of the base is a definition which may
