@@ -32,6 +32,7 @@ import System.Directory (createDirectoryIfMissing, createFileLink, getTemporaryD
 import System.Exit (exitFailure)
 import TypeChecker (Context (..), TypeDiagnostic (..), checkStatements, emptyContext, synthesize)
 import TypeChecker.Declarations.Data (checkDataDeclaration)
+import TypeChecker.Diagnostics (renderTypeDiagnostic)
 import TypeChecker.Meta (orderedMetaIds)
 import TypeChecker.RunEnvironment (runtimeEnvironment)
 import TypeChecker.Types (TypeError (..), UnivConstraint (..))
@@ -52,7 +53,7 @@ tryDefine :: Context -> Text -> Either String Context
 tryDefine context source = case parseProgramWith (contextFixities context) source of
     Left err -> Left ("parse error: " ++ show err)
     Right statements -> case checkStatements context statements of
-        Left err -> Left ("type error: " ++ show err)
+        Left err -> Left ("type error: " ++ show err ++ "\n" ++ Text.unpack (renderTypeDiagnostic Nothing Nothing err))
         Right (updated, _, _) -> Right updated
 
 -- | parses, elaborates, and evaluates an expression as a run in the given context does.
@@ -253,6 +254,14 @@ testRegressions prelude = do
                 "class Law a where\n    op :: a -> a\n    law :: (x :: a) -> Id a (op x) x"
                 [ HasStoredType (Identifier "law") "{a :: Type} -> {{record :: Law a}} -> (x :: a) -> Id a (record.op x) x"
                 , Accepts "instance Law Bool where\n    op x = x\n    law x = Refl Bool x\nproof :: Id Bool (op True) True\nproof = law True"
+                ]
+            , runGroup
+                prelude
+                "later class method references"
+                ""
+                [ RejectsWith "class Early a where\n    law :: (x :: a) -> Id a (op x) x\n    op :: a -> a" "'op' is declared later"
+                , Accepts "class UnknownNameLaw a where\n    law :: (x :: a) -> Id a (opp x) x\n    op :: a -> a"
+                , Accepts "class ShadowedLater a where\n    law :: (op :: a -> a) -> (x :: a) -> Id a (op x) x\n    op :: a -> a"
                 ]
             , runGroup
                 prelude

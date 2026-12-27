@@ -420,9 +420,18 @@ checkClassDeclarationResolved context name superclasses rawParams rawFields = do
     -- | elaborates method types under earlier methods and superclass fields.
     elaborateClassFields _ [] = pure []
     elaborateClassFields ctx (RecordField fieldName fieldType : rest) = do
-        elaboratedType <- elaborateDeclaredType ctx fieldType
-        elaboratedRest <- elaborateClassFields (extendClassField ctx (RecordField fieldName elaboratedType)) rest
-        pure (RecordField fieldName elaboratedType : elaboratedRest)
+        let referencedNames = freeVariables fieldType
+            laterMethods =
+                [ recordFieldName laterField
+                | laterField <- rest
+                , Set.member (recordFieldName laterField) referencedNames
+                ]
+        case laterMethods of
+            laterMethod : _ -> throwError (MethodDeclaredLater laterMethod name)
+            [] -> do
+                elaboratedType <- elaborateDeclaredType ctx fieldType
+                elaboratedRest <- elaborateClassFields (extendClassField ctx (RecordField fieldName elaboratedType)) rest
+                pure (RecordField fieldName elaboratedType : elaboratedRest)
 
     -- | adds one class field type to the context without a value.
     extendClassField ctx (RecordField fieldName fieldType) = extendContextType fieldName fieldType ctx

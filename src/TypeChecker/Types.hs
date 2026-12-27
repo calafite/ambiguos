@@ -164,6 +164,8 @@ data TypeError
     | CannotMatchOnNonDataType Expression
     | ExpectedDataType Expression
     | UnknownField Identifier Identifier
+    | -- | a method reference before its declaration, with the containing class.
+      MethodDeclaredLater Identifier Identifier
     | MissingField Identifier Identifier
     | DuplicateField Identifier Identifier
     | NestedFieldInLiteral Identifier Identifier
