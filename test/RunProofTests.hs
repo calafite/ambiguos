@@ -298,6 +298,7 @@ stuckActionProbes =
     , ("a constructor scans its arguments", VCon (Identifier "Box") [(Explicit, VPrimOp IntPow [])], "primIntPow")
     , ("a primitive scans its arguments", VNeutral (NPrimOp IntEq [VPrimOp IntDiv []]), "primIntDiv")
     , ("a stuck wrapper scans its value", VNeutral (NStuck (VPrimOp IntPow [])), "primIntPow")
+    , ("a glued stuck action does not force its unfolding", VGlued (NPrimOp IntDiv []) (error "the glued unfolding was forced"), "primIntDiv")
     ]
 
 -- | reports whether one unrecognized action gets a safe head or generic message.
@@ -306,7 +307,7 @@ runStuckAction (label, action, expected) = do
     outcome <-
         timeout
             5000000
-            (Control.Exception.try (executeIO action) :: IO (Either Control.Exception.IOException Value))
+            (Control.Exception.try (executeIO action) :: IO (Either Control.Exception.SomeException Value))
     case outcome of
         Just (Left failure) -> do
             let message = show failure

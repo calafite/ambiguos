@@ -448,8 +448,11 @@ evalJ typeA x motiveP baseCaseD y proof =
         VRefl _ _ -> baseCaseD
         _ -> VNeutral (NJ typeA x motiveP baseCaseD y (stuckNeutral proof))
 
--- | interprets a suspended semantic IO action in the host IO monad.
+-- | interprets a suspended semantic IO action without forcing a known stuck unfolding.
 executeIO :: Value -> IO Value
+executeIO (VGlued neutral unfolded) = case gluedRunBlocker neutral of
+    Just blocker -> fail (stuckActionFailure blocker)
+    Nothing -> executeIO unfolded
 executeIO val = case unwrapGlued val of
     VPrimOp IOPure [_, x] -> pure x
     VPrimOp IOBind [_, _, ma, k] -> do
@@ -481,6 +484,15 @@ executeIO val = case unwrapGlued val of
                 pure (VCon (Identifier "Unit") [])
             _ -> fail (primitiveFailure "primIOWriteFile: expected String path and contents" [pathVal, contentsVal])
     other -> fail (ioActionFailure other)
+
+-- | finds a primitive or skipped-field blocker without forcing a glued unfolding.
+gluedRunBlocker :: Neutral -> Maybe RunBlocker
+gluedRunBlocker neutral = case searchRunBlockers [VNeutral neutral] of
+    RunBlockerFound blocker@(StuckPrimitive _) -> Just blocker
+    RunBlockerFound SkippedProofField -> Just SkippedProofField
+    RunBlockerExhausted (Just blocker@(StuckPrimitive _)) -> Just blocker
+    RunBlockerExhausted (Just SkippedProofField) -> Just SkippedProofField
+    _ -> Nothing
 
 {- | words the failure of an io primitive whose argument is not the text it needs.
 a skipped proof field keeps its dedicated error, while a stuck operation or variable head is named.
