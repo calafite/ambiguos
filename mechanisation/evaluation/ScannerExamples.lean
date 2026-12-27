@@ -17,12 +17,19 @@ elab "#check_scanner" : command => do
     match info with
     | .thmInfo _ => if owned env "CertifyTests.Examples" name then names.push name else names
     | _ => names
+  let reached ← match nativeSet env names with
+    | .ok reached => pure reached
+    | .error message => throwError "{message}"
+  if let .ok _ := nativeSet env #[`CertifyEvaluation.missingFixture] then
+    throwError "missing declarations must fail the scan"
   let mut nativeCount : Nat := 0
   let mut partialCount : Nat := 0
   for name in names do
     let result ← match visit env name {} with
       | .ok result => pure result
       | .error message => throwError "{message}"
+    unless reached.contains name == !result.facts.isEmpty do
+      throwError "reachability mismatch for {name}"
     unless result.facts.isEmpty do
       nativeCount := nativeCount + 1
       unless result.partials.isEmpty do partialCount := partialCount + 1

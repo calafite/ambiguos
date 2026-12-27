@@ -15,4 +15,4 @@ cedar-policy/cedar-spec	c9a03407a96a5a8bfadadd4db534e70125f42acb	cedar-lean:lean
 girving/aks	c7fb62ed80a4a610f87f34db0082cadbd7c00c9f	leanprover/lean4:v4.29.0-rc4	not-built
 VarunVejalla/sorting-network	aad4ffcef7206ffd43620cb5d3045f978be54876	leanprover/lean4:v4.29.0-rc4;others:pending	not-built
 AeneasVerif/aeneas	74aabd52f77001cf9eaad51b4f4b867a7dc6b111	backends/lean,tests/lean:leanprover/lean4:v4.35.0	not-built
-pandaman64/lean-regex	32af6f33d80e1dad2b072da6981da58e92b08b9e	regex,correctness,docbuild:leanprover/lean4:v4.34.0-rc1	regex-and-correctness-built;full-scan-timeout
+pandaman64/lean-regex	32af6f33d80e1dad2b072da6981da58e92b08b9e	regex,correctness,docbuild:leanprover/lean4:v4.34.0-rc1	regex-and-correctness-built;root-scan-complete
