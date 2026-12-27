@@ -1,0 +1,169 @@
+theorem	way	depth	outcome	seconds	peak_mb
+Lean6.Special.Comp.C4.Run.M0P1073741789.S_C.ok	alone	31	stuck	1.6	1393
+Lean6.Special.Comp.C4.Run.M0P1073741789.S_C.ok	alone	256	stuck	1.7	1398
+Lean6.Special.Comp.C4.Run.M0P1073741789.S_C.ok	joined	31	out of memory	82.0	3674
+Lean6.Special.Comp.C4.Run.M0P1073741789.S_P12.ok	alone	31	stuck	3.1	1443
+Lean6.Special.Comp.C4.Run.M0P1073741789.S_P12.ok	alone	256	stuck	1.8	1451
+Lean6.Special.Comp.C4.Run.M0P1073741789.S_P12.ok	joined	31	out of memory	66.0	3500
+Lean6.Special.Comp.C4.Run.M0P1073741789.S_P13.ok	alone	31	stuck	1.2	1449
+Lean6.Special.Comp.C4.Run.M0P1073741789.S_P13.ok	alone	256	stuck	1.3	1451
+Lean6.Special.Comp.C4.Run.M0P1073741789.S_P13.ok	joined	31	out of memory	61.0	3500
+Lean6.Special.Comp.C4.Run.M0P1073741789.S_P14.ok	alone	31	stuck	1.2	1453
+Lean6.Special.Comp.C4.Run.M0P1073741789.S_P14.ok	alone	256	stuck	1.4	1457
+Lean6.Special.Comp.C4.Run.M0P1073741789.S_P14.ok	joined	31	out of memory	65.3	3500
+Lean6.Special.Comp.C4.Run.M0P1073741789.S_P23.ok	alone	31	stuck	1.2	1453
+Lean6.Special.Comp.C4.Run.M0P1073741789.S_P23.ok	alone	256	stuck	1.4	1456
+Lean6.Special.Comp.C4.Run.M0P1073741789.S_P23.ok	joined	31	out of memory	57.0	3500
+Lean6.Special.Comp.C4.Run.M0P1073741789.S_P24.ok	alone	31	stuck	1.6	1452
+Lean6.Special.Comp.C4.Run.M0P1073741789.S_P24.ok	alone	256	stuck	1.8	1456
+Lean6.Special.Comp.C4.Run.M0P1073741789.S_P24.ok	joined	31	out of memory	42.9	3501
+Lean6.Special.Comp.C4.Run.M0P1073741789.S_P34.ok	alone	31	stuck	2.0	1459
+Lean6.Special.Comp.C4.Run.M0P1073741789.S_P34.ok	alone	256	stuck	1.8	1467
+Lean6.Special.Comp.C4.Run.M0P1073741789.S_P34.ok	joined	31	out of memory	81.4	3500
+Lean6.Special.Comp.C4.Run.M0P1073741789.T_C.ok	alone	31	stuck	1.7	1463
+Lean6.Special.Comp.C4.Run.M0P1073741789.T_C.ok	alone	256	stuck	1.8	1467
+Lean6.Special.Comp.C4.Run.M0P1073741789.T_C.ok	joined	31	out of memory	77.5	3500
+Lean6.Special.Comp.C4.Run.M0P1073741789.T_P12.ok	alone	31	stuck	1.5	1465
+Lean6.Special.Comp.C4.Run.M0P1073741789.T_P12.ok	alone	256	stuck	1.7	1467
+Lean6.Special.Comp.C4.Run.M0P1073741789.T_P12.ok	joined	31	out of memory	74.6	3500
+Lean6.Special.Comp.C4.Run.M0P1073741789.T_P13.ok	alone	31	stuck	1.2	1465
+Lean6.Special.Comp.C4.Run.M0P1073741789.T_P13.ok	alone	256	stuck	1.3	1467
+Lean6.Special.Comp.C4.Run.M0P1073741789.T_P13.ok	joined	31	out of memory	61.5	3500
+Lean6.Special.Comp.C4.Run.M0P1073741789.T_P14.ok	alone	31	stuck	1.2	1465
+Lean6.Special.Comp.C4.Run.M0P1073741789.T_P14.ok	alone	256	stuck	1.3	1467
+Lean6.Special.Comp.C4.Run.M0P1073741789.T_P14.ok	joined	31	out of memory	55.5	3500
+Lean6.Special.Comp.C4.Run.M0P1073741789.T_P23.ok	alone	31	stuck	1.1	1465
+Lean6.Special.Comp.C4.Run.M0P1073741789.T_P23.ok	alone	256	stuck	1.3	1467
+Lean6.Special.Comp.C4.Run.M0P1073741789.T_P23.ok	joined	31	out of memory	61.1	3500
+Lean6.Special.Comp.C4.Run.M0P1073741789.T_P24.ok	alone	31	stuck	1.1	1465
+Lean6.Special.Comp.C4.Run.M0P1073741789.T_P24.ok	alone	256	stuck	1.3	1467
+Lean6.Special.Comp.C4.Run.M0P1073741789.T_P24.ok	joined	31	out of memory	64.9	3500
+Lean6.Special.Comp.C4.Run.M0P1073741789.T_P34.ok	alone	31	stuck	1.2	1465
+Lean6.Special.Comp.C4.Run.M0P1073741789.T_P34.ok	alone	256	stuck	1.3	1467
+Lean6.Special.Comp.C4.Run.M0P1073741789.T_P34.ok	joined	31	out of memory	64.2	3500
+Lean6.Special.Comp.C4.Run.M0P32003.S_C.ok	alone	16	stuck	1.5	1465
+Lean6.Special.Comp.C4.Run.M0P32003.S_C.ok	alone	256	stuck	1.8	1467
+Lean6.Special.Comp.C4.Run.M0P32003.S_C.ok	joined	16	out of memory	67.4	3500
+Lean6.Special.Comp.C4.Run.M0P32003.S_P12.ok	alone	16	stuck	1.1	1465
+Lean6.Special.Comp.C4.Run.M0P32003.S_P12.ok	alone	256	stuck	1.4	1467
+Lean6.Special.Comp.C4.Run.M0P32003.S_P12.ok	joined	16	out of memory	71.3	3500
+Lean6.Special.Comp.C4.Run.M0P32003.S_P13.ok	alone	16	stuck	1.4	1465
+Lean6.Special.Comp.C4.Run.M0P32003.S_P13.ok	alone	256	stuck	1.8	1469
+Lean6.Special.Comp.C4.Run.M0P32003.S_P13.ok	joined	16	out of memory	71.7	3500
+Lean6.Special.Comp.C4.Run.M0P32003.S_P14.ok	alone	16	stuck	1.5	1465
+Lean6.Special.Comp.C4.Run.M0P32003.S_P14.ok	alone	256	stuck	1.7	1467
+Lean6.Special.Comp.C4.Run.M0P32003.S_P14.ok	joined	16	out of memory	69.6	3500
+Lean6.Special.Comp.C4.Run.M0P32003.S_P23.ok	alone	16	stuck	1.4	1465
+Lean6.Special.Comp.C4.Run.M0P32003.S_P23.ok	alone	256	stuck	1.7	1467
+Lean6.Special.Comp.C4.Run.M0P32003.S_P23.ok	joined	16	out of memory	67.7	3500
+Lean6.Special.Comp.C4.Run.M0P32003.S_P24.ok	alone	16	stuck	1.4	1465
+Lean6.Special.Comp.C4.Run.M0P32003.S_P24.ok	alone	256	stuck	1.7	1467
+Lean6.Special.Comp.C4.Run.M0P32003.S_P24.ok	joined	16	out of memory	67.4	3500
+Lean6.Special.Comp.C4.Run.M0P32003.S_P34.ok	alone	16	stuck	1.1	1465
+Lean6.Special.Comp.C4.Run.M0P32003.S_P34.ok	alone	256	stuck	1.2	1467
+Lean6.Special.Comp.C4.Run.M0P32003.S_P34.ok	joined	16	out of memory	40.0	3500
+Lean6.Special.Comp.C4.Run.M0P32003.T_C.ok	alone	16	stuck	1.4	1465
+Lean6.Special.Comp.C4.Run.M0P32003.T_C.ok	alone	256	stuck	1.6	1467
+Lean6.Special.Comp.C4.Run.M0P32003.T_C.ok	joined	16	out of memory	71.0	3500
+Lean6.Special.Comp.C4.Run.M0P32003.T_P12.ok	alone	16	stuck	1.4	1465
+Lean6.Special.Comp.C4.Run.M0P32003.T_P12.ok	alone	256	stuck	1.7	1467
+Lean6.Special.Comp.C4.Run.M0P32003.T_P12.ok	joined	16	out of memory	74.0	3500
+Lean6.Special.Comp.C4.Run.M0P32003.T_P13.ok	alone	16	stuck	1.4	1465
+Lean6.Special.Comp.C4.Run.M0P32003.T_P13.ok	alone	256	stuck	1.7	1467
+Lean6.Special.Comp.C4.Run.M0P32003.T_P13.ok	joined	16	out of memory	70.5	3500
+Lean6.Special.Comp.C4.Run.M0P32003.T_P14.ok	alone	16	stuck	1.4	1465
+Lean6.Special.Comp.C4.Run.M0P32003.T_P14.ok	alone	256	stuck	1.7	1467
+Lean6.Special.Comp.C4.Run.M0P32003.T_P14.ok	joined	16	out of memory	70.3	3500
+Lean6.Special.Comp.C4.Run.M0P32003.T_P23.ok	alone	16	stuck	1.4	1465
+Lean6.Special.Comp.C4.Run.M0P32003.T_P23.ok	alone	256	stuck	1.7	1469
+Lean6.Special.Comp.C4.Run.M0P32003.T_P23.ok	joined	16	out of memory	72.1	3500
+Lean6.Special.Comp.C4.Run.M0P32003.T_P24.ok	alone	16	stuck	1.4	1465
+Lean6.Special.Comp.C4.Run.M0P32003.T_P24.ok	alone	256	stuck	1.7	1467
+Lean6.Special.Comp.C4.Run.M0P32003.T_P24.ok	joined	16	out of memory	57.7	3500
+Lean6.Special.Comp.C4.Run.M0P32003.T_P34.ok	alone	16	stuck	1.1	1465
+Lean6.Special.Comp.C4.Run.M0P32003.T_P34.ok	alone	256	stuck	1.2	1469
+Lean6.Special.Comp.C4.Run.M0P32003.T_P34.ok	joined	16	out of memory	55.7	3500
+Lean6.Special.Comp.C4.Run.M1P1073741789.S_C.ok	alone	31	stuck	1.1	1465
+Lean6.Special.Comp.C4.Run.M1P1073741789.S_C.ok	alone	256	stuck	1.2	1467
+Lean6.Special.Comp.C4.Run.M1P1073741789.S_C.ok	joined	31	out of memory	52.9	3500
+Lean6.Special.Comp.C4.Run.M1P1073741789.S_P12.ok	alone	31	stuck	1.1	1465
+Lean6.Special.Comp.C4.Run.M1P1073741789.S_P12.ok	alone	256	stuck	1.2	1467
+Lean6.Special.Comp.C4.Run.M1P1073741789.S_P12.ok	joined	31	out of memory	52.9	3500
+Lean6.Special.Comp.C4.Run.M1P1073741789.S_P13.ok	alone	31	stuck	1.1	1465
+Lean6.Special.Comp.C4.Run.M1P1073741789.S_P13.ok	alone	256	stuck	1.2	1467
+Lean6.Special.Comp.C4.Run.M1P1073741789.S_P13.ok	joined	31	out of memory	52.2	3500
+Lean6.Special.Comp.C4.Run.M1P1073741789.S_P14.ok	alone	31	stuck	1.1	1465
+Lean6.Special.Comp.C4.Run.M1P1073741789.S_P14.ok	alone	256	stuck	1.3	1467
+Lean6.Special.Comp.C4.Run.M1P1073741789.S_P14.ok	joined	31	out of memory	58.5	3500
+Lean6.Special.Comp.C4.Run.M1P1073741789.S_P23.ok	alone	31	stuck	1.1	1465
+Lean6.Special.Comp.C4.Run.M1P1073741789.S_P23.ok	alone	256	stuck	1.2	1467
+Lean6.Special.Comp.C4.Run.M1P1073741789.S_P23.ok	joined	31	out of memory	55.1	3500
+Lean6.Special.Comp.C4.Run.M1P1073741789.S_P24.ok	alone	31	stuck	1.4	1465
+Lean6.Special.Comp.C4.Run.M1P1073741789.S_P24.ok	alone	256	stuck	1.7	1467
+Lean6.Special.Comp.C4.Run.M1P1073741789.S_P24.ok	joined	31	out of memory	66.1	3500
+Lean6.Special.Comp.C4.Run.M1P1073741789.S_P34.ok	alone	31	stuck	1.4	1465
+Lean6.Special.Comp.C4.Run.M1P1073741789.S_P34.ok	alone	256	stuck	1.6	1467
+Lean6.Special.Comp.C4.Run.M1P1073741789.S_P34.ok	joined	31	out of memory	71.7	3500
+Lean6.Special.Comp.C4.Run.M1P1073741789.T_C.ok	alone	31	stuck	1.4	1463
+Lean6.Special.Comp.C4.Run.M1P1073741789.T_C.ok	alone	256	stuck	1.7	1467
+Lean6.Special.Comp.C4.Run.M1P1073741789.T_C.ok	joined	31	out of memory	71.8	3500
+Lean6.Special.Comp.C4.Run.M1P1073741789.T_P12.ok	alone	31	stuck	1.5	1465
+Lean6.Special.Comp.C4.Run.M1P1073741789.T_P12.ok	alone	256	stuck	1.7	1471
+Lean6.Special.Comp.C4.Run.M1P1073741789.T_P12.ok	joined	31	out of memory	67.5	3500
+Lean6.Special.Comp.C4.Run.M1P1073741789.T_P13.ok	alone	31	stuck	1.4	1463
+Lean6.Special.Comp.C4.Run.M1P1073741789.T_P13.ok	alone	256	stuck	1.7	1467
+Lean6.Special.Comp.C4.Run.M1P1073741789.T_P13.ok	joined	31	out of memory	66.6	3500
+Lean6.Special.Comp.C4.Run.M1P1073741789.T_P14.ok	alone	31	stuck	1.4	1465
+Lean6.Special.Comp.C4.Run.M1P1073741789.T_P14.ok	alone	256	stuck	1.6	1473
+Lean6.Special.Comp.C4.Run.M1P1073741789.T_P14.ok	joined	31	out of memory	68.2	3500
+Lean6.Special.Comp.C4.Run.M1P1073741789.T_P23.ok	alone	31	stuck	1.5	1463
+Lean6.Special.Comp.C4.Run.M1P1073741789.T_P23.ok	alone	256	stuck	1.7	1467
+Lean6.Special.Comp.C4.Run.M1P1073741789.T_P23.ok	joined	31	out of memory	67.8	3500
+Lean6.Special.Comp.C4.Run.M1P1073741789.T_P24.ok	alone	31	stuck	1.1	1465
+Lean6.Special.Comp.C4.Run.M1P1073741789.T_P24.ok	alone	256	stuck	1.3	1467
+Lean6.Special.Comp.C4.Run.M1P1073741789.T_P24.ok	joined	31	out of memory	53.6	3500
+Lean6.Special.Comp.C4.Run.M1P1073741789.T_P34.ok	alone	31	stuck	1.1	1465
+Lean6.Special.Comp.C4.Run.M1P1073741789.T_P34.ok	alone	256	stuck	1.3	1467
+Lean6.Special.Comp.C4.Run.M1P1073741789.T_P34.ok	joined	31	out of memory	50.8	3500
+Lean6.Special.Comp.C4.Run.M1P32003.S_C.ok	alone	16	stuck	1.1	1465
+Lean6.Special.Comp.C4.Run.M1P32003.S_C.ok	alone	256	stuck	1.3	1467
+Lean6.Special.Comp.C4.Run.M1P32003.S_C.ok	joined	16	out of memory	60.6	3500
+Lean6.Special.Comp.C4.Run.M1P32003.S_P12.ok	alone	16	stuck	1.1	1465
+Lean6.Special.Comp.C4.Run.M1P32003.S_P12.ok	alone	256	stuck	1.2	1467
+Lean6.Special.Comp.C4.Run.M1P32003.S_P12.ok	joined	16	out of memory	51.3	3500
+Lean6.Special.Comp.C4.Run.M1P32003.S_P13.ok	alone	16	stuck	1.1	1465
+Lean6.Special.Comp.C4.Run.M1P32003.S_P13.ok	alone	256	stuck	1.2	1467
+Lean6.Special.Comp.C4.Run.M1P32003.S_P13.ok	joined	16	out of memory	53.8	3501
+Lean6.Special.Comp.C4.Run.M1P32003.S_P14.ok	alone	16	stuck	1.4	1465
+Lean6.Special.Comp.C4.Run.M1P32003.S_P14.ok	alone	256	stuck	1.8	1467
+Lean6.Special.Comp.C4.Run.M1P32003.S_P14.ok	joined	16	out of memory	77.0	3500
+Lean6.Special.Comp.C4.Run.M1P32003.S_P23.ok	alone	16	stuck	1.5	1465
+Lean6.Special.Comp.C4.Run.M1P32003.S_P23.ok	alone	256	stuck	1.7	1468
+Lean6.Special.Comp.C4.Run.M1P32003.S_P23.ok	joined	16	out of memory	75.3	3500
+Lean6.Special.Comp.C4.Run.M1P32003.S_P24.ok	alone	16	stuck	1.4	1466
+Lean6.Special.Comp.C4.Run.M1P32003.S_P24.ok	alone	256	stuck	1.7	1472
+Lean6.Special.Comp.C4.Run.M1P32003.S_P24.ok	joined	16	out of memory	67.7	3500
+Lean6.Special.Comp.C4.Run.M1P32003.S_P34.ok	alone	16	stuck	1.4	1466
+Lean6.Special.Comp.C4.Run.M1P32003.S_P34.ok	alone	256	stuck	1.7	1467
+Lean6.Special.Comp.C4.Run.M1P32003.S_P34.ok	joined	16	out of memory	81.6	3500
+Lean6.Special.Comp.C4.Run.M1P32003.T_C.ok	alone	16	stuck	1.4	1466
+Lean6.Special.Comp.C4.Run.M1P32003.T_C.ok	alone	256	stuck	1.7	1468
+Lean6.Special.Comp.C4.Run.M1P32003.T_C.ok	joined	16	out of memory	69.1	3500
+Lean6.Special.Comp.C4.Run.M1P32003.T_P12.ok	alone	16	stuck	1.8	1466
+Lean6.Special.Comp.C4.Run.M1P32003.T_P12.ok	alone	256	stuck	2.1	1468
+Lean6.Special.Comp.C4.Run.M1P32003.T_P12.ok	joined	16	out of memory	85.3	3500
+Lean6.Special.Comp.C4.Run.M1P32003.T_P13.ok	alone	16	stuck	1.8	1466
+Lean6.Special.Comp.C4.Run.M1P32003.T_P13.ok	alone	256	stuck	2.1	1468
+Lean6.Special.Comp.C4.Run.M1P32003.T_P13.ok	joined	16	out of memory	85.5	3500
+Lean6.Special.Comp.C4.Run.M1P32003.T_P14.ok	alone	16	stuck	1.4	1466
+Lean6.Special.Comp.C4.Run.M1P32003.T_P14.ok	alone	256	stuck	1.7	1468
+Lean6.Special.Comp.C4.Run.M1P32003.T_P14.ok	joined	16	out of memory	92.1	3500
+Lean6.Special.Comp.C4.Run.M1P32003.T_P23.ok	alone	16	stuck	5.2	1515
+Lean6.Special.Comp.C4.Run.M1P32003.T_P23.ok	alone	256	stuck	1.2	1530
+Lean6.Special.Comp.C4.Run.M1P32003.T_P23.ok	joined	16	out of memory	53.7	3500
+Lean6.Special.Comp.C4.Run.M1P32003.T_P24.ok	alone	16	stuck	1.1	1530
+Lean6.Special.Comp.C4.Run.M1P32003.T_P24.ok	alone	256	stuck	1.2	1532
+Lean6.Special.Comp.C4.Run.M1P32003.T_P24.ok	joined	16	out of memory	52.8	3500
+Lean6.Special.Comp.C4.Run.M1P32003.T_P34.ok	alone	16	stuck	1.1	1530
+Lean6.Special.Comp.C4.Run.M1P32003.T_P34.ok	alone	256	stuck	1.3	1532
+Lean6.Special.Comp.C4.Run.M1P32003.T_P34.ok	joined	16	out of memory	49.7	3500

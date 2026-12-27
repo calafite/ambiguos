@@ -1,0 +1,36 @@
+'Minidregg.Compiler.Sha256.abc_vector' depends on axioms: [propext,
+ Classical.choice,
+ Quot.sound,
+ abc_vector._native.native_decide.ax_1_1]
+Minidregg.Compiler.Sha256.empty_vector certified at depth 64 for the translated statement, not the original: Certified.Minidregg.Compiler.Sha256.empty_vector.run0.d64.Minidregg.Compiler.Sha256.hexString
+    "" =
+  "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"; unrolled [_private.Init.While.0.Lean.Loop.forIn.loop]; native facts proved: 1; axioms: [propext,
+ Classical.choice,
+ Quot.sound]
+Minidregg.Compiler.Sha256.abc_vector certified at depth 64 for the translated statement, not the original: Certified.Minidregg.Compiler.Sha256.abc_vector.run0.d64.Minidregg.Compiler.Sha256.hexString
+    "abc" =
+  "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"; unrolled [_private.Init.While.0.Lean.Loop.forIn.loop]; native facts proved: 1; axioms: [propext,
+ Classical.choice,
+ Quot.sound]
+Minidregg.Compiler.Sha256.two_block_vector certified at depth 64 for the translated statement, not the original: Certified.Minidregg.Compiler.Sha256.two_block_vector.run0.d64.Minidregg.Compiler.Sha256.hexString
+    "abcdbcdecdefdefgefghfghighijhijkijkljklmklmnlmnomnopnopq" =
+  "248d6a61d20638b8e5c026930c3e6039a33ce45964ff2167f6ecedd419db06c1"; unrolled [_private.Init.While.0.Lean.Loop.forIn.loop]; native facts proved: 1; axioms: [propext,
+ Classical.choice,
+ Quot.sound]
+Minidregg.Compiler.Sha256.boundary_vectors certified at depth 64 for the translated statement, not the original: Certified.Minidregg.Compiler.Sha256.boundary_vectors.run0.d64.Minidregg.Compiler.Sha256.hexString
+      (String.ofList (List.replicate 55 'a')) =
+    "9f4390f8d30c2dd92ec9f095b65e2b9ae9b0a925a5258e241c9f1e910f734318" ∧
+  Certified.Minidregg.Compiler.Sha256.boundary_vectors.run0.d64.Minidregg.Compiler.Sha256.hexString
+      (String.ofList (List.replicate 56 'a')) =
+    "b35439a4ac6f0948b6d6f9e3c6af0f5f590ce20f1bde7090ef7970686ec6738a"; unrolled [_private.Init.While.0.Lean.Loop.forIn.loop]; native facts proved: 1; axioms: [propext,
+ Classical.choice,
+ Quot.sound]
+Minidregg.Compiler.Sha256.empty_vector at depth 54: refused: the kernel does not compute Minidregg.Compiler.Sha256.empty_vector._native.native_decide.ax_1_1 to true at depth 54 (kernel) declaration type mismatch, 'Certified.Minidregg.Compiler.Sha256.empty_vector.run1.d54.Minidregg.Compiler.Sha256.empty_vector._native.native_decide.ax_1_1' has type   true = true but it is expected to have  (1051 ms)
+Minidregg.Compiler.Sha256.empty_vector at depth 55: proved, unrolled [_private.Init.While.0.Lean.Loop.forIn.loop] (3246 ms)
+Minidregg.Compiler.Sha256.abc_vector at depth 51: refused: the kernel does not compute Minidregg.Compiler.Sha256.abc_vector._native.native_decide.ax_1_1 to true at depth 51 (kernel) declaration type mismatch, 'Certified.Minidregg.Compiler.Sha256.abc_vector.run1.d51.Minidregg.Compiler.Sha256.abc_vector._native.native_decide.ax_1_1' has type   true = true but it is expected to have type   (1012 ms)
+Minidregg.Compiler.Sha256.abc_vector at depth 52: proved, unrolled [_private.Init.While.0.Lean.Loop.forIn.loop] (3074 ms)
+Minidregg.Compiler.Sha256.two_block_vector at depth 62: refused: the kernel does not compute Minidregg.Compiler.Sha256.two_block_vector._native.native_decide.ax_1_1 to true at depth 62 (kernel) declaration type mismatch, 'Certified.Minidregg.Compiler.Sha256.two_block_vector.run1.d62.Minidregg.Compiler.Sha256.two_block_vector._native.native_decide.ax_1_1' has type   true = true but it is expec (3264 ms)
+Minidregg.Compiler.Sha256.two_block_vector at depth 63: proved, unrolled [_private.Init.While.0.Lean.Loop.forIn.loop] (5522 ms)
+Minidregg.Compiler.Sha256.boundary_vectors at depth 62: refused: the kernel does not compute Minidregg.Compiler.Sha256.boundary_vectors._native.native_decide.ax_1_1 to true at depth 62 (kernel) declaration type mismatch, 'Certified.Minidregg.Compiler.Sha256.boundary_vectors.run1.d62.Minidregg.Compiler.Sha256.boundary_vectors._native.native_decide.ax_1_1' has type   true = true but it is expec (5044 ms)
+Minidregg.Compiler.Sha256.boundary_vectors at depth 63: proved, unrolled [_private.Init.While.0.Lean.Loop.forIn.loop] (7316 ms)
+exit=0 seconds=96.0 peak_mb=2348

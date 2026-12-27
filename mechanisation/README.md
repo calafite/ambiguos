@@ -46,6 +46,7 @@ successful source run and the simulation produces a target run.
 theorem: what it produces is checked by the kernel, and nothing is claimed
 about when it succeeds. `CertifyTests/Examples.lean` lists what it accepts and
 what it must refuse, and `CertifyTests/Stress.lean` holds the larger cases.
+`evaluation/README.md` reports what it did on 61 facts of public packages.
 
 It refuses inductive families which mention a partial constant and any axiom
 besides the three standard ones. It fails on facts whose evaluation needs a

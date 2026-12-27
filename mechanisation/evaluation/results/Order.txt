@@ -1,0 +1,5 @@
+Probe.lengths at depth 5: refused: the kernel does not compute Probe.lengths._native.native_decide.ax_1 to true at depth 5 (kernel) declaration type mismatch, 'Certified.Probe.lengths.run0.d5.Probe.lengths._native.native_decide.ax_1' has type   true = true but it is expected to have type   decide (∀ (k : Nat), k < 191 → (Certified.Probe.lengths.run0.d5.L6.F2S.ord (774 ms)
+Probe.lengths at depth 6: proved, unrolled [_private.Init.While.0.repeatM.impl] (1582 ms)
+L6.F2S.Checks.f2s_order at depth 5: refused: the kernel does not compute L6.F2S.Checks.f2s_order._native.native_decide.ax_1_1 to true at depth 5 (kernel) declaration type mismatch, 'Certified.L6.F2S.Checks.f2s_order.run0.d5.L6.F2S.Checks.f2s_order._native.native_decide.ax_1_1' has type   true = true but it is expected to have type   decide       (∀ (k : Nat),         k < 1 (783 ms)
+L6.F2S.Checks.f2s_order at depth 6: refused: the kernel does not compute L6.F2S.Checks.f2s_order._native.native_decide.ax_1_1 to true at depth 6 (kernel) excessive memory consumption detected (25095 ms)
+exit=0 seconds=29.9 peak_mb=3520
