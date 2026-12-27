@@ -91,6 +91,7 @@ def record(path, row):
         writer = csv.DictWriter(file, fieldnames=FIELDS, delimiter="\t", lineterminator="\n")
         if not exists:
             writer.writeheader()
+        row.setdefault("raw", "-")
         writer.writerow(row)
         file.flush()
         os.fsync(file.fileno())
