@@ -17,6 +17,7 @@
 - Contract the path eliminator on a proof other than `Refl` in the Core only when it gives a value of a type that is no proposition. A proof into a proposition could use up the budget of the check.
 - Accept a match whose result type is computed by a function of the module. The Core did not read that function and refused the match.
 - Check class defaults when the class is declared, even if no instance uses them. Ill-typed defaults, hidden holes and defaults for unknown methods are errors; valid defaults can use other methods through the unknown class dictionary.
+- Elaborate class method types in declaration order, so a later method may refer to earlier methods and state a law about the class operation. Check each instance field in order, substituting checked earlier implementations into later expected types; false laws are rejected.
 - Let a default of a class mention the parameters of the class, as in `wrap :: a -> Maybe a = \(x :: a) -> Just x`. An instance that used such a default was refused with `Unbound variable`. The arguments of the instance take the place of the parameters now.
 - Keep written `Refl` patterns with two wildcard fields until the identity ends are checked. A named type or end field is substituted from the identity type, and the Core lowers the resulting wildcard-field pattern without reading erased proof data. Equal-end patterns still compute in `check`, `byRun`, `run` and compiled code.
 
