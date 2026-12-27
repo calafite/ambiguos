@@ -1,3 +1,8 @@
+/*
+ * author: Walter Linhares
+ * created: 2026-12-08
+ * modified: 2026-12-27
+ */
 #include "amb_rts.h"
 
 #include <assert.h>
@@ -19,12 +24,28 @@ extern uintptr_t amb_sFloat(uintptr_t);
 extern uintptr_t amb_sChar(uintptr_t);
 extern uintptr_t amb_sTail(uintptr_t);
 
+/* checks the bytes of an owned string and then releases it. */
 static void expect_text(AmbVal value, const char *expected) {
     assert(amb_string_byte_len(value) == strlen(expected));
     assert(memcmp(amb_string_data(value), expected, strlen(expected)) == 0);
     amb_dec(value);
 }
 
+/* returns the double represented by an IEEE-754 bit pattern. */
+static double double_from_bits(uint64_t bits) {
+    double number;
+    memcpy(&number, &bits, sizeof number);
+    return number;
+}
+
+/* checks generated float formatting and releases the input value. */
+static void expect_float(double number, const char *expected) {
+    AmbVal boxed = amb_float_new(number);
+    expect_text(amb_sFloat(boxed), expected);
+    amb_dec(boxed);
+}
+
+/* exercises generated string operations, float boundary formatting, and runtime ownership. */
 int main(void) {
     const char *unicode = "h\xc3\xa9llo\xf0\x9f\x98\x80";
     uint64_t before_literals = amb_total_allocs();
@@ -72,6 +93,20 @@ int main(void) {
     AmbVal number = amb_float_new(2.5);
     expect_text(amb_sFloat(number), "2.5");
     amb_dec(number);
+    expect_float(double_from_bits(UINT64_C(0x3fb999999999999a)), "0.1");
+    expect_float(double_from_bits(UINT64_C(0xbfb999999999999a)), "-0.1");
+    expect_float(double_from_bits(UINT64_C(0x0000000000000000)), "0.0");
+    expect_float(double_from_bits(UINT64_C(0x8000000000000000)), "-0.0");
+    expect_float(double_from_bits(UINT64_C(0x3f847ae147ae147b)), "1.0e-2");
+    expect_float(double_from_bits(UINT64_C(0x416312d000000000)), "1.0e7");
+    expect_float(double_from_bits(UINT64_C(0x7ff0000000000000)), "Infinity");
+    expect_float(double_from_bits(UINT64_C(0xfff0000000000000)), "-Infinity");
+    expect_float(double_from_bits(UINT64_C(0x7ff8000000000000)), "NaN");
+    expect_float(double_from_bits(UINT64_C(0xfff8000000000000)), "NaN");
+    expect_float(double_from_bits(UINT64_C(0x0000000000000001)), "5.0e-324");
+    expect_float(double_from_bits(UINT64_C(0x000fffffffffffff)), "2.225073858507201e-308");
+    expect_float(double_from_bits(UINT64_C(0x0010000000000000)), "2.2250738585072014e-308");
+    expect_float(double_from_bits(UINT64_C(0x7fefffffffffffff)), "1.7976931348623157e308");
     expect_text(amb_sChar(amb_char(0x20AC)), "\xe2\x82\xac");
 
     amb_dec(ascii);

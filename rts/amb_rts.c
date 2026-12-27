@@ -1,7 +1,7 @@
 /*
  * author: Walter Linhares
  * created: 2026-12-08
- * modified: 2026-12-25
+ * modified: 2026-12-27
  */
 #include "amb_rts.h"
 
@@ -1543,20 +1543,384 @@ AmbVal amb_float_truncate(AmbVal value) {
     return isfinite(number) ? amb_integral_to_int(trunc(number)) : amb_fixnum(0);
 }
 
+/* stores exact decimal intermediates in 1024 bits; the algorithm needs at most 776. */
+typedef struct {
+    uint32_t limbs[32];
+    size_t len;
+} AmbFloatBig;
+
+/* stores an unsigned value in normalized fixed-limb storage and resets its prior length. */
+static void amb_fbig_set_u64(AmbFloatBig *a, uint64_t value) {
+    a->len = 0;
+    if (value == 0) {
+        return;
+    }
+    a->limbs[0] = (uint32_t)(value & 0xffffffffu);
+    a->len = 1;
+    uint32_t high = (uint32_t)(value >> 32);
+    if (high != 0) {
+        a->limbs[1] = high;
+        a->len = 2;
+    }
+}
+
+/* shifts a normalized integer in place; callers keep the result within fixed storage. */
+static void amb_fbig_shift_left(AmbFloatBig *a, unsigned int bits) {
+    if (a->len == 0 || bits == 0) {
+        return;
+    }
+    size_t word_shift = (size_t)(bits / 32u);
+    unsigned int bit_shift = bits % 32u;
+    if (bit_shift == 0) {
+        for (size_t i = a->len; i > 0; i--) {
+            a->limbs[i - 1 + word_shift] = a->limbs[i - 1];
+        }
+        for (size_t i = 0; i < word_shift; i++) {
+            a->limbs[i] = 0;
+        }
+        a->len += word_shift;
+        return;
+    }
+    uint32_t top = a->limbs[a->len - 1] >> (32u - bit_shift);
+    for (size_t i = a->len - 1; i > 0; i--) {
+        a->limbs[i + word_shift] = (a->limbs[i] << bit_shift) | (a->limbs[i - 1] >> (32u - bit_shift));
+    }
+    a->limbs[word_shift] = a->limbs[0] << bit_shift;
+    for (size_t i = 0; i < word_shift; i++) {
+        a->limbs[i] = 0;
+    }
+    a->len += word_shift;
+    if (top != 0) {
+        a->limbs[a->len] = top;
+        a->len++;
+    }
+}
+
+/* multiplies in place with a 64-bit carry; the caller keeps the result within fixed storage. */
+static void amb_fbig_mul_u32(AmbFloatBig *a, uint32_t factor) {
+    if (a->len == 0 || factor == 1) {
+        return;
+    }
+    if (factor == 0) {
+        a->len = 0;
+        return;
+    }
+    uint64_t carry = 0;
+    for (size_t i = 0; i < a->len; i++) {
+        uint64_t prod = (uint64_t)a->limbs[i] * (uint64_t)factor + carry;
+        a->limbs[i] = (uint32_t)(prod & 0xffffffffu);
+        carry = prod >> 32;
+    }
+    if (carry != 0) {
+        a->limbs[a->len] = (uint32_t)carry;
+        a->len++;
+    }
+}
+
+/* multiplies by powers of five in chunks whose factors fit in 32 bits. */
+static void amb_fbig_mul_pow5(AmbFloatBig *a, unsigned int exponent) {
+    while (exponent >= 13u) {
+        amb_fbig_mul_u32(a, 1220703125u);
+        exponent -= 13u;
+    }
+    if (exponent > 0) {
+        uint32_t rem = 1u;
+        while (exponent > 0) {
+            rem *= 5u;
+            exponent--;
+        }
+        amb_fbig_mul_u32(a, rem);
+    }
+}
+
+/* compares normalized integers and returns a negative, zero, or positive result. */
+static int amb_fbig_cmp(const AmbFloatBig *a, const AmbFloatBig *b) {
+    if (a->len < b->len) {
+        return -1;
+    }
+    if (a->len > b->len) {
+        return 1;
+    }
+    for (size_t i = a->len; i > 0; i--) {
+        uint32_t av = a->limbs[i - 1];
+        uint32_t bv = b->limbs[i - 1];
+        if (av < bv) {
+            return -1;
+        }
+        if (av > bv) {
+            return 1;
+        }
+    }
+    return 0;
+}
+
+/* adds two operands into separate output storage and leaves a normalized result. */
+static void amb_fbig_add(AmbFloatBig *out, const AmbFloatBig *a, const AmbFloatBig *b) {
+    size_t max_len = a->len > b->len ? a->len : b->len;
+    uint64_t carry = 0;
+    for (size_t i = 0; i < max_len; i++) {
+        uint64_t av = i < a->len ? (uint64_t)a->limbs[i] : 0;
+        uint64_t bv = i < b->len ? (uint64_t)b->limbs[i] : 0;
+        uint64_t sum = av + bv + carry;
+        out->limbs[i] = (uint32_t)(sum & 0xffffffffu);
+        carry = sum >> 32;
+    }
+    out->len = max_len;
+    if (carry != 0) {
+        out->limbs[out->len] = (uint32_t)carry;
+        out->len++;
+    }
+}
+
+/* subtracts the second integer in place; the caller guarantees the first is at least as large. */
+static void amb_fbig_sub_in_place(AmbFloatBig *a, const AmbFloatBig *b) {
+    uint64_t borrow = 0;
+    for (size_t i = 0; i < a->len; i++) {
+        uint64_t bi = i < b->len ? (uint64_t)b->limbs[i] : 0;
+        uint64_t ai = (uint64_t)a->limbs[i];
+        uint64_t sub = bi + borrow;
+        if (ai >= sub) {
+            a->limbs[i] = (uint32_t)(ai - sub);
+            borrow = 0;
+        } else {
+            a->limbs[i] = (uint32_t)((((uint64_t)1 << 32) + ai) - sub);
+            borrow = 1;
+        }
+    }
+    while (a->len > 0 && a->limbs[a->len - 1] == 0) {
+        a->len--;
+    }
+}
+
+/* extracts one decimal digit by repeated subtraction. the denominator is nonzero,
+   so the quotient is at most nine and the remainder stays in the numerator. */
+static uint32_t amb_fbig_divmod_digit(AmbFloatBig *numerator, const AmbFloatBig *denominator) {
+    uint32_t digit = 0;
+    while (amb_fbig_cmp(numerator, denominator) >= 0) {
+        amb_fbig_sub_in_place(numerator, denominator);
+        digit++;
+    }
+    return digit;
+}
+
+/* returns the highest set-bit index for a nonzero 64-bit integer. */
+static int amb_float_highest_bit(uint64_t value) {
+    int index = 0;
+    if ((value >> 32) != 0) {
+        value >>= 32;
+        index += 32;
+    }
+    if ((value >> 16) != 0) {
+        value >>= 16;
+        index += 16;
+    }
+    if ((value >> 8) != 0) {
+        value >>= 8;
+        index += 8;
+    }
+    if ((value >> 4) != 0) {
+        value >>= 4;
+        index += 4;
+    }
+    if ((value >> 2) != 0) {
+        value >>= 2;
+        index += 2;
+    }
+    if ((value >> 1) != 0) {
+        index += 1;
+    }
+    return index;
+}
+
+/* copies literal bytes without a terminator; the caller provides enough output space. */
+static size_t amb_float_copy_literal(char *out, const char *lit) {
+    size_t len = strlen(lit);
+    memcpy(out, lit, len);
+    return len;
+}
+
+/* writes a signed decimal integer without a plus sign and returns the number of bytes written. */
+static size_t amb_float_write_signed_int(char *out, int value) {
+    size_t pos = 0;
+    unsigned int mag;
+    if (value < 0) {
+        out[pos++] = '-';
+        mag = 0u - (unsigned int)value;
+    } else {
+        mag = (unsigned int)value;
+    }
+    char rev[16];
+    size_t rev_len = 0;
+    do {
+        rev[rev_len++] = (char)('0' + (mag % 10u));
+        mag /= 10u;
+    } while (mag > 0);
+    while (rev_len > 0) {
+        out[pos++] = rev[--rev_len];
+    }
+    return pos;
+}
+
+/* applies GHC's Burger-Dybvig intervals to finite nonzero values and writes
+   their shortest digits and base-ten exponent to caller-provided outputs. */
+static void amb_float_to_digits(uint64_t raw_exp, uint64_t raw_frac, char *digits, size_t *out_len, int *out_k) {
+    uint64_t f;
+    int e;
+    if (raw_exp > 0) {
+        f = ((uint64_t)1 << 52) | raw_frac;
+        e = (int)raw_exp - 1075;
+    } else {
+        f = raw_frac;
+        e = -1074;
+    }
+    bool unequal = (raw_exp >= 2 && raw_frac == 0);
+    int ilog2_f = amb_float_highest_bit(f);
+    int64_t scaled = (int64_t)(e + ilog2_f) * 8651;
+    int64_t quot = scaled / 28738;
+    int k = (int)(quot >= 0 ? quot + 1 : quot);
+    int r_exp2 = e + (unequal ? 2 : 1);
+    int s_exp2 = unequal ? 2 : 1;
+    int mup_exp2 = e + (unequal ? 1 : 0);
+    int mdn_exp2 = e;
+    if (k >= 0) {
+        s_exp2 += k;
+    } else {
+        r_exp2 += -k;
+        mup_exp2 += -k;
+        mdn_exp2 += -k;
+    }
+    int min_exp2 = mdn_exp2 < s_exp2 ? mdn_exp2 : s_exp2;
+    r_exp2 -= min_exp2;
+    s_exp2 -= min_exp2;
+    mup_exp2 -= min_exp2;
+    mdn_exp2 -= min_exp2;
+    AmbFloatBig r;
+    AmbFloatBig s;
+    AmbFloatBig mup;
+    AmbFloatBig mdn;
+    if (k >= 0) {
+        amb_fbig_set_u64(&r, f);
+        amb_fbig_shift_left(&r, (unsigned int)r_exp2);
+        amb_fbig_set_u64(&mup, 1);
+        amb_fbig_shift_left(&mup, (unsigned int)mup_exp2);
+        amb_fbig_set_u64(&mdn, 1);
+        amb_fbig_shift_left(&mdn, (unsigned int)mdn_exp2);
+        amb_fbig_set_u64(&s, 1);
+        amb_fbig_mul_pow5(&s, (unsigned int)k);
+        amb_fbig_shift_left(&s, (unsigned int)s_exp2);
+    } else {
+        AmbFloatBig pow5;
+        amb_fbig_set_u64(&pow5, 1);
+        amb_fbig_mul_pow5(&pow5, (unsigned int)(-k));
+        mdn = pow5;
+        amb_fbig_shift_left(&mdn, (unsigned int)mdn_exp2);
+        mup = pow5;
+        amb_fbig_shift_left(&mup, (unsigned int)mup_exp2);
+        amb_fbig_set_u64(&r, f);
+        amb_fbig_mul_pow5(&r, (unsigned int)(-k));
+        amb_fbig_shift_left(&r, (unsigned int)r_exp2);
+        amb_fbig_set_u64(&s, 1);
+        amb_fbig_shift_left(&s, (unsigned int)s_exp2);
+    }
+    AmbFloatBig sum;
+    amb_fbig_add(&sum, &r, &mup);
+    while (amb_fbig_cmp(&sum, &s) > 0) {
+        amb_fbig_mul_u32(&s, 10u);
+        k++;
+    }
+    size_t len = 0;
+    for (;;) {
+        amb_fbig_mul_u32(&r, 10u);
+        uint32_t d = amb_fbig_divmod_digit(&r, &s);
+        amb_fbig_mul_u32(&mup, 10u);
+        amb_fbig_mul_u32(&mdn, 10u);
+        bool low = amb_fbig_cmp(&r, &mdn) < 0;
+        amb_fbig_add(&sum, &r, &mup);
+        bool high = amb_fbig_cmp(&sum, &s) > 0;
+        if (!low && !high) {
+            digits[len++] = (char)('0' + d);
+            continue;
+        }
+        if (low && !high) {
+            digits[len++] = (char)('0' + d);
+        } else if (!low && high) {
+            digits[len++] = (char)('0' + d + 1u);
+        } else {
+            amb_fbig_shift_left(&r, 1u);
+            digits[len++] = (char)('0' + (amb_fbig_cmp(&r, &s) < 0 ? d : d + 1u));
+        }
+        break;
+    }
+    *out_len = len;
+    *out_k = k;
+}
+
+/* formats finite and special values with Haskell show notation into caller
+   storage and returns the number of bytes written. */
+static size_t amb_format_double(double value, char *out) {
+    uint64_t bits;
+    memcpy(&bits, &value, sizeof bits);
+    bool sign = (bits >> 63) != 0;
+    uint64_t raw_exp = (bits >> 52) & 0x7ffu;
+    uint64_t raw_frac = bits & (((uint64_t)1 << 52) - 1u);
+    if (raw_exp == 0x7ffu) {
+        if (raw_frac != 0) {
+            return amb_float_copy_literal(out, "NaN");
+        }
+        return amb_float_copy_literal(out, sign ? "-Infinity" : "Infinity");
+    }
+    if (raw_exp == 0 && raw_frac == 0) {
+        return amb_float_copy_literal(out, sign ? "-0.0" : "0.0");
+    }
+    char digits[24];
+    size_t len = 0;
+    int k = 0;
+    amb_float_to_digits(raw_exp, raw_frac, digits, &len, &k);
+    size_t pos = 0;
+    if (sign) {
+        out[pos++] = '-';
+    }
+    if (k < 0 || k > 7) {
+        out[pos++] = digits[0];
+        out[pos++] = '.';
+        if (len == 1) {
+            out[pos++] = '0';
+        } else {
+            memcpy(out + pos, digits + 1, len - 1);
+            pos += len - 1;
+        }
+        out[pos++] = 'e';
+        pos += amb_float_write_signed_int(out + pos, k - 1);
+    } else if (k == 0) {
+        out[pos++] = '0';
+        out[pos++] = '.';
+        memcpy(out + pos, digits, len);
+        pos += len;
+    } else if ((size_t)k >= len) {
+        memcpy(out + pos, digits, len);
+        pos += len;
+        size_t zeros = (size_t)k - len;
+        while (zeros > 0) {
+            out[pos++] = '0';
+            zeros--;
+        }
+        out[pos++] = '.';
+        out[pos++] = '0';
+    } else {
+        memcpy(out + pos, digits, (size_t)k);
+        pos += (size_t)k;
+        out[pos++] = '.';
+        memcpy(out + pos, digits + k, len - (size_t)k);
+        pos += len - (size_t)k;
+    }
+    return pos;
+}
+
+/* formats a boxed double as an owned string with Haskell show notation. */
 AmbVal amb_float_to_string(AmbVal value) {
-    double number = amb_float_value(value);
-    if (isnan(number)) {
-        return amb_string_from_c("NaN");
-    }
-    if (isinf(number)) {
-        return amb_string_from_c(number > 0 ? "Infinity" : "-Infinity");
-    }
-    char text[64];
-    snprintf(text, sizeof text, "%.17g", number);
-    if (strchr(text, '.') == NULL && strchr(text, 'e') == NULL) {
-        strncat(text, ".0", sizeof text - strlen(text) - 1);
-    }
-    return amb_string_from_c(text);
+    char text[32];
+    size_t length = amb_format_double(amb_float_value(value), text);
+    return amb_string_new(text, (uint64_t)length);
 }
 
 AmbVal amb_char_to_string(AmbVal value) {
