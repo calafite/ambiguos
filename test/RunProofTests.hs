@@ -2,7 +2,7 @@
 
 -- author: Walter Linhares
 -- created: 2026-12-23
--- modified: 2026-12-26
+-- modified: 2026-12-27
 module RunProofTests (testRunProofs) where
 
 import AST (Expression, Identifier (..))
