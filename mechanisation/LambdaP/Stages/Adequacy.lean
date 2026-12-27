@@ -1,7 +1,7 @@
 /-
 author: Walter Linhares
 created: 2026-12-23
-modified: 2026-12-23
+modified: 2026-12-27
 -/
 
 import LambdaP.Stages.Conservativity
@@ -77,12 +77,13 @@ theorem adequacy_both (wf : WellFormed strict B r)
   have keep : (dagger aux k r).Keeps B.program.sig := fun g f => dagger_total (wf.base_known f).2
   have typed' := pre.translates.judg typed
   simp only [Form.close] at typed'
+  rw [show Vector.dagger aux (fun _ => k) (blockOf r) r = dagger aux k r from rfl] at typed'
   rw [show A.close _ = A from dA.fixed keep] at typed'
   have code' : erase (present B aux k r).sig (t.close (dagger aux k r)) =
       some (e.mapNames (placeName aux fun _ => k)) := by
     rw [sourceCode_dagger fam, code]; rfl
   obtain ⟨base, out⟩ := quote_in_base wf.formed pre.extension (wf.formed.pureTheorem _ pre.extension) obs dec typed'
-    (ok.close (dagger_renames aux k r) (fun _ => by simp [dagger, Erasable]) fam) code'
+    (ok.close (dagger_renames aux k r) (fun _ => by simp [dagger, Vector.dagger, Erasable]) fam) code'
     (pre.simulation_ground wf d small ground)
   refine ⟨out, ?_⟩
   have ex := expand_expanding (B := B) (k := k) names

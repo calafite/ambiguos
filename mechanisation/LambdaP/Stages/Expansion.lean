@@ -1,7 +1,7 @@
 /-
 author: Walter Linhares
 created: 2026-12-23
-modified: 2026-12-24
+modified: 2026-12-27
 -/
 
 import LambdaP.Stages.Presentation
@@ -106,7 +106,7 @@ theorem Expanding.close (h : Expanding B aux k r ε) {t : Tm}
     (t.close (dagger aux k r)).close ε = t.close (uniform k r) := by
   rw [Tm.close_close]
   refine Tm.close_congr uses (fun g known => ?_) fun i _ => ?_
-  · simp only [Closing.after, dagger]
+  · simp only [Closing.after, dagger, Vector.dagger]
     split
     · rename_i some'
       rw [uniform_name some']
@@ -132,7 +132,7 @@ theorem Expanding.entry (h : Expanding B aux k r ε) (wf : WellFormed K B r) (p 
   | @partials r M wf nodup fresh check bodies ok ih =>
     have whole := WellFormed.partials wf nodup fresh check bodies ok
     have prev := h.tail whole
-    simp only [auxEntry, unrollAt]
+    simp only [auxEntry, Vector.auxEntry, unrollAt]
     simp only [opaques, Option.or_eq_some_iff] at found
     have agree : ∀ {t : Tm}, t.Uses (Known B r) (fun _ => True) →
         t.close (uniform k (.partials M :: r)) = t.close (uniform k r) :=
@@ -145,13 +145,13 @@ theorem Expanding.entry (h : Expanding B aux k r ε) (wf : WellFormed K B r) (p 
       refine ⟨(prev.close type).trans (agree type).symm, ?_⟩
       cases j with
       | zero =>
-        simp only [layerBody, unroll, here, Option.map_some, Option.getD_some]
+        simp only [Vector.layerBody, unroll, here, Option.map_some, Option.getD_some]
         exact prev.close ((check d mem).2.uses.mono (fun _ h => h) fun _ _ => trivial)
       | succ j =>
-        simp only [layerBody, unroll, here, Option.map_some, Option.getD_some]
+        simp only [Vector.layerBody, unroll, here, Option.map_some, Option.getD_some]
         rw [Tm.close_close]
         refine Tm.close_congr ((bodies d mem).uses) (fun g known => ?_) fun i _ => ?_
-        · simp only [Closing.after, step, Closing.extend]
+        · simp only [Closing.after, Vector.step, Closing.extend]
           split
           · rename_i some'
             have out := h.constant g j (by simp [opaques, Option.isSome_or, some'])
@@ -161,11 +161,14 @@ theorem Expanding.entry (h : Expanding B aux k r ε) (wf : WellFormed K B r) (p 
             have none : member M g = none := by simpa using no
             have known' : Known B r g := known.imp id fun k => by simpa [opaques, none] using k
             have single := prev.close (t := .const g) known'
+            rw [show Vector.dagger aux (fun _ => k) (blockOf (.partials M :: r)) r =
+              dagger aux k r from rfl]
             simpa only [Tm.close] using single
         · show reflTrue.close ε = (uniform k r).fact i
           rw [show (uniform k r).fact i = reflTrue from unrolling_fact _ _ _]
           rfl
     · simp only [none, Option.isSome_none, Bool.false_eq_true, ite_false]
+      rw [Vector.entry_constant aux k (blockOf (.partials M :: r)) (blockOf r) r p j]
       obtain ⟨a, b⟩ := ih prev old
       exact ⟨a.trans (agree (wf.closed.partials old)).symm, b⟩
 
@@ -293,6 +296,7 @@ theorem Presented.expands (h : Presented run B aux k r) (names : Auxiliary B r a
       obtain ⟨ua, ut⟩ := wf.closed.definitions look
       have some' : ((load B r).sig.definitions g).isSome := by rw [look]; rfl
       have none := wf.disjoint some'
+      rw [show Vector.dagger aux (fun _ => k) (blockOf r) r = dagger aux k r from rfl]
       rw [ex.close ua, ex.close ut, ex.other g (.inl some') none,
         ← show (uniform k r).name g = .const g from unrolling_total none]
       exact u.translates.total look

@@ -1,7 +1,7 @@
 /-
 author: Walter Linhares
 created: 2026-12-23
-modified: 2026-12-24
+modified: 2026-12-27
 -/
 
 import LambdaP.Stages.ErasureMap
@@ -169,63 +169,6 @@ structure Auxiliary (B : Base) (r : Stages) (aux : Nat → Nat → Nat) : Prop w
   injective : ∀ {p j q i}, aux p j = aux q i → p = q ∧ j = i
   unused : ∀ p j, ¬ Known B r (aux p j)
 
-/-- **the translation by auxiliary globals**: a partial constant becomes its version at depth `k`,
-and a run fact becomes reflexivity. -/
-def dagger (aux : Nat → Nat → Nat) (k : Nat) (r : Stages) : Closing :=
-  ⟨fun g => if (opaques r g).isSome then .const (aux g k) else .const g, fun _ => reflTrue⟩
-
-/-- the translation of the bodies at depth `j + 1` of a block: the constants of the block go to
-depth `j` and those of earlier blocks to depth `k`. -/
-def step (aux : Nat → Nat → Nat) (k : Nat) (r : Stages) (M : List Partial) (j : Nat) : Closing :=
-  (dagger aux k r).extend M fun q => .const (aux q j)
-
-/-- the body of an auxiliary constant at a depth. -/
-def layerBody (aux : Nat → Nat → Nat) (k : Nat) (r : Stages) (M : List Partial) :
-    Nat → Partial → Tm
-  | 0, d => d.witness.close (dagger aux k r)
-  | j + 1, d => d.body.close (step aux k r M j)
-
-/-- the auxiliary constants of a block at one depth. -/
-def layer (aux : Nat → Nat → Nat) (k : Nat) (r : Stages) (M : List Partial) (j : Nat) :
-    List (Nat × Tm × Tm) :=
-  M.map fun d => (aux d.name j, d.type.close (dagger aux k r), layerBody aux k r M j d)
-
-/-- the auxiliary constants of a block up to a depth, the smaller depths first. -/
-def layers (aux : Nat → Nat → Nat) (k : Nat) (r : Stages) (M : List Partial) (P : Program) :
-    Nat → Program
-  | 0 => P.addTotals (layer aux k r M 0)
-  | j + 1 => (layers aux k r M P j).addTotals (layer aux k r M (j + 1))
-
-/-- **the pure signature which presents the unrolling at depth `k`.** -/
-def present (B : Base) (aux : Nat → Nat → Nat) (k : Nat) : Stages → Program
-  | [] => B.program
-  | .total g A t :: r =>
-    (present B aux k r).addTotal totalName g (A.close (dagger aux k r)) (t.close (dagger aux k r))
-  | .block Bl types :: r =>
-    match (load B r).sig.families Bl.family with
-    | some F => (present B aux k r).addBlock totalName (Bl.close (dagger aux k r)) F
-        fun j => (types j).close (dagger aux k r)
-    | none => present B aux k r
-  | .partials M :: r => layers aux k r M (present B aux k r) k
-  | .fact _ _ :: r => present B aux k r
-
-/-- the presentation of a structural block over a known family. -/
-theorem present_block {Bl : Block} {types : Nat → Tm} {F : Family}
-    (found : (load B r).sig.families Bl.family = some F) :
-    present B aux k (.block Bl types :: r) =
-      (present B aux k r).addBlock totalName (Bl.close (dagger aux k r)) F
-        fun j => (types j).close (dagger aux k r) := by
-  simp only [present, found]
-
-/-- the type and the body of an auxiliary constant, in the prefix where its block is declared. -/
-def auxEntry (aux : Nat → Nat → Nat) (k : Nat) : Stages → Nat → Nat → Tm × Tm
-  | [], _, _ => (.void, .void)
-  | .partials M :: r, p, j =>
-    match member M p with
-    | some d => (d.type.close (dagger aux k r), layerBody aux k r M j d)
-    | none => auxEntry aux k r p j
-  | _ :: r, p, j => auxEntry aux k r p j
-
 /-- the runtime names of the presentation. the function gives the depth at which each partial
 constant is read. -/
 def placeName (aux : Nat → Nat → Nat) (depth : Nat → Nat) : Name → Name
@@ -239,10 +182,6 @@ def blockOf : Stages → Nat → Nat
   | .partials M :: r, p => if (member M p).isSome then r.length + 1 else blockOf r p
   | _ :: r, p => blockOf r p
 
-/-- the depths read by the body of `p` at depth `j + 1`. -/
-def stepDepth (k : Nat) (r : Stages) (p j : Nat) : Nat → Nat :=
-  fun q => if blockOf r q = blockOf r p then j else k
-
 /-- the erasure of the witness of a partial constant, in the prefix where it is checked. -/
 def witnessCode (B : Base) : Stages → Nat → Option Expr
   | [], _ => none
@@ -251,62 +190,6 @@ def witnessCode (B : Base) : Stages → Nat → Option Expr
     | some d => sourceCode B r d.witness
     | none => witnessCode B r p
   | _ :: r, p => witnessCode B r p
-
-/-- the translation by auxiliary globals renames constants. -/
-theorem dagger_renames (aux : Nat → Nat → Nat) (k : Nat) (r : Stages) :
-    (dagger aux k r).Renames fun g => if (opaques r g).isSome then aux g k else g := by
-  refine ⟨fun g => ?_, fun _ => .inl ⟨_, _, rfl⟩⟩
-  simp only [dagger]
-  split <;> rfl
-
-/-- the translation of a body renames constants. -/
-theorem step_renames (aux : Nat → Nat → Nat) (k : Nat) (r : Stages) (M : List Partial) (j : Nat) :
-    (step aux k r M j).Renames fun g => if (member M g).isSome then aux g j
-      else if (opaques r g).isSome then aux g k else g := by
-  refine ⟨fun g => ?_, fun _ => .inl ⟨_, _, rfl⟩⟩
-  simp only [step, Closing.extend, dagger]
-  split
-  · rfl
-  · split <;> rfl
-
-/-- at depth `k` the translation of a body is the translation of the signature with its block. -/
-theorem step_top (aux : Nat → Nat → Nat) (k : Nat) (r : Stages) (M : List Partial) :
-    step aux k r M k = dagger aux k (.partials M :: r) := by
-  simp only [step, Closing.extend, dagger, opaques]
-  congr 1
-  funext g
-  by_cases a : (member M g).isSome <;> by_cases b : (opaques r g).isSome <;>
-    simp [Option.isSome_or, a, b]
-
-/-- every constant supplied by the translation is closed. -/
-theorem dagger_closed (aux : Nat → Nat → Nat) (k : Nat) (r : Stages) :
-    (dagger aux k r).Closed := by
-  refine ⟨fun g => ?_, fun _ => by simp [dagger, Tm.Scoped]⟩
-  simp only [dagger]
-  split <;> trivial
-
-/-- **the erasure identity** for the translation by auxiliary globals. -/
-theorem sourceCode_dagger {T : Signature} (fam : T.families = (load B r).sig.families) (t : Tm) :
-    erase T (t.close (dagger aux k r)) =
-      (sourceCode B r t).map (Expr.mapNames (placeName aux fun _ => k)) := by
-  refine erase_identity (dagger_renames aux k r) fam (fun g => ?_) (fun _ _ => rfl) t
-  simp only [runtimeName]
-  split <;> rfl
-
-/-- the erasure identity for the bodies of a block, which read their own block at the previous
-depth. -/
-theorem sourceCode_step {T : Signature} (fam : T.families = (load B r).sig.families)
-    {p : Nat} {d : Partial} (here : member M p = some d)
-    (bounded : ∀ q, blockOf r q ≤ r.length) (j : Nat) (t : Tm) :
-    erase T (t.close (step aux k r M j)) =
-      (sourceCode B (.partials M :: r) t).map
-        (Expr.mapNames (placeName aux (stepDepth k (.partials M :: r) p j))) := by
-  refine erase_identity (step_renames aux k r M j) fam (fun g => ?_) (fun _ _ => rfl) t
-  have small := bounded g
-  have ne : blockOf r g ≠ r.length + 1 := by omega
-  by_cases a : (member M g).isSome <;> by_cases b : (opaques r g).isSome <;>
-    simp [runtimeName, opaques, Option.isSome_or, placeName, stepDepth, blockOf, here, a, b, ne,
-      totalName]
 
 /-- blocks are numbered from one to the number of stages. -/
 theorem blockOf_le (r : Stages) (p : Nat) : blockOf r p ≤ r.length := by
@@ -346,42 +229,218 @@ theorem blockOf_zero {p : Nat} (h : opaques r p = none) : blockOf r p = 0 := by
       exact ih h.2
     | _ => exact ih h
 
-/-- **the presentation of a well-formed prefix**, with the equations of its runtime environment. -/
-structure Presented (run : Runtime → Expr → Nat → Nat → Val → Prop) (B : Base)
-    (aux : Nat → Nat → Nat) (k : Nat) (r : Stages) : Prop where
-  /-- the presentation is a pure extension of the base. -/
-  extension : Extension B (present B aux k r)
-  /-- its definitions are the translated total definitions and the auxiliary constants. -/
-  definitions : ∀ {g d}, (present B aux k r).sig.definitions g = some d →
-    (∃ A t, (load B r).sig.definitions g = some (A, t) ∧
-      d = (A.close (dagger aux k r), t.close (dagger aux k r))) ∨
-    ∃ p j, j ≤ k ∧ (opaques r p).isSome ∧ g = aux p j ∧ d = auxEntry aux k r p j
-  /-- the translation by auxiliary globals preserves typing and conversion. -/
-  translates : Translates (stratified run) B r (present B aux k r).sig (dagger aux k r)
-  /-- `E'(d) = E(d)†` for every total `d`. -/
-  total : ∀ g, ((load B r).sig.definitions g).isSome → (present B aux k r).bodies g =
-    ((load B r).bodies g).map (Expr.mapNames (placeName aux fun _ => k))
-  /-- `E'(p_0) = |w_p|†`. -/
-  witness : ∀ p, (opaques r p).isSome → (present B aux k r).bodies (aux p 0) =
-    (witnessCode B r p).map (Expr.mapNames (placeName aux fun _ => k))
-  /-- `E'(p_{j+1})` is `E(p)` with its own block at depth `j` and earlier blocks at depth `k`. -/
-  body : ∀ p j, (opaques r p).isSome → j < k → (present B aux k r).bodies (aux p (j + 1)) =
-    (partialCode B r p).map (Expr.mapNames (placeName aux (stepDepth k r p j)))
-
-/-- the presentation is the base with finitely many definitions. -/
-theorem Presented.defines (h : Presented run B aux k r) :
-    DefinesOver B.program.sig (present B aux k r).sig := h.extension.defines
-
 /-- auxiliary names for a signature serve its prefixes. -/
 theorem Auxiliary.tail {st : Stage} {K : Calculus} (h : Auxiliary B (st :: r) aux)
     (wf : WellFormed K B (st :: r)) : Auxiliary B r aux :=
   ⟨h.injective, fun p j known => h.unused p j (wf.known_cons known)⟩
 
+/-- a member found in a block with distinct names. -/
+theorem member_name {p : Nat} {d : Partial} (h : member M p = some d) :
+    d ∈ M ∧ member M d.name = some d := by
+  obtain ⟨mem, e⟩ := member_mem h
+  exact ⟨mem, e ▸ h⟩
+
+namespace Vector
+
+variable {k β : Nat → Nat}
+
+/-- a global numbering agrees with a prefix on its partial names. -/
+def Numbered (β : Nat → Nat) (r : Stages) : Prop :=
+  ∀ p, (opaques r p).isSome → β p = blockOf r p
+
+/-- **the translation by auxiliary globals**: a partial constant becomes its version at depth `k`,
+and a run fact becomes reflexivity. -/
+def dagger (aux : Nat → Nat → Nat) (k : Nat → Nat) (β : Nat → Nat) (r : Stages) : Closing :=
+  ⟨fun g => if (opaques r g).isSome then .const (aux g (k (β g))) else .const g, fun _ => reflTrue⟩
+
+/-- the translation of the bodies at depth `j + 1` of a block: the constants of the block go to
+depth `j` and those of earlier blocks to depth `k`. -/
+def step (aux : Nat → Nat → Nat) (k : Nat → Nat) (β : Nat → Nat) (r : Stages) (M : List Partial) (j : Nat) : Closing :=
+  (dagger aux k β r).extend M fun q => .const (aux q j)
+
+/-- the body of an auxiliary constant at a depth. -/
+def layerBody (aux : Nat → Nat → Nat) (k : Nat → Nat) (β : Nat → Nat) (r : Stages) (M : List Partial) :
+    Nat → Partial → Tm
+  | 0, d => d.witness.close (dagger aux k β r)
+  | j + 1, d => d.body.close (step aux k β r M j)
+
+/-- the auxiliary constants of a block at one depth. -/
+def layer (aux : Nat → Nat → Nat) (k : Nat → Nat) (β : Nat → Nat) (r : Stages) (M : List Partial) (j : Nat) :
+    List (Nat × Tm × Tm) :=
+  M.map fun d => (aux d.name j, d.type.close (dagger aux k β r), layerBody aux k β r M j d)
+
+/-- the auxiliary constants of a block up to a depth, the smaller depths first. -/
+def layers (aux : Nat → Nat → Nat) (k : Nat → Nat) (β : Nat → Nat) (r : Stages) (M : List Partial) (P : Program) :
+    Nat → Program
+  | 0 => P.addTotals (layer aux k β r M 0)
+  | j + 1 => (layers aux k β r M P j).addTotals (layer aux k β r M (j + 1))
+
+/-- **the pure signature which presents the unrolling at depth `k`.** -/
+def present (B : Base) (aux : Nat → Nat → Nat) (k : Nat → Nat) (β : Nat → Nat) : Stages → Program
+  | [] => B.program
+  | .total g A t :: r =>
+    (present B aux k β r).addTotal totalName g (A.close (dagger aux k β r)) (t.close (dagger aux k β r))
+  | .block Bl types :: r =>
+    match (load B r).sig.families Bl.family with
+    | some F => (present B aux k β r).addBlock totalName (Bl.close (dagger aux k β r)) F
+        fun j => (types j).close (dagger aux k β r)
+    | none => present B aux k β r
+  | .partials M :: r => layers aux k β r M (present B aux k β r) (k (r.length + 1))
+  | .fact _ _ :: r => present B aux k β r
+
+/-- the presentation of a structural block over a known family. -/
+theorem present_block {Bl : Block} {types : Nat → Tm} {F : Family}
+    (found : (load B r).sig.families Bl.family = some F) :
+    present B aux k β (.block Bl types :: r) =
+      (present B aux k β r).addBlock totalName (Bl.close (dagger aux k β r)) F
+        fun j => (types j).close (dagger aux k β r) := by
+  simp only [present, found]
+
+/-- the type and the body of an auxiliary constant, in the prefix where its block is declared. -/
+def auxEntry (aux : Nat → Nat → Nat) (k : Nat → Nat) (β : Nat → Nat) : Stages → Nat → Nat → Tm × Tm
+  | [], _, _ => (.void, .void)
+  | .partials M :: r, p, j =>
+    match member M p with
+    | some d => (d.type.close (dagger aux k β r), layerBody aux k β r M j d)
+    | none => auxEntry aux k β r p j
+  | _ :: r, p, j => auxEntry aux k β r p j
+
+/-- the depths read by the body of `p` at depth `j + 1`. -/
+def stepDepth (k β : Nat → Nat) (p j : Nat) : Nat → Nat :=
+  fun q => if β q = β p then j else k (β q)
+
+/-- the translation by auxiliary globals renames constants. -/
+theorem dagger_renames (aux : Nat → Nat → Nat) (k : Nat → Nat) (β : Nat → Nat) (r : Stages) :
+    (dagger aux k β r).Renames fun g => if (opaques r g).isSome then aux g (k (β g)) else g := by
+  refine ⟨fun g => ?_, fun _ => .inl ⟨_, _, rfl⟩⟩
+  simp only [dagger]
+  split <;> rfl
+
+/-- the translation of a body renames constants. -/
+theorem step_renames (aux : Nat → Nat → Nat) (k : Nat → Nat) (β : Nat → Nat) (r : Stages) (M : List Partial) (j : Nat) :
+    (step aux k β r M j).Renames fun g => if (member M g).isSome then aux g j
+      else if (opaques r g).isSome then aux g (k (β g)) else g := by
+  refine ⟨fun g => ?_, fun _ => .inl ⟨_, _, rfl⟩⟩
+  simp only [step, Closing.extend, dagger]
+  split
+  · rfl
+  · split <;> rfl
+
+/-- a member has the number of its block. -/
+theorem Numbered.blockMember (h : Numbered β (.partials M :: r)) {g : Nat}
+    (here : (member M g).isSome) : β g = r.length + 1 := by
+  have known : (opaques (.partials M :: r) g).isSome := by
+    simp [opaques, Option.isSome_or, here]
+  have eq := h g known
+  simpa [blockOf, here] using eq
+
+/-- the numbering of a well-formed signature also numbers its tail. -/
+theorem Numbered.tail {K : Calculus} {st : Stage} (h : Numbered β (st :: r))
+    (wf : WellFormed K B (st :: r)) : Numbered β r := by
+  intro p known
+  cases wf with
+  | total | block | fact => exact h p known
+  | @partials r M wf nodup fresh check bodies ok =>
+    have none := fresh_member fresh (.inr known)
+    have whole : (opaques (.partials M :: r) p).isSome := by simpa [opaques, none] using known
+    have eq := h p whole
+    simpa [blockOf, none] using eq
+
+/-- block equality identifies members among names declared in the block or its prefix. -/
+theorem Numbered.sameBlock (h : Numbered β (.partials M :: r)) {p q : Nat} {d : Partial}
+    (here : member M p = some d) (known : (opaques (.partials M :: r) q).isSome) :
+    β q = β p ↔ (member M q).isSome := by
+  have pnum := h.blockMember (by rw [here]; rfl)
+  cases found : member M q with
+  | some d =>
+    have qnum := h.blockMember (by rw [found]; rfl)
+    simp [pnum, qnum]
+  | none =>
+    have qnum := h q known
+    have small := Stages.blockOf_le r q
+    simp only [blockOf, found, Option.isSome_none, Bool.false_eq_true, ite_false] at qnum
+    simp only [Option.isSome_none, Bool.false_eq_true, iff_false]
+    omega
+
+/-- at depth `k` the translation of a body is the translation of the signature with its block. -/
+theorem step_top (numbered : Numbered β (.partials M :: r)) (aux : Nat → Nat → Nat) (k : Nat → Nat) :
+    step aux k β r M (k (r.length + 1)) = dagger aux k β (.partials M :: r) := by
+  simp only [step, Closing.extend, dagger, opaques]
+  congr 1
+  funext g
+  by_cases a : (member M g).isSome <;> by_cases b : (opaques r g).isSome
+  · simp [Option.isSome_or, a, b, numbered.blockMember a]
+  · simp [Option.isSome_or, a, b, numbered.blockMember a]
+  · simp [Option.isSome_or, a, b]
+  · simp [Option.isSome_or, a, b]
+
+/-- every constant supplied by the translation is closed. -/
+theorem dagger_closed (aux : Nat → Nat → Nat) (k : Nat → Nat) (β : Nat → Nat) (r : Stages) :
+    (dagger aux k β r).Closed := by
+  refine ⟨fun g => ?_, fun _ => by simp [dagger, Tm.Scoped]⟩
+  simp only [dagger]
+  split <;> trivial
+
+/-- **the erasure identity** for the translation by auxiliary globals. -/
+theorem sourceCode_dagger {T : Signature} (fam : T.families = (load B r).sig.families) (t : Tm) :
+    erase T (t.close (dagger aux k β r)) =
+      (sourceCode B r t).map (Expr.mapNames (placeName aux fun p => k (β p))) := by
+  refine erase_identity (dagger_renames aux k β r) fam (fun g => ?_) (fun _ _ => rfl) t
+  simp only [runtimeName]
+  split <;> rfl
+
+/-- the erasure identity for the bodies of a block, which read their own block at the previous
+depth. -/
+theorem sourceCode_step {T : Signature} (fam : T.families = (load B r).sig.families)
+    (numbered : Numbered β (.partials M :: r)) {p : Nat} {d : Partial} (here : member M p = some d)
+    (j : Nat) (t : Tm) :
+    erase T (t.close (step aux k β r M j)) =
+      (sourceCode B (.partials M :: r) t).map
+        (Expr.mapNames (placeName aux (stepDepth k β p j))) := by
+  refine erase_identity (step_renames aux k β r M j) fam (fun g => ?_) (fun _ _ => rfl) t
+  by_cases a : (member M g).isSome <;> by_cases b : (opaques r g).isSome
+  all_goals simp only [runtimeName, opaques, Option.isSome_or, placeName, stepDepth, a, b,
+    Bool.true_or, Bool.false_or, ite_true]
+  · have same := numbered.sameBlock here (q := g) (by simp [opaques, a])
+    simp [same.mpr a]
+  · have same := numbered.sameBlock here (q := g) (by simp [opaques, a])
+    simp [same.mpr a]
+  · have same := numbered.sameBlock here (q := g) (by simp [opaques, a, b])
+    have ne : β g ≠ β p := fun eq => a (same.mp eq)
+    simp [ne]
+  · rfl
+
+/-- **the presentation of a well-formed prefix**, with the equations of its runtime environment. -/
+structure Presented (run : Runtime → Expr → Nat → Nat → Val → Prop) (B : Base)
+    (aux : Nat → Nat → Nat) (k : Nat → Nat) (β : Nat → Nat) (r : Stages) : Prop where
+  /-- the presentation is a pure extension of the base. -/
+  extension : Extension B (present B aux k β r)
+  /-- its definitions are the translated total definitions and the auxiliary constants. -/
+  definitions : ∀ {g d}, (present B aux k β r).sig.definitions g = some d →
+    (∃ A t, (load B r).sig.definitions g = some (A, t) ∧
+      d = (A.close (dagger aux k β r), t.close (dagger aux k β r))) ∨
+    ∃ p j, j ≤ k (β p) ∧ (opaques r p).isSome ∧ g = aux p j ∧ d = auxEntry aux k β r p j
+  /-- the translation by auxiliary globals preserves typing and conversion. -/
+  translates : Translates (stratified run) B r (present B aux k β r).sig (dagger aux k β r)
+  /-- `E'(d) = E(d)†` for every total `d`. -/
+  total : ∀ g, ((load B r).sig.definitions g).isSome → (present B aux k β r).bodies g =
+    ((load B r).bodies g).map (Expr.mapNames (placeName aux fun p => k (β p)))
+  /-- `E'(p_0) = |w_p|†`. -/
+  witness : ∀ p, (opaques r p).isSome → (present B aux k β r).bodies (aux p 0) =
+    (witnessCode B r p).map (Expr.mapNames (placeName aux fun p => k (β p)))
+  /-- `E'(p_{j+1})` is `E(p)` with its own block at depth `j` and earlier blocks at depth `k`. -/
+  body : ∀ p j, (opaques r p).isSome → j < k (β p) → (present B aux k β r).bodies (aux p (j + 1)) =
+    (partialCode B r p).map (Expr.mapNames (placeName aux (stepDepth k β p j)))
+
+/-- the presentation is the base with finitely many definitions. -/
+theorem Presented.defines (h : Presented run B aux k β r) :
+    DefinesOver B.program.sig (present B aux k β r).sig := h.extension.defines
+
 /-- a new total name is not defined in the presentation. -/
-theorem Presented.fresh {st : Stage} (h : Presented run B aux k r)
+theorem Presented.fresh {st : Stage} (h : Presented run B aux k β r)
     (names : Auxiliary B (st :: r) aux) {g : Nat} (fresh : (load B r).sig.definitions g = none)
-    (known : Known B (st :: r) g) : (present B aux k r).sig.definitions g = none := by
-  cases e : (present B aux k r).sig.definitions g with
+    (known : Known B (st :: r) g) : (present B aux k β r).sig.definitions g = none := by
+  cases e : (present B aux k β r).sig.definitions g with
   | none => rfl
   | some d =>
     rcases h.definitions e with ⟨A, t, old, _⟩ | ⟨q, i, _, _, same, _⟩
@@ -389,9 +448,9 @@ theorem Presented.fresh {st : Stage} (h : Presented run B aux k r)
     · exact (names.unused q i (same ▸ known)).elim
 
 /-- an auxiliary name of a constant is not a total name, nor an auxiliary name of another one. -/
-theorem Presented.unused (h : Presented run B aux k r) (names : Auxiliary B r aux) {p j : Nat}
-    (fresh : opaques r p = none) : (present B aux k r).sig.definitions (aux p j) = none := by
-  cases e : (present B aux k r).sig.definitions (aux p j) with
+theorem Presented.unused (h : Presented run B aux k β r) (names : Auxiliary B r aux) {p j : Nat}
+    (fresh : opaques r p = none) : (present B aux k β r).sig.definitions (aux p j) = none := by
+  cases e : (present B aux k β r).sig.definitions (aux p j) with
   | none => rfl
   | some d =>
     rcases h.definitions e with ⟨A, t, known, _⟩ | ⟨q, i, _, known, same, _⟩
@@ -401,36 +460,36 @@ theorem Presented.unused (h : Presented run B aux k r) (names : Auxiliary B r au
       cases known
 
 /-- the facts about the auxiliary constants of one block, up to a depth. -/
-structure Layered (B : Base) (aux : Nat → Nat → Nat) (k : Nat) (r : Stages) (M : List Partial)
+structure Layered (B : Base) (aux : Nat → Nat → Nat) (k : Nat → Nat) (β : Nat → Nat) (r : Stages) (M : List Partial)
     (P Q : Program) (j : Nat) : Prop where
   extension : Extension B Q
   defines : DefinesOver P.sig Q.sig
   here : ∀ i ≤ j, ∀ d ∈ M, Q.sig.definitions (aux d.name i) =
-      some (d.type.close (dagger aux k r), layerBody aux k r M i d) ∧
-    Q.bodies (aux d.name i) = erase P.sig (layerBody aux k r M i d)
+      some (d.type.close (dagger aux k β r), layerBody aux k β r M i d) ∧
+    Q.bodies (aux d.name i) = erase P.sig (layerBody aux k β r M i d)
   old : ∀ g, (∀ d ∈ M, ∀ i ≤ j, g ≠ aux d.name i) →
     Q.sig.definitions g = P.sig.definitions g ∧ Q.bodies g = P.bodies g
 
 /-- the names of a layer. -/
-theorem layer_names (aux : Nat → Nat → Nat) (k : Nat) (r : Stages) (M : List Partial) (j : Nat) :
-    (layer aux k r M j).map Prod.fst = M.map fun d => aux d.name j := by
+theorem layer_names (aux : Nat → Nat → Nat) (k : Nat → Nat) (β : Nat → Nat) (r : Stages) (M : List Partial) (j : Nat) :
+    (layer aux k β r M j).map Prod.fst = M.map fun d => aux d.name j := by
   simp only [layer, List.map_map, Function.comp_def]
 
 /-- the names of a layer are distinct. -/
 theorem layer_nodup (inj : ∀ {p j q i}, aux p j = aux q i → p = q ∧ j = i)
     (nodup : (M.map Partial.name).Nodup) (j : Nat) :
-    ((layer aux k r M j).map Prod.fst).Nodup := by
+    ((layer aux k β r M j).map Prod.fst).Nodup := by
   rw [layer_names, show (M.map fun d => aux d.name j) =
     (M.map Partial.name).map fun p => aux p j by rw [List.map_map]; rfl]
   exact List.pairwise_map.mpr (nodup.imp fun ne e => ne (inj e).1)
 
 /-- the constants of a block at one depth give a translation of the signature with the block. -/
-theorem Layered.translates {P Q : Program} {j i : Nat} (h : Layered B aux k r M P Q j) (le : i ≤ j)
-    (prev : Translates (stratified run) B r P.sig (dagger aux k r)) (wf : WellFormed
+theorem Layered.translates {P Q : Program} {j i : Nat} (h : Layered B aux k β r M P Q j) (le : i ≤ j)
+    (prev : Translates (stratified run) B r P.sig (dagger aux k β r)) (wf : WellFormed
       (stratified run) B r) (base : DefinesOver B.program.sig P.sig)
     (fresh : ∀ d ∈ M, Fresh B r d.name)
     (check : ∀ d ∈ M, Checked (stratified run) B r d.type d.witness) :
-    Translates (stratified run) B (.partials M :: r) Q.sig (step aux k r M i) := by
+    Translates (stratified run) B (.partials M :: r) Q.sig (step aux k β r M i) := by
   have sig := (h.extension.pure wf.formed.pure).ordered
   refine (prev.extend h.defines.extends).block wf.formed wf.closed ?_
     (fun g f => .inl (wf.base_known f).1) (base.trans h.defines).extends fresh _
@@ -444,25 +503,25 @@ theorem Layered.translates {P Q : Program} {j i : Nat} (h : Layered B aux k r M 
     exact .const look ca cb dA dt
 
 /-- **the auxiliary constants of a block are checked definitions.** -/
-theorem layers_presented (h : Presented run B aux k r) (wf : WellFormed (stratified run) B r)
-    (names : Auxiliary B r aux) (nodup : (M.map Partial.name).Nodup)
+theorem layers_presented (h : Presented run B aux k β r) (wf : WellFormed (stratified run) B r)
+    (numbered : Numbered β (.partials M :: r)) (names : Auxiliary B r aux) (nodup : (M.map Partial.name).Nodup)
     (fresh : ∀ d ∈ M, Fresh B r d.name)
     (check : ∀ d ∈ M, Checked (stratified run) B r d.type d.witness)
     (bodies : ∀ d ∈ M, Judge (stratified run) B (.partials M :: r) [] (.typed d.body d.type))
     (ok : ∀ d ∈ M, Runnable B r d.witness ∧ Runnable B (.partials M :: r) d.body) (j : Nat) :
-    Layered B aux k r M (present B aux k r) (layers aux k r M (present B aux k r) j) j := by
-  have famP : (present B aux k r).sig.families = (load B r).sig.families :=
+    Layered B aux k β r M (present B aux k β r) (layers aux k β r M (present B aux k β r) j) j := by
+  have famP : (present B aux k β r).sig.families = (load B r).sig.families :=
     h.defines.tables.1.trans (load_tables B r).1.symm
   have facts : ∀ T : Signature, Erasable T reflTrue := fun T => by simp [Erasable]
   induction j with
   | zero =>
-    have batch : Batch (present B aux k r) (layer aux k r M 0) := by
+    have batch : Batch (present B aux k β r) (layer aux k β r M 0) := by
       refine ⟨layer_nodup names.injective nodup 0, ?_, ?_, ?_, ?_⟩ <;> intro x m <;>
         simp only [layer, List.mem_map] at m <;> obtain ⟨d, mem, rfl⟩ := m
       · exact h.unused names (fresh d mem).2
       · exact h.translates.checked (check d mem)
-      · exact (ok d mem).1.1.close (dagger_renames aux k r) (fun _ => facts _) famP
-      · show (erase _ (d.witness.close (dagger aux k r))).isSome = true
+      · exact (ok d mem).1.1.close (dagger_renames aux k β r) (fun _ => facts _) famP
+      · show (erase _ (d.witness.close (dagger aux k β r))).isSome = true
         rw [sourceCode_dagger famP, Option.isSome_map]
         exact (ok d mem).1.2
     obtain ⟨extension, defines, here, old⟩ := h.extension.addTotals batch
@@ -474,10 +533,10 @@ theorem layers_presented (h : Presented run B aux k r) (wf : WellFormed (stratif
       obtain ⟨d, mem, rfl⟩ := List.mem_map.mp m
       exact no d mem 0 (Nat.le_refl _) rfl
   | succ j ih =>
-    have famQ : (layers aux k r M (present B aux k r) j).sig.families = (load B r).sig.families :=
+    have famQ : (layers aux k β r M (present B aux k β r) j).sig.families = (load B r).sig.families :=
       ih.defines.tables.1.trans famP
     have tr := ih.translates (Nat.le_refl j) h.translates wf h.defines fresh check
-    have batch : Batch (layers aux k r M (present B aux k r) j) (layer aux k r M (j + 1)) := by
+    have batch : Batch (layers aux k β r M (present B aux k β r) j) (layer aux k β r M (j + 1)) := by
       refine ⟨layer_nodup names.injective nodup _, ?_, ?_, ?_, ?_⟩ <;> intro x m <;>
         simp only [layer, List.mem_map] at m <;> obtain ⟨d, mem, rfl⟩ := m
       · refine (ih.old _ fun d' _ i le e => ?_).1.trans (h.unused names (fresh d mem).2)
@@ -489,13 +548,13 @@ theorem layers_presented (h : Presented run B aux k r) (wf : WellFormed (stratif
         rw [extend_agrees fresh _ ((check d mem).1.choose_spec.uses.mono (fun _ h => h)
           fun _ _ => trivial)] at typed
         exact ⟨old.1, Tm.close_scoped tr.closed (bodies d mem).scoped, old.2.2.1, typed⟩
-      · exact (ok d mem).2.1.close (step_renames aux k r M j) (fun _ => facts _) famQ
+      · exact (ok d mem).2.1.close (step_renames aux k β r M j) (fun _ => facts _) famQ
       · obtain ⟨d', here⟩ : ∃ d', member M d.name = some d' := by
           cases e : member M d.name with
           | some d' => exact ⟨d', rfl⟩
           | none => exact (by simpa using List.find?_eq_none.mp e d mem)
-        show (erase _ (d.body.close (step aux k r M j))).isSome = true
-        rw [sourceCode_step famQ here (blockOf_le r), Option.isSome_map]
+        show (erase _ (d.body.close (step aux k β r M j))).isSome = true
+        rw [sourceCode_step famQ numbered here, Option.isSome_map]
         exact (ok d mem).2.2
     obtain ⟨extension, defines, here, old⟩ := ih.extension.addTotals batch
     refine ⟨extension, ih.defines.trans defines, fun i le d mem => ?_, fun g no => ?_⟩
@@ -520,64 +579,43 @@ theorem layers_presented (h : Presented run B aux k r) (wf : WellFormed (stratif
 
 /-- **every run fact is settled in the presentation**: its translated boolean is convertible to
 `True` in the presentation of its prefix. -/
-def Settled (B : Base) (aux : Nat → Nat → Nat) (k : Nat) (r : Stages) : Prop :=
+def Settled (B : Base) (aux : Nat → Nat → Nat) (k : Nat → Nat) (β : Nat → Nat) (r : Stages) : Prop :=
   ∀ {i earlier b budget}, HasFact r i earlier b budget →
-    Judg (present B aux k earlier).sig []
-      (.equal (b.close (dagger aux k earlier)) truth boolType)
+    Judg (present B aux k β earlier).sig []
+      (.equal (b.close (dagger aux k β earlier)) truth boolType)
 
 /-- a constant with a definition keeps its name. -/
-theorem dagger_total {g : Nat} (h : opaques r g = none) : (dagger aux k r).name g = .const g := by
+theorem dagger_total {g : Nat} (h : opaques r g = none) : (dagger aux k β r).name g = .const g := by
   simp only [dagger, h, Option.isSome_none, Bool.false_eq_true, ite_false]
-
-/-- the depths read by a body do not change when a later block is declared. -/
-theorem stepDepth_cons (fresh : ∀ d ∈ M, Fresh B r d.name) {p : Nat} (known : (opaques r p).isSome)
-    (j : Nat) : stepDepth k (.partials M :: r) p j = stepDepth k r p j := by
-  have none : member M p = none := fresh_member fresh (.inr known)
-  funext q
-  simp only [stepDepth, blockOf, none, Option.isSome_none, Bool.false_eq_true, ite_false]
-  have small := blockOf_le r p
-  have pos := blockOf_pos known
-  split
-  · rename_i here
-    obtain ⟨d, e⟩ := Option.isSome_iff_exists.mp here
-    obtain ⟨mem, rfl⟩ := member_mem e
-    rw [blockOf_zero (fresh d mem).2, ite_eq_right (by omega), ite_eq_right (by omega)]
-  · rfl
-
-/-- a member found in a block with distinct names. -/
-theorem member_name {p : Nat} {d : Partial} (h : member M p = some d) :
-    d ∈ M ∧ member M d.name = some d := by
-  obtain ⟨mem, e⟩ := member_mem h
-  exact ⟨mem, e ▸ h⟩
 
 /-- **the presentation of a well-formed signature is a pure program**, the translation into it
 preserves typing and conversion, and its runtime environment satisfies the equations of the paper.
 the premise is that the run facts are settled in their prefixes. -/
 theorem WellFormed.presented (h : WellFormed (stratified run) B r) (names : Auxiliary B r aux)
-    (settled : Settled B aux k r) : Presented run B aux k r := by
+    (numbered : Numbered β r) (settled : Settled B aux k β r) : Presented run B aux k β r := by
   induction h with
   | base formed =>
     refine ⟨.base, fun {g d} found => ?_, formed.translates (fun _ => rfl) fun _ => by
       simp [dagger, Tm.Scoped], fun g _ => ?_, fun _ no => (by cases no),
       fun _ _ no => (by cases no)⟩
     · obtain ⟨_, _, ⟨_, dA⟩, dt⟩ := formed.pure.ordered.definition (A := d.1) (t := d.2) found
-      have keep : (dagger aux k []).Keeps B.program.sig := fun _ _ => rfl
+      have keep : (dagger aux k β []).Keeps B.program.sig := fun _ _ => rfl
       exact .inl ⟨d.1, d.2, found, by
         rw [show d.1.close _ = d.1 from dA.fixed keep, show d.2.close _ = d.2 from dt.fixed keep]⟩
     · exact (formed.pure.bodies_mapNames (fun _ _ => rfl) (fun _ => rfl) g).symm
   | @total r g A t wf fresh check ok ih =>
     have whole := WellFormed.total wf fresh check ok
-    have pre := ih (names.tail whole) fun f => settled (.there f)
-    have fam : (present B aux k r).sig.families = (load B r).sig.families :=
+    have pre := ih (names.tail whole) (numbered.tail whole) fun f => settled (.there f)
+    have fam : (present B aux k β r).sig.families = (load B r).sig.families :=
       pre.defines.tables.1.trans (load_tables B r).1.symm
     have known : Known B (.total g A t :: r) g :=
       .inl (by simp [load, Program.addTotal, Signature.define, insertAt])
     have free := pre.fresh names fresh.1 known
     have chk := pre.translates.checked check
-    have code : erase (present B aux k r).sig (t.close (dagger aux k r)) = _ :=
+    have code : erase (present B aux k β r).sig (t.close (dagger aux k β r)) = _ :=
       sourceCode_dagger fam t
     have other : ∀ p j, aux p j ≠ g := fun p j e => names.unused p j (e ▸ known)
-    refine ⟨pre.extension.total free chk (ok.1.close (dagger_renames aux k r)
+    refine ⟨pre.extension.total free chk (ok.1.close (dagger_renames aux k β r)
       (fun _ => by simp [dagger, Erasable]) fam) (by rw [code, Option.isSome_map]; exact ok.2),
       fun {g' d} found => ?_,
       pre.translates.total_stage (.define _ _ free) (dagger_total fresh.2) chk
@@ -609,13 +647,13 @@ theorem WellFormed.presented (h : WellFormed (stratified run) B r) (names : Auxi
       exact pre.body p j some' le
   | @block r Bl types F wf found check ih =>
     have whole := WellFormed.block wf found check
-    have pre := ih (names.tail whole) fun f => settled (.there f)
-    have fam : (present B aux k r).sig.families = (load B r).sig.families :=
+    have pre := ih (names.tail whole) (numbered.tail whole) fun f => settled (.there f)
+    have fam : (present B aux k β r).sig.families = (load B r).sig.families :=
       pre.defines.tables.1.trans (load_tables B r).1.symm
     have fixed := (pre.translates.families found).2
     have kernel : ∀ j M, F.members[j]? = some M →
-        (Bl.kernel j M).close (dagger aux k r) = (Bl.close (dagger aux k r)).kernel j M :=
-      fun j M m => Bl.kernel_close (dagger_closed aux k r) j
+        (Bl.kernel j M).close (dagger aux k β r) = (Bl.close (dagger aux k β r)).kernel j M :=
+      fun j M m => Bl.kernel_close (dagger_closed aux k β r) j
         (fixed.members M (List.mem_of_getElem? m)) (Block.params_spine (check j M m).2.1.2.uses)
     have known : ∀ j M, F.members[j]? = some M → Known B (.block Bl types :: r) (Bl.first + j) := by
       intro j M m
@@ -623,31 +661,31 @@ theorem WellFormed.presented (h : WellFormed (stratified run) B r) (names : Auxi
       rw [load_block found, ((load B r).addBlock_new (runtimeName r) Bl types m).1]
       rfl
     have code : ∀ j M,
-        runtimeWith totalName (Bl.close (dagger aux k r)) (present B aux k r).sig F j M = (runtimeWith (runtimeName r) Bl (load B r).sig F j M).map
-          (Expr.mapNames (placeName aux fun _ => k)) := by
+        runtimeWith totalName (Bl.close (dagger aux k β r)) (present B aux k β r).sig F j M = (runtimeWith (runtimeName r) Bl (load B r).sig F j M).map
+          (Expr.mapNames (placeName aux fun p => k (β p))) := by
       intro j M
-      refine runtimeWith_close (dagger_renames aux k r) fam (fun g => ?_) (fun _ _ => rfl)
+      refine runtimeWith_close (dagger_renames aux k β r) fam (fun g => ?_) (fun _ _ => rfl)
         (fun _ => rfl) Bl F j M
       simp only [runtimeName]
       split <;> rfl
-    have chk : (Bl.close (dagger aux k r)).Checked (present B aux k r).sig F
-        fun j => (types j).close (dagger aux k r) := by
+    have chk : (Bl.close (dagger aux k β r)).Checked (present B aux k β r).sig F
+        fun j => (types j).close (dagger aux k β r) := by
       refine ⟨(pre.translates.families found).1, fun j M m => ?_⟩
       obtain ⟨fresh, c, ok, some'⟩ := check j M m
       refine ⟨pre.fresh names fresh.1 (known j M m),
         kernel j M m ▸ pre.translates.checked c, ?_, ?_⟩
       · rw [← kernel j M m]
-        exact ok.close (dagger_renames aux k r) (fun _ => by simp [dagger, Erasable]) fam
+        exact ok.close (dagger_renames aux k β r) (fun _ => by simp [dagger, Erasable]) fam
       · rw [← runtimeWith_total, code, Option.isSome_map]
         exact some'
-    have more : DefinesOver (present B aux k r).sig
-        (present B aux k (.block Bl types :: r)).sig := by
+    have more : DefinesOver (present B aux k β r).sig
+        (present B aux k β (.block Bl types :: r)).sig := by
       rw [present_block found]
-      exact (present B aux k r).addBlock_defines (B := Bl.close (dagger aux k r)) totalName
+      exact (present B aux k β r).addBlock_defines (B := Bl.close (dagger aux k β r)) totalName
         fun j M m => ⟨(chk.2 j M m).1, (chk.2 j M m).2.1⟩
     have other : ∀ p i j M, F.members[j]? = some M → aux p i ≠ Bl.first + j :=
       fun p i j M m e => names.unused p i (e ▸ known j M m)
-    have whole' : Extension B (present B aux k (.block Bl types :: r)) := by
+    have whole' : Extension B (present B aux k β (.block Bl types :: r)) := by
       rw [present_block found]
       exact .block pre.extension chk
     refine ⟨whole', fun {g d} here => ?_,
@@ -656,9 +694,9 @@ theorem WellFormed.presented (h : WellFormed (stratified run) B r) (names : Auxi
         (fun j M m => kernel j M m ▸ (chk.2 j M m).2.1) fun j M m => ?_,
       fun g some' => ?_, fun p some' => ?_, fun p j some' le => ?_⟩
     · rw [present_block found] at here
-      rcases (present B aux k r).addBlock_cases (B := Bl.close (dagger aux k r)) (F := F) totalName
-          (fun j => (types j).close (dagger aux k r)) (g := g) with ⟨j, M, m, rfl⟩ | ⟨old, same⟩
-      · rw [((present B aux k r).addBlock_new totalName (Bl.close (dagger aux k r)) _ m).1] at here
+      rcases (present B aux k β r).addBlock_cases (B := Bl.close (dagger aux k β r)) (F := F) totalName
+          (fun j => (types j).close (dagger aux k β r)) (g := g) with ⟨j, M, m, rfl⟩ | ⟨old, same⟩
+      · rw [((present B aux k β r).addBlock_new totalName (Bl.close (dagger aux k β r)) _ m).1] at here
         cases here
         refine .inl ⟨types j, Bl.kernel j M, ?_, by rw [← kernel j M m]; rfl⟩
         rw [load_block found]
@@ -670,47 +708,47 @@ theorem WellFormed.presented (h : WellFormed (stratified run) B r) (names : Auxi
           exact ((load B r).addBlock_old (B := Bl) (runtimeName r) types old).1.trans old'
         · exact .inr right
     · rw [present_block found, kernel j M m]
-      exact ((present B aux k r).addBlock_new totalName (Bl.close (dagger aux k r)) _ m).1
+      exact ((present B aux k β r).addBlock_new totalName (Bl.close (dagger aux k β r)) _ m).1
     · rw [present_block found, load_block found]
       rw [load_block found] at some'
       rcases (load B r).addBlock_cases (B := Bl) (F := F) (runtimeName r) types (g := g) with
         ⟨j, M, m, rfl⟩ | ⟨old, same⟩
       · rw [((load B r).addBlock_new (runtimeName r) Bl types m).2]
-        exact ((present B aux k r).addBlock_new totalName (Bl.close (dagger aux k r)) _ m).2.trans
+        exact ((present B aux k β r).addBlock_new totalName (Bl.close (dagger aux k β r)) _ m).2.trans
           (code j M)
       · rw [((load B r).addBlock_old (B := Bl) (runtimeName r) types old).2,
-          ((present B aux k r).addBlock_old (B := Bl.close (dagger aux k r)) totalName _ old).2]
+          ((present B aux k β r).addBlock_old (B := Bl.close (dagger aux k β r)) totalName _ old).2]
         exact pre.total g (same ▸ some')
-    · rw [present_block found, ((present B aux k r).addBlock_old (B := Bl.close (dagger aux k r))
+    · rw [present_block found, ((present B aux k β r).addBlock_old (B := Bl.close (dagger aux k β r))
         totalName _ (other p 0)).2]
       exact pre.witness p some'
-    · rw [present_block found, ((present B aux k r).addBlock_old (B := Bl.close (dagger aux k r))
+    · rw [present_block found, ((present B aux k β r).addBlock_old (B := Bl.close (dagger aux k β r))
         totalName _ (other p (j + 1))).2]
       exact pre.body p j some' le
   | @partials r M wf nodup fresh check bodies ok ih =>
     have whole := WellFormed.partials wf nodup fresh check bodies ok
     have names' := names.tail whole
-    have pre := ih names' fun f => settled (.there f)
-    have lay := layers_presented pre wf names' nodup fresh check bodies ok k
-    have fam : (present B aux k r).sig.families = (load B r).sig.families :=
+    have pre := ih names' (numbered.tail whole) fun f => settled (.there f)
+    have lay := layers_presented pre wf numbered names' nodup fresh check bodies ok (k (r.length + 1))
+    have fam : (present B aux k β r).sig.families = (load B r).sig.families :=
       pre.defines.tables.1.trans (load_tables B r).1.symm
-    have total : ∀ g, ((load B r).sig.definitions g).isSome → ∀ d ∈ M, ∀ i ≤ k, g ≠ aux d.name i :=
+    have total : ∀ g, ((load B r).sig.definitions g).isSome → ∀ d ∈ M, ∀ i ≤ k (r.length + 1), g ≠ aux d.name i :=
       fun g some' d _ i _ e => names'.unused d.name i (.inl (e ▸ some'))
-    have old : ∀ p i, member M p = none → ∀ d ∈ M, ∀ j ≤ k, aux p i ≠ aux d.name j := by
+    have old : ∀ p i, member M p = none → ∀ d ∈ M, ∀ j ≤ k (r.length + 1), aux p i ≠ aux d.name j := by
       intro p i no d mem j _ e
       obtain ⟨rfl, _⟩ := names.injective e
       have := List.find?_eq_none.mp no d mem
       simp at this
-    have tr := lay.translates (Nat.le_refl k) pre.translates wf pre.defines fresh check
-    rw [step_top] at tr
+    have tr := lay.translates (Nat.le_refl (k (r.length + 1))) pre.translates wf pre.defines fresh check
+    rw [step_top numbered] at tr
     have agree : ∀ {t : Tm}, t.Uses (Known B r) (fun _ => True) →
-        t.close (dagger aux k (.partials M :: r)) = t.close (dagger aux k r) := by
+        t.close (dagger aux k β (.partials M :: r)) = t.close (dagger aux k β r) := by
       intro t uses
-      rw [← step_top]
+      rw [← step_top numbered]
       exact extend_agrees fresh _ uses
     refine ⟨lay.extension, fun {g d} found => ?_, tr,
       fun g some' => ?_, fun p some' => ?_, fun p j some' le => ?_⟩
-    · by_cases here : ∃ d ∈ M, ∃ i ≤ k, g = aux d.name i
+    · by_cases here : ∃ d ∈ M, ∃ i ≤ k (r.length + 1), g = aux d.name i
       · obtain ⟨d', mem, i, le, rfl⟩ := here
         have look := (lay.here i le d' mem).1
         have eq : some d = _ := found.symm.trans look
@@ -722,9 +760,11 @@ theorem WellFormed.presented (h : WellFormed (stratified run) B r) (names : Auxi
         obtain ⟨mem'', same⟩ := member_mem e
         have look'' := (lay.here i le d'' mem'').1
         rw [same] at look''
-        refine .inr ⟨d'.name, i, le, by simp [opaques, e], rfl, ?_⟩
-        simp only [auxEntry, e]
-        exact Option.some.inj (look.symm.trans look'')
+        refine .inr ⟨d'.name, i, ?_, by simp [opaques, e], rfl, ?_⟩
+        · rw [numbered.blockMember (by rw [e]; rfl)]; exact le
+        ·
+          simp only [auxEntry, e]
+          exact Option.some.inj (look.symm.trans look'')
       · have out := lay.old g fun d' mem i le e => here ⟨d', mem, i, le, e⟩
         rcases pre.definitions (out.1.symm.trans found) with
           ⟨A, t, look, e⟩ | ⟨p, i, le, some', e, eq⟩
@@ -747,17 +787,284 @@ theorem WellFormed.presented (h : WellFormed (stratified run) B r) (names : Auxi
       | none =>
         have known : (opaques r p).isSome := by simpa [opaques, e] using some'
         simp only [partialCode, e]
-        rw [stepDepth_cons fresh known]
         exact (lay.old _ (old p (j + 1) e)).2.trans (pre.body p j known le)
       | some d =>
         obtain ⟨mem, rfl⟩ := member_mem e
         simp only [partialCode, e]
-        exact (lay.here (j + 1) le d mem).2.trans (sourceCode_step fam e (blockOf_le r) j _)
+        have le' : j + 1 ≤ k (r.length + 1) := by
+          rw [numbered.blockMember (by rw [e]; rfl)] at le
+          omega
+        exact (lay.here (j + 1) le' d mem).2.trans (sourceCode_step fam numbered e j _)
   | @fact r b budget steps unfoldings wf typed cb ok success ih =>
     have whole := WellFormed.fact wf typed cb ok success
-    have pre := ih (names.tail whole) fun f => settled (.there f)
+    have pre := ih (names.tail whole) (numbered.tail whole) fun f => settled (.there f)
     exact ⟨pre.extension, pre.definitions, pre.translates.fact_stage
       (wf.formed.justify pre.defines.extends (settled .here)), pre.total, pre.witness, pre.body⟩
+
+
+
+/-- a scalar layer does not depend on the numbering. -/
+theorem layer_constant (aux : Nat → Nat → Nat) (k : Nat) (β γ : Nat → Nat) (r : Stages)
+    (M : List Partial) (j : Nat) :
+    layer aux (fun _ => k) β r M j = layer aux (fun _ => k) γ r M j := by rfl
+
+/-- scalar layers do not depend on the numbering. -/
+theorem layers_constant (aux : Nat → Nat → Nat) (k : Nat) (β γ : Nat → Nat) (r : Stages)
+    (M : List Partial) (P : Program) (j : Nat) :
+    layers aux (fun _ => k) β r M P j = layers aux (fun _ => k) γ r M P j := by
+  induction j with
+  | zero =>
+    simp only [layers]
+    exact congrArg P.addTotals (layer_constant aux k β γ r M 0)
+  | succ j ih =>
+    simp only [layers, ih]
+    exact congrArg _ (layer_constant aux k β γ r M (j + 1))
+
+/-- a scalar presentation does not depend on the numbering. -/
+theorem present_constant (B : Base) (aux : Nat → Nat → Nat) (k : Nat) (β γ : Nat → Nat) (r : Stages) :
+    present B aux (fun _ => k) β r = present B aux (fun _ => k) γ r := by
+  induction r with
+  | nil => rfl
+  | cons st r ih =>
+    cases st with
+    | total => simp only [present, ih]; rfl
+    | fact => exact ih
+    | block => simp only [present, ih]; rfl
+    | partials M =>
+      simp only [present, ih]
+      exact layers_constant aux k β γ r M _ k
+
+/-- a scalar entry does not depend on the numbering. -/
+theorem entry_constant (aux : Nat → Nat → Nat) (k : Nat) (β γ : Nat → Nat) (r : Stages)
+    (p j : Nat) : auxEntry aux (fun _ => k) β r p j = auxEntry aux (fun _ => k) γ r p j := by
+  induction r with
+  | nil => rfl
+  | cons st r ih =>
+    cases st with
+    | partials M =>
+      simp only [auxEntry]
+      split
+      · cases j <;> rfl
+      · exact ih
+    | _ => exact ih
+
+
+end Vector
+
+/-- the scalar translation by auxiliary globals. -/
+abbrev dagger (aux : Nat → Nat → Nat) (k : Nat) (r : Stages) : Closing :=
+  Vector.dagger aux (fun _ => k) (fun _ => 0) r
+
+/-- the scalar translation of a block body. -/
+abbrev step (aux : Nat → Nat → Nat) (k : Nat) (r : Stages) (M : List Partial) (j : Nat) : Closing :=
+  Vector.step aux (fun _ => k) (fun _ => 0) r M j
+
+/-- the body of a scalar auxiliary layer. -/
+abbrev layerBody (aux : Nat → Nat → Nat) (k : Nat) (r : Stages) (M : List Partial) : Nat → Partial → Tm :=
+  Vector.layerBody aux (fun _ => k) (fun _ => 0) r M
+
+/-- the scalar auxiliary declarations at one depth. -/
+abbrev layer (aux : Nat → Nat → Nat) (k : Nat) (r : Stages) (M : List Partial) (j : Nat) :
+    List (Nat × Tm × Tm) := Vector.layer aux (fun _ => k) (fun _ => 0) r M j
+
+/-- the scalar auxiliary declarations through a depth. -/
+abbrev layers (aux : Nat → Nat → Nat) (k : Nat) (r : Stages) (M : List Partial) (P : Program) :
+    Nat → Program := Vector.layers aux (fun _ => k) (fun _ => 0) r M P
+
+/-- the scalar presentation of a signature. -/
+abbrev present (B : Base) (aux : Nat → Nat → Nat) (k : Nat) (r : Stages) : Program :=
+  Vector.present B aux (fun _ => k) (blockOf r) r
+
+
+/-- the presentation of a structural block over a known family. -/
+theorem present_block {Bl : Block} {types : Nat → Tm} {F : Family}
+    (found : (load B r).sig.families Bl.family = some F) :
+    present B aux k (.block Bl types :: r) =
+      (present B aux k r).addBlock totalName (Bl.close (dagger aux k r)) F
+        fun j => (types j).close (dagger aux k r) := by
+  unfold present
+  rw [Vector.present_block found]
+  rw [Vector.present_constant B aux k (blockOf (.block Bl types :: r)) (blockOf r) r]
+  rfl
+
+
+/-- the type and body of a scalar auxiliary constant. -/
+abbrev auxEntry (aux : Nat → Nat → Nat) (k : Nat) (r : Stages) (p j : Nat) : Tm × Tm :=
+  Vector.auxEntry aux (fun _ => k) (blockOf r) r p j
+
+/-- the depths read by the body of `p` at depth `j + 1`. -/
+def stepDepth (k : Nat) (r : Stages) (p j : Nat) : Nat → Nat :=
+  fun q => if blockOf r q = blockOf r p then j else k
+
+/-- the translation by auxiliary globals renames constants. -/
+theorem dagger_renames (aux : Nat → Nat → Nat) (k : Nat) (r : Stages) :
+    (dagger aux k r).Renames fun g => if (opaques r g).isSome then aux g k else g := Vector.dagger_renames aux (fun _ => k) (fun _ => 0) r
+
+
+/-- the translation of a body renames constants. -/
+theorem step_renames (aux : Nat → Nat → Nat) (k : Nat) (r : Stages) (M : List Partial) (j : Nat) :
+    (step aux k r M j).Renames fun g => if (member M g).isSome then aux g j
+      else if (opaques r g).isSome then aux g k else g := Vector.step_renames aux (fun _ => k) (fun _ => 0) r M j
+
+
+/-- at depth `k` the translation of a body is the translation of the signature with its block. -/
+theorem step_top (aux : Nat → Nat → Nat) (k : Nat) (r : Stages) (M : List Partial) :
+    step aux k r M k = dagger aux k (.partials M :: r) := by
+  exact Vector.step_top (β := blockOf (.partials M :: r)) (fun _ _ => rfl) aux (fun _ => k)
+
+
+/-- every constant supplied by the translation is closed. -/
+theorem dagger_closed (aux : Nat → Nat → Nat) (k : Nat) (r : Stages) :
+    (dagger aux k r).Closed := Vector.dagger_closed aux (fun _ => k) (fun _ => 0) r
+
+
+/-- **the erasure identity** for the translation by auxiliary globals. -/
+theorem sourceCode_dagger {T : Signature} (fam : T.families = (load B r).sig.families) (t : Tm) :
+    erase T (t.close (dagger aux k r)) =
+      (sourceCode B r t).map (Expr.mapNames (placeName aux fun _ => k)) := Vector.sourceCode_dagger fam t
+
+
+/-- the erasure identity for the bodies of a block, which read their own block at the previous
+depth. -/
+theorem sourceCode_step {T : Signature} (fam : T.families = (load B r).sig.families)
+    {p : Nat} {d : Partial} (here : member M p = some d)
+    (_bounded : ∀ q, blockOf r q ≤ r.length) (j : Nat) (t : Tm) :
+    erase T (t.close (step aux k r M j)) =
+      (sourceCode B (.partials M :: r) t).map
+        (Expr.mapNames (placeName aux (stepDepth k (.partials M :: r) p j))) := by
+  exact Vector.sourceCode_step (aux := aux) (k := fun _ => k)
+    (β := blockOf (.partials M :: r)) fam (fun _ _ => rfl) here j t
+
+
+/-- the scalar presentation is the vector presentation at constant depth. -/
+abbrev Presented (run : Runtime → Expr → Nat → Nat → Val → Prop) (B : Base)
+    (aux : Nat → Nat → Nat) (k : Nat) (r : Stages) : Prop :=
+  Vector.Presented run B aux (fun _ => k) (blockOf r) r
+
+/-- the presentation is the base with finitely many definitions. -/
+theorem Presented.defines (h : Presented run B aux k r) :
+    DefinesOver B.program.sig (present B aux k r).sig := h.extension.defines
+
+
+/-- a new total name is not defined in the presentation. -/
+theorem Presented.fresh {st : Stage} (h : Presented run B aux k r)
+    (names : Auxiliary B (st :: r) aux) {g : Nat} (fresh : (load B r).sig.definitions g = none)
+    (known : Known B (st :: r) g) : (present B aux k r).sig.definitions g = none := Vector.Presented.fresh h names fresh known
+
+
+/-- an auxiliary name of a constant is not a total name, nor an auxiliary name of another one. -/
+theorem Presented.unused (h : Presented run B aux k r) (names : Auxiliary B r aux) {p j : Nat}
+    (fresh : opaques r p = none) : (present B aux k r).sig.definitions (aux p j) = none := Vector.Presented.unused h names fresh
+
+
+/-- the scalar layers are the vector layers at constant depth. -/
+abbrev Layered (B : Base) (aux : Nat → Nat → Nat) (k : Nat) (r : Stages) (M : List Partial)
+    (P Q : Program) (j : Nat) : Prop :=
+  Vector.Layered B aux (fun _ => k) (fun _ => 0) r M P Q j
+
+/-- the names of a layer. -/
+theorem layer_names (aux : Nat → Nat → Nat) (k : Nat) (r : Stages) (M : List Partial) (j : Nat) :
+    (layer aux k r M j).map Prod.fst = M.map fun d => aux d.name j := Vector.layer_names aux (fun _ => k) (fun _ => 0) r M j
+
+
+/-- the names of a layer are distinct. -/
+theorem layer_nodup (inj : ∀ {p j q i}, aux p j = aux q i → p = q ∧ j = i)
+    (nodup : (M.map Partial.name).Nodup) (j : Nat) :
+    ((layer aux k r M j).map Prod.fst).Nodup := Vector.layer_nodup inj nodup j
+
+
+/-- the constants of a block at one depth give a translation of the signature with the block. -/
+theorem Layered.translates {P Q : Program} {j i : Nat} (h : Layered B aux k r M P Q j) (le : i ≤ j)
+    (prev : Translates (stratified run) B r P.sig (dagger aux k r)) (wf : WellFormed
+      (stratified run) B r) (base : DefinesOver B.program.sig P.sig)
+    (fresh : ∀ d ∈ M, Fresh B r d.name)
+    (check : ∀ d ∈ M, Checked (stratified run) B r d.type d.witness) :
+    Translates (stratified run) B (.partials M :: r) Q.sig (step aux k r M i) := Vector.Layered.translates h le prev wf base fresh check
+
+
+/-- the depths read by a body do not change when a later block is declared. -/
+theorem stepDepth_cons (fresh : ∀ d ∈ M, Fresh B r d.name) {p : Nat} (known : (opaques r p).isSome)
+    (j : Nat) : stepDepth k (.partials M :: r) p j = stepDepth k r p j := by
+  have none : member M p = none := fresh_member fresh (.inr known)
+  funext q
+  simp only [stepDepth, blockOf, none, Option.isSome_none, Bool.false_eq_true, ite_false]
+  have small := blockOf_le r p
+  have pos := blockOf_pos known
+  split
+  · rename_i here
+    obtain ⟨d, e⟩ := Option.isSome_iff_exists.mp here
+    obtain ⟨mem, rfl⟩ := member_mem e
+    rw [blockOf_zero (fresh d mem).2, ite_eq_right (by omega), ite_eq_right (by omega)]
+  · rfl
+
+/-- **the auxiliary constants of a block are checked definitions.** -/
+theorem layers_presented (h : Presented run B aux k r) (wf : WellFormed (stratified run) B r)
+    (names : Auxiliary B r aux) (nodup : (M.map Partial.name).Nodup)
+    (fresh : ∀ d ∈ M, Fresh B r d.name)
+    (check : ∀ d ∈ M, Checked (stratified run) B r d.type d.witness)
+    (bodies : ∀ d ∈ M, Judge (stratified run) B (.partials M :: r) [] (.typed d.body d.type))
+    (ok : ∀ d ∈ M, Runnable B r d.witness ∧ Runnable B (.partials M :: r) d.body) (j : Nat) :
+    Layered B aux k r M (present B aux k r) (layers aux k r M (present B aux k r) j) j := by
+  let whole := .partials M :: r
+  have programEq := Vector.present_constant B aux k (blockOf r) (blockOf whole) r
+  have numbered : Vector.Numbered (blockOf whole) whole := fun _ _ => rfl
+  have pre : Vector.Presented run B aux (fun _ => k) (blockOf whole) r := by
+    refine ⟨?_, ?_, ?_, ?_, ?_, ?_⟩
+    · rw [← programEq]
+      exact h.extension
+    · intro g d found
+      rw [← programEq] at found
+      rcases h.definitions found with ⟨A, t, source, same⟩ | ⟨p, i, le, known, name, same⟩
+      · exact .inl ⟨A, t, source, same⟩
+      · refine .inr ⟨p, i, le, known, name, ?_⟩
+        rw [← Vector.entry_constant aux k (blockOf r) (blockOf whole) r p i]
+        exact same
+    · rw [← programEq]
+      exact h.translates
+    · intro g known
+      rw [← programEq]
+      exact h.total g known
+    · intro p known
+      rw [← programEq]
+      exact h.witness p known
+    · intro p i known le
+      rw [← programEq]
+      change (present B aux k r).bodies (aux p (i + 1)) =
+        (partialCode B r p).map (Expr.mapNames (placeName aux (stepDepth k whole p i)))
+      rw [stepDepth_cons fresh known]
+      exact h.body p i known le
+  have out := Vector.layers_presented pre wf numbered names nodup fresh check bodies ok j
+  rw [← programEq] at out
+  rw [← Vector.layers_constant aux k (fun _ => 0) (blockOf whole) r M (present B aux k r) j] at out
+  rcases out with ⟨extension, defines, here, old⟩
+  refine ⟨extension, defines, ?_, old⟩
+  intro i le d mem
+  have entry := here i le d mem
+  cases i <;> exact entry
+
+/-- the scalar presentation settles every run fact. -/
+def Settled (B : Base) (aux : Nat → Nat → Nat) (k : Nat) (r : Stages) : Prop :=
+  ∀ {i earlier b budget}, HasFact r i earlier b budget →
+    Judg (present B aux k earlier).sig []
+      (.equal (b.close (dagger aux k earlier)) truth boolType)
+
+/-- a constant with a definition keeps its name. -/
+theorem dagger_total {g : Nat} (h : opaques r g = none) : (dagger aux k r).name g = .const g := Vector.dagger_total h
+
+
+/-- **the presentation of a well-formed signature is a pure program**, the translation into it
+preserves typing and conversion, and its runtime environment satisfies the equations of the paper.
+the premise is that the run facts are settled in their prefixes. -/
+theorem WellFormed.presented (h : WellFormed (stratified run) B r) (names : Auxiliary B r aux)
+    (settled : Settled B aux k r) : Presented run B aux k r := by
+  have facts : Vector.Settled B aux (fun _ => k) (blockOf r) r := by
+    intro i earlier b budget fact
+    have result := settled fact
+    unfold present at result
+    rw [Vector.present_constant B aux k (blockOf earlier) (blockOf r) earlier] at result
+    exact result
+  exact Vector.WellFormed.presented h names (fun _ _ => rfl) facts
+
 
 /-- the definitions of an ordered signature have bounded names. -/
 theorem _root_.LambdaP.Full.Ordered.bounded {S : Signature} (h : Ordered S) :

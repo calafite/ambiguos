@@ -1,7 +1,7 @@
 /-
 author: Walter Linhares
 created: 2026-12-23
-modified: 2026-12-23
+modified: 2026-12-27
 -/
 
 import LambdaP.Stages.Expansion
@@ -87,7 +87,7 @@ theorem Presented.settle (h : Presented run B aux k r) (wf : WellFormed (stratif
     h.defines.tables.1.trans (load_tables B r).1.symm
   obtain ⟨n, out⟩ := sim wf h code success small
   refine adequate h.extension (h.translates.judg typed) (ok.close (dagger_renames aux k r)
-    (fun _ => by simp [dagger, Erasable]) fam) ?_ out
+    (fun _ => by simp [dagger, Vector.dagger, Erasable]) fam) ?_ out
   rw [sourceCode_dagger fam, code]
   rfl
 
