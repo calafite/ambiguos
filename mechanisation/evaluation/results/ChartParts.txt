@@ -1,0 +1,26 @@
+Probe.inverse at depth 15: refused: the kernel does not compute Probe.inverse._native.native_decide.ax_1 to true at depth 15 (kernel) declaration type mismatch, 'Certified.Probe.inverse.run0.d15.Probe.inverse._native.native_decide.ax_1' has type   true = true but it is expected to have type   decide (5 * Certified.Probe.inverse.run0.d15.Lean6.Special.Comp.GB.inv 3 (247 ms)
+Probe.inverse at depth 16: proved, unrolled [_private.Init.While.0.repeatM.impl] (255 ms)
+Probe.inverseLarge at depth 30: refused: the kernel does not compute Probe.inverseLarge._native.native_decide.ax_1 to true at depth 30 (kernel) declaration type mismatch, 'Certified.Probe.inverseLarge.run0.d30.Probe.inverseLarge._native.native_decide.ax_1' has type   true = true but it is expected to have type   decide (5 * Certified.Probe.inverseLarge.run0.d30.Lean6.S (257 ms)
+Probe.inverseLarge at depth 31: proved, unrolled [_private.Init.While.0.repeatM.impl] (270 ms)
+ChartParts.lean:27:88: error: Tactic `decide` failed to reduce
+  @decide (([2, 1].mergeSort fun first second => decide (first ≤ second)) = [1, 2])
+    (instDecidableEqList ([2, 1].mergeSort fun first second => decide (first ≤ second)) [1, 2])
+to `true` or `false`.
+
+Reduction got stuck at
+  match [2, 1].mergeSort fun first second => decide (first ≤ second) with
+  | [] =>
+    match [1, 2] with
+    | [] => isTrue ⋯
+    | head :: tail => isFalse ⋯
+  | a :: as =>
+    match [1, 2] with
+    | [] => isFalse ⋯
+    | b :: bs =>
+      match decEq a b with
+      | { decide := true, reflects_decide := hab } =>
+        match as.hasDecEq bs with
+        | { decide := true, reflects_decide := habs } => isTrue ⋯
+        | { decide := false, reflects_decide := nabs } => isFalse ⋯
+      | { decide := false, reflects_decide := nab } => isFalse ⋯
+exit=1 seconds=2.1 peak_mb=1502
