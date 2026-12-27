@@ -1,0 +1,5 @@
+repository	commit	module	theorem	mode	bound	max_rec_depth	outcome	seconds	peak_mib	detail	raw
+tejasvi/smale6-six-bodies-generic-v4	84bbcf276d029fdf31375c4a21c6a7e136955e51	L6Check.F2S.Order	L6.F2S.Checks.f2s_order	certify	4096	default	kernel-recursion-limit	209.893	2769.922	deep recursion detected at depth 4096	smale-f2s-order-certify.txt
+tejasvi/smale6-six-bodies-generic-v4	84bbcf276d029fdf31375c4a21c6a7e136955e51	L6Check.F2S.Order	L6.F2S.Checks.f2s_order	certify	1	default	kernel-type-mismatch	7.484	1319.871	true = true does not typecheck against translated decision equation	smale-f2s-order-depth1.txt
+tejasvi/smale6-six-bodies-generic-v4	84bbcf276d029fdf31375c4a21c6a7e136955e51	L6Check.F2S.Order	L6.F2S.Checks.f2s_order	certify	64	16384	kernel-recursion-limit	32.904	2647.078	deep recursion detected at depth 64	smale-f2s-order-64.txt
+tejasvi/smale6-six-bodies-generic-v4	84bbcf276d029fdf31375c4a21c6a7e136955e51	L6Check.F2S.Order	L6.F2S.Checks.f2s_order	certify	4096	16384	kernel-recursion-limit	110.855	2666.004	deep recursion detected at depth 4096	smale-f2s-order-deep.txt

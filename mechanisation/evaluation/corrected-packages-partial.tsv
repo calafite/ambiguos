@@ -1,0 +1,5 @@
+repository	commit	toolchain	selection_evidence	status
+tejasvi/smale6-six-bodies-generic-v4	84bbcf276d029fdf31375c4a21c6a7e136955e51	lean/sections3-5:leanprover/lean4:v4.35.0-rc3	artifact loop facts	first-module-built
+emberian/minidregg	307b13ea0e6db15dde8cd39358ac4391f6decf62	pending	artifact loop facts	not-built
+strata-org/Strata	649cba18f6f7b01f25cabfe88c79a9371673e789	leanprover/lean4:v4.31.0	artifact loop facts	not-built
+pandaman64/lean-regex	32af6f33d80e1dad2b072da6981da58e92b08b9e	correctness:leanprover/lean4:v4.34.0-rc1	artifact blocked extrinsicFix; partial is reached but not necessarily run	built
