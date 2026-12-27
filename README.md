@@ -382,7 +382,7 @@ flowchart LR
 
 `ambiguos compile` loads imports, rejects unsolved goals, erases proof-only terms, and lints executable LIR. It lowers to ANF LCNF, lifts closures, prepares direct/tail/PAP calls, then runs bounded simplification, dictionary specialization, inlining, case-of-case, and dead-argument elimination. Native and LLVM targets retain declarations reachable from `main`, insert and independently lint reference-count operations, emit deterministic LLVM 21-compatible IR, and link against `rts/amb_rts.c`.
 
-The runtime uses tagged 64-bit values, canonical arbitrary-precision integers beyond the fixnum range, boxed floats and strings, constructors, PAPs, suspended IO, and checked `reset`/`reuse`. Borrowed-parameter inference, last-use ownership moves, ASan/UBSan fixtures, forced-sharing probes, and zero-live-object checks protect the native path. Intermediate emit flags are intended both for debugging and for keeping each compiler boundary independently inspectable.
+The runtime uses tagged 64-bit values, canonical arbitrary-precision integers beyond the fixnum range, boxed floats and strings, constructors, PAPs, suspended IO, and checked `reset`/`reuse`. Borrowed-parameter inference, last-use ownership moves, ASan/UBSan fixtures, forced-sharing probes, and zero-live-object checks protect the native path. Intermediate emit flags are intended both for debugging and for keeping each compiler boundary independently inspectable. Native float-to-string output uses the same shortest decimal text as `run`, including signed zero, infinities, NaN, subnormals, and extreme finite values.
 
 ### Trusted Core Status
 
