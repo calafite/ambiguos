@@ -2,7 +2,7 @@
 
 -- author: Walter Linhares
 -- created: 2026-12-07
--- modified: 2026-12-26
+-- modified: 2026-12-27
 
 module Core.Check (
     CoreError (..),
@@ -138,7 +138,8 @@ contractStuck env scope term = do
 {- | contract an operation applied to all the arguments it takes, as the
 elaborator's evaluator does. the arguments are reduced first and the operation
 fires only when every one is known, so an operation on an unknown term, a
-division by zero and a negative power stay as they are. the truth values are the
+division by zero has its specified result, while a negative power stays as it is.
+the truth values are the
 constructors of the boolean type the environment declares; with no such type
 there is nothing to produce and the operation stays as it is. a
 fold over the numbers below a literal is its start when there are none, and the

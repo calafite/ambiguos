@@ -1,17 +1,21 @@
+{-# LANGUAGE PatternSynonyms #-}
+
 -- author: Walter Linhares
 -- created: 2026-12-23
--- modified: 2026-12-25
+-- modified: 2026-12-27
 
 {- | the primitive operations the core computes.
 
 the elaborator evaluates an operation on known arguments while it checks a program, so a type that
 mentions one, such as an identity between the sum of two numbers and its value, is accepted there. the
 independent core must reach the same value or it would reject what the elaborator accepted. this module
-holds the pure rules for integers, natural numbers, truth values, characters and texts. an operation
-with no value, such as a division by zero or a negative power, has none here either and stays
-unevaluated. of the operations on floats only the change of the sign is computed, because it rounds
-nothing and a program writes a negative float with it. arrays are left out: the core gives them types and computes
-nothing with them.
+holds the pure rules for integers, natural numbers, truth values, characters and texts. integer division
+by zero returns zero and integer modulo by zero returns the dividend. non-finite float-to-integer
+conversions return zero, and invalid integer-to-character conversions return the null character. a
+negative power stays unevaluated. the core computes literal float division with IEEE semantics and no other
+float arithmetic except changing the sign. arrays are left out: the core gives them types and computes
+nothing with them. each rule below reduces only arguments whose primitive forms were read as literals by
+the core itself.
 -}
 module Core.Check.Primitive (
     ArgumentForm (..),
@@ -25,7 +29,7 @@ import AST (PrimOp (..))
 import Data.Maybe (isJust)
 import Data.Text (Text)
 import qualified Data.Text as Text
-import FloatLiteral (FloatLiteral, negatedFloat)
+import FloatLiteral (FloatLiteral, negatedFloat, pattern Ieee)
 import LiteralSemantics (characterFromCode, powerWithinBounds, productWithinBounds)
 
 -- | a known argument of an operation, or what an operation computes.
@@ -53,6 +57,9 @@ argumentForms :: PrimOp -> Maybe [ArgumentForm]
 argumentForms operation = case operation of
     IntNeg -> Just [IntegerForm]
     FloatNeg -> Just [FloatForm]
+    FloatDiv -> Just [FloatForm, FloatForm]
+    FloatToInt -> Just [FloatForm]
+    FloatTruncate -> Just [FloatForm]
     IntToChar -> Just [IntegerForm]
     IntToString -> Just [IntegerForm]
     NatToInt -> Just [NaturalForm]
@@ -77,17 +84,21 @@ isComputed operation = operation == IntFold || isJust (argumentForms operation)
 
 {- | the value of an operation on known arguments.
 
-division and remainder round toward minus infinity, as the elaborator's do. an
-operation applied to the wrong arguments, a division by zero, a negative power,
-a result that is too large and a character that does not exist have no value.
-a place outside a text has no character, and a part of a text that starts
-before or after it starts at its first or last end.
+division and remainder use the same integer quotient rule as the elaborator; division by zero returns
+zero and modulo by zero returns the dividend. negative powers and oversized results have no value.
+non-finite float-to-integer conversions return zero, and invalid character codes return the null
+character. a place outside a text has no character, and a text slice starts at the nearest end.
 -}
 primitiveOperation :: PrimOp -> [PrimitiveValue] -> Maybe PrimitiveValue
 primitiveOperation operation arguments = case (operation, arguments) of
     (IntNeg, [IntegerValue value]) -> Just (IntegerValue (negate value))
     (FloatNeg, [FloatValue value]) -> Just (FloatValue (negatedFloat value))
-    (IntToChar, [IntegerValue code]) -> CharacterValue <$> characterFromCode code
+    (FloatDiv, [FloatValue (Ieee left), FloatValue (Ieee right)]) -> Just (FloatValue (Ieee (left / right)))
+    (FloatToInt, [FloatValue (Ieee value)]) ->
+        Just (IntegerValue (if isNaN value || isInfinite value then 0 else round value))
+    (FloatTruncate, [FloatValue (Ieee value)]) ->
+        Just (IntegerValue (if isNaN value || isInfinite value then 0 else truncate value))
+    (IntToChar, [IntegerValue code]) -> Just (CharacterValue (maybe '\0' id (characterFromCode code)))
     (IntToString, [IntegerValue value]) -> Just (TextValue (Text.pack (show value)))
     (NatToInt, [IntegerValue count]) -> Just (IntegerValue count)
     (BoolEq, [BooleanValue left, BooleanValue right]) -> Just (BooleanValue (left == right))
@@ -114,8 +125,8 @@ integerOperation operation left right = case operation of
     IntAdd -> Just (IntegerValue (left + right))
     IntSub -> Just (IntegerValue (left - right))
     IntMul -> IntegerValue <$> productWithinBounds left right
-    IntDiv | right /= 0 -> Just (IntegerValue (left `div` right))
-    IntMod | right /= 0 -> Just (IntegerValue (left `mod` right))
+    IntDiv -> Just (IntegerValue (if right == 0 then 0 else left `div` right))
+    IntMod -> Just (IntegerValue (if right == 0 then left else left `mod` right))
     IntPow -> IntegerValue <$> powerWithinBounds left right
     IntEq -> Just (BooleanValue (left == right))
     IntNeq -> Just (BooleanValue (left /= right))

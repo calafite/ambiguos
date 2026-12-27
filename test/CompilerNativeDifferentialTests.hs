@@ -1,5 +1,9 @@
 {-# LANGUAGE OverloadedStrings #-}
 
+-- author: Walter Linhares
+-- created: 2026-12-08
+-- modified: 2026-12-27
+
 module CompilerNativeDifferentialTests (testCompilerNativeDifferential) where
 
 import AST (Expression (..), Identifier (..), Literal (..))
@@ -39,7 +43,7 @@ import System.Process (CreateProcess (..), proc, readCreateProcessWithExitCode)
 import Text.Read (readMaybe)
 import TypeChecker (Context (..), emptyContext)
 
--- | One heap-heavy program (lists, a tree, a shared array, a closure and boxed
+-- | one heap-heavy program (lists, a tree, a shared array, a closure and boxed
 -- strings, integers and floats) must give the same answer at eight stages: NbE,
 -- LIR, optimized LCNF, counted LCNF, the heap simulator with and without forced
 -- sharing, and the native executable with and without forced sharing.
@@ -48,6 +52,7 @@ testCompilerNativeDifferential = do
     runCorpus
     testLazyNatByRun
 
+-- | checks one source corpus at every representation and sharing mode.
 runCorpus :: IO ()
 runCorpus =
     (do
@@ -72,6 +77,10 @@ runCorpus =
         assert (workerClones workerStats >= 1 && workerRewrittenSites workerStats >= 1) ("the corpus has a specialized scalar call: " ++ show workerStats)
         assert (any (\declaration -> "affine$ww" `Text.isPrefixOf` unIdentifier (funName declaration) && null (funParams declaration)) (Map.elems (cmoduleDeclarations workers))) "an affine worker without parameters exists right after specialization"
         (reachable, counted) <- finishCounted mainName workers
+        nativeIr <- either (fail . ("native differential LLVM failed: " ++) . show) pure (renderLLVM counted)
+        assert
+            (all (`Text.isInfixOf` nativeIr) ["@amb_int_div", "@amb_int_mod", "@amb_float_div", "@amb_float_to_int", "@amb_float_truncate", "@amb_int_to_char"])
+            "native code calls the runtime integer division, float division, and conversions"
         let (normalHeap, forcedHeap) = simulateBoth counted mainName
         assert (normalHeap == simulateOnce defaultHeapOptions counted mainName && forcedHeap == simulateOnce defaultHeapOptions{heapForceShared = True} counted mainName) "heap simulation is deterministic"
         case (normalHeap, forcedHeap) of
@@ -94,7 +103,7 @@ runCorpus =
                 , nativeNormal
                 , nativeForced
                 ]
-        assert (observations == replicate 8 (Right 155)) ("all eight stages agree on 155: " ++ show observations)
+        assert (observations == replicate 8 (Right 160)) ("all eight stages agree on 160: " ++ show observations)
     )
         `finally` mapM_ removeIfPresent [sourcePath, llvmPath, binaryPath]
   where
@@ -159,8 +168,32 @@ runCorpus =
             , "bigPart :: Int"
             , "bigPart = primIntMod (primIntAdd 4611686018427387903 1) 97"
             , ""
+            , "bigZeroValue :: Int"
+            , "bigZeroValue = 1267650600228229401496703205376"
+            , ""
+            , "bigZeroDivide :: Int -> Int"
+            , "bigZeroDivide value = primIntDiv value 0"
+            , ""
+            , "bigZeroRemainder :: Int -> Int"
+            , "bigZeroRemainder value = primIntMod value 0"
+            , ""
+            , "bigZeroPart :: Int"
+            , "bigZeroPart = primIntAdd (if primIntEq (bigZeroDivide bigZeroValue) 0 then 1 else 0) (if primIntEq (bigZeroRemainder bigZeroValue) bigZeroValue then 1 else 0)"
+            , ""
+            , "zeroDivisionPart :: Int"
+            , "zeroDivisionPart = primIntDiv 7 0"
+            , ""
+            , "zeroRemainderPart :: Int"
+            , "zeroRemainderPart = primIntMod 7 0"
+            , ""
             , "floatPart :: Int"
-            , "floatPart = primFloatToInt (primFloatAdd 1.5 2.5)"
+            , "floatPart = primIntAdd (primFloatToInt (primFloatDiv 1.0 0.0)) (primIntAdd (primFloatToInt (primFloatDiv (primFloatNeg 1.0) 0.0)) (primFloatToInt (primFloatDiv 0.0 0.0)))"
+            , ""
+            , "truncatePart :: Int"
+            , "truncatePart = primIntAdd (primFloatTruncate (primFloatDiv 1.0 0.0)) (primIntAdd (primFloatTruncate (primFloatDiv (primFloatNeg 1.0) 0.0)) (primFloatTruncate (primFloatDiv 0.0 0.0)))"
+            , ""
+            , "characterPart :: Int"
+            , "characterPart = primCharToInt (primIntToChar 1114112)"
             , ""
             , "affine :: Int -> Int -> Int"
             , "affine factor x = primIntAdd (primIntMul factor x) factor"
@@ -169,9 +202,10 @@ runCorpus =
             , "scalarPart = affine 3 4"
             , ""
             , "main :: Int"
-            , "main = primIntAdd scalarPart (primIntAdd listPart (primIntAdd filterPart (primIntAdd treePart (primIntAdd arrayPart (primIntAdd closurePart (primIntAdd stringPart (primIntAdd bigPart floatPart)))))))"
+            , "main = primIntAdd scalarPart (primIntAdd listPart (primIntAdd filterPart (primIntAdd treePart (primIntAdd arrayPart (primIntAdd closurePart (primIntAdd stringPart (primIntAdd bigPart (primIntAdd zeroDivisionPart (primIntAdd zeroRemainderPart (primIntAdd bigZeroPart (primIntAdd floatPart (primIntAdd truncatePart characterPart))))))))))))"
             ]
 
+-- | checks lazy natural-number proofs through the native code pipeline.
 testLazyNatByRun :: IO ()
 testLazyNatByRun =
     (do
@@ -251,12 +285,15 @@ testLazyNatByRun =
             , "main = J Bool (hasAtLeast (Succ (Succ (Succ Zero))) (nonstandard Unit)) (\\_ _ -> Int) (case hasAtLeast (Succ (Succ (Succ Zero))) (nonstandard Unit) of { True -> 1; False -> 0 }) True has3"
             ]
 
+-- | turns one pipeline failure into a named test failure.
 stage :: Show e => String -> Either e a -> IO a
 stage name = either (\failure -> fail ("native differential " ++ name ++ " failed: " ++ show failure)) pure
 
+-- | runs one pass and discards its statistics after checking for failure.
 pass' :: Show e => (CModule -> Either e (CModule, stats)) -> String -> CModule -> IO CModule
 pass' run name cmodule = stage name (fmap fst (run cmodule))
 
+-- | lowers and specializes one lir module before later lcnf passes.
 optimizeToWorkers :: LModule -> IO (CModule, WorkerWrapperStats)
 optimizeToWorkers lir = do
     lowered <- stage "lowering" (lowerLIR lir)
@@ -271,6 +308,7 @@ optimizeToWorkers lir = do
             ]
     stage "worker specialization" (workerWrapperLCNF specialized)
 
+-- | optimizes one entry point, removes unreachable code, and inserts counts.
 finishCounted :: Identifier -> CModule -> IO (CModule, CModule)
 finishCounted mainName workers = do
     optimized <-
@@ -291,11 +329,13 @@ finishCounted mainName workers = do
     assert (lintRC counted == Right ()) "the counted module passes the RC lint"
     pure (reachable, counted)
 
+-- | evaluates one lcnf entry point and requires an integer result.
 evaluateLCNF :: Identifier -> CModule -> Either String Integer
 evaluateLCNF mainName cmodule = case evalLCNF cmodule mainName [] of
     Right (CValLit (LitInt value)) -> Right value
     other -> Left ("LCNF returned " ++ show other)
 
+-- | simulates one entry point with the supplied heap options.
 simulateOnce :: HeapOptions -> CModule -> Identifier -> Either String (Integer, HeapStats)
 simulateOnce options counted mainName = case simulateHeap options counted mainName [] of
     Right result -> case heapValue result of
@@ -303,10 +343,12 @@ simulateOnce options counted mainName = case simulateHeap options counted mainNa
         other -> Left ("the heap simulator returned " ++ show other)
     Left failure -> Left ("the heap simulator failed: " ++ show failure)
 
+-- | simulates one entry point with ordinary and forced sharing.
 simulateBoth :: CModule -> Identifier -> (Either String (Integer, HeapStats), Either String (Integer, HeapStats))
 simulateBoth counted mainName =
     (simulateOnce defaultHeapOptions counted mainName, simulateOnce defaultHeapOptions{heapForceShared = True} counted mainName)
 
+-- | builds and runs one native module with ordinary and forced sharing.
 runNative :: FilePath -> FilePath -> CModule -> IO (Either String Integer, Either String Integer)
 runNative llvmPath binaryPath counted = do
     llvm <- either (fail . ("native differential LLVM failed: " ++) . show) pure (renderLLVM counted)
@@ -332,9 +374,11 @@ runNative llvmPath binaryPath counted = do
     assert (forcedCode == ExitSuccess) ("the native executable exits cleanly under forced sharing: " ++ forcedErr)
     pure (nativeNormal, nativeForced)
 
+-- | removes one generated artifact when it exists.
 removeIfPresent :: FilePath -> IO ()
 removeIfPresent path = doesFileExist path >>= \exists -> when exists (removeFile path)
 
+-- | finds a required native tool or fails with its name.
 requireTool :: String -> IO FilePath
 requireTool name = do
     found <- findExecutable name

@@ -2,7 +2,7 @@
 
 -- author: Walter Linhares
 -- created: 2026-12-25
--- modified: 2026-12-25
+-- modified: 2026-12-27
 
 {- | every reader of a closed term finds the same value.
 
@@ -209,8 +209,8 @@ operators =
             [ (("primIntAdd", "+"), \a b -> Just (a + b))
             , (("primIntSub", "-"), \a b -> Just (a - b))
             , (("primIntMul", "*"), \a b -> if digits a + digits b > largest then Nothing else Just (a * b))
-            , (("primIntDiv", "/"), \a b -> if b == 0 then Nothing else Just (fst (roundedDown a b)))
-            , (("primIntMod", "%"), \a b -> if b == 0 then Nothing else Just (snd (roundedDown a b)))
+            , (("primIntDiv", "/"), \a b -> Just (if b == 0 then 0 else fst (roundedDown a b)))
+            , (("primIntMod", "%"), \a b -> Just (if b == 0 then a else snd (roundedDown a b)))
             , (("primIntPow", "^"), \a b -> if b < 0 || (abs a > 1 && digits a * b > largest) then Nothing else Just (power a b))
             ]
         , written <- [call (fst names), infixed (snd names)]

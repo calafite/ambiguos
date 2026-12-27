@@ -1,7 +1,7 @@
 /*
  * author: Walter Linhares
  * created: 2026-12-08
- * modified: 2026-12-18
+ * modified: 2026-12-27
  */
 /* runtime ABI for natively compiled Ambiguos programs: tagged values,
  * constructor and partial-application objects, and reference counting.
@@ -210,7 +210,8 @@ AmbVal amb_int_to_char(AmbVal value);
 
 /* integer primitives over arbitrary-precision integers. operands are borrowed
  * and results owned: a fixnum whenever the value fits, otherwise a boxed big
- * integer. division and modulo are floored and total: a zero divisor yields 0.
+ * integer. division is floored and modulo has the divisor's sign. both are
+ * total: a zero divisor yields a zero quotient and the dividend as remainder.
  * a negative exponent yields 0. */
 AmbVal amb_int_from_decimal(const char *digits, uint64_t length);
 AmbVal amb_int_add(AmbVal left, AmbVal right);

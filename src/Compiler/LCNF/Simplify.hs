@@ -2,7 +2,7 @@
 
 -- author: Walter Linhares
 -- created: 2026-12-08
--- modified: 2026-12-25
+-- modified: 2026-12-27
 
 {- | deterministic constant simplification of closed lcnf: pure primitives over
 constants are folded with the lir evaluator's own semantics, projections and
@@ -122,10 +122,11 @@ droppable value = case value of
     LValPrim (LPrimPure operation) _ -> isTotalNonTrapping operation
     _ -> False
 
+-- | says whether evaluating an operation on valid arguments cannot fail.
 isTotalNonTrapping :: PrimOp -> Bool
 isTotalNonTrapping operation = case operation of
-    IntDiv -> False
-    IntMod -> False
+    IntDiv -> True
+    IntMod -> True
     IntPow -> False
     FloatToInt -> False
     FloatTruncate -> False

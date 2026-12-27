@@ -2,8 +2,14 @@
 
 -- author: Walter Linhares
 -- created: 2026-12-23
--- modified: 2026-12-26
-module CorePrimitiveTests (testCorePrimitives) where
+-- modified: 2026-12-27
+module CorePrimitiveTests (
+    testCoreConversions,
+    testCoreFloatToInt,
+    testCoreFloatTruncate,
+    testCoreInvalidIntToChar,
+    testCorePrimitives,
+) where
 
 import AST (Identifier (..), Literal (..), PrimOp (..), PrimType (..), Visibility (..))
 import Core.Check (check, convertibleIn)
@@ -13,12 +19,13 @@ import qualified Data.Map.Strict as Map
 import qualified Data.Text as Text
 import Evaluation.Primitive (applyPrimOp)
 import Evaluation.Value (Value (..))
-import Support (assert)
+import Support (assert, floatLiteral)
 
 -- | the core computes the integer operations the elaborator computes, with the same results.
 testCorePrimitives :: IO ()
 testCorePrimitives = do
     testArithmetic
+    testCoreConversions
     testComparisons
     testStuckOperations
     testReduceInsideTerms
@@ -32,6 +39,14 @@ testArithmetic = do
     assert (agree (binary IntAdd 2 3) (int 5)) "two plus three is five"
     assert (agree (binary IntSub 2 5) (int (-3))) "two minus five is minus three"
     assert (agree (binary IntMul 4 6) (int 24)) "four times six is twenty four"
+    assert (agree (binary IntDiv 4 0) (int 0)) "division by zero is zero"
+    assert (not (agree (binary IntDiv 4 0) (int 1))) "division by zero is not one"
+    assert (check environment [] (reflexivity intType (int 0)) (identity intType (binary IntDiv 1 0) (int 0)) == Right ()) "the core accepts reflexivity for division by zero"
+    assert (check environment [] (reflexivity intType (int 1)) (identity intType (binary IntDiv 1 0) (int 1)) /= Right ()) "the core rejects reflexivity for a false division result"
+    assert (agree (binary IntMod 4 0) (int 4)) "modulo by zero is the dividend"
+    assert (not (agree (binary IntMod 4 0) (int 0))) "modulo by zero is not zero"
+    assert (check environment [] (reflexivity intType (int 4)) (identity intType (binary IntMod 4 0) (int 4)) == Right ()) "the core accepts reflexivity for modulo by zero"
+    assert (check environment [] (reflexivity intType (int 0)) (identity intType (binary IntMod 4 0) (int 0)) /= Right ()) "the core rejects reflexivity for a false modulo result"
     assert (agree (binary IntDiv 7 2) (int 3)) "seven divided by two is three"
     assert (agree (binary IntDiv (-7) 2) (int (-4))) "division rounds toward minus infinity"
     assert (agree (binary IntMod 7 4) (int 3)) "seven modulo four is three"
@@ -39,6 +54,57 @@ testArithmetic = do
     assert (agree (binary IntPow 2 10) (int 1024)) "two to the tenth is 1024"
     assert (agree (unary IntNeg 5) (int (-5))) "the negation of five is minus five"
     assert (not (agree (binary IntAdd 2 3) (int 6))) "two plus three is not six"
+
+-- | checks non-finite float-to-integer conversion in the core.
+testCoreFloatToInt :: IO ()
+testCoreFloatToInt = do
+    let nan = 0 / 0
+        positiveInfinity = 1 / 0
+        negativeInfinity = -1 / 0
+        converted = apply (PrimitiveOp FloatToInt)
+    assertCoreConversion "NaN from float division" intType (converted (floatBinary FloatDiv 0 0)) (int 0) (int 1)
+    assertCoreConversion "positive infinity from float division" intType (converted (floatBinary FloatDiv 1 0)) (int 0) (int 1)
+    assertCoreConversion "negative infinity from float division" intType (converted (floatBinary FloatDiv (-1) 0)) (int 0) (int 1)
+    assertCoreConversion "NaN to integer" intType (floatOperation FloatToInt nan) (int 0) (int 1)
+    assertCoreConversion "positive infinity to integer" intType (floatOperation FloatToInt positiveInfinity) (int 0) (int 1)
+    assertCoreConversion "negative infinity to integer" intType (floatOperation FloatToInt negativeInfinity) (int 0) (int 1)
+
+-- | checks that non-finite truncation becomes zero in the core.
+testCoreFloatTruncate :: IO ()
+testCoreFloatTruncate = do
+    let nan = 0 / 0
+        positiveInfinity = 1 / 0
+        negativeInfinity = -1 / 0
+    assertCoreConversion "NaN truncate" intType (floatOperation FloatTruncate nan) (int 0) (int 1)
+    assertCoreConversion "positive infinity truncate" intType (floatOperation FloatTruncate positiveInfinity) (int 0) (int 1)
+    assertCoreConversion "negative infinity truncate" intType (floatOperation FloatTruncate negativeInfinity) (int 0) (int 1)
+
+-- | checks that invalid integer codes become the null character in the core.
+testCoreInvalidIntToChar :: IO ()
+testCoreInvalidIntToChar = do
+    let nullCharacter = Literal (LitChar '\0')
+        invalidCodes = [0x110000, -1, 0xD800]
+    assert (agree (unary IntToChar 65) (Literal (LitChar 'A'))) "a valid character code keeps its character in the core"
+    mapM_
+        (\code -> assertCoreConversion "invalid integer to character" charType (unary IntToChar code) nullCharacter (Literal (LitChar 'a')))
+        invalidCodes
+
+-- | checks a conversion by reflexivity and rejects a false converted value.
+assertCoreConversion :: String -> Term -> Term -> Term -> Term -> IO ()
+assertCoreConversion label domain operation expected incorrect = do
+    let proof = reflexivity domain expected
+        correctType = identity domain operation expected
+        falseProof = reflexivity domain incorrect
+        falseType = identity domain operation incorrect
+    assert (check environment [] proof correctType == Right ()) (label ++ ": the core rejected the correct reflexivity proof")
+    assert (check environment [] falseProof falseType /= Right ()) (label ++ ": the core accepted a false reflexivity proof")
+
+-- | checks the core's total conversion rules for non-finite floats and invalid character codes.
+testCoreConversions :: IO ()
+testCoreConversions = do
+    testCoreFloatToInt
+    testCoreFloatTruncate
+    testCoreInvalidIntToChar
 
 -- | a comparison is equal to the constructor of the boolean it computes.
 testComparisons :: IO ()
@@ -55,10 +121,7 @@ testComparisons = do
 -- | an operation that has no value, or a term that is not a literal, stays unevaluated.
 testStuckOperations :: IO ()
 testStuckOperations = do
-    assert (not (agree (binary IntDiv 1 0) (int 0))) "division by zero stays stuck"
-    assert (not (agree (binary IntMod 1 0) (int 0))) "a remainder by zero stays stuck"
     assert (not (agree (binary IntPow 2 (-1)) (int 0))) "a negative power stays stuck"
-    assert (agree (binary IntDiv 1 0) (binary IntDiv 1 0)) "a stuck operation equals itself"
     assert (not (agree (op2 IntAdd (Global (DefinitionRef (Identifier "unknown"))) (int 3)) (int 3))) "an unknown term is not computed"
 
 -- | computed values are used where a type or a case needs them.
@@ -135,6 +198,10 @@ int = Literal . LitInt
 intType :: Term
 intType = PrimitiveType PTInt
 
+-- | the character type.
+charType :: Term
+charType = PrimitiveType PTChar
+
 -- | apply a term to one explicit argument.
 apply :: Term -> Term -> Term
 apply = Application Explicit
@@ -147,9 +214,18 @@ op2 operation left right = apply (apply (PrimitiveOp operation) left) right
 binary :: PrimOp -> Integer -> Integer -> Term
 binary operation left right = op2 operation (int left) (int right)
 
+-- | applies a float operation to two literal arguments.
+floatBinary :: PrimOp -> Double -> Double -> Term
+floatBinary operation left right =
+    op2 operation (Literal (floatLiteral left)) (Literal (floatLiteral right))
+
 -- | an operation applied to one integer literal.
 unary :: PrimOp -> Integer -> Term
 unary operation = apply (PrimitiveOp operation) . int
+
+-- | an operation applied to one floating-point literal.
+floatOperation :: PrimOp -> Double -> Term
+floatOperation operation value = apply (PrimitiveOp operation) (Literal (floatLiteral value))
 
 -- | the identity type between two terms of one type.
 identity :: Term -> Term -> Term -> Term

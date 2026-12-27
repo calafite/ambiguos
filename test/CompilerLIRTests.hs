@@ -2,7 +2,7 @@
 
 -- author: Walter Linhares
 -- created: 2026-12-07
--- modified: 2026-12-25
+-- modified: 2026-12-27
 
 module CompilerLIRTests (testCompilerLIR) where
 
@@ -144,7 +144,8 @@ testEvaluator = do
     assert (evaluates (prim IntDiv [int (-7), int 3]) == lit (LitInt (-3))) "floored division"
     assert (evaluates (prim IntMod [int (-7), int 3]) == lit (LitInt 2)) "floored modulo"
     assert (evaluates (prim IntDiv [int 5, int 0]) == lit (LitInt 0)) "division by zero"
-    assert (evaluates (prim IntMod [int 5, int 0]) == lit (LitInt 0)) "modulo by zero"
+    assert (evaluates (prim IntMod [int 5, int 0]) == lit (LitInt 5)) "modulo by zero returns the dividend"
+    assert (evaluates (prim IntMod [int (-7), int 0]) == lit (LitInt (-7))) "negative modulo by zero returns the dividend"
     assert (evaluates (prim IntPow [int 2, int (-1)]) == lit (LitInt 0)) "negative exponent"
     assert (evaluates (prim IntPow [int 2, int 10]) == lit (LitInt 1024)) "power"
     assert (evaluates (prim IntToChar [int (-1)]) == lit (LitChar '\0')) "invalid char"

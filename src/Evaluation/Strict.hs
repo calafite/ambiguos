@@ -3,7 +3,7 @@
 
 -- author: Walter Linhares
 -- created: 2026-12-16
--- modified: 2026-12-26
+-- modified: 2026-12-27
 
 module Evaluation.Strict (
     StrictValue (..),
@@ -832,10 +832,6 @@ applyStrictPrimOp operation args
             Just n -> pure (SValLit (LitInt n))
             Nothing -> throwStrict (StrictRuntimeError "primNatToInt: expected Nat")
         (IntNeg, [SValLit (LitInt a)]) -> pure (SValLit (LitInt (-a)))
-        (IntDiv, [SValLit (LitInt _), SValLit (LitInt 0)]) ->
-            throwStrict (StrictRuntimeError "primIntDiv: division by zero")
-        (IntMod, [SValLit (LitInt _), SValLit (LitInt 0)]) ->
-            throwStrict (StrictRuntimeError "primIntMod: division by zero")
         (IntPow, [SValLit (LitInt _), SValLit (LitInt b)])
             | b < 0 ->
                 throwStrict (StrictRuntimeError "primIntPow: negative exponent")
@@ -860,17 +856,14 @@ applyStrictPrimOp operation args
         (_, [SValLit (LitFloat (Ieee a))])
             | Just result <- floatUnaryStrict operation a -> pure result
         (IntToFloat, [SValLit (LitInt a)]) -> pure (SValLit (LitFloat (Ieee (fromInteger a))))
-        (FloatToInt, [SValLit (LitFloat (Ieee a))])
-            | isNaN a || isInfinite a -> throwStrict (StrictRuntimeError "primFloatToInt: non-finite Float")
-            | otherwise -> pure (SValLit (LitInt (round a)))
-        (FloatTruncate, [SValLit (LitFloat (Ieee a))])
-            | isNaN a || isInfinite a -> throwStrict (StrictRuntimeError "primFloatTruncate: non-finite Float")
-            | otherwise -> pure (SValLit (LitInt (truncate a)))
+        (FloatToInt, [SValLit (LitFloat (Ieee value))]) ->
+            pure (SValLit (LitInt (if isNaN value || isInfinite value then 0 else round value)))
+        (FloatTruncate, [SValLit (LitFloat (Ieee value))]) ->
+            pure (SValLit (LitInt (if isNaN value || isInfinite value then 0 else truncate value)))
         (CharEq, [SValLit (LitChar a), SValLit (LitChar b)]) -> pure (boolVal (a == b))
         (CharToInt, [SValLit (LitChar c)]) -> pure (SValLit (LitInt (fromIntegral (fromEnum c))))
-        (IntToChar, [SValLit (LitInt n)])
-            | Just character <- characterFromCode n -> pure (SValLit (LitChar character))
-            | otherwise -> throwStrict (StrictRuntimeError "primIntToChar: code point out of range")
+        (IntToChar, [SValLit (LitInt code)]) ->
+            pure (SValLit (LitChar (maybe '\0' id (characterFromCode code))))
         (IntToString, [SValLit (LitInt n)]) -> pure (SValLit (LitString (Text.pack (show n))))
         (FloatToString, [SValLit (LitFloat (Ieee n))]) -> pure (SValLit (LitString (Text.pack (show n))))
         (CharToString, [SValLit (LitChar c)]) -> pure (SValLit (LitString (Text.singleton c)))
@@ -923,12 +916,13 @@ applyStrictPrimOp operation args
   where
     boolVal True = SValCon (Identifier "True") []
     boolVal False = SValCon (Identifier "False") []
+    -- | computes an integer operation and preserves bounded-result failures.
     intBinaryStrict op a b = case op of
         IntAdd -> Just (SValLit (LitInt (a + b)))
         IntSub -> Just (SValLit (LitInt (a - b)))
         IntMul -> SValLit . LitInt <$> productWithinBounds a b
-        IntDiv -> Just (SValLit (LitInt (a `div` b)))
-        IntMod -> Just (SValLit (LitInt (a `mod` b)))
+        IntDiv -> Just (SValLit (LitInt (if b == 0 then 0 else a `div` b)))
+        IntMod -> Just (SValLit (LitInt (if b == 0 then a else a `mod` b)))
         IntPow -> SValLit . LitInt <$> powerWithinBounds a b
         IntEq -> Just (boolVal (a == b))
         IntNeq -> Just (boolVal (a /= b))

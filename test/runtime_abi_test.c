@@ -1,7 +1,7 @@
 /*
  * author: Walter Linhares
  * created: 2026-12-08
- * modified: 2026-12-25
+ * modified: 2026-12-27
  */
 #include "amb_rts.h"
 
@@ -11,11 +11,13 @@
 #include <stdlib.h>
 #include <string.h>
 
+/* adds the saved first argument to one final argument for the pap tests. */
 static AmbVal add_slow(AmbPap *pap, AmbVal argument) {
     assert(pap->n_args == 1 && pap->arity == 2);
     return amb_fixnum(amb_unfixnum(pap->args[0]) + amb_unfixnum(argument));
 }
 
+/* checks the tagged value layout and releases its allocated constructor. */
 static void test_layout(void) {
     assert(sizeof(AmbObj) == 8);
     assert(sizeof(AmbVal) == sizeof(void *));
@@ -25,6 +27,7 @@ static void test_layout(void) {
     amb_dec(object);
 }
 
+/* checks the immediate representation across the fixnum boundary values. */
 static void test_fixnums(void) {
     int64_t samples[] = {AMB_FIXNUM_MIN, AMB_FIXNUM_MAX, -1, 0, 1, 42, -42};
     for (size_t index = 0; index < sizeof samples / sizeof samples[0]; index++) {
@@ -36,6 +39,7 @@ static void test_fixnums(void) {
     }
 }
 
+/* checks the immediate tags for constructors and valid characters. */
 static void test_immediates(void) {
     uint16_t tags[] = {0, 1, 65535};
     for (size_t index = 0; index < 3; index++) {
@@ -59,6 +63,7 @@ static void test_immediates(void) {
     assert(!amb_is_heap(0));
 }
 
+/* checks that nullary constructors do not allocate heap objects. */
 static void test_nullary_allocates_nothing(void) {
     uint64_t allocs = amb_total_allocs();
     uint64_t live = amb_live_objects();
@@ -69,6 +74,7 @@ static void test_nullary_allocates_nothing(void) {
     assert(amb_total_allocs() == allocs && amb_live_objects() == live);
 }
 
+/* checks constructor allocation counts and reference ownership. */
 static void test_constructor_counting(void) {
     uint64_t live = amb_live_objects();
     AmbVal object = amb_alloc_con(3, 2);
@@ -86,6 +92,7 @@ static void test_constructor_counting(void) {
     assert(amb_live_objects() == live);
 }
 
+/* checks that nested values release their owned children exactly once. */
 static void test_nested_ownership(void) {
     uint64_t live = amb_live_objects();
     AmbVal child = amb_alloc_con(1, 1);
@@ -98,6 +105,7 @@ static void test_nested_ownership(void) {
     assert(amb_live_objects() == live);
 }
 
+/* checks the lifetime rules for immortal runtime values. */
 static void test_immortal(void) {
     uint64_t live = amb_live_objects();
     AmbVal object = amb_alloc_con(1, 1);
@@ -112,6 +120,7 @@ static void test_immortal(void) {
     assert(amb_live_objects() == live);
 }
 
+/* checks partial application, extension, and result ownership. */
 static void test_pap(void) {
     uint64_t live = amb_live_objects();
     AmbVal captured = amb_alloc_con(4, 1);
@@ -134,11 +143,13 @@ static void test_pap(void) {
     assert(amb_live_objects() == live);
 }
 
+/* checks an integer result and releases its owned value. */
 static void expect_int(AmbVal value, int64_t expected) {
     assert(amb_is_fixnum(value));
     assert(amb_unfixnum(value) == expected);
 }
 
+/* checks constructor field access and rejects invalid access. */
 static void test_constructor_access(void) {
     uint64_t live = amb_live_objects();
     assert(amb_value_tag(amb_nullary(9)) == 9);
@@ -160,6 +171,7 @@ static void test_constructor_access(void) {
     assert(amb_live_objects() == live);
 }
 
+/* checks basic integer arithmetic and result ownership. */
 static void test_arithmetic(void) {
     expect_int(amb_int_add(amb_fixnum(2), amb_fixnum(3)), 5);
     expect_int(amb_int_add(amb_fixnum(AMB_FIXNUM_MAX), amb_fixnum(-1)), AMB_FIXNUM_MAX - 1);
@@ -175,6 +187,7 @@ static void test_arithmetic(void) {
     expect_int(amb_int_neg(amb_fixnum(0)), 0);
 }
 
+/* checks quotient and remainder results for small and large signed integers. */
 static void test_division(void) {
     struct { int64_t a, b, quotient, remainder; } table[] = {
         {7, 3, 2, 1},   {-7, 3, -3, 2}, {7, -3, -3, -2}, {-7, -3, 2, -1},
@@ -189,11 +202,19 @@ static void test_division(void) {
         expect_int(amb_int_mod(amb_fixnum(table[index].a), amb_fixnum(table[index].b)), table[index].remainder);
     }
     expect_int(amb_int_div(amb_fixnum(5), amb_fixnum(0)), 0);
-    expect_int(amb_int_mod(amb_fixnum(5), amb_fixnum(0)), 0);
+    expect_int(amb_int_mod(amb_fixnum(5), amb_fixnum(0)), 5);
     expect_int(amb_int_div(amb_fixnum(-5), amb_fixnum(0)), 0);
+    expect_int(amb_int_mod(amb_fixnum(-5), amb_fixnum(0)), -5);
     expect_int(amb_int_mod(amb_fixnum(AMB_FIXNUM_MIN), amb_fixnum(-1)), 0);
+    AmbVal large = amb_int_pow(amb_fixnum(2), amb_fixnum(100));
+    expect_int(amb_int_div(large, amb_fixnum(0)), 0);
+    AmbVal large_remainder = amb_int_mod(large, amb_fixnum(0));
+    assert(amb_int_eq(large_remainder, large) == amb_bool(true));
+    amb_dec(large_remainder);
+    amb_dec(large);
 }
 
+/* checks integer powers, including zero and negative exponents. */
 static void test_power(void) {
     expect_int(amb_int_pow(amb_fixnum(2), amb_fixnum(10)), 1024);
     expect_int(amb_int_pow(amb_fixnum(-2), amb_fixnum(3)), -8);
@@ -209,6 +230,7 @@ static void test_power(void) {
     expect_int(amb_int_pow(amb_fixnum(-2), amb_fixnum(61)), -((int64_t)1 << 61));
 }
 
+/* checks integer and scalar comparison results. */
 static void test_comparisons(void) {
     AmbVal low = amb_fixnum(-3);
     AmbVal high = amb_fixnum(4);
@@ -221,12 +243,14 @@ static void test_comparisons(void) {
     assert(amb_int_lt(amb_fixnum(AMB_FIXNUM_MIN), amb_fixnum(AMB_FIXNUM_MAX)) == amb_bool(true));
 }
 
+/* checks a float result and releases its owned value. */
 static void expect_float(AmbVal value, double expected) {
     double actual = amb_float_value(value);
     assert(fabs(actual - expected) < 1e-12);
     amb_dec(value);
 }
 
+/* checks floating operations and conversions at their boundaries. */
 static void test_floats(void) {
     uint64_t live = amb_live_objects();
     AmbVal one = amb_float_new(1.5);
@@ -274,6 +298,9 @@ static void test_floats(void) {
         amb_dec(number);
     }
     assert(amb_float_to_int(infinite) == amb_fixnum(0) && amb_float_truncate(infinite) == amb_fixnum(0));
+    AmbVal negative_infinite = amb_float_neg(infinite);
+    assert(isinf(amb_float_value(negative_infinite)) && amb_float_value(negative_infinite) < 0);
+    assert(amb_float_to_int(negative_infinite) == amb_fixnum(0) && amb_float_truncate(negative_infinite) == amb_fixnum(0));
     assert(amb_float_to_int(not_a_number) == amb_fixnum(0) && amb_float_truncate(not_a_number) == amb_fixnum(0));
 
     amb_dec(one);
@@ -281,21 +308,25 @@ static void test_floats(void) {
     amb_dec(zero);
     amb_dec(negative_zero);
     amb_dec(infinite);
+    amb_dec(negative_infinite);
     amb_dec(not_a_number);
     amb_dec(four);
     assert(amb_live_objects() == live);
 }
 
+/* creates an owned runtime text from a null-terminated literal. */
 static AmbVal text(const char *literal) {
     return amb_string_new(literal, (uint64_t)strlen(literal));
 }
 
+/* checks a text result and releases its owned value. */
 static void expect_text(AmbVal value, const char *expected) {
     assert(amb_string_byte_len(value) == strlen(expected));
     assert(memcmp(amb_string_data(value), expected, strlen(expected)) == 0);
     amb_dec(value);
 }
 
+/* builds an owned list of characters from code points. */
 static AmbVal char_list(const uint32_t *points, size_t count) {
     AmbVal list = amb_nullary(0);
     for (size_t index = count; index > 0; index--) {
@@ -307,6 +338,7 @@ static AmbVal char_list(const uint32_t *points, size_t count) {
     return list;
 }
 
+/* checks string operations and their list-compatible behavior. */
 static void test_strings(void) {
     uint64_t live = amb_live_objects();
     uint64_t allocs = amb_total_allocs();
@@ -432,16 +464,19 @@ static void test_strings(void) {
     (void)live;
 }
 
+/* returns unit after checking the suspended action argument. */
 static AmbVal unit_action_slow(AmbPap *pap, AmbVal argument) {
     (void)pap;
     (void)argument;
     return amb_nullary(0);
 }
 
+/* supplies the entry point used by the runtime action runner. */
 static AmbVal unit_action_entry(void) {
     return amb_alloc_pap(NULL, unit_action_slow, 1, 0, NULL);
 }
 
+/* checks the runtime action protocol and its output effects. */
 static void test_effects(void) {
     const char *path = "/tmp/ambiguos-rts-io-roundtrip.bin";
     const char *input = "/tmp/ambiguos-rts-io-input.txt";
@@ -487,6 +522,7 @@ static void test_effects(void) {
     assert(remove(input) == 0);
 }
 
+/* checks that reset reuses storage without retaining live objects. */
 static void test_reset_reuse(void) {
     int share = getenv("AMB_RTS_FORCE_SHARE") != NULL;
     uint64_t live = amb_live_objects();
@@ -551,16 +587,19 @@ static void test_reset_reuse(void) {
     assert(amb_reuse_misses() - misses == (share ? 9u : 7u));
 }
 
+/* parses a decimal integer and returns its owned runtime value. */
 static AmbVal decimal(const char *digits) {
     return amb_int_from_decimal(digits, (uint64_t)strlen(digits));
 }
 
+/* checks a big integer result and releases its owned value. */
 static void expect_integer(AmbVal value, const char *expected) {
     AmbVal text_value = amb_int_to_string(value);
     expect_text(text_value, expected);
     amb_dec(value);
 }
 
+/* checks arbitrary-precision arithmetic and signed division results. */
 static void test_big_integers(void) {
     uint64_t live = amb_live_objects();
     const char *minimum = "-4611686018427387904";
@@ -632,7 +671,10 @@ static void test_big_integers(void) {
     expect_integer(amb_int_mod(dividend, negative_divisor), "-240740740740740740776");
     expect_integer(amb_int_div(negative_dividend, negative_divisor), "-333333333333333333325555555555555555555737037037037037037033");
     expect_integer(amb_int_mod(negative_dividend, negative_divisor), "-59259259259259259231");
-    assert(amb_int_div(dividend, amb_fixnum(0)) == amb_fixnum(0) && amb_int_mod(dividend, amb_fixnum(0)) == amb_fixnum(0));
+    assert(amb_int_div(dividend, amb_fixnum(0)) == amb_fixnum(0));
+    expect_integer(amb_int_mod(dividend, amb_fixnum(0)), "-100000000000000000000000000000000000000000000000000000000000000000000000000000000");
+    assert(amb_int_div(amb_fixnum(-7), amb_fixnum(0)) == amb_fixnum(0));
+    assert(amb_int_mod(amb_fixnum(-7), amb_fixnum(0)) == amb_fixnum(-7));
     AmbVal power = amb_int_pow(two, amb_fixnum(200));
     AmbVal half = amb_int_pow(two, amb_fixnum(100));
     expect_integer(amb_int_div(power, half), "1267650600228229401496703205376");
@@ -677,6 +719,7 @@ static void test_big_integers(void) {
     assert(amb_live_objects() == live);
 }
 
+/* checks multi-limb arithmetic against fixed decimal oracle values. */
 static void test_multi_limb_oracles(void) {
     static const char *const table[][7] = {
         {"123456789012345678901234567890123456789", "987654321098765432109876543210987654321",
@@ -711,6 +754,7 @@ static void test_multi_limb_oracles(void) {
     }
 }
 
+/* adds three stored arguments for the heap argument tests. */
 static AmbVal sum3_slow(AmbPap *pap, AmbVal argument) {
     if (amb_pap_count(pap) == 2) {
         return amb_fixnum(amb_unfixnum(amb_pap_arg(pap, 0)) + amb_unfixnum(amb_pap_arg(pap, 1)) + amb_unfixnum(argument));
@@ -718,6 +762,7 @@ static AmbVal sum3_slow(AmbPap *pap, AmbVal argument) {
     return amb_pap_extend(pap, argument);
 }
 
+/* checks partial applications whose saved argument is a heap value. */
 static void test_pap_heap_argument(void) {
     uint64_t live = amb_live_objects();
     AmbVal ternary = amb_alloc_pap(NULL, sum3_slow, 3, 0, NULL);
@@ -731,6 +776,7 @@ static void test_pap_heap_argument(void) {
     assert(amb_live_objects() == live);
 }
 
+/* checks extension and ownership when a partial application is copied. */
 static void test_pap_extension(int free_original_first) {
     uint64_t live = amb_live_objects();
     AmbVal heap = amb_alloc_con(2, 1);
@@ -770,16 +816,19 @@ static void test_pap_extension(int free_original_first) {
     assert(amb_live_objects() == live);
 }
 
+/* reads the reference count of a heap object for ownership assertions. */
 static uint32_t rc_of(AmbVal value) {
     return ((AmbObj *)value)->rc;
 }
 
+/* creates a child object with one owned integer field. */
 static AmbVal make_child(int64_t number) {
     AmbVal child = amb_alloc_con(1, 1);
     amb_con_set(child, 0, amb_fixnum(number));
     return child;
 }
 
+/* checks array allocation, access, mutation, and bounds failures. */
 static void test_arrays(void) {
     uint64_t live = amb_live_objects();
 
@@ -881,6 +930,7 @@ static void test_arrays(void) {
     assert(amb_live_objects() == live);
 }
 
+/* checks scalar and natural-number runtime primitives. */
 static void test_scalar_and_nat_primitives(void) {
     uint64_t live = amb_live_objects();
 
@@ -912,6 +962,7 @@ static void test_scalar_and_nat_primitives(void) {
     assert(amb_live_objects() == live);
 }
 
+/* checks that freeing a deep value does not consume the C stack. */
 static void test_deep_stack_safe_free(void) {
     uint64_t live = amb_live_objects();
 
@@ -942,6 +993,23 @@ static void test_deep_stack_safe_free(void) {
     assert(amb_live_objects() == live);
 }
 
+/* checks that invalid integer character codes become the null character. */
+static void test_invalid_character_codes(void) {
+    assert(amb_int_to_char(amb_fixnum(-1)) == amb_char(0));
+    assert(amb_int_to_char(amb_fixnum(0x110000)) == amb_char(0));
+    assert(amb_int_to_char(amb_fixnum(0xD800)) == amb_char(0));
+    AmbVal big_code = amb_int_from_decimal("4611686018427387904", 19);
+    assert(amb_int_to_char(big_code) == amb_char(0));
+    amb_dec(big_code);
+    AmbVal large_code = amb_int_from_decimal("123456789012345678901234567890", 30);
+    assert(amb_int_to_char(large_code) == amb_char(0));
+    amb_dec(large_code);
+    AmbVal negative_code = amb_int_from_decimal("-123456789012345678901234567890", 31);
+    assert(amb_int_to_char(negative_code) == amb_char(0));
+    amb_dec(negative_code);
+}
+
+/* triggers one invalid runtime operation selected by a test mode. */
 static int abort_mode(const char *mode) {
     AmbVal one = amb_array_new(amb_fixnum(1), amb_fixnum(0));
     if (strcmp(mode, "array-get-negative") == 0) {
@@ -962,22 +1030,19 @@ static int abort_mode(const char *mode) {
         amb_char_eq(amb_fixnum(65), amb_char('A'));
     } else if (strcmp(mode, "char-to-int-wrong-kind") == 0) {
         amb_char_to_int(amb_nullary(0));
-    } else if (strcmp(mode, "int-to-char-negative") == 0) {
-        amb_int_to_char(amb_fixnum(-1));
-    } else if (strcmp(mode, "int-to-char-high") == 0) {
-        amb_int_to_char(amb_fixnum(0x110000));
-    } else if (strcmp(mode, "int-to-char-surrogate") == 0) {
-        amb_int_to_char(amb_fixnum(0xD800));
-    } else if (strcmp(mode, "int-to-char-bigint") == 0) {
-        amb_int_to_char(amb_int_from_decimal("4611686018427387904", 19));
     } else if (strcmp(mode, "int-to-char-wrong-kind") == 0) {
         amb_int_to_char(amb_char('a'));
     }
     return 3;
 }
 
+/* runs the runtime checks and returns success only when ownership is drained. */
 int main(int argc, char **argv) {
     if (argc > 1) {
+        if (strcmp(argv[1], "invalid-int-to-char") == 0) {
+            test_invalid_character_codes();
+            return 0;
+        }
         return abort_mode(argv[1]);
     }
     test_layout();
@@ -1004,6 +1069,7 @@ int main(int argc, char **argv) {
     test_pap_extension(0);
     test_arrays();
     test_scalar_and_nat_primitives();
+    test_invalid_character_codes();
     test_deep_stack_safe_free();
     assert(amb_live_objects() == 0);
     assert(amb_run_main(unit_action_entry) == 0);

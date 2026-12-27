@@ -3,7 +3,7 @@
 
 -- author: Walter Linhares
 -- created: 2026-11-29
--- modified: 2026-12-25
+-- modified: 2026-12-27
 module Evaluation.Primitive
     ( primitiveArity
     , primitiveVisibilities
@@ -98,6 +98,9 @@ a longer fold stays as it is, since the kernel counts no steps. a run has its ow
 maxFoldRounds :: Integer
 maxFoldRounds = 1000000
 
+{- | computes a primitive over literal semantic arguments when its rule is defined.
+unknown values stay as the original primitive so later evaluation can inspect them.
+-}
 applyPrimOp :: (Value -> Value -> Value) -> PrimOp -> [Value] -> Value
 applyPrimOp applyValue operation args = case (operation, map unwrapGlued args) of
     (NatToInt, [natVal]) ->
@@ -144,15 +147,18 @@ applyPrimOp applyValue operation args = case (operation, map unwrapGlued args) o
             element
     (CharEq, [VLit (LitChar a), VLit (LitChar b)]) -> boolValue (a == b)
     (IntToFloat, [VLit (LitInt a)]) -> VLit (LitFloat (Ieee (fromInteger a)))
-    (FloatToInt, [VLit (LitFloat (Ieee a))]) | not (isNaN a || isInfinite a) -> VLit (LitInt (round a))
-    (FloatTruncate, [VLit (LitFloat (Ieee a))]) | not (isNaN a || isInfinite a) -> VLit (LitInt (truncate a))
+    (FloatToInt, [VLit (LitFloat (Ieee value))]) ->
+        VLit (LitInt (if isNaN value || isInfinite value then 0 else round value))
+    (FloatTruncate, [VLit (LitFloat (Ieee value))]) ->
+        VLit (LitInt (if isNaN value || isInfinite value then 0 else truncate value))
     (IntToString, [VLit (LitInt n)]) -> VLit (LitString (Text.pack (show n)))
     (FloatToString, [VLit (LitFloat (Ieee n))]) -> VLit (LitString (Text.pack (show n)))
     (CharToString, [VLit (LitChar c)]) -> VLit (LitString (Text.singleton c))
     (StringLength, [str])
         | Just s <- valueToText str -> VLit (LitInt (fromIntegral (Text.length s)))
     (CharToInt, [VLit (LitChar c)]) -> VLit (LitInt (fromIntegral (fromEnum c)))
-    (IntToChar, [VLit (LitInt n)]) | Just character <- characterFromCode n -> VLit (LitChar character)
+    (IntToChar, [VLit (LitInt code)]) ->
+        VLit (LitChar (maybe '\0' id (characterFromCode code)))
     (StringToList, [str])
         | Just s <- valueToText str -> textToList s
     (ListToString, [str])
@@ -161,12 +167,13 @@ applyPrimOp applyValue operation args = case (operation, map unwrapGlued args) o
   where
     boolValue True = VCon (Identifier "True") []
     boolValue False = VCon (Identifier "False") []
+    -- | computes an integer operation and preserves bounded-result failures.
     intBinary op a b = case op of
         IntAdd -> Just (VLit (LitInt (a + b)))
         IntSub -> Just (VLit (LitInt (a - b)))
         IntMul -> VLit . LitInt <$> productWithinBounds a b
-        IntDiv | b /= 0 -> Just (VLit (LitInt (a `div` b)))
-        IntMod | b /= 0 -> Just (VLit (LitInt (a `mod` b)))
+        IntDiv -> Just (VLit (LitInt (if b == 0 then 0 else a `div` b)))
+        IntMod -> Just (VLit (LitInt (if b == 0 then a else a `mod` b)))
         IntPow -> VLit . LitInt <$> powerWithinBounds a b
         IntEq -> Just (boolValue (a == b))
         IntNeq -> Just (boolValue (a /= b))

@@ -3,7 +3,7 @@
 
 -- author: Walter Linhares
 -- created: 2026-12-07
--- modified: 2026-12-25
+-- modified: 2026-12-27
 
 {- | a pure call-by-value reference evaluator for 'Compiler.LIR'. it is
 independent of "Evaluation" and shares total primitive semantics. io primitives
@@ -163,6 +163,9 @@ eval lmodule globals = go
 lookupConstructor :: LModule -> Identifier -> Either EvalError LConTag
 lookupConstructor lmodule name = maybe (Left (MissingConstructor name)) Right (Map.lookup name (lmoduleConstructors lmodule))
 
+{- | applies one LIR primitive to its evaluated arguments.
+unsupported effects and malformed values return an error instead of fabricating a result.
+-}
 applyPrimitive :: LModule -> LPrimOp -> [LValue] -> Either EvalError LValue
 applyPrimitive lmodule primitive values = case primitive of
     LPrimIO _ -> Left (UnsupportedPrimitive primitive)
@@ -204,6 +207,7 @@ applyPrimitive lmodule primitive values = case primitive of
     text = literal . LitString
     boolean flag = (\tag -> LValCon tag []) <$> lookupConstructor lmodule (Identifier (if flag then "True" else "False"))
 
+    -- | computes one pure primitive when its lir arguments have matching forms.
     pureOperation operation = case (operation, values) of
         (NatToInt, [natural]) -> maybe mismatch (literal . LitInt) (naturalValue 0 natural)
         (IntNeg, [LValLit (LitInt a)]) -> literal (LitInt (negate a))
@@ -211,7 +215,7 @@ applyPrimitive lmodule primitive values = case primitive of
         (IntSub, [LValLit (LitInt a), LValLit (LitInt b)]) -> literal (LitInt (a - b))
         (IntMul, [LValLit (LitInt a), LValLit (LitInt b)]) -> literal (LitInt (a * b))
         (IntDiv, [LValLit (LitInt a), LValLit (LitInt b)]) -> literal (LitInt (if b == 0 then 0 else a `div` b))
-        (IntMod, [LValLit (LitInt a), LValLit (LitInt b)]) -> literal (LitInt (if b == 0 then 0 else a `mod` b))
+        (IntMod, [LValLit (LitInt a), LValLit (LitInt b)]) -> literal (LitInt (if b == 0 then a else a `mod` b))
         (IntPow, [LValLit (LitInt a), LValLit (LitInt b)]) -> literal (LitInt (power a b))
         (IntEq, [LValLit (LitInt a), LValLit (LitInt b)]) -> boolean (a == b)
         (IntNeq, [LValLit (LitInt a), LValLit (LitInt b)]) -> boolean (a /= b)

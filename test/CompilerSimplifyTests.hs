@@ -2,7 +2,7 @@
 
 -- author: Walter Linhares
 -- created: 2026-12-08
--- modified: 2026-12-25
+-- modified: 2026-12-27
 
 module CompilerSimplifyTests (testCompilerSimplify) where
 
@@ -17,21 +17,27 @@ import qualified Data.Map.Strict as Map
 import qualified Data.Text as Text
 import Support (assert, floatLiteral)
 
+-- | creates one local variable id from its numeric index.
 var :: Int -> VarId
 var = VarId
 
+-- | creates a boxed parameter with one local variable id.
 param :: Int -> Param
 param n = Param (var n) RBoxed False
 
+-- | refers to one local variable by its numeric index.
 local :: Int -> Arg
 local = AVar . var
 
+-- | wraps an integer as a literal argument.
 lit :: Integer -> Arg
 lit = ALit . LitInt
 
+-- | creates one identifier from its source text.
 ident :: String -> Identifier
 ident = Identifier . Text.pack
 
+-- | the constructor tags used by the synthetic test module.
 falseTag, trueTag, pairTag, emptyTag, consTag :: CtorTag
 falseTag = CtorTag 0 (Identifier "False") 0 True
 trueTag = CtorTag 1 (Identifier "True") 0 True
@@ -39,9 +45,11 @@ pairTag = CtorTag 0 (Identifier "Pair") 2 False
 emptyTag = CtorTag 0 (Identifier "[]") 0 True
 consTag = CtorTag 1 (Identifier ":") 2 False
 
+-- | constructs a function declaration with the supplied body and parameters.
 declaration :: String -> [Param] -> Code -> FunDecl
 declaration name params body = FunDecl (ident name) params RBoxed body False Small 0
 
+-- | builds a module containing the supplied declarations and test constructors.
 moduleOf :: [FunDecl] -> CModule
 moduleOf declarations =
     CModule
@@ -49,16 +57,21 @@ moduleOf declarations =
         , cmoduleDeclarations = Map.fromList [(funName d, d) | d <- declarations]
         }
 
+-- | creates a pure primitive value for an lcnf binding.
 prim :: PrimOp -> [Arg] -> LetVal
 prim op = LValPrim (LPrimPure op)
 
+-- | returns one local value from a function body.
 returning :: Int -> Code
 returning = CReturn . local
 
+-- | builds the expected simplification counters.
 stats :: Int -> Int -> Int -> Int -> SimplifyStats
 stats = SimplifyStats
 
--- | Simplifies one function body (parameter x0 unknown) and returns it with the statistics.
+{- | simplifies one function body with an unknown first parameter.
+the result includes the simplified body and its counters.
+-}
 run :: Code -> Maybe (Code, SimplifyStats)
 run body = do
     (after, counts) <- either (const Nothing) Just (simplifyLCNF (moduleOf [declaration "f" [param 0] body, declaration "g" [param 0, param 1] (returning 0)]))
@@ -86,6 +99,7 @@ testKnownText = do
     first = AltCtor consTag [var 2, var 3] (returning 2)
     others = AltCtor consTag [var 2, var 3] (returning 3)
 
+-- | checks primitive, case, and dead-binding simplifications against their expected values.
 testCompilerSimplify :: IO ()
 testCompilerSimplify = do
     testKnownText
@@ -100,7 +114,7 @@ testCompilerSimplify = do
         ( \(operation, arguments, expected) ->
             assert (run (CLet (param 1) (prim operation arguments) (returning 1)) == Just (CReturn (lit expected), stats 1 0 0 1)) ("total or bounded " ++ show operation ++ " folds")
         )
-        [(IntDiv, [lit 7, lit 0], 0), (IntMod, [lit 7, lit 0], 0), (IntPow, [lit 2, lit (-1)], 0), (IntPow, [lit 2, lit 10], 1024), (IntDiv, [lit (-7), lit 2], -4), (IntMod, [lit (-7), lit 2], 1)]
+        [(IntDiv, [lit 7, lit 0], 0), (IntMod, [lit 7, lit 0], 7), (IntPow, [lit 2, lit (-1)], 0), (IntPow, [lit 2, lit 10], 1024), (IntDiv, [lit (-7), lit 2], -4), (IntMod, [lit (-7), lit 2], 1)]
     assert
         (run (CLet (param 1) (prim IntLt [lit 1, lit 2]) (returning 1)) == Just (CLet (param 1) (LValCtor trueTag []) (returning 1), stats 1 0 0 0))
         "a comparison folds to the Bool constructor"
@@ -161,10 +175,10 @@ testCompilerSimplify = do
         unusedArrayGet = CLet (param 1) (prim ArrayGet [local 0, lit (-1)]) (CReturn (lit 0))
         unusedAdd = CLet (param 1) (prim IntAdd [lit 1, lit 2]) (CReturn (lit 0))
         unusedIntFold = moduleOf [declaration "f" [param 0] (CLet (param 1) (prim IntFold []) (CReturn (lit 0)))]
-    assert (run unusedDiv == Just (unusedDiv, stats 0 0 0 0)) "unused IntDiv is not dropped"
+    assert (run unusedDiv == Just (CReturn (lit 0), stats 0 0 0 1)) "an unused total IntDiv is dropped"
     assert (run unusedArrayGet == Just (unusedArrayGet, stats 0 0 0 0)) "unused ArrayGet is not dropped"
     assert (run unusedAdd == Just (CReturn (lit 0), stats 1 0 0 1)) "unused IntAdd is folded and removed"
-    assert (not (isTotalNonTrapping IntFold) && not (isTotalNonTrapping IntDiv) && not (isTotalNonTrapping ArrayGet) && isTotalNonTrapping IntAdd) "trapping and structural primitives are not droppable"
+    assert (not (isTotalNonTrapping IntFold) && isTotalNonTrapping IntDiv && isTotalNonTrapping IntMod && not (isTotalNonTrapping ArrayGet) && isTotalNonTrapping IntAdd) "total integer division is droppable while array access is not"
     assert (simplifyLCNF unusedIntFold == Left (SimplifyInvalid [LCNFInvalidPrimitive (ident "f") (LPrimPure IntFold)])) "IntFold is rejected by lint rather than dropped"
 
     -- limits

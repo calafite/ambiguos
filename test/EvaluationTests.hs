@@ -2,9 +2,12 @@
 
 -- author: Walter Linhares
 -- created: 2026-11-29
--- modified: 2026-12-25
+-- modified: 2026-12-27
 
 module EvaluationTests (
+    testInvalidIntToChar,
+    testNonFiniteIntConversion,
+    testPrimitiveConversions,
     testEvaluation,
 ) where
 
@@ -22,6 +25,7 @@ quoted binders must keep display names while carrying stable identities.
 -}
 testEvaluation :: IO ()
 testEvaluation = do
+    testPrimitiveConversions
     firstLambda <- parseOrDie "\\a b -> a"
     secondLambda <- parseOrDie "\\a b -> b"
     identityLambda <- parseOrDie "\\x -> x"
@@ -144,10 +148,9 @@ testEvaluation = do
                 Explicit
                 (Variable (Identifier "Succ"))
                 (Application Explicit (Variable (Identifier "Succ")) (Variable (Identifier "Zero")))
-    assert (stuck IntDiv [int 4, int 0]) "division by zero remains stuck"
-    assert (stuck IntMod [int 4, int 0]) "modulo by zero remains stuck"
+    assert (evaluate emptyEnvironment (apply IntDiv [int 4, int 0]) == VLit (LitInt 0)) "division by zero is zero"
+    assert (evaluate emptyEnvironment (apply IntMod [int 4, int 0]) == VLit (LitInt 4)) "modulo by zero is the dividend"
     assert (stuck IntPow [int 2, int (-1)]) "negative integer powers remain stuck"
-    assert (stuck IntToChar [int 0x110000]) "out-of-range character conversion remains stuck"
     assert (evaluate emptyEnvironment (apply FloatNeg [float 1.5]) == VLit (floatLiteral (-1.5))) "FloatNeg reduces"
     assert (evaluate emptyEnvironment (apply FloatTruncate [float (-1.5)]) == VLit (LitInt (-1))) "FloatTruncate reduces"
     assert (evaluate emptyEnvironment (apply FloatSqrt [float 4]) == VLit (floatLiteral 2)) "FloatSqrt reduces"
@@ -464,3 +467,36 @@ testEvaluation = do
         "WHNF on Case with partial where loop keeps loop opaque without diverging"
   where
     floatString value = (Explicit, Literal (LitString value))
+
+-- | checks that non-finite floats become zero when converted to integers.
+testNonFiniteIntConversion :: IO ()
+testNonFiniteIntConversion = do
+    let zero = VLit (LitInt 0)
+    assert (evaluateConversion FloatToInt (Literal (floatLiteral (0 / 0))) == zero) "NaN converts to zero"
+    assert (evaluateConversion FloatToInt (Literal (floatLiteral (1 / 0))) == zero) "positive infinity converts to zero"
+    assert (evaluateConversion FloatToInt (Literal (floatLiteral (-1 / 0))) == zero) "negative infinity converts to zero"
+    assert (evaluateConversion FloatTruncate (Literal (floatLiteral (0 / 0))) == zero) "NaN truncates to zero"
+    assert (evaluateConversion FloatTruncate (Literal (floatLiteral (1 / 0))) == zero) "infinity truncates to zero"
+    assert (evaluateConversion FloatTruncate (Literal (floatLiteral (-1 / 0))) == zero) "negative infinity truncates to zero"
+    assert (evaluateConversion FloatToInt (Literal (floatLiteral (1 / 0))) /= VLit (LitInt 1)) "positive infinity does not convert to one"
+
+-- | checks that invalid integer codes become the null character.
+testInvalidIntToChar :: IO ()
+testInvalidIntToChar = do
+    let nullCharacter = VLit (LitChar '\0')
+    assert (evaluateConversion IntToChar (Literal (LitInt 65)) == VLit (LitChar 'A')) "a valid character code keeps its character"
+    assert (evaluateConversion IntToChar (Literal (LitInt 0x110000)) == nullCharacter) "an out-of-range character code converts to null"
+    assert (evaluateConversion IntToChar (Literal (LitInt (-1))) == nullCharacter) "a negative character code converts to null"
+    assert (evaluateConversion IntToChar (Literal (LitInt 0xD800)) == nullCharacter) "a surrogate character code converts to null"
+    assert (evaluateConversion IntToChar (Literal (LitInt 0x110000)) /= VLit (LitChar 'a')) "an invalid character code does not convert to a letter"
+
+-- | evaluates one primitive application over a literal argument.
+evaluateConversion :: PrimOp -> Expression -> Value
+evaluateConversion operation argument =
+    evaluate emptyEnvironment (Application Explicit (PrimOp operation) argument)
+
+-- | checks total conversion of non-finite floats and invalid character codes.
+testPrimitiveConversions :: IO ()
+testPrimitiveConversions = do
+    testNonFiniteIntConversion
+    testInvalidIntToChar

@@ -2,14 +2,13 @@
 
 -- author: Walter Linhares
 -- created: 2026-12-25
--- modified: 2026-12-25
+-- modified: 2026-12-27
 
-{- | a character is a unicode scalar value, so it is never one of the surrogate code points.
+{- | a character literal is a Unicode scalar value, so it cannot be a surrogate code point.
 
-a list of characters is kept as a text, and a text cannot hold a surrogate: it holds the replacement
-character instead. a surrogate character would so be different from the replacement character alone and
-equal to it in a list. every way to write or to make a character has to refuse it, and the core refuses
-such a literal on its own.
+a text holds Unicode scalar values and replaces invalid UTF-8 when it is read. the integer-to-character
+primitive has a separate total rule: invalid codes become the null character, not the replacement
+character. the core still refuses a surrogate written directly as a character literal or pattern.
 -}
 module CharacterTests (testCharacters) where
 
@@ -41,7 +40,7 @@ testCharacters preludeContext = do
     mapM_ (\code -> assert (isLeft (tokenize (inText code))) ("the surrogate " ++ showHex code " can be written in a text")) surrogates
     mapM_ (\code -> assert (characterFromCode (toInteger code) == Just (chr code)) ("no character has the code " ++ showHex code "")) (scalars ++ [0x10FFFF])
     mapM_ (\code -> assert (characterFromCode code == Nothing) ("a character has the code " ++ show code)) (map toInteger surrogates ++ [-1, 0x110000])
-    mapM_ testMade surrogates
+    mapM_ testMade invalidCodes
     mapM_ (\code -> assert (normalize emptyEnvironment (madeFrom code) == Literal (LitChar (chr code))) ("the kernel does not make the character " ++ showHex code "")) scalars
     assertProbes preludeContext acceptedProbes refusedProbes
     testCoreLiterals
@@ -53,6 +52,10 @@ scalars = [0x41, 0xD7FF, 0xE000, 0xFFFD]
 -- | the first, a middle and the last surrogate.
 surrogates :: [Int]
 surrogates = [0xD800, 0xDABC, 0xDFFF]
+
+-- | invalid integer codes that must become the null character.
+invalidCodes :: [Int]
+invalidCodes = surrogates ++ [-1, 0x110000]
 
 -- | a character literal with the escape of a code point of four digits.
 escaped :: Int -> Text
@@ -66,17 +69,13 @@ inText code = Text.pack ("\"a\\u" ++ digits code ++ "\"")
 digits :: Int -> String
 digits code = reverse (take 4 (reverse (showHex code "") ++ repeat '0'))
 
--- | the operation that makes a character from its code stays stuck in the kernel and fails in a run.
+-- | the operation maps invalid codes to the null character in both evaluators.
 testMade :: Int -> IO ()
 testMade code = do
     let made = madeFrom code
         ran = evalStrictClosed 1000 Map.empty Set.empty made
-    assert (normalize emptyEnvironment made == made) ("the kernel makes the surrogate " ++ showHex code "")
-    assert (either (const True) (notCharacter . fst) ran) ("a run makes the surrogate " ++ showHex code "")
-  where
-    notCharacter value = case value of
-        SValLit (LitChar _) -> False
-        _ -> True
+    assert (normalize emptyEnvironment made == Literal (LitChar '\0')) ("the kernel did not map invalid code " ++ show code ++ " to null")
+    assert (case ran of Right (SValLit (LitChar '\0'), _) -> True; _ -> False) ("a run did not map invalid code " ++ show code ++ " to null")
 
 -- | the operation that makes a character, applied to a code point.
 madeFrom :: Int -> Expression
@@ -87,9 +86,11 @@ acceptedProbes :: [(String, Text)]
 acceptedProbes =
     [ ("the replacement character", "packed :: Id (List Char) ('\\uFFFD' : []) \"\\uFFFD\"\npacked = Refl (List Char) \"\\uFFFD\"\n")
     , ("the last character before the surrogates", "packed :: Id (List Char) ('\\uD7FF' : 'a' : []) \"\\uD7FFa\"\npacked = Refl (List Char) \"\\uD7FFa\"\n")
+    , ("an invalid code becomes null", "made :: Id Char (primIntToChar 55296) '\\0'\nmade = Refl Char '\\0'\n")
+    , ("an invalid code in a list becomes null", "packed :: Id (List Char) (primIntToChar 55296 : []) ('\\0' : [])\npacked = Refl (List Char) ('\\0' : [])\n")
     ]
 
--- | a surrogate made by the operation is not the replacement character, alone or in a list.
+-- | an invalid integer code maps to null instead of the replacement character.
 refusedProbes :: [(String, Text, Text)]
 refusedProbes =
     [ ("a made surrogate", "made :: Id Char (primIntToChar 55296) '\\uFFFD'\nmade = Refl Char '\\uFFFD'\n", "Type mismatch")

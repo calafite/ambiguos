@@ -1124,10 +1124,15 @@ static AmbNum amb_num_mul(AmbNum a, AmbNum b) {
     return amb_num_make(a.sign * b.sign, product.limbs, product.len);
 }
 
-/* floored division: the quotient rounds toward negative infinity and the
- * remainder takes the divisor's sign. a zero divisor yields zero for both. */
+/* returns the integer quotient and remainder with borrowed inputs and owned outputs.
+ * a zero divisor yields a zero quotient and a remainder equal to the dividend. */
 static void amb_num_divmod(AmbNum a, AmbNum b, AmbNum *quotient, AmbNum *remainder) {
-    if (b.sign == 0 || a.sign == 0) {
+    if (b.sign == 0) {
+        *quotient = amb_num_make(1, amb_xalloc(1, sizeof(uint32_t)), 0);
+        *remainder = amb_num_copy(a);
+        return;
+    }
+    if (a.sign == 0) {
         *quotient = amb_num_make(1, amb_xalloc(1, sizeof(uint32_t)), 0);
         *remainder = amb_num_make(1, amb_xalloc(1, sizeof(uint32_t)), 0);
         return;
@@ -1222,12 +1227,14 @@ AmbVal amb_int_neg(AmbVal value) {
     return amb_num_finish(amb_num_neg(amb_num_of(value)));
 }
 
+/* computes one integer quotient or remainder, using fixnums when they fit.
+ * zero division gives a zero quotient and the original dividend as remainder. */
 static AmbVal amb_divmod(AmbVal left, AmbVal right, bool want_quotient) {
     if (amb_both_fixnum(left, right)) {
         int64_t dividend = amb_unfixnum(left);
         int64_t divisor = amb_unfixnum(right);
         if (divisor == 0) {
-            return amb_fixnum(0);
+            return amb_fixnum(want_quotient ? 0 : dividend);
         }
         if (!(dividend == AMB_FIXNUM_MIN && divisor == -1)) {
             int64_t quotient = dividend / divisor;
@@ -1533,11 +1540,13 @@ static AmbVal amb_integral_to_int(double integral) {
     return amb_num_finish(amb_num_make(sign, shifted.limbs, shifted.len));
 }
 
+/* rounds a finite IEEE float to the nearest integer; non-finite values become zero. */
 AmbVal amb_float_to_int(AmbVal value) {
     double number = amb_float_value(value);
     return isfinite(number) ? amb_integral_to_int(nearbyint(number)) : amb_fixnum(0);
 }
 
+/* truncates a finite IEEE float toward zero; non-finite values become zero. */
 AmbVal amb_float_truncate(AmbVal value) {
     double number = amb_float_value(value);
     return isfinite(number) ? amb_integral_to_int(trunc(number)) : amb_fixnum(0);
@@ -1991,12 +2000,17 @@ AmbVal amb_char_to_int(AmbVal ch) {
     return amb_fixnum((int64_t)amb_expect_char(ch));
 }
 
+/* converts an integer to a unicode scalar or the null character. negative, out-of-range, and surrogate
+ * values become zero. non-integer inputs still fail. the temporary arbitrary-precision copy is freed. */
 AmbVal amb_int_to_char(AmbVal value) {
-    int64_t code_point = amb_index_operand(value);
-    if (code_point < 0 || code_point > 0x10ffff || (code_point >= 0xd800 && code_point <= 0xdfff)) {
-        amb_fatal("character code point out of range");
+    AmbNum code = amb_num_of(value);
+    bool invalid = code.sign < 0 || code.len > 1 || (code.len == 1 && code.limbs[0] > 0x10ffff);
+    uint32_t code_point = code.len == 0 || code.len > 1 ? 0 : code.limbs[0];
+    amb_num_free(code);
+    if (invalid || (code_point >= 0xd800 && code_point <= 0xdfff)) {
+        return amb_char(0);
     }
-    return amb_char((uint32_t)code_point);
+    return amb_char(code_point);
 }
 
 /* ---- effects ---- */
