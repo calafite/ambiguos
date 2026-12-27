@@ -43,8 +43,8 @@ in some order of declaration. Sequences are written with the latest declaration 
 - The judgement of Lean4Lean does not say that its context is well formed. So `interpretation` has
   this as a hypothesis, and only its first conclusion uses it.
 - `necessity` names the constants which it needs: `True`, `True.intro`, `Exists`, `Exists.intro`,
-  `Classical.choose` and `Classical.choose_spec`, at their types in Lean. The paper's theorem speaks
-  of any well-formed `E`, which need not declare them.
+  `Classical.choose` and `Classical.choose_spec`, at their types in Lean. The paper describes the same
+  assumption in words.
 - `necessity` uses conservativity only for propositions with no universe parameters.
 - The evaluator is an abstract relation "accepts `b` with `u` unfoldings", and its adequacy is a
   hypothesis. Each run fact of the signature must be accepted with at most `k` unfoldings.
