@@ -4,7 +4,7 @@ created: 2026-12-23
 modified: 2026-12-23
 -/
 
-import LambdaP.Full.ReadBack
+import LambdaP.Full.PlainReadback
 
 /-!
 # realisers under a layout of retained variables
