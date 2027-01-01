@@ -5,7 +5,7 @@ modified: 2026-12-23
 -/
 
 import LambdaP.Full.PlainExamples
-import LambdaP.Full.ReadBack
+import LambdaP.Full.PlainReadback
 import LambdaP.Full.Shapes
 
 /-!

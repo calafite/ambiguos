@@ -89,7 +89,7 @@ import LambdaP.Full.PureKernel
 import LambdaP.Full.PlainExamples
 import LambdaP.Full.Shapes
 import LambdaP.Full.Statement
-import LambdaP.Full.ReadBack
+import LambdaP.Full.PlainReadback
 import LambdaP.Full.BoolAdequacy
 import LambdaP.Full.Quote
 import LambdaP.Full.RealLayout
